@@ -35,3 +35,37 @@ fn an_unknown_flag_is_a_usage_error_not_a_question() {
     assert_eq!(run_cli(&args(&["--bogus"])), 2);
     assert_eq!(run_cli(&args(&["--bogus", "is this a question?"])), 2);
 }
+
+/// AD1 F3: a thread with no policy of its own inherits its parent session's `on`, so a manual
+/// consult to a node that is not paired is refused before any connection.
+#[test]
+fn a_parent_only_air_gap_restriction_refuses_the_manual_consult_before_any_connection() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let home = tempfile::tempdir().unwrap();
+    let parent = "1c2d3e4f-0000-4000-8000-000000000000";
+    let session_dir = home.path().join(ragon_airgapped::SESSION_DIR);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::write(session_dir.join(parent), "on\n").unwrap();
+    let keep: Vec<(&str, Option<String>)> =
+        ["CODEX_HOME", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "RAGON_ADVISOR_URL", "RAGON_ADVISOR_HOME", "RAGON_ADVISOR_PAIRED"]
+            .iter()
+            .map(|name| (*name, std::env::var(name).ok()))
+            .collect();
+    std::env::set_var("CODEX_HOME", home.path());
+    std::env::set_var("CODEX_THREAD_ID", "0b6e5c1a-7f43-4d1e-9c2a-5d8e3f0a1b2c");
+    std::env::set_var("CODEX_SESSION_ID", parent);
+    std::env::set_var("RAGON_ADVISOR_URL", format!("http://127.0.0.1:{port}"));
+    std::env::set_var("RAGON_ADVISOR_HOME", home.path().join("advisor"));
+    std::env::remove_var("RAGON_ADVISOR_PAIRED");
+    let code = run_cli(&args(&["why is this slow?"]));
+    for (name, value) in keep {
+        match value {
+            Some(v) => std::env::set_var(name, v),
+            None => std::env::remove_var(name),
+        }
+    }
+    assert_eq!(code, 1);
+    assert!(listener.accept().is_err(), "no connection, not even the probe");
+}

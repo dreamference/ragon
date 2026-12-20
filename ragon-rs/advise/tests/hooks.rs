@@ -431,3 +431,30 @@ fn ad1_f2_an_https_address_without_the_paired_nodes_pinned_ca_is_refused() {
     b.env.ca_file = Some(b.dir.join("ca.pem"));
     assert!(ragon_advise::ask(&b.env, "why?", &b.dir).is_err());
 }
+
+// ---- AD1 F4: what the advisor keeps is owner-only, an existing folder or file included ------------
+
+#[cfg(unix)]
+#[test]
+fn ad1_f4_the_advisor_folder_and_files_are_owner_only_even_when_they_already_exist() {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+    let home = b.env.home.clone();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(home.join("calls.jsonl"), "").unwrap();
+    std::fs::set_permissions(home.join("calls.jsonl"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let _ = hook(&b, Event::PostToolUse, &failing_rollout(3), false);
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&home), 0o700);
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&home).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            seen += 1;
+            assert_eq!(mode(&path), 0o600, "{path:?}");
+        }
+    }
+    assert!(seen >= 2, "calls.jsonl, a state file and a log were written");
+}

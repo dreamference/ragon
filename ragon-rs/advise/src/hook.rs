@@ -276,7 +276,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
             }
             Some(Consult::Exhausted { key }) => {
                 state.commands.entry(key.clone()).or_default().told = true;
-                store.log(&session, "stuck", "exhausted", &format!("two rounds spent on `{key}`; the user is told"));
+                store.log(&session, "stuck", "exhausted", &format!("two rounds spent on command {}; the user is told", fnv(&key)));
                 store.save(&session, &state);
                 return Some(context_output(
                     "PostToolUse",

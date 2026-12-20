@@ -145,6 +145,20 @@ pub fn status_message(node: &str, limit_minutes: u64) -> String {
     format!("Advisor on {node} is reviewing (up to {limit_minutes} min)")
 }
 
+/// The binary path as one shell word: left bare when it is made of safe characters, otherwise
+/// quoted for the platform's shell, so a path with a space or a metacharacter cannot split or
+/// extend the command (AD1 F7).
+pub fn quote_path(path: &str) -> String {
+    let plain = !path.is_empty() && path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-:".contains(c) || (cfg!(windows) && c == '\\'));
+    if plain {
+        path.to_string()
+    } else if cfg!(windows) {
+        format!("\"{}\"", path.replace('"', ""))
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
 /// The hook entries the launcher registers for the main session, each running the installed binary
 /// as `ragon advise --hook <event>` with an explicit `timeout_sec`. With no advisor resolved there
 /// are none, so a session without an advisor sees no hook at all (ADV-N2); `off` registers none either.
@@ -154,7 +168,7 @@ pub fn hook_registration(resolved: Option<&Resolved>, level: Level, binary: &str
     let entry = |event: &str| {
         json!({
             "event": event,
-            "command": format!("{binary} advise --hook {event}"),
+            "command": format!("{} advise --hook {event}", quote_path(binary)),
             "timeout_sec": timeout_secs,
             "statusMessage": status_message(&resolved.peer.name, minutes),
         })

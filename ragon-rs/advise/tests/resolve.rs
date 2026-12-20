@@ -107,3 +107,19 @@ fn adv_n4_the_forced_use_warning_names_the_node_and_the_reason() {
     assert!(text.starts_with("Warning: adv-a is the advisor node"), "{text}");
     assert!(text.contains("page cache") && text.contains("queue rule"), "{text}");
 }
+
+// ---- AD1 F7: the executable path is one shell word ------------------------------------------------
+
+#[test]
+fn ad1_f7_a_binary_path_with_a_space_or_metacharacter_is_quoted_not_interpolated() {
+    assert_eq!(quote_path("/usr/local/bin/ragon"), "/usr/local/bin/ragon");
+    if !cfg!(windows) {
+        assert_eq!(quote_path("/opt/my tools/ragon"), "'/opt/my tools/ragon'");
+        assert_eq!(quote_path("/x/$(touch pwned)/ragon"), "'/x/$(touch pwned)/ragon'");
+        assert_eq!(quote_path("/x/it's/ragon"), "'/x/it'\\''s/ragon'");
+    }
+    let r = Some(Resolved { peer: peer("adv-a", true), source: Source::Paired });
+    let hooks = hook_registration(r.as_ref(), Level::Auto, "/opt/a b/ragon", 1230);
+    let command = hooks[0]["command"].as_str().unwrap();
+    assert!(command.ends_with(" advise --hook PostToolUse") && !command.starts_with("/opt/a b"), "{command}");
+}
