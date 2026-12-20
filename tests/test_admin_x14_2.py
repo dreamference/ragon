@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -236,25 +235,33 @@ def test_chat_repos_full_access_preserves_other_settings(
 def test_supervised_bridge_shows_on_the_dashboard_and_audit_without_systemd(
     chat_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A supervisor-run bridge counts with no systemctl (Windows/macOS): lights and audit agree."""
-    import shutil
-
+    """A supervisor-run bridge counts with no systemctl on PATH: lights and audit agree."""
     from dreamference.audit.egress_audit import EgressAudit
 
-    node = chat_home / "node"
-    (node / "secrets").mkdir(parents=True)
-    (node / "secrets" / "telegram-bot-token").write_text("123456:abcdef", encoding="utf-8")
-    (node / "sidecars-state.json").write_text(
-        json.dumps({"sidecars": [{"id": "bridge-telegram", "state": "running"}]}), encoding="utf-8"
-    )
-    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
-    monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
-    for platform in ("win32", "darwin"):
-        monkeypatch.setattr(sys, "platform", platform)
+    root = chat_home / "ragon-node"
+    state = root / "node"  # the supervisor writes <node dir>/node/sidecars-state.json
+    secrets = root / "bridge-telegram" / "secrets"
+    secrets.mkdir(parents=True)
+    state.mkdir()
+    (secrets / "telegram-bot-token").write_text("123456:abcdef", encoding="utf-8")
+
+    def running(value: str) -> None:
+        (state / "sidecars-state.json").write_text(
+            json.dumps({"sidecars": [{"id": "bridge-telegram", "state": value}]}), encoding="utf-8"
+        )
+
+    empty_bin = chat_home / "empty-bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))  # no systemctl at all
+    monkeypatch.setenv("RAGON_NODE_DIR", str(root))
+    running("running")
+    assert EgressAudit.telegram_configured() is True
+    assert AdminRunner._read_bridges()["telegram"] is True
+    assert any("Telegram bridge enabled" in x for x in EgressAudit.declared_exceptions())
+    # The Windows branch of the dashboard reader (shutil.which cannot run with it patched).
+    with monkeypatch.context() as windows:
+        windows.setattr("dreamference.admin.runner.sys.platform", "win32")
         assert AdminRunner._read_bridges()["telegram"] is True
-        assert any("Telegram bridge enabled" in x for x in EgressAudit.declared_exceptions())
-    (node / "sidecars-state.json").write_text(
-        json.dumps({"sidecars": [{"id": "bridge-telegram", "state": "stopped"}]}), encoding="utf-8"
-    )
+    running("stopped")
     assert AdminRunner._read_bridges()["telegram"] is False
     assert EgressAudit.declared_exceptions() == []

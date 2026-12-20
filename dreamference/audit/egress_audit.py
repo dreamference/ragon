@@ -840,7 +840,10 @@ class EgressAudit:
     def _unit_enabled(cls, unit: str, user: bool) -> bool:
         """Whether a systemd unit is enabled (`--user` for the user's own units). Reads only."""
         command = ["systemctl"] + (["--user"] if user else []) + ["is-enabled", "--quiet", unit]
-        return subprocess.run(command, capture_output=True).returncode == 0
+        try:
+            return subprocess.run(command, capture_output=True).returncode == 0
+        except FileNotFoundError:  # no systemd on this machine: no unit is enabled
+            return False
 
     @classmethod
     def supervised_telegram_running(cls) -> bool | None:
@@ -854,7 +857,12 @@ class EgressAudit:
             return None
         from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
 
-        return TelegramBridgeSidecar.sidecar_running_in_state(Path(node_dir))
+        # The supervisor writes `<node dir>/node/sidecars-state.json`; look in the root as well.
+        for state_dir in (Path(node_dir) / "node", Path(node_dir)):
+            verdict = TelegramBridgeSidecar.sidecar_running_in_state(state_dir)
+            if verdict is not None:
+                return verdict
+        return None
 
     @classmethod
     def telegram_bridge_on(cls) -> bool:
@@ -880,14 +888,17 @@ class EgressAudit:
 
         if cls._chat_file("telegram.json").get("token"):
             return True
-        roots = [Path(CodexInstaller.home_dir(), "chat")]
+        from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
+
+        data_dirs = [Path(CodexInstaller.home_dir(), "chat")]
+        secret_roots: list[Path] = []
         node_dir = os.environ.get("RAGON_NODE_DIR", "").strip()
         if node_dir:
-            roots.append(Path(node_dir))
-        for root in roots:
-            with contextlib.suppress(OSError):
-                if ":" in (root / "secrets" / "telegram-bot-token").read_text(encoding="utf-8"):
-                    return True
+            data_dirs.append(Path(node_dir) / "bridge-telegram")
+            secret_roots.append(Path(node_dir))
+        for data_dir in data_dirs:
+            if TelegramBridgeSidecar.has_configured_token(data_dir, secret_roots):
+                return True
         return False
 
     @classmethod
