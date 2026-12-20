@@ -352,3 +352,21 @@ def test_the_images_daemon_makes_a_private_secret_once(tmp_path) -> None:
     first = mac_image_daemon.ensure_secret(tmp_path)
     assert first and mac_image_daemon.ensure_secret(tmp_path) == first
     assert (tmp_path / "secret").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_slow_embedder_refusal_stops_the_daemon_before_the_service(tmp_path, monkeypatch) -> None:
+    """An embedder that fails after the old 0.5 s join must still stop the daemon (no service)."""
+    import time
+
+    from dreamference.chat import image_search_service, mac_image_daemon
+
+    def slow_refusal(_argv):
+        time.sleep(1.0)
+        return 2
+
+    served: list[bool] = []
+    monkeypatch.setattr(mac_image_daemon.siglip_onnx_server, "main", slow_refusal)
+    monkeypatch.setattr(mac_image_daemon, "embedder_listening", lambda _port: False)
+    monkeypatch.setattr(image_search_service, "serve", lambda **_kw: served.append(True))
+    assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 2
+    assert not served

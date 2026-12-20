@@ -9,5 +9,5 @@ class OnnxSession(Protocol):
     def get_inputs(self) -> list:
         """The model's inputs."""
 
-    def run(self, output_names: None, input_feed: dict) -> list:
+    def run(self, output_names: list[str] | None, input_feed: dict) -> list:
         """Runs the model."""

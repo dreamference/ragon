@@ -1,6 +1,6 @@
 """The real SigLIP backend: a text and a vision ONNX model on the CPU, plus a tokenizer (NODE_SIDECARS SC7)."""
 
-from typing import Any, Final
+from typing import Final
 
 from dreamference.chat.siglip_onnx_session import OnnxSession
 from dreamference.chat.siglip_preprocess import normalize, preprocess_image
@@ -9,6 +9,7 @@ from dreamference.chat.siglip_tokenizer_adapter import TokenizerAdapter
 
 TEXT_LENGTH: Final[int] = 64
 CPU_PROVIDER: Final[str] = "CPUExecutionProvider"
+POOLED_OUTPUT: Final[str] = "pooler_output"
 
 
 class OnnxSiglipBackend:
@@ -62,12 +63,15 @@ class OnnxSiglipBackend:
         )
 
     @staticmethod
-    def _pooled(session: Any, feed: dict[str, Any]) -> Any:
-        """A tower's pooled output: `pooler_output` when the export names it, else its first
-        output (the Rust embedder's rule, `image-search/src/onnx.rs`). The export also lists
-        `last_hidden_state` (batch, seq, 768) first, which is not an embedding."""
+    def _pooled(session: OnnxSession, feed: dict) -> list:
+        """A tower's pooled output.
+
+        It is `pooler_output` when the export names it, else the first output (the Rust
+        embedder's rule, `image-search/src/onnx.rs`). The export also lists `last_hidden_state`
+        (batch, seq, 768) first, which is not an embedding.
+        """
         names = [o.name for o in getattr(session, "get_outputs", list)()]
-        wanted = ["pooler_output"] if "pooler_output" in names else None
+        wanted = [POOLED_OUTPUT] if POOLED_OUTPUT in names else None
         return session.run(wanted, feed)[0]
 
     def _ids(self, text: str) -> list[int]:
