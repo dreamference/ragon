@@ -176,15 +176,24 @@ impl Config {
 
 impl Server {
     pub fn new(config: Config) -> std::io::Result<Arc<Server>> {
+        Self::with_ipv6(config, crate::cli::lan_ipv6_names())
+    }
+
+    /// The names the Host and Origin checks hold: on the LAN, the machine's IPv6 addresses too, as
+    /// `ragon sync` reaches a node by one as `[addr]:port`; on loopback alone, none.
+    fn served_names(lan_names: &[String], ipv6: Vec<String>) -> Vec<String> {
+        let mut names = lan_names.to_vec();
+        if !names.is_empty() {
+            names.extend(ipv6);
+        }
+        names
+    }
+
+    /// `new` with the machine's IPv6 addresses given (tests).
+    pub(crate) fn with_ipv6(config: Config, ipv6: Vec<String>) -> std::io::Result<Arc<Server>> {
         auth::private_dir(&config.state_dir)?;
         let owner_token = auth::owner_token(&config.state_dir)?;
-        // On the LAN, the machine's IPv6 addresses too: `ragon sync` reaches a node by one as
-        // `[addr]:port` in `Host` and `Origin`.
-        let mut hosts = config.lan_names.clone();
-        if !hosts.is_empty() {
-            hosts.extend(crate::cli::lan_ipv6_names());
-        }
-        let addresses = Addresses::new(config.port, &hosts).with_public(&config.public_names);
+        let addresses = Addresses::new(config.port, &Self::served_names(&config.lan_names, ipv6)).with_public(&config.public_names);
         let app_server = AppServer::new(config.socket.clone(), config.launch.clone());
         Ok(Arc::new(Server {
             policy: Policy::embedded(),
@@ -2398,6 +2407,20 @@ pub async fn serve_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lan_server_answers_to_the_machines_ipv6_host_and_origin_and_a_loopback_one_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let v6 = || vec!["fd00::5".to_string()];
+        let lan = Config { lan_names: vec!["192.168.1.2".into()], ..Config::for_test(dir.path(), dir.path().join("home"), 3100) };
+        let server = Server::with_ipv6(lan, v6()).unwrap();
+        assert!(server.addresses.host_ok(Some("[fd00::5]:3100")));
+        assert!(server.addresses.origin_ok(Some("http://[fd00::5]:3100")));
+        assert!(!server.addresses.host_ok(Some("[fd00::6]:3100")));
+        let loopback = Config::for_test(dir.path(), dir.path().join("home2"), 3100);
+        let server = Server::with_ipv6(loopback, v6()).unwrap();
+        assert!(!server.addresses.host_ok(Some("[fd00::5]:3100")));
+    }
+
     use super::*;
 
     #[test]
