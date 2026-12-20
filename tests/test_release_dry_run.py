@@ -315,6 +315,12 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
 def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     """Audit row 46: the Electron specs and the Admin/Ask suites run in CI, headed, and fail on a skip."""
     steps = {s.get("name"): s for s in workflow("release-build.yml")["jobs"]["desktop"]["steps"]}
+    desktop = workflow("release-build.yml")["jobs"]["desktop"]
+    # A disabled step or job runs nothing and reports green: none of the e2e steps may carry an `if`.
+    assert "if" not in desktop or "false" not in str(desktop["if"]).lower()
+    for name in ("Electron e2e specs", "Admin and Ask browser suites"):
+        assert "if" not in steps[name], name
+        assert steps[name].get("continue-on-error") in (None, False), name
     electron = steps["Electron e2e specs"]["run"]
     assert "xvfb-run -a npm run e2e" in electron
     assert "|| true" not in electron
