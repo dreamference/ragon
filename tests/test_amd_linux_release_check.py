@@ -20,11 +20,18 @@ DIGEST = "sha256:" + "ab" * 32
 
 FAKE_INSTALL = (
     '#!/bin/bash\n[ "$1 $2" = "--role node" ] || exit 2\n[ "$HOME" != "$REAL_HOME" ] || exit 3\n'
-    'if [ -z "$FAKE_NO_ADMIN" ]; then mkdir -p "$HOME/.local/bin"; cp "$FAKE_ADMIN_SRC" "$HOME/.local/bin/ragon-admin"; fi\n'
+    'if [ -z "$FAKE_NO_ADMIN" ]; then mkdir -p "$HOME/.local/bin"; '
+    'cp "$FAKE_ADMIN_SRC" "$HOME/.local/bin/ragon-admin"; fi\n'
     'exit "${FAKE_INSTALL_RC:-0}"\n'
 )
-FAKE_ADMIN = '#!/bin/bash\n[ "$1 $2" = "server stop" ] && echo stopped >> "$FAKE_IDS.stop"\n[ "$1 $2" = "server start" ] && exit "${FAKE_START_RC:-0}"\nexit 0\n'
-FAKE_CURL = '#!/bin/bash\n[ -n "$FAKE_MODEL_JSON" ] && { echo "$FAKE_MODEL_JSON"; exit 0; }\necho \'{"data":[{"id":"\'"${FAKE_MODEL:-m1}"\'"}]}\'\n'
+FAKE_ADMIN = (
+    '#!/bin/bash\n[ "$1 $2" = "server stop" ] && echo stopped >> "$FAKE_IDS.stop"\n'
+    '[ "$1 $2" = "server start" ] && exit "${FAKE_START_RC:-0}"\nexit 0\n'
+)
+FAKE_CURL = (
+    '#!/bin/bash\n[ -n "$FAKE_MODEL_JSON" ] && { echo "$FAKE_MODEL_JSON"; exit 0; }\n'
+    'echo \'{"data":[{"id":"\'"${FAKE_MODEL:-m1}"\'"}]}\'\n'
+)
 MODEL = "m1"
 
 FAKE_SSH = '#!/bin/bash\nshift\nexec bash -c "$1"\n'
@@ -61,7 +68,10 @@ def box(tmp_path):
     _exe(bin_dir / "docker", FAKE_DOCKER)
     # NOT on PATH: only the RC's install.sh may put a ragon-admin where the smoke looks.
     _exe(tmp_path / "admin-src", FAKE_ADMIN)
-    _exe(bin_dir / "ragon-admin", '#!/bin/bash\necho "operator ragon-admin on PATH used" >&2\nexit 0\n')
+    _exe(
+        bin_dir / "ragon-admin",
+        '#!/bin/bash\necho "operator ragon-admin on PATH used" >&2\nexit 0\n',
+    )
     _exe(bin_dir / "curl", FAKE_CURL)
     (tmp_path / "rc").mkdir()
     _exe(tmp_path / "rc" / "install.sh", FAKE_INSTALL)
@@ -219,14 +229,31 @@ def test_local_image_requires_no_pull_and_must_exist(box):
 
 def test_default_image_is_the_registry_pinned_digest(box):
     env, ids, tmp = box
-    registry = Path(__file__).resolve().parents[1] / "dreamference" / "hardware" / "model_matrix_registry.py"
+    registry = (
+        Path(__file__).resolve().parents[1]
+        / "dreamference"
+        / "hardware"
+        / "model_matrix_registry.py"
+    )
     import re
 
-    pinned = re.search(r"ghcr\.io/dreamference/ragon-serve-hip@sha256:[0-9a-f]{64}", registry.read_text())
+    pinned = re.search(
+        r"ghcr\.io/dreamference/ragon-serve-hip@sha256:[0-9a-f]{64}", registry.read_text()
+    )
     assert pinned, "the registry pins a ragon-serve-hip digest"
     args = [
-        "bash", str(SCRIPT), "--host", "box", "--workdir", str(tmp),
-        "--gpu-lock", str(tmp / "gpu.lock"), "--install-from", str(tmp / "rc"), "--expect-model", MODEL,
+        "bash",
+        str(SCRIPT),
+        "--host",
+        "box",
+        "--workdir",
+        str(tmp),
+        "--gpu-lock",
+        str(tmp / "gpu.lock"),
+        "--install-from",
+        str(tmp / "rc"),
+        "--expect-model",
+        MODEL,
     ]
     out = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60, check=False)
     assert out.returncode == 0, out.stdout + out.stderr
@@ -240,7 +267,9 @@ def test_default_image_is_the_registry_pinned_digest(box):
         {"FAKE_INSTALL_RC": "1"},
         {"FAKE_START_RC": "1"},
         {"FAKE_MODEL": "other"},
-        {"FAKE_NO_ADMIN": "1"},  # install "succeeds" but installs no ragon-admin: the PATH one must not be used
+        {
+            "FAKE_NO_ADMIN": "1"
+        },  # install "succeeds" but installs no ragon-admin: the PATH one must not be used
         {"FAKE_MODEL_JSON": '{"data":[{"id":"other","owned_by":"m1"}]}'},
     ],
 )
