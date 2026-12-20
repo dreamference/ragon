@@ -2439,5 +2439,11 @@ def test_the_automations_export_excludes_the_standalone_ragon_crates_from_the_wo
 
     text = manifest.read_text(encoding="utf-8")
     assert text.count("exclude = ") == 1
-    for crate in ("ragon/automations", "ragon/automations-sched", "ragon/desk", "ragon/safegit"):
+    for crate in (
+        "ragon/automations",
+        "ragon/automations-sched",
+        "ragon/airgapped",
+        "ragon/desk",
+        "ragon/safegit",
+    ):
         assert f'"{crate}"' in text
