@@ -14,7 +14,9 @@ on:
       - "ragon-rs/safegit/**"
       - ".cargo/**"
       - "**/rustfmt.toml"
+      - "**/.rustfmt.toml"
       - "**/clippy.toml"
+      - "**/.clippy.toml"
       - ".github/workflows/rust-lint.yml"
   push:
     branches: [main]
