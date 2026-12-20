@@ -2076,9 +2076,12 @@ pub(crate) fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propos
 /// before the first dot of its id ("forge" for forge.on). Only then can a bare "it" mean that subject.
 fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
     let subject = action.split('.').next().unwrap_or(action).to_lowercase();
-    // A plural subject ("images") is also spoken of in the singular ("image generation").
-    let subject = subject.strip_suffix('s').filter(|stem| stem.len() > 2).unwrap_or(&subject).to_string();
-    history.last().is_some_and(|(question, answer)| format!("{question} {answer}").to_lowercase().contains(&subject))
+    // The image service is also spoken of by its two phrasings; a bare "image" (a background image) is not it.
+    let names: &[&str] = if subject == "images" { &["images", "image search", "image generation"] } else { &[&subject] };
+    history.last().is_some_and(|(question, answer)| {
+        let said = format!("{question} {answer}").to_lowercase();
+        names.iter().any(|name| said.contains(name))
+    })
 }
 
 /// Answers one question that passed `screen`, given the model and the session's history, with what the
@@ -3673,6 +3676,39 @@ mod tests {
         assert_eq!(none.body["clarify"], WHICH_NODE);
     }
 
+    /// "Stop it." on the dashboard after one earlier turn, with the model proposing images.stop: whether the proposal stands.
+    async fn stop_it_after(question_before: &str, answer_before: &str) -> bool {
+        let stop = r#"{"answer":"I can propose stopping it.","propose":{"action":"images.stop","node":"node-1","inputs":{}}}"#;
+        let before = vec![(question_before.to_string(), answer_before.to_string())];
+        let (reply, _) = answer(&Canned(Ok(stop.to_string())), reference(), &catalogue(), &question("dashboard", "Stop it."), &before).await;
+        reply.proposal.is_some()
+    }
+
+    #[tokio::test]
+    async fn row_44_stop_it_after_image_generation_keeps_the_proposal() {
+        assert!(stop_it_after("Is image generation running?", "Yes, image generation is on.").await);
+    }
+
+    #[tokio::test]
+    async fn row_44_stop_it_after_image_search_keeps_the_proposal() {
+        assert!(stop_it_after("Is image search running?", "Yes, image search is on.").await);
+    }
+
+    #[tokio::test]
+    async fn row_44_stop_it_after_a_named_images_turn_keeps_the_proposal() {
+        assert!(stop_it_after("Are the Images running?", "The Images are on.").await);
+    }
+
+    #[tokio::test]
+    async fn row_44_stop_it_after_a_background_image_turn_asks_what_is_meant() {
+        assert!(!stop_it_after("Does the Dashboard use a background image?", "Yes, it uses a background image.").await);
+    }
+
+    #[tokio::test]
+    async fn row_44_stop_it_after_a_backups_turn_asks_what_is_meant() {
+        assert!(!stop_it_after("Where are the backups?", "Backups are on the Backups page.").await);
+    }
+
     /// Ask conformance row 44: "Enable it here." on the dashboard, nothing earlier: a clarifying question, never a card.
     #[tokio::test]
     async fn row_44_it_with_no_referent_is_asked_about_whatever_the_model_proposes() {
@@ -3698,11 +3734,6 @@ mod tests {
         let (reply, kept) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &unrelated).await;
         assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{}", reply.body);
         assert!(kept.is_some());
-        // The antecedent may use the singular of a plural subject: "image generation" is the subject of images.stop.
-        let stop = r#"{"answer":"I can propose stopping it.","propose":{"action":"images.stop","node":"node-1","inputs":{}}}"#;
-        let images = vec![("Is image generation running?".to_string(), "Yes, image generation is on.".to_string())];
-        let (reply, _) = answer(&Canned(Ok(stop.to_string())), reference, &catalogue, &question("dashboard", "Stop it."), &images).await;
-        assert!(reply.proposal.is_some(), "{}", reply.body);
         // On a page of one subject "it" is that subject: the model decides.
         let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("forge", "Turn it on."), &[]).await;
         assert!(reply.proposal.is_some(), "{}", reply.body);
