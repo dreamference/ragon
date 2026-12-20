@@ -847,6 +847,55 @@ async fn a_ticket_is_issued_only_for_the_review_the_conversation_showed() {
     assert_eq!(runs(&env), 0);
 }
 
+#[tokio::test]
+async fn explicit_discard_follows_reissues_but_background_cleanup_is_scoped_to_its_card() {
+    let env = env("discard-reissue", true).await;
+    let stop = review("Stop the chat bridge here.", N1, "chat.stop", json!({}));
+    let session = spec_session(&stop);
+    let conversations = &env.server.admin.conversations;
+    let clock = &env.server.admin.clock;
+    let with = |id: &str| {
+        let mut spec = stop.clone().unseeded();
+        spec.body.as_mut().unwrap()["review"] = json!(id);
+        spec
+    };
+    let reissue = |from: &str, to: &str| {
+        let mut next = conversations.review(&session, "u1", from, clock.now()).unwrap();
+        next.id = to.into();
+        assert!(conversations.remember_reissue(&session, "u1", "Stop the chat bridge here.", "Review.", Some(next), from, || clock.now()));
+    };
+    let cancel = |body: Value| Spec::post("v1/assistant/reviews:cancel", body);
+    let first = seed_review(&env.server, &stop).unwrap();
+    let old_ticket = ticket(&reviewed(&env, &with(&first)).await);
+    reissue(&first, "rv-middle");
+    reissue("rv-middle", "rv-latest");
+    let latest_ticket = ticket(&reviewed(&env, &with("rv-latest")).await);
+
+    let (status, body) = send(&env, &cancel(json!({ "review": first }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "unknown");
+    assert!(conversations.holds_review(&session, "u1", "rv-latest"));
+
+    let (status, body) = send(&env, &cancel(json!({ "review": first, "ticket": old_ticket, "intent": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "cancelled");
+    assert!(!conversations.holds_review(&session, "u1", "rv-latest"));
+    let (status, body) = send(&env, &ask_run(N1, "chat.stop", json!({}), 1, &latest_ticket, Some("studio"))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+
+    let fresh = seed_review(&env.server, &stop).unwrap();
+    let (status, body) = send(&env, &cancel(json!({ "review": first, "intent": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "unknown");
+    assert!(conversations.holds_review(&session, "u1", &fresh));
+    reissue(&fresh, "rv-ticketless");
+    let (status, body) = send(&env, &cancel(json!({ "review": fresh, "intent": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "cancelled");
+    assert!(!conversations.holds_review(&session, "u1", "rv-ticketless"));
+}
+
 // x2-secrev-1473 round 4, High: a ticket lives only while the conversation holds the review it was issued
 // from. A discard (with or without a ticket), a later answer or a confirm ends that review; an unused ticket
 // ends with it, and the review issues nothing more.
@@ -1810,12 +1859,15 @@ async fn rv3_official_named_rest_actions_cancel_receipts_and_fleet_snapshots() {
 }
 
 #[derive(Default)]
-struct MemoryBoard(Mutex<HashMap<String, Value>>);
+struct MemoryBoard {
+    records: Mutex<HashMap<String, Value>>,
+    on_lookup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
 
 impl JobBoard for MemoryBoard {
     fn list(&self, node: Option<&str>) -> Boxed<Result<Vec<Value>, JobError>> {
         let items: Vec<Value> = self
-            .0
+            .records
             .lock()
             .unwrap()
             .values()
@@ -1826,12 +1878,18 @@ impl JobBoard for MemoryBoard {
     }
 
     fn job(&self, id: &str) -> Boxed<Result<Value, JobError>> {
-        let found = self.0.lock().unwrap().get(id).cloned().ok_or(JobError::Missing);
-        Box::pin(async move { found })
+        let found = self.records.lock().unwrap().get(id).cloned().ok_or(JobError::Missing);
+        let on_lookup = self.on_lookup.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(on_lookup) = on_lookup {
+                on_lookup();
+            }
+            found
+        })
     }
 
     fn cancel(&self, _node: &str, id: &str, _by_id: &str, _by_name: &str) -> Boxed<Result<Value, JobError>> {
-        let mut map = self.0.lock().unwrap();
+        let mut map = self.records.lock().unwrap();
         let Some(entry) = map.get_mut(id) else {
             return Box::pin(async { Err(JobError::Missing) });
         };
@@ -2108,6 +2166,30 @@ async fn rv4_early_named_route_refusals_preserve_verified_review_attribution_and
 // and clients recover status/outcomes via `GET /api/admin/v1/nodes/{nodeId}/operations/{id}` (`getOperation`).
 
 #[tokio::test]
+async fn a_ticket_that_expires_during_the_job_lookup_is_never_dispatched() {
+    let env = env("final-ticket-expiry", true).await;
+    let board = Arc::new(MemoryBoard::default());
+    env.server.admin.jobs.set_board(board.clone());
+
+    let job_id = "abcdef0123456790";
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: job_id.into(), member: false };
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] });
+    let card = reviewed(&env, &review("Pause night shift.", N1, "fleet.run", inputs.clone())).await;
+    let first = ask_run(N1, "fleet.run", inputs, 731, &ticket(&card), Some("studio"));
+    assert_eq!(send(&env, &first).await.0, StatusCode::ACCEPTED);
+
+    let next = reviewed(&env, &review("Stop the chat bridge.", N1, "chat.stop", json!({}))).await;
+    let second = ask_run(N1, "chat.stop", json!({}), 732, &ticket(&next), Some("studio"));
+    board.records.lock().unwrap().insert(job_id.into(), json!({ "id": job_id, "node": N1, "state": "done" }));
+    let clock = env.server.admin.clock.clone();
+    *board.on_lookup.lock().unwrap() = Some(Box::new(move || clock.advance(ragon_web_server::admin::ask_actions::TICKET_LIFETIME)));
+    let (status, body) = send(&env, &second).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
+    assert!(board.on_lookup.lock().unwrap().is_none(), "the ticket expired during the job lookup");
+    assert_eq!(runs(&env), 1, "only the first job reached the runner");
+}
+
+#[tokio::test]
 async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_get_operation() {
     let env = env("rv4-public-operation", true).await;
     let board = Arc::new(MemoryBoard::default());
@@ -2138,7 +2220,7 @@ async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_
 
     // Populate board record and follow `Location` across `running`, `done` -> `succeeded`, `failed`, `interrupted` -> `failed`, and `unknown` -> 502.
     let op_path = format!("v1/nodes/{N1}/operations/{job_id}");
-    board.0.lock().unwrap().insert(
+    board.records.lock().unwrap().insert(
         job_id.into(),
         json!({
             "id": job_id,
@@ -2154,7 +2236,7 @@ async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_
     assert_eq!(rs, StatusCode::OK, "{rb}");
     assert_eq!((json_of(&rb)["state"].as_str(), json_of(&rb)["children"][0].as_str()), (Some("running"), Some("1111111111111111")));
 
-    board.0.lock().unwrap().insert(
+    board.records.lock().unwrap().insert(
         job_id.into(),
         json!({
             "id": job_id,
@@ -2175,7 +2257,7 @@ async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_
         (Some("succeeded"), Some("Night shift paused on 1 node."), Some(true))
     );
 
-    board.0.lock().unwrap().insert(
+    board.records.lock().unwrap().insert(
         job_id.into(),
         json!({
             "id": job_id,
@@ -2195,7 +2277,7 @@ async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_
         (Some("failed"), Some("operation_interrupted"), Some("Node restarted mid-operation."))
     );
 
-    board.0.lock().unwrap().insert(
+    board.records.lock().unwrap().insert(
         job_id.into(),
         json!({
             "id": job_id,
