@@ -310,3 +310,25 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     )
     lines = step["run"].splitlines()
     assert lines.index('test -x "$RAGON_REAL_BIN"') < lines.index("npm test")
+
+
+def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
+    """Audit row 46: the Electron specs and the Admin/Ask suites run in CI, headed, and fail on a skip."""
+    steps = {s.get("name"): s for s in workflow("release-build.yml")["jobs"]["desktop"]["steps"]}
+    electron = steps["Electron e2e specs"]["run"]
+    assert "xvfb-run -a npm run e2e" in electron
+    assert "|| true" not in electron
+    guard = next(line for line in electron.splitlines() if "grep -E '^ +- +[0-9]+ '" in line)
+    assert guard.rstrip().endswith("exit 1; fi")
+    admin = steps["Admin and Ask browser suites"]["run"]
+    on_disk = {
+        p.relative_to(ROOT / "desktop" / "ui").as_posix()
+        for p in (ROOT / "desktop" / "ui" / "src" / "admin").rglob("*.e2e.mjs")
+    }
+    assert on_disk
+    for spec in on_disk:
+        assert spec in admin, spec
+    assert "node --test" in admin and "CHROMIUM_EXECUTABLE" in admin
+    qa = (WORKFLOWS / "windows-qa.yml").read_text()
+    assert "npm run e2e" in qa
+    assert "if ($env:E2E_SKIP_OK -ne 'true') { throw $note }" in qa
