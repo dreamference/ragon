@@ -24,14 +24,22 @@ def test_read_document_refuses_symlink_oversize_and_non_regular(tmp_path: Path) 
     real = tmp_path / "real.json"
     real.write_text('{"a": 1}')
     assert CloudTasks.read_document(real, 100) == {"a": 1}
-    link = tmp_path / "link.json"
-    link.symlink_to(real)
-    with pytest.raises(ValueError):
-        CloudTasks.read_document(link, 100)
     with pytest.raises(ValueError):
         CloudTasks.read_document(real, 3)
     with pytest.raises(ValueError):
         CloudTasks.read_document(tmp_path, 100)
+
+
+def test_read_document_refuses_a_symlink(tmp_path: Path) -> None:
+    real = tmp_path / "real.json"
+    real.write_text('{"a": 1}')
+    link = tmp_path / "link.json"
+    try:
+        link.symlink_to(real)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    with pytest.raises(ValueError):
+        CloudTasks.read_document(link, 100)
 
 
 def test_read_document_turns_deep_nesting_into_value_error(tmp_path: Path) -> None:
@@ -57,6 +65,13 @@ def test_load_prefers_store_dir_and_falls_back_to_the_state_dir_file(tmp_path: P
     assert "old" in tasks.load()["tasks"]
     tasks.save({"environments": {}, "tasks": {"new": {}}})
     assert "new" in tasks.load()["tasks"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows reports 0666 for writable files")
+def test_save_writes_the_state_file_owner_only(tmp_path: Path) -> None:
+    tasks = CloudTasks(str(tmp_path))
+    (tmp_path / mgc.STORE_DIR).mkdir()
+    tasks.save({"environments": {}, "tasks": {}})
     assert (tmp_path / mgc.STORE_DIR / mgc.STATE_FILE).stat().st_mode & 0o777 == 0o600
 
 
