@@ -1102,7 +1102,7 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 /// The model's JSON object, or its whole text as the answer when it wrote none.
-fn model_object(raw: &str) -> Value {
+pub(crate) fn model_object(raw: &str) -> Value {
     let text = match (raw.find("<think>"), raw.find("</think>")) {
         (_, Some(end)) => &raw[end + "</think>".len()..],
         _ => raw,
@@ -1437,7 +1437,12 @@ fn citation_of(fact: &Fact) -> Value {
 /// keeps only what passes. The body is the API's Proposal; `review` stays null here and is minted by the
 /// route for a proposal that passed. A clarifying question never carries a proposal.
 pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, raw: &str) -> Reply {
-    let object = model_object(raw);
+    checked_object(reference, catalogue, question, model_object(raw))
+}
+
+/// `checked` on the model's reply already read by `model_object` (a picked reply is held to its pick on
+/// the very object checked here: `ask_pages::checked`).
+pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, object: Value) -> Reply {
     let mut answer = cut(field(&object, "answer"), ANSWER_MAX);
     let mut clarify = cut(field(&object, "ask"), ANSWER_MAX / 4);
     if secret_shaped(&answer) || secret_shaped(&clarify) {
@@ -1705,6 +1710,35 @@ fn snapped_names(reference: &Reference, question: &Question, action: &str, mut i
     inputs
 }
 
+/// The required true-or-false inputs a proposal may leave out, each reviewed by (action, input) in the
+/// security review of the Ask pages core (x2-secrev-1473): false there is the command's flag left off,
+/// an override or extra not asked for (wipe keeps the data, force is the ordinary reboot, noGate keeps the
+/// gate), never a state the action writes. An input not listed here is asked for when left out: a new
+/// catalogue switch is needed until someone reviews it into this list. Never listed: placement.set
+/// `accepts` and labs.set `on` (false refuses placements, switches the feature off), node.primary `self`
+/// (which node is primary).
+const OFF_WHEN_LEFT_OUT: &[(&str, &[&str])] = &[
+    ("server.start", &["noGate", "tensorize", "noDiffusion", "enableAutoToolChoice"]),
+    ("node.remove", &["wipe"]),
+    ("node.reboot", &["force"]),
+    ("node.shutdown", &["force"]),
+    ("node.sso.mode", &["acknowledge"]),
+    ("images.start", &["noSiglip"]),
+    ("codex.build", &["force", "noAudit"]),
+    ("codex.test", &["acceptSnapshots"]),
+    ("swe-bench.setup", &["validate", "force"]),
+    ("swe-bench.build-images", &["force", "validate"]),
+    ("swe-bench.smoke", &["ignoreOpenSessions"]),
+    ("swe-bench.run", &["eval", "stripNames", "refine", "ignoreOpenSessions", "compat", "dropOldOutputs", "digestInside", "hideOld", "loopGuard", "testGuard", "finishCheck", "reviewTurn", "removeImages"]),
+    ("swe-bench.eval", &["dropTestHunks", "removeImages"]),
+    ("swe-bench.clean", &["images"]),
+    ("swe-bench.pin-images", &["new"]),
+];
+
+fn off_when_left_out(action: &str) -> &'static [&'static str] {
+    OFF_WHEN_LEFT_OUT.iter().find(|(id, _)| *id == action).map_or(&[], |(_, names)| names)
+}
+
 /// A proposal the box may show: a proposable action, inputs it declares and never a page-only one,
 /// valid for the catalogue. Err lists the inputs still needed (empty when the proposal is refused outright).
 fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) -> Result<(String, Value), Vec<String>> {
@@ -1712,12 +1746,13 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     let entry = reference.actions.get(action).filter(|entry| entry.get("proposable").and_then(Value::as_bool) == Some(true)).ok_or_else(Vec::new)?;
     let declared = entry.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default();
     let mut inputs = propose.get("inputs").cloned().unwrap_or_else(|| json!({}));
-    // A switch nobody asked for is off: a required true-or-false input the model left out is false, the
-    // safe side of every such switch (wipe, force, acknowledge), and never a missing value to ask for.
+    // A flag nobody asked for is off, only where each (action, input) was reviewed to mean "the override
+    // is not asked for" (`OFF_WHEN_LEFT_OUT`); any other required true-or-false input left out is still
+    // needed, never filled in: there false is a write of its own (placement.set accepts, labs.set on).
     if let Some(given) = inputs.as_object_mut() {
-        for (name, spec) in &declared {
-            if spec.get("kind").and_then(Value::as_str) == Some("bool") && spec.get("optional").and_then(Value::as_bool) != Some(true) && spec.get("pageOnly").and_then(Value::as_bool) != Some(true) {
-                given.entry(name.clone()).or_insert(json!(false));
+        for name in off_when_left_out(action) {
+            if declared.get(*name).and_then(|spec| spec.get("kind")).and_then(Value::as_str) == Some("bool") {
+                given.entry(name.to_string()).or_insert(json!(false));
             }
         }
     }
@@ -2505,6 +2540,55 @@ mod tests {
         assert!(bad_value.proposal.is_none());
         let missing = checked(reference, &catalogue, &invite, r#"{"answer":"x","propose":{"action":"node.user.invite","inputs":{"role":"user"}}}"#);
         assert_eq!(missing.body["needs"], json!(["expires"]));
+    }
+
+    /// x2-secrev-1473 High: a required true-or-false input the model left out is filled in with false only
+    /// where that (action, input) was reviewed to mean "not asked for"; every other one is asked for.
+    #[test]
+    fn a_left_out_switch_is_off_only_where_that_was_reviewed() {
+        let reference = reference();
+        let state: HashSet<(&str, &str)> = [("placement.set", "accepts"), ("labs.set", "on"), ("node.primary", "self")].into();
+        for (id, entry) in &reference.actions {
+            if entry.get("proposable").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            for (name, spec) in entry.get("inputs").and_then(Value::as_object).into_iter().flatten() {
+                let required = spec.get("optional").and_then(Value::as_bool) != Some(true) && spec.get("pageOnly").and_then(Value::as_bool) != Some(true);
+                if spec.get("kind").and_then(Value::as_str) != Some("bool") || !required {
+                    continue;
+                }
+                let listed = off_when_left_out(id).contains(&name.as_str());
+                assert!(listed != state.contains(&(id.as_str(), name.as_str())), "{id} {name}: review it into OFF_WHEN_LEFT_OUT or the state switches");
+            }
+        }
+        for (id, names) in OFF_WHEN_LEFT_OUT {
+            let inputs = reference.actions.get(*id).and_then(|entry| entry.get("inputs")).and_then(Value::as_object);
+            for name in *names {
+                let spec = inputs.and_then(|inputs| inputs.get(*name));
+                assert_eq!(spec.and_then(|spec| spec.get("kind")).and_then(Value::as_str), Some("bool"), "{id} {name} is no input of a proposable action");
+                assert_ne!(spec.and_then(|spec| spec.get("optional")).and_then(Value::as_bool), Some(true), "{id} {name} is optional: nothing to fill in");
+            }
+        }
+    }
+
+    #[test]
+    fn a_state_switch_left_out_is_asked_for_and_never_filled_in() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let asked = question("nodes", "Set placement on node-1.");
+        let cases = [("placement.set", "accepts", r#""node":"node-1""#), ("labs.set", "on", r#""switch":"askconf-switch""#)];
+        for (action, switch, other) in cases {
+            let left_out = checked(reference, &catalogue, &asked, &format!(r#"{{"answer":"x","propose":{{"action":"{action}","node":"node-1","inputs":{{{other}}}}}}}"#));
+            assert!(left_out.proposal.is_none(), "{action}: no proposal without {switch}");
+            assert_eq!(left_out.body["needs"], json!([switch]), "{action}");
+            for value in [false, true] {
+                let given = checked(reference, &catalogue, &asked, &format!(r#"{{"answer":"x","propose":{{"action":"{action}","node":"node-1","inputs":{{{other},"{switch}":{value}}}}}}}"#));
+                assert_eq!(given.proposal.map(|proposed| proposed.inputs[switch].clone()), Some(json!(value)), "{action} {switch} {value}: {}", given.body);
+            }
+        }
+        // A reviewed flag left out is the ordinary command: force off, the build is not forced.
+        let build = checked(reference, &catalogue, &question("developer", "Rebuild the agent."), r#"{"answer":"x","propose":{"action":"codex.build","node":"node-1","inputs":{}}}"#);
+        assert_eq!(build.proposal.map(|proposed| proposed.inputs), Some(json!({ "force": false, "noAudit": false })));
     }
 
     #[tokio::test]
