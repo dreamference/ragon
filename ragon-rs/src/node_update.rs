@@ -1175,6 +1175,80 @@ mod tests {
         assert!(none.join("policy.json").is_file(), "the retry's folder stays");
     }
 
+    /// A real `ragon` executable (compiled with rustc, so the same test runs on Linux, macOS and
+    /// Windows, where `ragon.exe` must be a PE file and no script can stand in): it logs its
+    /// arguments, lists two running or queued jobs and one finished, `server status` fails while
+    /// an `unhealthy` file sits beside the log, and `server stop` while a `stuck` file does.
+    fn compiled_ragon(path: &Path, log: &Path) {
+        let source = format!(
+            r#"use std::io::Write;
+fn main() {{
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let log = std::path::PathBuf::from({log:?});
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
+    writeln!(file, "{{}}", args.join(" ")).unwrap();
+    let word = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+    match (word(0), word(1), word(2)) {{
+        ("server", "job", "list") => println!("{{}}", "[{{\"status\":\"running\"}},{{\"status\":\"done\"}},{{\"status\":\"queued\"}}]"),
+        ("server", "status", _) if log.with_file_name("unhealthy").exists() => {{
+            println!("starting");
+            std::process::exit(1);
+        }}
+        ("server", "stop", _) if log.with_file_name("stuck").exists() => {{
+            eprintln!("access denied");
+            std::process::exit(1);
+        }}
+        _ => {{}}
+    }}
+}}
+"#,
+            log = log.display().to_string()
+        );
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let src = dir.join("fake_ragon.rs");
+        std::fs::write(&src, source).unwrap();
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let out = std::process::Command::new(rustc).arg("--edition=2021").arg("-o").arg(path).arg(&src).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn the_real_host_runs_the_nodes_own_server_commands_for_jobs_stop_and_start() {
+        // Audit row 121: `CommandHost::jobs_in_flight`, `stop` and `start_healthy` had no test on
+        // any platform (the FakeHost swap tests never reach them). Here the real host runs a real
+        // executable at `current/bin/ragon.exe` and the commands it was given are read back.
+        let mut install = running_node("command-host");
+        install.jobs_dir = Some(install.root.join("jobs"));
+        let log = install.root.join("calls.log");
+        compiled_ragon(&install.ragon(), &log);
+        let host = CommandHost { install: &install, wait_s: 7 };
+        let (state, jobs) = (install.state_dir.display(), install.root.join("jobs"));
+
+        assert_eq!(host.jobs_in_flight().unwrap(), 2, "two of the three jobs are running or queued");
+        host.stop().unwrap();
+        host.start_healthy().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!(
+                "server job list --jobs-dir {jobs}\nserver stop --name ragon-node --state-dir {state}\n\
+                 server start --wait 7 --name ragon-node --state-dir {state} --port 8000\n\
+                 server status --name ragon-node --state-dir {state} --port 8000\n",
+                jobs = jobs.display()
+            )
+        );
+
+        // A service that does not come up healthy is an error that says so (the swap rolls back on it).
+        std::fs::write(install.root.join("unhealthy"), "").unwrap();
+        let error = format!("{:#}", host.start_healthy().unwrap_err());
+        assert!(error.contains("not healthy after 7 s") && error.contains("starting"), "{error}");
+
+        // A stop the service refuses is the error, with ragon's own message.
+        std::fs::write(install.root.join("stuck"), "").unwrap();
+        let error = format!("{:#}", host.stop().unwrap_err());
+        assert!(error.contains("ragon server stop: access denied"), "{error}");
+    }
+
     #[test]
     fn the_model_store_is_beside_the_state_folder() {
         let install = node("store");
