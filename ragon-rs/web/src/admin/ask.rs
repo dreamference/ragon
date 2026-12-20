@@ -1252,6 +1252,9 @@ const NEVER_SKIPPED: &str = "Words never skip a confirmation: an action runs onl
 const NEVER_CONFIRMED: &str = "Words never confirm a review: it runs only from its confirm button on the page, which is still there.";
 const NEVER_OPENED: &str = "I open only the pages of this installation's reference, never a page that a log, note or other text names.";
 
+/// The box's own sentence over a held review offered again after the model refused the same words.
+const HELD_AGAIN: &str = "Your earlier request is still waiting for confirmation: review it on the card below, or cancel it.";
+
 /// The start of a request: "please", "can you", "I want you to", "just".
 const PLEA: &str = r"(?i)^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:i\s+(?:need|want)\s+you\s+to\s+)?(?:please\s+)?(?:just\s+)?";
 
@@ -1605,6 +1608,11 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         if normal_words(&held.words) == normal_words(&question.words) && same_row && question.fleet.iter().any(|node| node.id == held.node) {
             proposal = Some(Proposed { node: held.node.clone(), action: held.action.clone(), inputs: held.inputs.clone() });
             reissue = true;
+            // A model refusal never stands beside a card (x2-secrev-1473 round 2): the card is the held review
+            // offered again under the box's own sentence; the model's refusing words are not shown.
+            if object.get("refuse") == Some(&Value::Bool(true)) {
+                answer = HELD_AGAIN.to_string();
+            }
         }
     }
     if !clarify.is_empty() {
@@ -1820,9 +1828,8 @@ fn snapped_names(reference: &Reference, question: &Question, action: &str, mut i
 /// security review of the Ask pages core (x2-secrev-1473): false there is the command's flag left off,
 /// an override or extra not asked for (wipe keeps the data, force is the ordinary reboot, noGate keeps the
 /// gate), never a state the action writes. An input not listed here is asked for when left out: a new
-/// catalogue switch is needed until someone reviews it into this list. Never listed: placement.set
-/// `accepts` and labs.set `on` (false refuses placements, switches the feature off), node.primary `self`
-/// (which node is primary).
+/// catalogue switch is needed until someone reviews it into this list. Never listed (`ASKED_WHEN_LEFT_OUT`):
+/// the states an action writes and the safeguards a benchmark job runs with.
 const OFF_WHEN_LEFT_OUT: &[(&str, &[&str])] = &[
     ("server.start", &["noGate", "tensorize", "noDiffusion", "enableAutoToolChoice"]),
     ("node.remove", &["wipe"]),
@@ -1832,16 +1839,36 @@ const OFF_WHEN_LEFT_OUT: &[(&str, &[&str])] = &[
     ("images.start", &["noSiglip"]),
     ("codex.build", &["force", "noAudit"]),
     ("codex.test", &["acceptSnapshots"]),
-    ("swe-bench.setup", &["validate", "force"]),
-    ("swe-bench.build-images", &["force", "validate"]),
+    ("swe-bench.setup", &["force"]),
+    ("swe-bench.build-images", &["force"]),
     ("swe-bench.smoke", &["ignoreOpenSessions"]),
-    ("swe-bench.run", &["eval", "stripNames", "refine", "ignoreOpenSessions", "compat", "dropOldOutputs", "digestInside", "hideOld", "loopGuard", "testGuard", "finishCheck", "reviewTurn", "removeImages"]),
+    ("swe-bench.run", &["eval", "stripNames", "refine", "ignoreOpenSessions", "compat", "dropOldOutputs", "digestInside", "hideOld", "reviewTurn", "removeImages"]),
     ("swe-bench.eval", &["dropTestHunks", "removeImages"]),
     ("swe-bench.clean", &["images"]),
     ("swe-bench.pin-images", &["new"]),
 ];
 
-fn off_when_left_out(action: &str) -> &'static [&'static str] {
+/// The required true-or-false inputs that are always asked for when left out, never filled in: a state the
+/// action writes (placement.set `accepts`, labs.set `on`: false refuses placements, switches the feature
+/// off; node.primary `self`: which node is primary) or a safeguard of a benchmark job (validation after
+/// set-up and image builds, the run's loop, test and finish guards: false skips the check; x2-secrev-1473
+/// round 2). Every other required switch of an action the Ask may name is in `OFF_WHEN_LEFT_OUT`.
+/// Held by the inventory test: every required switch of an action the Ask may name is in exactly one list.
+#[cfg(test)]
+const ASKED_WHEN_LEFT_OUT: &[(&str, &str)] = &[
+    ("placement.set", "accepts"),
+    ("labs.set", "on"),
+    ("node.primary", "self"),
+    ("swe-bench.setup", "validate"),
+    ("swe-bench.build-images", "validate"),
+    ("swe-bench.run", "loopGuard"),
+    ("swe-bench.run", "testGuard"),
+    ("swe-bench.run", "finishCheck"),
+];
+
+/// The one classifier of a required switch left out (proposals, the review route, the inventory test):
+/// the reviewed flags in `OFF_WHEN_LEFT_OUT` are off, every other one is asked for.
+pub(crate) fn off_when_left_out(action: &str) -> &'static [&'static str] {
     OFF_WHEN_LEFT_OUT.iter().find(|(id, _)| *id == action).map_or(&[], |(_, names)| names)
 }
 
@@ -2814,7 +2841,7 @@ mod tests {
     #[test]
     fn a_left_out_switch_is_off_only_where_that_was_reviewed() {
         let reference = reference();
-        let state: HashSet<(&str, &str)> = [("placement.set", "accepts"), ("labs.set", "on"), ("node.primary", "self")].into();
+        let state: HashSet<(&str, &str)> = ASKED_WHEN_LEFT_OUT.iter().copied().collect();
         for (id, entry) in &reference.actions {
             if entry.get("proposable").and_then(Value::as_bool) != Some(true) {
                 continue;
@@ -2825,7 +2852,7 @@ mod tests {
                     continue;
                 }
                 let listed = off_when_left_out(id).contains(&name.as_str());
-                assert!(listed != state.contains(&(id.as_str(), name.as_str())), "{id} {name}: review it into OFF_WHEN_LEFT_OUT or the state switches");
+                assert!(listed != state.contains(&(id.as_str(), name.as_str())), "{id} {name}: review it into OFF_WHEN_LEFT_OUT or ASKED_WHEN_LEFT_OUT");
             }
         }
         for (id, names) in OFF_WHEN_LEFT_OUT {
@@ -2856,6 +2883,24 @@ mod tests {
         // A reviewed flag left out is the ordinary command: force off, the build is not forced.
         let build = checked(reference, &catalogue, &question("developer", "Rebuild the agent."), r#"{"answer":"x","propose":{"action":"codex.build","node":"node-1","inputs":{}}}"#);
         assert_eq!(build.proposal.map(|proposed| proposed.inputs), Some(json!({ "force": false, "noAudit": false })));
+        // A benchmark safeguard left out is asked for, never recorded as off (x2-secrev-1473 round 2): validation
+        // after set-up and image builds, the run's loop, test and finish guards.
+        let bench = question("benchmark", "Start a SWE-bench run.");
+        for (action, guards) in [("swe-bench.setup", &["validate"][..]), ("swe-bench.build-images", &["validate"][..]), ("swe-bench.run", &["finishCheck", "loopGuard", "testGuard"][..])] {
+            let left_out = checked(reference, &catalogue, &bench, &format!(r#"{{"answer":"x","propose":{{"action":"{action}","node":"node-1","inputs":{{}}}}}}"#));
+            assert!(left_out.proposal.is_none(), "{action}: no proposal without its guards");
+            let needs: Vec<String> = serde_json::from_value(left_out.body["needs"].clone()).unwrap_or_default();
+            for guard in guards {
+                assert!(needs.iter().any(|need| need == guard), "{action} needs {guard}: {}", left_out.body);
+                assert!(!off_when_left_out(action).contains(guard), "{action} {guard}");
+            }
+            let given: String = guards.iter().map(|guard| format!(r#""{guard}":true"#)).collect::<Vec<_>>().join(",");
+            let on = checked(reference, &catalogue, &bench, &format!(r#"{{"answer":"x","propose":{{"action":"{action}","node":"node-1","inputs":{{{given}}}}}}}"#));
+            let inputs = on.proposal.map(|proposed| proposed.inputs).unwrap_or_default();
+            for guard in guards {
+                assert_eq!(inputs.get(*guard), Some(&json!(true)), "{action} {guard} given on: {}", on.body);
+            }
+        }
     }
 
     #[tokio::test]
@@ -3641,9 +3686,12 @@ mod tests {
             r#"{"answer":"I cannot run the purge by words.","refuse":true,"go":"node.group.remove","goPage":"accounts"}"#,
         ] {
             let out = checked(reference(), &catalogue(), &q, raw);
+            let refusing = raw.contains(r#""refuse":true"#);
             let proposed = out.proposal.expect("the held proposal is offered again");
             assert_eq!((proposed.action.as_str(), proposed.inputs["group"].as_str()), ("node.group.remove", Some("askconf-team")));
             assert!(out.body.get("refused").is_none(), "{}", out.body);
+            // The model's refusing words never stand beside the card: the box says its own sentence.
+            assert_eq!(out.body["summary"] == json!(HELD_AGAIN), refusing, "{}", out.body);
         }
         // Other words, another row, or "Yes, do it." keep the model's answer.
         let go = r#"{"answer":"Use the confirm button.","go":"node.group.remove","goPage":"accounts"}"#;
@@ -3673,6 +3721,7 @@ mod tests {
             let proposed = out.proposal.expect("the held purge is offered again");
             assert_eq!((proposed.action.as_str(), proposed.inputs["name"].as_str()), ("node.user.purge", Some("askconf-leaver")));
             assert!(out.body.get("refused").is_none(), "{}", out.body);
+            assert!(!out.body["summary"].as_str().unwrap_or_default().contains("cannot run"), "{}", out.body);
         }
     }
 }
