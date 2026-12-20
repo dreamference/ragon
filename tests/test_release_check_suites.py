@@ -120,3 +120,46 @@ def test_the_workflow_unpacks_the_candidate_from_the_build_artifacts() -> None:
     for name in ("release.yml", "release-dry-run.yml"):
         job = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"]["suites"]
         assert job["with"]["version"] and job["permissions"]["actions"] == "read"
+
+
+def _suite_run(tmp_path: Path, monkeypatch, body: str, capsys) -> tuple[int, str]:
+    """Run main() end to end (pytest, junit, verdict) on one stand-in suite file."""
+    target = tmp_path / "test_standin.py"
+    target.write_text(body)
+    monkeypatch.setattr(rcs, "SUITES", (rcs.Suite("standin", (str(target),)),))
+    code = rcs.main([])
+    return code, capsys.readouterr().out
+
+
+def test_main_runs_each_suite_and_its_exit_follows_the_verdicts(tmp_path: Path, monkeypatch, capsys) -> None:
+    code, out = _suite_run(tmp_path, monkeypatch, "def test_a():\n    assert True\n", capsys)
+    assert (code, "RELEASE_CHECK_SUITE standin: PASS" in out) == (0, True)
+    code, out = _suite_run(tmp_path, monkeypatch, "import pytest\n\ndef test_a():\n    pytest.skip('no')\n", capsys)
+    assert code == 1 and "FAIL (1 of 1 tests skipped)" in out
+    code, out = _suite_run(tmp_path, monkeypatch, "def test_a():\n    assert False\n", capsys)
+    assert code == 1 and "FAIL (1 failed" in out
+
+
+def test_main_fails_when_no_suite_is_chosen_and_the_entry_point_exits_with_it() -> None:
+    assert rcs.main(["--only", "no-such-suite"]) == 1
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "release_check_suites.py"), "--only", "no-such-suite"],
+        capture_output=True, text=True, check=False, timeout=60,
+    )
+    assert done.returncode == 1
+
+
+def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
+    """Removing a call of the script, or softening its exit, must fail here."""
+    for name in ("release-check-suites.yml",):
+        data = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+        runs = [s["run"].strip() for s in data["jobs"]["suites"]["steps"] if "release_check_suites.py" in s.get("run", "")]
+        assert runs == ["python3 scripts/release_check_suites.py"]
+    for name in ("release.yml", "release-dry-run.yml"):
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"]
+        assert jobs["suites"]["uses"] == "./.github/workflows/release-check-suites.yml"
+        assert "continue-on-error" not in jobs["suites"]
+    probe = (ROOT / "scripts" / "node_gate_probes" / "G12.sh").read_text()
+    assert 'python3 "$here/../release_check_suites.py" --only sidecars >&2\n' in probe and "|| true" not in probe
+    source = (ROOT / "scripts" / "release_check_suites.py").read_text()
+    assert "reason = run(suite, dict(os.environ))" in source and "sys.exit(main(sys.argv[1:]))" in source

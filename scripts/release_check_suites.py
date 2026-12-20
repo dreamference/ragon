@@ -151,7 +151,9 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         return wrong
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "junit.xml"
-        files = sorted(str(p.relative_to(ROOT)) for t in suite.targets for p in ROOT.glob(t))
+        files = sorted(
+            str(p) for t in suite.targets for p in ([Path(t)] if Path(t).is_absolute() else ROOT.glob(t))
+        )
         cmd = [sys.executable, "-m", "pytest", *files, "-q", "-rs", "-p", "no:cacheprovider", f"--junitxml={report}"]
         proc = subprocess.run(cmd, cwd=ROOT, env={**environ, **suite.sets}, check=False)
         if not report.is_file():
