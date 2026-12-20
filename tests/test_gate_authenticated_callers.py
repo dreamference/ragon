@@ -4,11 +4,13 @@ The stand-in gate here does what `ModelGateService` does with accounts on: it se
 by the node's CA and answers 401 to a `/v1/chat/completions` request without `Authorization: Bearer`.
 """
 
+import io
 import json
 import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
+from unittest.mock import Mock
 
 import pytest
 
@@ -69,6 +71,31 @@ def gate(tmp_path, monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"https://localhost:{server.server_address[1]}", tls / "ca.pem"
     server.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("base", "signed"),
+    [
+        ("http://lane.invalid", False),
+        ("http://localhost.lane.invalid", False),
+        ("https://lane.invalid", True),
+        ("http://localhost", True),
+        ("http://[::1]", True),
+        ("http://127.0.0.1", True),
+    ],
+)
+def test_judge_limits_bearer_to_https_or_loopback(base, signed, monkeypatch):
+    opener = Mock()
+    opener.open.side_effect = [io.BytesIO(b'{"data":[{"id":"m"}]}'), io.BytesIO(b"{}")]
+    monkeypatch.setattr(NightShiftChooser, "gate_opener", lambda: opener)
+    monkeypatch.setenv("RAGON_API_KEY", KEY)
+    judge = NightShiftChooser.server_judge(base, "fix it")
+    judge(ChooserCandidate("a", "one", []), ChooserCandidate("b", "two", []))
+    requests = [call.args[0] for call in opener.open.call_args_list]
+    assert len(requests) == 2
+    for request in requests:
+        assert request.get_header("Authorization") == (f"Bearer {KEY}" if signed else None)
+        assert "Authorization" not in request.headers  # urllib copies these on redirects
 
 
 def test_the_server_judge_signs_in_and_trusts_the_node_ca(gate):

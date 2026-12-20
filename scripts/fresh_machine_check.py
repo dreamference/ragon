@@ -23,7 +23,7 @@ Steps, in order (each is one command inside the container; the first failure sto
      and see the agent start again
 
 Exit: 0 every step passed (or was only planned, in a dry run; never a release pass); 1 a step failed;
-2 usage; 3 the worker box or its container tool is unreachable.
+2 usage; 3 the worker box, container or setup is unavailable.
 """
 
 import argparse
@@ -141,12 +141,23 @@ def execute(
         return BLOCKED
     try:
         # ubuntu:24.04 has neither curl nor python3: the install script and the stand-in need both.
-        for setup in (
-            "apt-get update -qq && apt-get install -y -qq curl python3 ca-certificates",
-            f"printf %s {shlex.quote(STAND_IN_SOURCE)} > {STAND_IN}",
-            f"nohup python3 {STAND_IN} > /tmp/stand-in.log 2>&1 < /dev/null &",
+        for label, setup in (
+            (
+                "install tools",
+                "apt-get update -qq && apt-get install -y -qq curl python3 ca-certificates",
+            ),
+            ("write stand-in", f"printf %s {shlex.quote(STAND_IN_SOURCE)} > {STAND_IN}"),
+            (
+                "start stand-in",
+                f"nohup python3 {STAND_IN} > /tmp/stand-in.log 2>&1 < /dev/null & pid=$!; "
+                "curl --noproxy '*' -fsS --retry 4 --retry-connrefused --retry-delay 1 "
+                'http://127.0.0.1:18555/v1/models > /dev/null && kill -0 "$pid"',
+            ),
         ):
-            runner(remote(host, "docker", "exec", CONTAINER, "bash", "-c", setup))
+            done = runner(remote(host, "docker", "exec", CONTAINER, "bash", "-c", setup))
+            if done.returncode != 0:
+                say(f"BLOCKED: {label}: {done.stderr.strip()[:200]}")
+                return BLOCKED
         for step in steps:
             done = runner(remote(host, "docker", "exec", CONTAINER, "bash", "-lc", step.command))
             ok = done.returncode == 0
