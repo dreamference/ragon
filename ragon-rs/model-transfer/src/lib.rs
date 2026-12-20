@@ -549,3 +549,5 @@ pub mod windows;
 mod tests;
 #[cfg(test)]
 mod tests_errors;
+#[cfg(test)]
+mod tests_adopted;
