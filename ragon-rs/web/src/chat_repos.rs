@@ -5961,24 +5961,7 @@ mod tests {
     }
 
     async fn owner_cookie(server: &Arc<Server>) -> String {
-        let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-        let req = Request::builder()
-            .uri(format!("/login?code={code}"))
-            .header(header::HOST, HOST)
-            .body(Body::empty())
-            .unwrap();
-        let response = server::router(server.clone()).oneshot(req).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        response
-            .headers()
-            .get(header::SET_COOKIE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
+        format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
     }
 
     #[test]
@@ -6564,7 +6547,7 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
         // 4. Device with watch scope is refused with 403.
-        let (dev_id, dev_token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
+        let (dev_id, dev_token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
         auth::set_scope(&server.config.state_dir, &dev_id, auth::Scope::Watch).unwrap();
         let watch_cookie = format!("{}={dev_token}", auth::DEVICE_COOKIE);
         let watch_req = Request::builder()
@@ -6879,8 +6862,8 @@ mod tests {
         )
         .unwrap();
         let cookie1 = owner_cookie(&server).await;
-        let (_dev_id, dev_token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-        let cookie2 = format!("{}={dev_token}", auth::DEVICE_COOKIE);
+        // Another caller: a second owner session has its own nonce identity.
+        let cookie2 = owner_cookie(&server).await;
 
         let (_, open1, _) = post_json(
             &server,
@@ -10549,26 +10532,26 @@ mod tests {
         let head = git_stdout(&wt, &["rev-parse", "HEAD"]).trim().to_string();
         assert_ne!(git_stdout(&bare, &["rev-parse", &remote_ref]).trim(), head, "the second commit is not pushed yet");
 
-        // A watch-scoped device reaches the checkout routes' handler and is refused there, with or
-        // without a client-made marker header; a control-scoped device is let through (the control).
-        let (_, watch_token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-        auth::set_scope(&server.config.state_dir, "phone", auth::Scope::Watch).unwrap();
-        let (_, control_token) = auth::add_device(&server.config.state_dir, "desk").unwrap();
-        let device_state = |token: &str, marker: bool| {
+        // A Signal bridge's device cookie is a credential the guard still admits on `/api/repos/`: with
+        // control scope it is let through (the control); watch-scoped it is refused at the handler, with
+        // or without a client-made marker header.
+        let (_, bridge_token) = auth::add_device_of(&server.config.state_dir, "signal-bridge", auth::DeviceKind::Bridge).unwrap();
+        let device_state = |marker: bool| {
             let mut builder = Request::builder()
                 .method("GET")
                 .uri(format!("/api/repos/state?thread={thread}&intent=push"))
                 .header(header::HOST, HOST)
-                .header(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE));
+                .header(header::COOKIE, format!("{}={bridge_token}", auth::DEVICE_COOKIE));
             if marker {
                 builder = builder.header("x-ragon-binding-caller", "guess");
             }
             builder.body(Body::empty()).unwrap()
         };
-        let (st, body) = call(&server, device_state(&control_token, false)).await;
-        assert_eq!(st, StatusCode::OK, "control device: {body}");
+        let (st, body) = call(&server, device_state(false)).await;
+        assert_eq!(st, StatusCode::OK, "control-scoped bridge device: {body}");
+        auth::set_scope(&server.config.state_dir, "signal-bridge", auth::Scope::Watch).unwrap();
         for marker in [false, true] {
-            let (st, body) = call(&server, device_state(&watch_token, marker)).await;
+            let (st, body) = call(&server, device_state(marker)).await;
             assert_eq!(st, StatusCode::FORBIDDEN, "watch device, marker {marker}: {body}");
             assert!(body.contains("watch scope only"), "{body}");
         }
@@ -10603,9 +10586,11 @@ mod tests {
         assert_eq!(current["checkout"]["thread"], json!(thread), "{body}");
         assert_eq!(current["checkout"]["branch"], json!(branch), "{body}");
         assert_eq!(current["checkout"]["base"], "main", "{body}");
+        assert_eq!(current["checkout"]["repo"], "org/widget", "{body}");
 
         let (st, state, body) = send("GET", format!("/api/repos/state?thread={thread}&intent=push"), None).await;
         assert_eq!(st, StatusCode::OK, "{body}");
+        assert!(state["confirm"].as_str().is_some_and(|c| c.len() == 32 && c.bytes().all(|b| b.is_ascii_hexdigit())), "{body}");
         assert_eq!(state["unpushed"], 1, "{body}");
         assert_eq!(state["head"], json!(head), "{body}");
         let (st, pushed, body) = send("POST", "/api/repos/push".into(), Some(json!({ "thread": thread, "confirm": state["confirm"] }))).await;
@@ -10680,9 +10665,9 @@ mod tests {
             get_json(&server, &owner, "/api/repos/current?bridge=telegram&chat=123").await;
         assert_eq!(st_curr_owner, StatusCode::FORBIDDEN);
 
-        // Paired device -> 403
+        // A paired browser device opens nothing -> 401
         let (st_dev, _, _) = get_json(&server, &device, "/api/repos/notices?after=0").await;
-        assert_eq!(st_dev, StatusCode::FORBIDDEN);
+        assert_eq!(st_dev, StatusCode::UNAUTHORIZED);
 
         // Record events across signal, matrix, telegram, discord
         server.chat_repos.record_event(

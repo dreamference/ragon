@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ragon wurde auf dieser Chipgeneration ({chip}) noch nicht geprüft; vorerst kann das Gerät Ragon als Client eines Knotens nutzen.",
   "fc.next_node": "Installieren Sie den Knoten per install.sh --role node (unter Windows, install.ps1 -Role node).",
   "fc.next_client": "Installieren Sie den Client per install.sh (oder install.ps1 unter Windows) und verbinden Sie ihn mit einem Knoten im Netzwerk.",
-  "fc.next_free_disk": "Geben Sie vor der Knoteninstallation noch rund {disk_short_gb} GB Speicherplatz frei."
+  "fc.next_free_disk": "Geben Sie vor der Knoteninstallation noch rund {disk_short_gb} GB Speicherplatz frei.",
+  "fc.cmd.install_note": "Diese Befehle prüfen nur deinen Rechner und installieren nichts. Zum Installieren nimm den Befehl auf der Installationsseite:"
 }

@@ -27,6 +27,8 @@ def test_every_documented_switch_belongs_to_a_suite() -> None:
         "RAGON_KEYCLOAK_CONTAINER_TESTS",
         "RAGON_FORGE_CONTAINER_TESTS",
         "RAGON_T9_BINARY",
+        "RAGON_E2E_RAGON",
+        "RAGON_E2E_REQUIRE",
         "RAGON_TEST_MAKENSIS",
         "RAGON_SIDECAR_WEB_URL",
         "RAGON_SIDECAR_FORGE_SSH",
@@ -96,6 +98,10 @@ def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> 
         assert jobs["suites"]["uses"] == "./.github/workflows/release-check-suites.yml"
     assert "suites" in release["release"]["needs"]
     assert "needs.suites.result == 'success'" in release["release"]["if"]
+    # build_ragon=false uploads no ragon-binaries artifact: the suites are skipped, not failed,
+    # and a skipped result must not block the release.
+    assert release["suites"]["if"] == "${{ inputs.build_ragon }}"
+    assert "needs.suites.result == 'skipped'" in release["release"]["if"]
     assert "suites" in dry["report"]["needs"]
     assert "needs.suites.result == 'success'" in dry["report"]["env"]["PASSED"]
 
@@ -118,10 +124,23 @@ def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Pa
 
 
 def _fake_binary(tmp_path: Path, printed: str) -> str:
+    if sys.platform == "win32":  # CreateProcess runs a .cmd, not a shell script
+        binary = tmp_path / "ragon.cmd"
+        binary.write_text(f"@echo ragon {printed}\r\n")
+        return str(binary)
     binary = tmp_path / "ragon"
     binary.write_text(f"#!/bin/sh\necho 'ragon {printed}'\n")
     binary.chmod(0o755)
     return str(binary)
+
+
+def test_a_binary_that_cannot_run_is_not_the_candidate(tmp_path: Path) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "desktop-parity")
+    junk = tmp_path / "ragon"
+    junk.write_text("not an executable\n")
+    junk.chmod(0o644)
+    env = {"RAGON_T9_BINARY": str(junk), "RAGON_CANDIDATE_VERSION": "0.9.11"}
+    assert "not runnable" in rcs.identity_error(suite, env)
 
 
 def test_a_binary_that_is_not_the_candidate_fails_before_pytest(tmp_path: Path) -> None:
@@ -172,8 +191,15 @@ def test_main_runs_each_suite_and_its_exit_follows_the_verdicts(
     assert code == 1 and "FAIL (1 failed" in out
 
 
+def test_only_refuses_names_that_are_not_suites(capsys) -> None:
+    known = rcs.SUITES[0].name
+    assert rcs.main(["--only", known, "typo"]) == 2
+    err = capsys.readouterr()
+    assert "typo" in err.err and "RELEASE_CHECK_SUITE" not in err.out
+
+
 def test_main_fails_when_no_suite_is_chosen_and_the_entry_point_exits_with_it() -> None:
-    assert rcs.main(["--only", "no-such-suite"]) == 1
+    assert rcs.main(["--only", "no-such-suite"]) == 2
     done = subprocess.run(
         [
             sys.executable,
@@ -186,7 +212,7 @@ def test_main_fails_when_no_suite_is_chosen_and_the_entry_point_exits_with_it() 
         check=False,
         timeout=60,
     )
-    assert done.returncode == 1
+    assert done.returncode == 2
 
 
 def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
@@ -213,3 +239,14 @@ def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
         "reason = run(suite, dict(os.environ))" in source
         and "sys.exit(main(sys.argv[1:]))" in source
     )
+
+
+def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_fails_on_skips(
+    tmp_path: Path,
+) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "launcher-accounts")
+    assert suite.targets == ("tests/test_accounts_cli_binary.py",)
+    assert rcs.unarmed(suite, {}) == ["RAGON_E2E_RAGON"]
+    assert suite.sets["RAGON_E2E_REQUIRE"] == "1"
+    assert "RAGON_E2E_RAGON" in rcs.CANDIDATE_BINARIES
+    assert "skipped" in (rcs.verdict(suite, [], _counts(tmp_path, 4, 4, 0), 0) or "")

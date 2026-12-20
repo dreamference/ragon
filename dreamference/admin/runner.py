@@ -2447,7 +2447,7 @@ class AdminRunner:
                 for name in EgressAudit._signal_instances()
             )
             if EgressAudit._unit_enabled(CHAT_UNIT, user=True):
-                bridges["telegram"] = bool(EgressAudit._chat_file("telegram.json").get("token"))
+                bridges["telegram"] = EgressAudit.telegram_configured()
                 bridges["discord"] = bool(EgressAudit._chat_file("discord.json").get("token"))
             if EgressAudit._unit_enabled(MATRIX_PROXY_UNIT, user=True):
                 matrix = EgressAudit._chat_file("matrix.json")

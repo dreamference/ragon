@@ -862,6 +862,7 @@ pub fn build(
         rules: Default::default(),
         default: sidecar::Rule {
             share_mb: 512,
+            cpu_share_mb: None,
             shed_rank: 5,
             start_small: sidecar::StartMode::Always,
             start_large: sidecar::StartMode::Always,
@@ -917,11 +918,23 @@ const DETAIL_READ_MAX: usize = 16 * 1024;
 /// [`DETAIL_DEADLINE`] after the call, however slowly the sidecar answers.
 pub fn status_detail(plan: &Plan) -> Option<String> {
     let (Health::Http { .. }, Some(port)) = (&plan.health, plan.health_port()) else { return None };
+    detail_from_answer(&get_json_response(port, "/status")?)
+}
+
+/// Voice's health response reports the live inference backend, including an in-process fallback.
+pub(crate) fn voice_on_cpu(plan: &Plan) -> bool {
+    let (Health::Http { path, .. }, Some(port)) = (&plan.health, plan.health_port()) else { return false };
+    get_json_response(port, path)
+        .and_then(|raw| json_from_answer(&raw))
+        .is_some_and(|body| body.get("backend").and_then(crate::json::Value::as_str) == Some("cpu"))
+}
+
+fn get_json_response(port: u16, path: &str) -> Option<String> {
     let deadline = Instant::now() + DETAIL_DEADLINE;
     let left = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
     let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), left()?).ok()?;
     stream.set_write_timeout(left()).ok()?;
-    let request = format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).ok()?;
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -933,22 +946,13 @@ pub fn status_detail(plan: &Plan) -> Option<String> {
             Ok(n) => raw.extend_from_slice(&chunk[..n.min(DETAIL_READ_MAX - raw.len())]),
         }
     }
-    detail_from_answer(&String::from_utf8_lossy(&raw))
+    Some(String::from_utf8_lossy(&raw).into_owned())
 }
 
 /// The detail of a raw HTTP answer: a 200 whose body holds `{"detail": "<text>"}` (a chunked body
 /// of one chunk too). The text is made one line of printable characters, [`DETAIL_MAX`] at most.
 pub fn detail_from_answer(raw: &str) -> Option<String> {
-    let (head, body) = raw.split_once("\r\n\r\n")?;
-    if crate::probe::parse_status_line(head.as_bytes())? != 200 {
-        return None;
-    }
-    let (open, close) = (body.find('{')?, body.rfind('}')?);
-    if close < open {
-        return None;
-    }
-    let json = &body[open..=close];
-    let value = crate::json::parse(json).ok()?;
+    let value = json_from_answer(raw)?;
     let text: String = value.get("detail")?.as_str()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
@@ -959,6 +963,18 @@ pub fn detail_from_answer(raw: &str) -> Option<String> {
     }
     let cut = text.char_indices().nth(DETAIL_MAX - 3).map_or(text.len(), |(i, _)| i);
     Some(format!("{}...", &text[..cut]))
+}
+
+fn json_from_answer(raw: &str) -> Option<crate::json::Value> {
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    if crate::probe::parse_status_line(head.as_bytes())? != 200 {
+        return None;
+    }
+    let (open, close) = (body.find('{')?, body.rfind('}')?);
+    if close < open {
+        return None;
+    }
+    crate::json::parse(&body[open..=close]).ok()
 }
 
 /// The requests waiting in the state directory, oldest first, removed as they are read:

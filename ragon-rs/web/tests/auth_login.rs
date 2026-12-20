@@ -147,7 +147,7 @@ async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
 }
 
 fn req(method: &str, uri: &str) -> axum::http::request::Builder {
-    Request::builder().method(method).uri(uri).header(header::HOST, HOST).header(header::ORIGIN, format!("http://{HOST}"))
+    Request::builder().extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)))).method(method).uri(uri).header(header::HOST, HOST).header(header::ORIGIN, format!("http://{HOST}"))
 }
 
 async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, String) {
@@ -628,12 +628,7 @@ async fn a_home_with_no_account_takes_the_first_sign_in_from_this_machine_only()
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(server.served_account(), None);
     // From this machine's own session (`ragon web open`), the first sign-in names the account.
-    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
-    let response = server::router(server.clone())
-        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let cookie = format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, server.mint_internal_session());
     let request = req("POST", "/api/auth/session")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, "Bearer at1")
@@ -658,21 +653,17 @@ fn pair_form(code: &str, name: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn a_signal_bridge_does_not_pair_as_a_device_on_a_home_with_an_account() {
-    let (server, _dir) = server_for("pairbridge").await;
-    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    for name in ["signal-bridge", "signal-work"] {
-        let (status, body) = call(&server, pair_form(&code, name)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
-        assert_eq!(body, ragon_web_server::server::BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
+    // Stale under web sign-in ruling A1 (no pairing of any kind): `POST /pair` is gone, so neither a
+    // bridge nor a browser pairs with a valid code, on a home with an account or without one.
+    for (server, _dir) in [server_for("pairbridge").await, server_without_account("pairbridge-off").await] {
+        let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+        for name in ["signal-bridge", "signal-work", "phone"] {
+            let response = server::router(server.clone()).oneshot(pair_form(&code, name)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
+            assert!(response.headers().get(header::SET_COOKIE).is_none(), "{name}: no cookie");
+        }
+        assert!(ragon_web_server::auth::load_devices(&server.config.state_dir).is_empty(), "no device paired");
     }
-    // The code was not used up: a browser still pairs with it.
-    let (status, _) = call(&server, pair_form(&code, "phone")).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    // A home with no account (accounts off) pairs a bridge as before.
-    let (server, _dir) = server_without_account("pairbridge-off").await;
-    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let (status, _) = call(&server, pair_form(&code, "signal-bridge")).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
 #[test]
@@ -904,12 +895,7 @@ async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_in
     assert!(body.contains(">Sign in</h1>") && body.contains("data-app-session=\"1\""), "{body}");
 
     // Paired/owner cookie without served account also carries data-app-session="1".
-    let code = ragon_web_server::auth::issue_login_code(&unpaired.config.state_dir).unwrap();
-    let login_res = server::router(unpaired.clone())
-        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let cookie = login_res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let cookie = format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, unpaired.mint_internal_session());
 
     let (status, body) = call(&unpaired, req("GET", "/signin").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
@@ -942,14 +928,21 @@ async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_in
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("data-authorize-app=\"Forgejo\"") && body.contains("data-authorize-host=\"node-alpha.local\""), "{body}");
 
-    // /pair and used /login link: task headings "Pair this device" and "Link expired" with single-use copy and way back.
+    // Stale under ruling A1: /pair is no page any more (the locked page answers it, no pairing form).
     let (status, pair_body) = call(&served, req("GET", "/pair").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(pair_body.contains(">Pair this device</h1>") && pair_body.contains("ten minutes") && pair_body.contains("href=\"/\""), "{pair_body}");
-
-    let (status, expired_body) = call(&served, req("GET", "/login?code=used").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(expired_body.contains(">Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/pair\""), "{expired_body}");
+    assert!(!pair_body.contains(">Pair this device</h1>"), "{pair_body}");
+
+    // Stale: an old `ragon web open` link (no `bridge=1`) now lands on the sign-in page (A2).
+    let response = server::router(served.clone()).oneshot(req("GET", "/login?code=used").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    // A phone bridge's used link: task heading "Link expired", single-use copy, and the way back
+    // is the sign-in page, never the retired pairing page.
+    let (status, expired_body) = call(&served, req("GET", "/login?code=used&bridge=1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(expired_body.contains(">Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/\""), "{expired_body}");
+    assert!(!expired_body.contains("href=\"/pair\"") && !expired_body.contains("Pair this device"), "{expired_body}");
 }
 
 #[tokio::test]
@@ -970,12 +963,7 @@ async fn the_device_and_authorize_routes_say_why_when_the_accounts_service_is_do
 }
 
 async fn machine_cookie(server: &Arc<Server>) -> String {
-    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
-    let response = server::router(server.clone())
-        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string()
+    format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 fn browser_session(cookie: Option<&str>, fetch_site: Option<&str>, origin: Option<&str>) -> Request<Body> {
@@ -1024,4 +1012,77 @@ async fn a_machines_own_browser_gets_a_fresh_session_of_the_account_the_server_h
     let (_, body) = call(&server, browser_session(Some(&cookie), None, Some(&format!("http://{HOST}")))).await;
     let set: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(set["access_token"], "at3", "a second call refreshes the session the first left");
+}
+
+#[tokio::test]
+async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
+    use axum::extract::Form;
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use std::collections::HashMap;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use ragon_web_server::auth;
+
+    let password = auth::random_hex(16);
+    let ticket = auth::random_hex(22)[..43].to_owned();
+    let access = auth::random_hex(24);
+    let refresh = auth::random_hex(24);
+    let live = Arc::new(AtomicBool::new(true));
+    let local_accounts = axum::Router::new()
+        .route("/oauth/token", post({
+            let password = password.clone();
+            let ticket = ticket.clone();
+            move |Form(fields): Form<HashMap<String, String>>| async move {
+                assert!(fields.get("password") == Some(&password));
+                assert_eq!(fields["browser_home"], "7");
+                json!({"access_token": access, "refresh_token": refresh, "browser_cookie": ticket}).to_string()
+            }
+        }))
+        .route("/oauth/browser/session", post({
+            let authorization = format!("Bearer {ticket}");
+            let live = live.clone();
+            move |headers: HeaderMap| async move {
+                if headers[header::AUTHORIZATION] == authorization && live.load(Ordering::SeqCst) {
+                    (StatusCode::OK, json!({"user_id":"7"}).to_string())
+                } else {
+                    (StatusCode::UNAUTHORIZED, Value::Null.to_string())
+                }
+            }
+        }));
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(socket, local_accounts).await.unwrap() });
+    let (_, scratch) = server_for("remembered").await;
+    let config = Config { accounts_addr: addr.to_string(), ..Config::for_test(&scratch.0, scratch.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    let app = server::router(server.clone());
+    let peer = |ip| axum::extract::ConnectInfo(SocketAddr::from((ip, 12345)));
+    let endpoint = "/api/admin/v1/access/logins";
+    let login = |ip| req("POST", endpoint).extension(peer(ip)).header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"username": "member", "password": password, "remember_device": true}).to_string())).unwrap();
+    // Ruling B1: password sign-in is offered and allowed wherever the page is reachable, a public
+    // address included (stale: it was refused there); no page offers pairing any more (ruling A1).
+    let public = Ipv4Addr::new(203, 0, 113, 9);
+    assert_eq!(app.clone().oneshot(login(public)).await.unwrap().status(), StatusCode::OK);
+    for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(192,168,1,2), Ipv4Addr::new(100,64,1,2), public] {
+        let request = req("GET", "/").extension(peer(ip)).body(Body::empty()).unwrap();
+        let (_, html) = call(&server, request).await;
+        assert!(html.contains("autocomplete=\"current-password\""), "{ip}: {html}");
+        assert!(!html.contains("ragon web pair") && !html.contains("href=\"/pair\""), "{ip}: {html}");
+    }
+    let response = app.clone().oneshot(login(Ipv4Addr::LOCALHOST)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let set = response.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Max-Age="));
+    let body = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains(&ticket));
+    let cookie = set.split(';').next().unwrap();
+    let read = |credential: &str| req("GET", "/healthz").header(header::COOKIE, credential).body(Body::empty()).unwrap();
+    assert_eq!(call(&server, read(cookie)).await.0, StatusCode::OK);
+    let (_, paired) = auth::add_device(&server.config.state_dir, "paired").unwrap();
+    live.store(false, Ordering::SeqCst);
+    assert_eq!(call(&server, read(cookie)).await.0, StatusCode::UNAUTHORIZED);
+    // A browser paired before sign-in replaced pairing is no credential (stale: it opened the home).
+    assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::UNAUTHORIZED);
+    task.abort();
 }

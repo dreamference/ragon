@@ -431,3 +431,34 @@ fn ad1_f2_an_https_address_without_the_paired_nodes_pinned_ca_is_refused() {
     b.env.ca_file = Some(b.dir.join("ca.pem"));
     assert!(ragon_advise::ask(&b.env, "why?", &b.dir).is_err());
 }
+
+// ---- AD1 F4: private modes, no command text at rest, retention -----------------------------------
+
+#[cfg(unix)]
+#[test]
+fn ad1_f4_the_records_are_private_hold_no_command_text_and_are_pruned() {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+    // an older, world-readable folder and files from an earlier version are tightened too
+    let home = b.dir.join("advisor");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o775)).unwrap();
+    std::fs::write(home.join("calls.jsonl"), "").unwrap();
+    std::fs::set_permissions(home.join("calls.jsonl"), std::fs::Permissions::from_mode(0o664)).unwrap();
+    let secret = "API_KEY=sk-LIVE-SECRET-123 pytest tests/test_parser.py";
+    let lines = failing_rollout(3).into_iter().map(|l| l.replace("pytest tests/test_parser.py", secret)).collect::<Vec<_>>();
+    stuck_ok(&hook(&b, Event::PostToolUse, &lines, false));
+    for name in ["s1.state.json", "s1.log", "calls.jsonl"] {
+        let path = home.join(name);
+        if path.exists() {
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{name}");
+            assert!(!std::fs::read_to_string(&path).unwrap().contains("sk-LIVE-SECRET"), "{name} holds the command text");
+        }
+    }
+    assert_eq!(home.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    let old = home.join("gone.log");
+    std::fs::write(&old, "x").unwrap();
+    ragon_advise::store::Store::new(&home).prune(Duration::ZERO);
+    assert!(!old.exists() && home.join("calls.jsonl").exists(), "old session files go, the call record stays");
+}

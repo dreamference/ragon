@@ -47,6 +47,10 @@ sha1 = "0.10"
 sha2 = "0.10"
 tar = "0.4"
 
+# The node update's health wait runs against this crate's real supervisor (tests/sidecar_drills.rs).
+[dev-dependencies]
+ragon-node-package = { path = "../node-package" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
