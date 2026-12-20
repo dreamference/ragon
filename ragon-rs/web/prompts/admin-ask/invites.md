@@ -1,4 +1,4 @@
-version: 1
+version: 2
 actions: node.user.invite node.user.invite-revoke
 page: accounts
 

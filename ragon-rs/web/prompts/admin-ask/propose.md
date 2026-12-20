@@ -1,4 +1,4 @@
-version: 2
+version: 3
 kind: propose
 
 THIS REPLY PROPOSES ONE ACTION. Code has picked the action below and checked the request against the node's live lists; the page turns the proposal into a review card that the administrator confirms.
