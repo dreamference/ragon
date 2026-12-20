@@ -1,0 +1,52 @@
+"""Audit row 47: the release build's desktop job runs the PACKAGED app against the REAL ragon.
+
+The stand-in specs (desktop/electron/e2e/stand-in.ts) answer any unknown JSON-RPC method with an empty
+list and ignore unknown flags; `real-app.e2e.ts` is the part that cannot be fooled that way, so the
+workflow must run it on what `npm run make` built, with the sandbox profile and a display, and fail
+when it does not run in full.
+"""
+
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+E2E = ROOT / "desktop" / "electron" / "e2e"
+STEP = "Packaged app against the real ragon"
+
+
+def desktop_steps() -> list[dict]:
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "release-build.yml").read_text())["jobs"]
+    return jobs["desktop"]["steps"]
+
+
+def names(steps: list[dict]) -> list[str]:
+    return [step.get("name", "") for step in steps]
+
+
+def test_the_packaged_app_runs_after_make_and_before_the_deb_check():
+    order = names(desktop_steps())
+    assert STEP in order
+    assert order.index("Build the app") < order.index(STEP) < order.index("ragon-app answers after an install")
+
+
+def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profile_and_demands_every_spec():
+    step = next(s for s in desktop_steps() if s.get("name") == STEP)
+    script = step["run"]
+    assert step["working-directory"] == "desktop/electron"
+    assert "RAGON_REAL_E2E=1" in script and "xvfb-run" in script and "real-app" in script
+    # The package's own sandbox profile is installed, and the app is not run with --no-sandbox.
+    assert "install-sandbox-profile.sh" in script and "--no-sandbox" not in script
+    # The bundled ragon is the one the build made (resources/ragon), checked before the specs start.
+    assert 'resources/ragon' in script
+    # Five specs, all must pass; a skip is a failure.
+    expected = len(re.findall(r"^\s*test\(", (E2E / "real-app.e2e.ts").read_text(), re.M))
+    assert f"{expected} passed" in script
+    assert "skipped" in script
+
+
+def test_the_fuse_spec_names_every_fuse_forge_flips():
+    flipped = set(re.findall(r"\[FuseV1Options\.(\w+)\]", (ROOT / "desktop" / "electron" / "forge.config.js").read_text()))
+    spec = (E2E / "real-app.e2e.ts").read_text()
+    assert flipped and all(f'{name}: state("{name}")' in spec for name in flipped), flipped

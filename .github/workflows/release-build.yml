@@ -351,6 +351,22 @@ jobs:
           # A skipped spec guards nothing. Only the three fixture-bound specs may skip here: they need
           # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
           if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'gate-signin|node-pieces|node-chat'; then echo "playwright skipped specs that must run"; exit 1; fi
+      # Audit row 47: the specs above run the unpackaged main process against stand-in.ts. These five run the
+      # PACKAGED app `npm run make` left (fuses flipped, asar integrity on) with the `ragon` this build made
+      # (resources/ragon), under the Chromium sandbox the .deb's install gives it (the AppArmor profile that
+      # Ubuntu 24.04 needs), against a model server of ours. A renamed app-server method, a flag `ragon`
+      # no longer takes, a fuse that is off or a sandbox that cannot start fails here.
+      - name: Packaged app against the real ragon
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          app_dir=$(ls -d out/Ragon-linux-* | head -1)
+          test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
+          "$app_dir/install-sandbox-profile.sh"
+          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-app 2>&1 | tee e2e-real.log
+          # All five ran: a skip or a missing spec is a spec that guarded nothing.
+          grep -Eq '^ +5 passed' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
+          if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
         run: |
