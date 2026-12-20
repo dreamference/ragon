@@ -39,6 +39,11 @@ class LinkBinding:
         """
         ca_bytes = Path(ca_file).read_bytes() if ca_file else b""
         value = cls.digest(
-            peer, url, ca_file, ca_bytes, (root / KEY_NAME).read_bytes(), (root / PEERS_NAME).read_bytes()
+            peer,
+            url,
+            ca_file,
+            ca_bytes,
+            (root / KEY_NAME).read_bytes(),
+            (root / PEERS_NAME).read_bytes(),
         )
         (root / BIND_NAME).write_text(value + "\n", encoding="utf-8")

@@ -16,4 +16,6 @@ CHECKPOINT_REPO: Final[str] = "nvidia/GLM-5.3-Flash-NVFP4"
 # of both constants.
 RELEASE_REVISION: Final[str] = "1d00738646cbb0c6d0a9eb403dac5f366f1473a7"
 
-RELEASE_MANIFEST_DIGEST: Final[str] = "680bf1baf025a4c96846f361f90f06d0239f32cd7a47d26eb515d098f84dc7b3"
+RELEASE_MANIFEST_DIGEST: Final[str] = (
+    "680bf1baf025a4c96846f361f90f06d0239f32cd7a47d26eb515d098f84dc7b3"
+)

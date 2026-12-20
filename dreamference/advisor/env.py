@@ -20,4 +20,6 @@ class AdvisorEnv:
     system: HostSystem
     probe: LinkProbe
     keys: LinkKeys
-    trusted_manifest_digest: str  # AD1 F6: the release's manifest digest, required (no unchecked mode)
+    trusted_manifest_digest: (
+        str  # AD1 F6: the release's manifest digest, required (no unchecked mode)
+    )

@@ -6,7 +6,6 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.release_manifest import CHECKPOINT_REPO, RELEASE_MANIFEST_DIGEST, RELEASE_REVISION
 from dreamference.advisor import (
     AdvisorEngine,
     AdvisorEnv,
@@ -20,6 +19,11 @@ from dreamference.advisor import (
     SshLinkProbe,
     SystemdHost,
 )
+from dreamference.advisor.release_manifest import (
+    CHECKPOINT_REPO,
+    RELEASE_MANIFEST_DIGEST,
+    RELEASE_REVISION,
+)
 from dreamference.advisor.system import valid_peer
 from dreamference.cli.advisor_parser import AdvisorParser
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
@@ -30,6 +34,7 @@ def _peer_name(value: str) -> str:
     if not valid_peer(value):
         raise argparse.ArgumentTypeError("peer must be a plain host name")
     return value
+
 
 USAGE: Final[str] = (
     "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--keep-desktop],"

@@ -508,7 +508,9 @@ def test_the_live_environment_carries_the_release_manifest_digest() -> None:
     assert AdvisorService(env).store.trusted_manifest_digest == RELEASE_MANIFEST_DIGEST
 
 
-def test_the_live_source_is_pinned_to_the_immutable_release_revision_and_a_digest_is_required() -> None:
+def test_the_live_source_is_pinned_to_the_immutable_release_revision_and_a_digest_is_required() -> (
+    None
+):
     """AD1 F6: the digest is bound to a commit (not `main`), and no unchecked mode exists."""
     import re
 
@@ -591,7 +593,9 @@ def test_setup_records_the_endpoint_binding_and_remove_deletes_it(tmp_path: Path
     from dreamference.advisor.link_binding import BIND_NAME, LinkBinding
 
     # The vector tests/setup.rs (the Rust reader) also asserts.
-    vector = LinkBinding.digest("b", "https://10.0.0.2:8730", "/x/ca.pem", b"CA-PEM", b"KEY", b"ssh-ed25519 AAAA")
+    vector = LinkBinding.digest(
+        "b", "https://10.0.0.2:8730", "/x/ca.pem", b"CA-PEM", b"KEY", b"ssh-ed25519 AAAA"
+    )
     assert vector == "6cb0e5ebc478aa86ae1aa5fa8f6619f01ac347eb2b6702557a210d0b13ef4de4"
     env = AdvisorEnv(
         root=tmp_path / "adv",
@@ -606,8 +610,12 @@ def test_setup_records_the_endpoint_binding_and_remove_deletes_it(tmp_path: Path
     assert service.setup(0, "b") == 0
     state = AdvisorState.read(env.root)
     expected = LinkBinding.digest(
-        "b", state.url, state.ca_file, Path(state.ca_file).read_bytes() if state.ca_file else b"",
-        (env.root / "link.key").read_bytes(), (env.root / "link.peers").read_bytes(),
+        "b",
+        state.url,
+        state.ca_file,
+        Path(state.ca_file).read_bytes() if state.ca_file else b"",
+        (env.root / "link.key").read_bytes(),
+        (env.root / "link.peers").read_bytes(),
     )
     assert (env.root / BIND_NAME).read_text().strip() == expected
     assert service.remove() == 0

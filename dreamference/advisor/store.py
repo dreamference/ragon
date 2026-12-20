@@ -25,7 +25,9 @@ class ModelStore:
         Raises:
             ValueError: The digest is not 64 lowercase hex digits (None and "" included).
         """
-        if not isinstance(trusted_manifest_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", trusted_manifest_digest):
+        if not isinstance(trusted_manifest_digest, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", trusted_manifest_digest
+        ):
             raise ValueError("a model store needs the release's manifest digest (64 hex digits)")
         self.dir = root / "model"
         self.trusted_manifest_digest = trusted_manifest_digest
