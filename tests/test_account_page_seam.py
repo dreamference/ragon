@@ -38,6 +38,7 @@ def run_page(
     click: str | None = None,
     remove_row: int | None = None,
     click_rows: list | None = None,
+    **extra,
 ) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
@@ -46,6 +47,7 @@ def run_page(
         "click": click,
         "removeRow": remove_row,
         "clickRows": click_rows,
+        **extra,
     }
     out = subprocess.run(
         [NODE, str(Path(__file__).parent / "account_page_harness.js")],
@@ -141,3 +143,24 @@ def test_the_service_revokes_legacy_dot_only_names_the_page_names(oauth, store, 
             {"revoked": 1},
         )
     assert call(oauth, "GET", "/ragon/v1/users/me/keys", token)[2] == {"keys": []}
+
+
+SIGN_OUT = "POST " + V1 + ":sign-out"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize("how", ["refuse", "fail"])
+def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_and_says_so(how):
+    # Audit row 59: a refused or unreachable revoke used to clear the tokens and reload as if signed out.
+    extra = {how: {SIGN_OUT: {"error": {"code": "accounts_unavailable"}} if how == "refuse" else True}}
+    page = run_page({}, "telegram", "signout", stored={"ragon.account.refresh": "r1"}, **extra)
+    assert [s["body"] for s in page["sent"] if s["path"] == V1 + ":sign-out"] == [{"token": "r1"}]
+    assert page["removed"] == [] and page["reloads"] == 0
+    assert page["status"] and page["statusClass"] == "error"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_sign_out_that_the_service_completed_clears_the_tokens_and_reloads():
+    page = run_page({SIGN_OUT: {"ok": True}}, "telegram", "signout", stored={"ragon.account.refresh": "r1"})
+    assert sorted(page["removed"]) == ["ragon.account.refresh", "ragon.account.token"]
+    assert page["reloads"] == 1

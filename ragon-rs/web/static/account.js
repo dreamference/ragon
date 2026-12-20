@@ -431,7 +431,11 @@
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: refresh_token })
-    }).then(done, done);
+    }).then(function (response) {
+      // A refusal or an unreachable service did not end the session: say so, keep the page signed in.
+      if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
+      done();
+    }).catch(function (error) { say(error.message, true); });
   });
 
   $("revoke-all").addEventListener("click", function () {
