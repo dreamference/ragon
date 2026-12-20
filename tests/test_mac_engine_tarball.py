@@ -135,6 +135,8 @@ def _stage(tmp_path):
     (stage / "bin" / "ragon-serve").write_bytes(b"serve")
     (stage / "bin" / "ragon-serve").chmod(0o755)
     (stage / "lib" / "libpcre2-8.0.dylib").write_bytes(b"lib")
+    (stage / "sidecars" / "python" / "bin").mkdir(parents=True)
+    (stage / "sidecars" / "python" / "bin" / "python3").write_bytes(b"py")
     return stage
 
 
@@ -162,14 +164,14 @@ def test_the_tarball_passes_install_shs_member_check(tmp_path):
 def test_members_outside_the_folder_are_refused(name):
     assert met.bad_member(name)
     with pytest.raises(SystemExit, match="outside"):
-        met.check_members(["bin/ragon-serve", name])
+        met.check_members(["bin/ragon-serve", "sidecars/python/bin/python3", name])
 
 
 def test_the_serve_must_be_there_and_nothing_beside_bin_and_lib():
     with pytest.raises(SystemExit, match="no bin/ragon-serve"):
-        met.check_members(["lib/libx.dylib"])
-    with pytest.raises(SystemExit, match="outside bin/ and lib/"):
-        met.check_members(["bin/ragon-serve", "share/x"])
+        met.check_members(["lib/libx.dylib", "sidecars/python/bin/python3"])
+    with pytest.raises(SystemExit, match="outside bin/, lib/ and sidecars/"):
+        met.check_members(["bin/ragon-serve", "sidecars/python/bin/python3", "share/x"])
     assert not met.bad_member("lib/lib..x.dylib")
 
 
@@ -248,3 +250,14 @@ def test_a_failed_command_prints_its_output_before_raising(capsys):
     with pytest.raises(subprocess.CalledProcessError):
         met.run(fail_cmd)
     assert "configure-said-this" in capsys.readouterr().err
+
+
+def test_the_tarball_carries_sidecars_and_verification_requires_them(tmp_path):
+    # Row 11: the packer dropped top-level sidecars/, so Mac nodes never got the sidecar daemons.
+    stage = _stage(tmp_path)
+    (stage / "sidecars" / "platform.json").write_text("{}")
+    members = met.pack(stage, tmp_path / "e.tar.gz")
+    assert "sidecars/python/bin/python3" in members and "sidecars/platform.json" in members
+    met.check_members(members)
+    with pytest.raises(SystemExit, match="sidecars"):
+        met.check_members(["bin/ragon-serve", "lib/libx.dylib"])

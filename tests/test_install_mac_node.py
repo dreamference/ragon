@@ -127,7 +127,7 @@ def sha(data):
 def engine_tarball(members=None):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        for name, body in (members or {"bin/ragon-serve": b"#!/bin/sh\n"}).items():
+        for name, body in (members or {"bin/ragon-serve": b"#!/bin/sh\n", "sidecars/python/bin/python3": b"#!/bin/sh\n"}).items():
             info = tarfile.TarInfo(name)
             info.mode = 0o755
             if isinstance(body, tuple):  # ("link", target): a symbolic link member
@@ -712,3 +712,13 @@ def test_mac_node_installer_propagates_packed_sidecar_install_failure(tmp_path, 
     args = (tmp_path / "sidecars.args").read_text().split()
     assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]
     assert args[4:] == ["--bundle", str(tmp_path / "mac/lib/engine/sidecars")]
+
+
+def test_a_mac_node_payload_without_sidecars_fails_loudly(tmp_path, release_server):
+    # An engine payload with no sidecars/ used to skip all three sidecars and still exit 0
+    # (fake-tests audit row 11): the install must now say so and exit non-zero.
+    release = mac_release(tarball=engine_tarball({"bin/ragon-serve": b"#!/bin/sh\n"}))
+    result = installed(tmp_path, release_server, "--no-model", release=release)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "sidecar" in result.stdout and "❌" in result.stdout
+    assert "no sidecars/" in result.stdout

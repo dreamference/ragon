@@ -133,6 +133,9 @@ jobs:
       # Builds the Metal ragon-serve, bundles the libraries it loads, signs them (ad hoc, or with the
       # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
       # writes its SHA256SUMS line beside it.
+      - name: Sidecar runtime
+        run: |
+          test -x sidecars-bundle/python/bin/python3 || { echo "::error::sidecars-bundle/python/bin/python3 is missing: the Mac node tarball must carry the sidecars."; exit 1; }
       - name: Build and pack the engine
         env:
           CMAKE_GENERATOR: Ninja
@@ -144,7 +147,7 @@ jobs:
             exit 1
           fi
           version="${INPUT_VERSION:-0.0.0-dev}"
-          python3 scripts/mac_engine_tarball.py build --engine-src engine-src --version "$version" --out dist
+          python3 scripts/mac_engine_tarball.py build --engine-src engine-src --sidecars sidecars-bundle --version "$version" --out dist
           ls -l dist
       # Apple's notary knows each file from here on. Notarising does not change the files, so the
       # tarball built above is the one released; a bare binary cannot carry a stapled ticket.

@@ -268,3 +268,9 @@ def test_the_release_job_takes_the_staged_tarball_before_the_checks():
         "The macOS engine was built on our own Mac (Apple M5) from ragon-engine "
         "${MAC_ENGINE_COMMIT}, not on a GitHub runner." in publish["run"]
     )
+
+
+def test_the_packer_is_given_the_sidecar_runtime():
+    # Row 11: without --sidecars the tarball had no sidecars/ and Mac nodes lost all three daemons.
+    assert "--sidecars sidecars-bundle" in step("Build and pack the engine")["run"]
+    assert "python/bin/python3" in step("Sidecar runtime")["run"]

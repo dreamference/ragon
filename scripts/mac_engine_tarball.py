@@ -8,6 +8,8 @@ So the archive holds, at its root:
 
     bin/ragon-serve          the Metal serve (the kernels are compiled into it from source at
                              start, so there is no .metallib to ship)
+    sidecars/                the packed sidecar runtime (python/bin/python3, platform.json): install.sh
+                             hands it to dreamference.chat.mac_sidecars and fails without it
     lib/<name>.dylib         every library it loads that macOS does not provide (Homebrew's PCRE2
                              and ICU today), found by `otool -L`, rewritten to load from
                              @executable_path/../lib (and @loader_path from each other), re-signed
@@ -44,6 +46,10 @@ from pathlib import Path
 ASSET_PREFIX = "ragon-engine-macos-arm64-"
 SERVE = "bin/ragon-serve"
 LIB_DIR = "lib"
+SIDECARS_DIR = "sidecars"
+# What install.sh hands to dreamference.chat.mac_sidecars: the packed runtime's interpreter.
+SIDECAR_PYTHON = "sidecars/python/bin/python3"
+TOP_DIRS = ("bin", LIB_DIR, SIDECARS_DIR)
 # Libraries every macOS has: never bundled.
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
 # What the serve links but Homebrew provides; for the hint when cmake cannot find them.
@@ -161,12 +167,12 @@ def bad_member(name: str) -> bool:
 
 
 def pack(stage: Path, tarball: Path) -> list[str]:
-    """Writes the stage's bin/ and lib/ as a gzip tarball with root-relative members (sorted, owner
+    """Writes the stage's bin/, lib/ and sidecars/ as a gzip tarball with root-relative members (sorted, owner
     0, no extended attributes or AppleDouble files) and returns the member names.
     """
     members = []
     with tarfile.open(tarball, "w:gz", format=tarfile.PAX_FORMAT) as tar:
-        for top in ("bin", LIB_DIR):
+        for top in TOP_DIRS:
             root = stage / top
             if not root.is_dir():
                 continue
@@ -194,9 +200,13 @@ def check_members(names: list[str]) -> None:
         raise SystemExit(f"members outside the tarball's folder: {bad[:3]}")
     if SERVE not in names:
         raise SystemExit(f"the tarball has no {SERVE}")
-    stray = [n for n in names if n.split("/")[0] not in ("bin", LIB_DIR)]
+    if SIDECAR_PYTHON not in names:
+        raise SystemExit(
+            f"the tarball has no {SIDECAR_PYTHON}: install.sh would skip the sidecar daemons"
+        )
+    stray = [n for n in names if n.split("/")[0] not in TOP_DIRS]
     if stray:
-        raise SystemExit(f"members outside bin/ and lib/: {stray[:3]}")
+        raise SystemExit(f"members outside bin/, lib/ and sidecars/: {stray[:3]}")
 
 
 def sums_line(tarball: Path) -> str:
@@ -356,13 +366,21 @@ def build(engine_src: Path, build_dir: Path, jobs: int) -> Path:
 
 
 def pack_serve(
-    serve: Path, version: str, out: Path, identity: str = "-", keychain: str | None = None
+    serve: Path,
+    version: str,
+    out: Path,
+    identity: str = "-",
+    keychain: str | None = None,
+    sidecars: Path | None = None,
 ) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     tarball = out / asset_name(version)
     with tempfile.TemporaryDirectory(prefix="ragon-engine-stage-") as tmp:
         stage = Path(tmp) / "stage"
         stage_serve(serve, stage, identity, keychain)
+        if sidecars is None or not sidecars.is_dir():
+            raise SystemExit(f"no sidecar runtime at {sidecars}: the Mac node needs --sidecars DIR")
+        shutil.copytree(sidecars, stage / SIDECARS_DIR, symlinks=True)
         check_members(pack(stage, tarball))
     line = sums_line(tarball)
     (out / f"{tarball.name}.sha256").write_text(line)
@@ -381,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("pack", help="pack a ragon-serve already built")
     p.add_argument("--serve", type=Path, required=True)
     for s in (b, p):
+        s.add_argument("--sidecars", type=Path, required=True, help="the packed sidecar runtime")
         s.add_argument("--version", required=True)
         s.add_argument("--out", type=Path, required=True)
         s.add_argument(
@@ -403,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         serve = build(args.engine_src, build_dir, args.jobs)
     else:
         serve = args.serve
-    pack_serve(serve, args.version, args.out, args.identity, args.keychain)
+    pack_serve(serve, args.version, args.out, args.identity, args.keychain, args.sidecars)
     return 0
 
 
