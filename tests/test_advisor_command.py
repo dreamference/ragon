@@ -329,7 +329,9 @@ def test_ad1_f5_a_bad_peer_is_dropped_and_the_real_host_refuses_a_bad_target(tmp
         SystemdHost().set_default_target("--root=/tmp/x")
     AdvisorState(installed=True, previous_target=DESKTOP, peer="spark-1").write(root)
     assert AdvisorState.read(root).previous_target == DESKTOP
-    assert (root / "state.json").stat().st_mode & 0o777 == 0o600
+    # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
+    if os.name == "posix":
+        assert (root / "state.json").stat().st_mode & 0o777 == 0o600
 
 
 # ---- AD1 F6: an authenticated manifest and a private exclusive temporary file --------------------
@@ -369,4 +371,7 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
 
     with mock.patch("dreamference.advisor.store.os.fdopen", spy):
         ModelStore(tmp_path / "b", pinned()).fetch(FakeSource(), 1)
-    assert seen and set(seen) == {0o600}
+    assert seen
+    # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
+    if os.name == "posix":
+        assert set(seen) == {0o600}
