@@ -34,6 +34,6 @@ jobs:
         run: cargo build --locked --manifest-path ragon-rs/search-service/Cargo.toml --example conformance_server
       - name: Conformance cases against the built service
         run: |
-          pip install pytest
+          pip install -e ".[dev]" pytest
           RAGON_SEARCH_SERVICE_FIXTURE_BIN="$PWD/ragon-rs/search-service/target/debug/examples/conformance_server" \
             python -m pytest tests/test_sidecar_search_conformance.py -q
