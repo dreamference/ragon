@@ -12,7 +12,7 @@ export interface AskTarget { area: Area; node?: string; control?: string; observ
 export interface AskProposal {
   action: string; node: string; inputs: Inputs;
   /** The answering path's review of this proposal (askAdmin `review.id`), passed to the action port as is. */
-  review?: { id: string; expiresAt: string };
+  review?: { id: string; expiresAt: string; hasNext?: boolean };
 }
 
 /** One question and its reply, as the session keeps them (plain text only, secret-screened). */
@@ -36,6 +36,7 @@ export interface AskContext {
   row?: AskRow;
   locale: AdminLocale;
   pendingReview?: string;
+  afterReview?: string;
   history: readonly AskPair[];
 }
 
@@ -98,7 +99,7 @@ export interface AskTicket {
 export interface AskActionPort {
   review(proposal: AskProposal, words: string): Promise<AskTicket | { refused: string }>;
   execute(request: Request, ticket: AskTicket, typed: string | undefined, proof?: string): Promise<Result | StepUpRequired>;
-  cancel?(ticket: AskTicket): Promise<void>;
+  cancel?(ticket: Pick<AskTicket, "ticket">): Promise<void>;
 }
 
 export interface AskPorts { answer: AskAnswerPort; actions?: AskActionPort }

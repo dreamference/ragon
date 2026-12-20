@@ -9,7 +9,7 @@ import type { AdminTransport, NodeInfo, Session } from "../transport";
 import { AskReview } from "./AskReview";
 import { knownControl, ReferenceSearch } from "./ReferenceSearch";
 import { askToDraw, selectedRow } from "./anchors";
-import type { AskPorts, AskReferenceEntry, AskReply, AskRow, AskTarget, ModelState } from "./port";
+import type { AskPorts, AskReferenceEntry, AskReply, AskRow, AskContext, AskTarget, ModelState } from "./port";
 import { resolveProposal, resolveTarget, type ResolvedTarget } from "./resolve";
 import { AskSession, byteLength, limits, type Notice, type Turn } from "./session";
 import { askText, isolate, mark, shortcutKeys, type AskT } from "./text";
@@ -360,12 +360,12 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
     <ol className="ask-log" role="log" aria-live="polite" aria-label={t("admin.ask.log")}>
       {snap.turns.length === 0 && <li className="ask-intro"><p>{t("admin.ask.intro")}</p><p>{t("admin.ask.sessionOnly")}</p></li>}
       {snap.turns.map(turn => <li key={turn.id} className="ask-turn" data-testid="ask-turn" data-turn={turn.id}>
-        <p className="ask-q"><span className="ask-who">{t("admin.ask.you")}</span> <span dir="auto">{turn.words}</span></p>
+        {!turn.continuation && <p className="ask-q"><span className="ask-who">{t("admin.ask.you")}</span> <span dir="auto">{turn.words}</span></p>}
         {turn.reply && <div className="ask-a" data-testid="ask-reply"
           data-kind={replyCase(turn, resolve, transport)} data-reply={turn.reply.kind}
           {...turn.reply.kind === "proposal" && { "data-review": turn.id, "data-review-state": turn.proposal ?? "discarded" }}>
           <span className="ask-who">{t("admin.ask.answer")}</span>
-          <Reply {...{ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node }} />
+          <Reply {...{ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node, locale: text.locale }} />
         </div>}
       </li>)}
     </ol>
@@ -423,11 +423,11 @@ export function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, t
   }
 }
 
-function Reply({ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node }: {
+function Reply({ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node, locale }: {
   turn: Turn; t: AskT; resolve(target: AskTarget): (ResolvedTarget & { label?: string }) | null;
   go(target: ResolvedTarget & { label?: string }): void; send(words: string): void; transport: AdminTransport;
   session: Session; actions: AskPorts["actions"]; openJob(id: string): void; openArea(area: string, node: string): void;
-  store: AskSession; node: NodeInfo;
+  store: AskSession; node: NodeInfo; locale: AskContext["locale"];
 }) {
   const reply = turn.reply as AskReply | { kind: "failed" };
   const said = "text" in reply && reply.text ? <p className="ask-text" dir="auto">{reply.text}</p> : null;
@@ -473,7 +473,7 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
       return <>{said}{notes}
         <AskReview proposal={reply.proposal} state={turn.proposal ?? "discarded"} outcome={turn.outcome} words={turn.words}
           {...{ transport, session, actions, t, openJob, openArea }}
-          onState={(next, outcome) => store.setProposal(turn.id, next, outcome)} /></>;
+          onState={(next, outcome, advance) => store.setProposal(turn.id, next, outcome, advance ? { locale, nodeName: node.name } : undefined)} /></>;
     case "busy":
       return <p data-testid="ask-busy">{t("admin.ask.busy")}</p>;
     case "down":

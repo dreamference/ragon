@@ -7,6 +7,7 @@
 // `Admin-Review`, a stable `Idempotency-Key`, `confirmPhrase` and target `confirm`. What goes back
 // to the box never holds a one-time result, and cancellation waits for explicit server
 // acknowledgement and reconciles only receipts bound to this review's submitted operation.
+import type { AskProposal } from "../ask/port";
 import { submit } from "../ActionForm";
 import { en } from "../english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "../generated/routes";
@@ -95,7 +96,7 @@ export function validUploadFile(declaredKind: string, file: File): boolean {
 }
 
 /** A structured proposal from the box (matches `AskProposal` in `ask/port.ts`). */
-export interface AskActionProposal { action: string; node: string; inputs: Inputs }
+export type AskActionProposal = AskProposal;
 
 /** The primary's single-use review ticket as the box UI consumes it (matches `AskTicket` in `ask/port.ts`). */
 export interface AskActionTicket {
@@ -134,6 +135,7 @@ export function createAskActionPort(transport: AdminTransport): AskActionPortAda
         action: proposal.action,
         inputs: proposal.inputs,
         words,
+        ...(typeof proposal.review?.hasNext === "boolean" && { reviewId: proposal.review.id }),
       });
       if (!isAskReview(answer)) return answer;
       if (answer.risk === "read") return { refused: "read", error: en.failed };

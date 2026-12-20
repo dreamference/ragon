@@ -42,7 +42,7 @@ export function TargetLine({ ticket, node, selected = node.id, t }: { ticket?: A
 
 export function AskReview({ proposal, state, outcome, words, transport, session, actions, t, onState, openArea, openJob }: {
   proposal: AskProposal; state: ProposalState; outcome?: string; words: string; transport: AdminTransport; session: Session;
-  actions?: AskActionPort; t: AskT; onState(next: "discarded" | "done", outcome?: string): void;
+  actions?: AskActionPort; t: AskT; onState(next: "discarded" | "done", outcome?: string, advance?: boolean): void;
   openArea(area: string, node: string): void; openJob(id: string): void;
 }) {
   const resolved = useMemo(() => resolveProposal(transport, proposal), [transport, proposal]);
@@ -120,7 +120,8 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   /** Cancel stays pending until the node acknowledges it; a ticket already spent or running is reported, not hidden. */
   async function discard() {
     if (running.current || cancelling === "pending") return;
-    const held = ticket;
+    const chained = typeof proposal.review?.hasNext === "boolean" ? proposal.review : undefined;
+    const held = ticket ?? (chained && { ticket: chained.id });
     if (!held || !actions?.cancel) {
       setTicket(undefined);
       setStepUp(false);
@@ -133,7 +134,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       setCancelling(undefined);
       setTicket(undefined);
       setStepUp(false);
-      onState("discarded");
+      onState("discarded", undefined, true);
     } catch (error) {
       if (submittedAlready(error)) {
         setCancelling(undefined);
@@ -191,7 +192,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       setTicket(undefined);
       setResult({ summary, node: target.name, job: answer.job, undo: current.undo });
       if (answer.once) setOnce(answer.once);
-      onState("done", t("admin.ask.review.result", { node: target.name, summary }));
+      onState("done", t("admin.ask.review.result", { node: target.name, summary }), !answer.job);
       setSubmitting(false);
     } catch {
       setSubmitting(false);
