@@ -585,6 +585,7 @@
 /ragon-rs/tests/auth_provider.rs                  @dreamference/security
 /ragon-rs/tests/auth_screen.rs                    @dreamference/security
 /ragon-rs/tests/auth_commands.rs                  @dreamference/security
+/ragon-rs/tests/pair_live.rs                     @dreamference/messengers
 /ragon-rs/tests/auth_refresh.rs                   @dreamference/security
 /ragon-rs/tests/fixtures/slow_lookup.py           @dreamference/agent
 /ragon-rs/tests/fixtures/slow_lookup.c            @dreamference/agent

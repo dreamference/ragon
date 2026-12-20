@@ -1,6 +1,7 @@
 """A real `AccountsOauth` on loopback for `ragon-rs/chat/tests/accounts_live.rs`.
 
-Usage: serve_accounts.py <state dir>. Creates the user `ada`, registers a node (the service key a
+Usage: serve_accounts.py <state dir> [<root holding dreamference>]; with a root, the
+served `dreamference` must be the one under it (never an older installed copy). Creates the user `ada`, registers a node (the service key a
 bridge redeems with) and prints one JSON line `{"gate", "user_key", "service_key"}`, then serves
 until killed. Nothing here stands in for the answers: they come from `AccountsOauth.handle`.
 """
@@ -11,6 +12,7 @@ import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import dreamference
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsStore
 from dreamference.accounts.accounts_service import AccountsService
 
@@ -18,6 +20,10 @@ NODE = "0f8e1c52-aaaa-bbbb-cccc-123456789abc"
 
 
 def main() -> None:
+    if len(sys.argv) > 2 and sys.argv[2]:
+        root = Path(sys.argv[2]).resolve()
+        if root not in Path(dreamference.__file__).resolve().parents:
+            sys.exit(f"dreamference is {dreamference.__file__}, not under {root}")
     state = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
     state.mkdir(parents=True, exist_ok=True)
     store = AccountsStore(state / "a.db", primary_name="box", audit_sink=lambda _line: None)

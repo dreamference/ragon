@@ -10,6 +10,7 @@ use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 
+use ragon_chat::bindings::KINDS;
 use ragon_chat::bindings::Primary;
 use ragon_chat::bindings::Refused;
 use ragon_chat::bindings::pair;
@@ -33,14 +34,19 @@ impl Drop for Server {
 
 fn start(tag: &str) -> (Server, PathBuf, PathBuf) {
     // The repository root, unless RAGON_TEST_PYTHONPATH names the checkout holding `dreamference`.
-    let root = std::env::var_os("RAGON_TEST_PYTHONPATH").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."), PathBuf::from);
+    // Inside the repository the default root holds it; in the Codex export it does not, and then
+    // the installed one serves (a named root is checked by the script).
+    let named = std::env::var_os("RAGON_TEST_PYTHONPATH").map(PathBuf::from);
+    let default_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = named.clone().or_else(|| default_root.join("dreamference").is_dir().then_some(default_root));
     let home = std::env::temp_dir().join(format!("ragon-live-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let python = std::env::var("RAGON_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
     let mut child = Command::new(python)
         .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/support/serve_accounts.py"))
         .arg(home.join("accounts"))
-        .env("PYTHONPATH", &root)
+        .arg(root.as_deref().map_or(String::new(), |r| r.display().to_string()))
+        .env("PYTHONPATH", root.unwrap_or_default())
         .stdout(Stdio::piped())
         .spawn()
         .expect("python3 must start the real accounts server");
@@ -73,18 +79,27 @@ async fn mint(server: &Server, kind: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_minted_code_redeems_and_the_key_lists_and_revokes_its_binding_for_every_chat_kind() {
     let (server, home, dir) = start("kinds");
-    for (n, kind) in ["telegram", "discord", "matrix", "signal"].into_iter().enumerate() {
+    // Every kind either side knows: the bridge's list, the primary's `signal`, and (by minting
+    // against the primary) a kind only one side lists fails here.
+    let kinds: Vec<&str> = KINDS.iter().copied().chain(["signal"]).collect();
+    for (n, kind) in kinds.into_iter().enumerate() {
         let identity = format!("id-{n}");
         let code = mint(&server, kind).await;
-        let (redeemed, line) = pair(&dir, &home, kind, &code, &identity, &format!("{kind}:{identity}")).await.unwrap_or_else(|e| panic!("{kind}: {e:?}"));
-        assert_eq!(redeemed.username, "ada", "{kind}");
-        assert_eq!(line, "Paired to ada on node-one");
         let primary = Primary::load(&dir, &home).unwrap();
+        // Kakao's `pair` needs the bot's own setup (`KakaoConfig`); its redeem is the same call.
+        let redeemed = if kind == "kakao" {
+            primary.redeem(&code, kind, &identity).await.unwrap_or_else(|e| panic!("{kind}: {e:?}"))
+        } else {
+            let (redeemed, line) = pair(&dir, &home, kind, &code, &identity, &format!("{kind}:{identity}")).await.unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+            assert_eq!(line, "Paired to ada on node-one");
+            redeemed
+        };
+        assert_eq!(redeemed.username, "ada", "{kind}");
         let sessions = primary.sessions(&redeemed.key).await.unwrap();
         let (id, listed_kind, listed_identity) = sessions.iter().find(|s| s.2 == identity).unwrap_or_else(|| panic!("{kind}: not listed in {sessions:?}")).clone();
         assert_eq!((listed_kind.as_str(), listed_identity.as_str()), (kind, identity.as_str()));
         // A used code is spent.
-        assert!(matches!(pair(&dir, &home, kind, &code, &identity, "x").await, Err(Refused::Invalid)), "{kind}: a code worked twice");
+        assert!(matches!(primary.redeem(&code, kind, &identity).await, Err(Refused::Invalid)), "{kind}: a code worked twice");
         primary.revoke(&redeemed.key, &id).await.unwrap();
         assert!(primary.sessions(&redeemed.key).await.is_err(), "{kind}: the revoked binding's key still works");
     }
