@@ -2570,4 +2570,21 @@ approval_timeout_s = 81
         assert_eq!(host("not json"), None);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn matrix_node_home_is_the_web_dir_beside_the_node_data_and_none_for_other_commands() {
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(matrix_node_home(&words(&["telegram", "users"])), Ok(None));
+        assert_eq!(
+            matrix_node_home(&words(&["serve", "--matrix-node", "bridge", "8008", "/srv/node/matrix", "/srv/state"])),
+            Ok(Some(PathBuf::from("/srv/node/web")))
+        );
+        assert_eq!(
+            matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "/srv/node/matrix", "100.64.0.1"])),
+            Ok(Some(PathBuf::from("/srv/node/web")))
+        );
+        assert!(matrix_node_home(&words(&["serve", "--matrix-node", "bridge", "0", "/a/b", "/c"])).is_err());
+        assert!(matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "rel", "100.64.0.1"])).is_err());
+        assert!(matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "/", "100.64.0.1"])).is_err(), "a root data dir has no parent");
+    }
 }
