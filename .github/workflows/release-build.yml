@@ -276,16 +276,26 @@ jobs:
   desktop:
     # The Electron app bundles `ragon` and `codex-code-mode-host` (desktop/electron, built the way
     # the Codex desktop app is built), so it waits for the `ragon` job and takes its binaries.
-    needs: [test, ragon]
+    #
+    # One .deb per architecture, ragon_<version>_<arm64|amd64>.deb (install.sh and `ragon update`
+    # look for the one that matches the machine). arm64 takes the `ragon` job's binaries; amd64
+    # takes the x86-64 Linux client's (ragon-clients, so only with build_clients) and builds on a
+    # GitHub-hosted x86-64 runner.
+    needs: [test, ragon, ragon-clients]
     if: ${{ inputs.build_desktop && inputs.build_ragon && !failure() && !cancelled() }}
-    runs-on: ${{ inputs.desktop_runner }}
+    name: desktop (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.build_clients && format('[{{"arch":"arm64","runner":"{0}","binaries":"ragon-binaries"}},{{"arch":"amd64","runner":"ubuntu-24.04","binaries":"ragon-client-x86_64-unknown-linux-gnu"}}]', inputs.desktop_runner) || format('[{{"arch":"arm64","runner":"{0}","binaries":"ragon-binaries"}}]', inputs.desktop_runner)) }}
     env:
       RAGON_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: ragon-binaries
+          name: ${{ matrix.binaries }}
           path: dist
       - name: Bundled binaries
         run: |
@@ -404,7 +414,7 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: desktop-bundles
+          name: desktop-bundles-${{ matrix.arch }}
           path: |
             desktop/electron/out/make/deb/*/*.deb
           if-no-files-found: error
@@ -569,6 +579,13 @@ jobs:
       version: ${{ inputs.version }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}
+
+  # The Ragon WSL2 distribution tarballs, ragon-wsl-<amd64|arm64>.tar.gz and their manifests, which
+  # `install.ps1 -Role node` imports on a Windows node from 0.9.11 on (release.yml requires both).
+  wsl-distribution:
+    needs: [test]
+    if: ${{ inputs.build_windows && !failure() && !cancelled() }}
+    uses: ./.github/workflows/wsl-distribution.yml
 
   # The client for machines that are not a GB10 (x86-64 Linux, macOS), built by the same workflow
   # CI runs on clients/** branches; its artifacts are named ragon-client-<target>.

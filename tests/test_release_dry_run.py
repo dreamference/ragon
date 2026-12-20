@@ -23,6 +23,7 @@ BUILD_JOBS: Final = {
     "desk-bundles",
     "ragon",
     "windows",
+    "wsl-distribution",
     "ragon-clients",
     "mac-engine",
     "desktop-mac",
