@@ -1775,15 +1775,24 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             return throttled;
         }
     };
-    // The staging view can interrupt its own sequence after Ask admission. A deleted group row
-    // can still be selected in that view, so the live review is the authority for withdrawal.
+    // Check interruptions in the staging view after Ask admission. The live review is authoritative
+    // even if the group row is gone. An open wipe only accepts explicit withdrawal in chat.
     if question.page == "accounts"
         && let Some(pending_id) = pending_review.as_deref()
     {
         let mut desk = server.admin.ask();
         if server.admin.conversations.review(&session, &caller.user_id, pending_id, now).is_some()
-            && let Some((id, open)) = desk.withdraw_wipe(&session, &caller.user_id, &question.node, pending_id, now)
+            && let Some(interruption) = desk.interrupt_wipe(&session, &caller.user_id, &question.node, pending_id, &question.words, now)
         {
+            let ask_actions::WipeInterruption::Withdrawn { id, open } = interruption else {
+                return ask::Reply {
+                    status: 200,
+                    body: json!({ "summary": "The node wipe review is still open. Use its Confirm or Discard button.",
+                        "referenceIds": [], "citations": [], "review": null }),
+                    retry_after: None,
+                    proposal: None,
+                };
+            };
             if open {
                 server.admin.conversations.drop_review_if(&session, &caller.user_id, &id);
             }

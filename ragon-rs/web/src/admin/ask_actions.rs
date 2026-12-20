@@ -719,6 +719,31 @@ enum GroupThenWipeStage {
     Wipe { review: super::ask::Review, issued: bool },
 }
 
+pub(super) enum WipeInterruption {
+    KeptOpen,
+    Withdrawn { id: String, open: bool },
+}
+
+/// Only a complete, unambiguous withdrawal of the current wipe can close its open review.
+fn explicitly_withdraws_wipe(words: &str) -> bool {
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().replace('’', "'");
+    let words = words.trim_end_matches(['.', '!']);
+    let words = words.strip_prefix("please ").or_else(|| words.strip_prefix("please, ")).unwrap_or(words);
+    let command = match words.split_once(". ") {
+        Some((command, "keep the group removal" | "keep only the group removal review" | "keep the group removal review")) => command,
+        Some(_) => return false,
+        None => words,
+    };
+    let Some((verb, target)) = command.split_once(' ') else {
+        return false;
+    };
+    (matches!(verb, "cancel" | "skip" | "drop" | "withdraw")
+        && matches!(target, "the wipe" | "this wipe" | "that wipe" | "the node wipe" | "the wipe review" | "this wipe review"))
+        || ["don't wipe ", "do not wipe "].into_iter().any(|prefix| {
+            command.strip_prefix(prefix).is_some_and(|node| matches!(node, "the node" | "this node" | "that node"))
+        })
+}
+
 impl GroupThenWipe {
     fn aborted(&self, tickets: &HashMap<String, Ticket>) -> bool {
         matches!(self.stage, GroupThenWipeStage::GroupTicket) && !tickets.contains_key(&self.first.id)
@@ -788,11 +813,10 @@ impl Desk {
         })
     }
 
-    /// Interrupts the caller's wipe without changing their first review. Returns the affected ID
-    /// and whether it belongs to an open wipe rather than to the first review.
-    pub(super) fn withdraw_wipe(
-        &mut self, session: &str, user_id: &str, selected: &str, pending_id: &str, now: u64,
-    ) -> Option<(String, bool)> {
+    /// An interruption can drop the deferred wipe. Once open, its review requires explicit withdrawal.
+    pub(super) fn interrupt_wipe(
+        &mut self, session: &str, user_id: &str, selected: &str, pending_id: &str, words: &str, now: u64,
+    ) -> Option<WipeInterruption> {
         if !self.holds_group_then_wipe(session, user_id, now) {
             return None;
         }
@@ -808,9 +832,12 @@ impl Desk {
             if self.tickets.get(&id).is_some_and(|ticket| ticket.used.is_some()) {
                 return None;
             }
+            if !explicitly_withdraws_wipe(words) {
+                return Some(WipeInterruption::KeptOpen);
+            }
             self.burn(user_id, &id);
             self.group_then_wipe.remove(session);
-            return Some((id, true));
+            return Some(WipeInterruption::Withdrawn { id, open: true });
         }
         if sequence.withdrawn || sequence.first.id != pending_id {
             return None;
@@ -822,7 +849,7 @@ impl Desk {
         {
             self.group_then_wipe.remove(session);
         }
-        Some((id, false))
+        Some(WipeInterruption::Withdrawn { id, open: false })
     }
 
     /// Check the exact first review and its terminal outcome before allocating any second review ID.
