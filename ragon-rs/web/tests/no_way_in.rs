@@ -55,9 +55,11 @@ enum Credential {
     Bridge,
     SignalBridge,
     StalePaired,
+    NodeHop,
 }
 
-const NOT_AN_ACCOUNT: [Credential; 4] = [Credential::None, Credential::Bridge, Credential::SignalBridge, Credential::StalePaired];
+const NOT_AN_ACCOUNT: [Credential; 5] =
+    [Credential::None, Credential::Bridge, Credential::SignalBridge, Credential::StalePaired, Credential::NodeHop];
 
 async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, HeaderMap, String) {
     let response = tokio::time::timeout(Duration::from_secs(10), server::router(server.clone()).oneshot(request))
@@ -94,6 +96,10 @@ async fn cookie_for(server: &Arc<Server>, credential: Credential) -> Option<Stri
         }
         Credential::StalePaired => {
             let (_, token) = auth::add_device(state, "laptop").unwrap();
+            Some(format!("{}={token}", auth::DEVICE_COOKIE))
+        }
+        Credential::NodeHop => {
+            let (_, token) = auth::add_device_of(state, "primary-hop", auth::DeviceKind::Node).unwrap();
             Some(format!("{}={token}", auth::DEVICE_COOKIE))
         }
     }
@@ -137,6 +143,7 @@ async fn every_browser_signin_vector_holds() {
             "bridge" => Credential::Bridge,
             "signalBridge" => Credential::SignalBridge,
             "stalePaired" => Credential::StalePaired,
+            "nodeHop" => Credential::NodeHop,
             other => panic!("{name}: unknown credential {other}"),
         };
         let cookie = cookie_for(&server, credential).await;
@@ -258,4 +265,30 @@ async fn a_browser_paired_before_is_signed_out_everywhere_and_told_why_on_the_pa
             assert!(body.contains("type=\"password\""), "{path}: the sign-in form is shown");
         }
     }
+}
+
+/// A primary node's automations hop (`ragon web owner-pairing issue`) is a machine credential for
+/// `/api/automations` alone: on every other route it is answered exactly as no credential is.
+#[tokio::test]
+async fn a_node_hop_opens_only_the_automations_api() {
+    let routes = routes_in_the_source();
+    let (_scratch, server) = node("walk-node-hop-only");
+    let hop = cookie_for(&server, Credential::NodeHop).await;
+    let mut compared = 0;
+    for route in &routes {
+        let path = concrete(route);
+        if path == "/api/automations" || path.starts_with("/api/automations/") {
+            continue;
+        }
+        for method in ["GET", "POST"] {
+            let (bare, _, _) = call(&server, request(method, &path, None)).await;
+            let (with_hop, _, body) = call(&server, request(method, &path, hop.as_deref())).await;
+            assert_eq!(with_hop, bare, "{method} {path}: the hop changed the answer: {}", body.chars().take(200).collect::<String>());
+            compared += 1;
+        }
+    }
+    assert!(compared > 80, "compared only {compared} requests");
+    // And on its own route it is a caller.
+    let (status, _, body) = call(&server, request("GET", "/api/automations", hop.as_deref())).await;
+    assert_ne!(status, StatusCode::UNAUTHORIZED, "{body}");
 }

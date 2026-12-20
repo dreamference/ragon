@@ -603,21 +603,17 @@ fn pair_form(code: &str, name: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn a_signal_bridge_does_not_pair_as_a_device_on_a_home_with_an_account() {
-    let (server, _dir) = server_for("pairbridge").await;
-    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    for name in ["signal-bridge", "signal-work"] {
-        let (status, body) = call(&server, pair_form(&code, name)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
-        assert_eq!(body, ragon_web_server::server::BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
+    // Stale under web sign-in ruling A1 (no pairing of any kind): `POST /pair` is gone, so neither a
+    // bridge nor a browser pairs with a valid code, on a home with an account or without one.
+    for (server, _dir) in [server_for("pairbridge").await, server_without_account("pairbridge-off").await] {
+        let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+        for name in ["signal-bridge", "signal-work", "phone"] {
+            let response = server::router(server.clone()).oneshot(pair_form(&code, name)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
+            assert!(response.headers().get(header::SET_COOKIE).is_none(), "{name}: no cookie");
+        }
+        assert!(ragon_web_server::auth::load_devices(&server.config.state_dir).is_empty(), "no device paired");
     }
-    // The code was not used up: a browser still pairs with it.
-    let (status, _) = call(&server, pair_form(&code, "phone")).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    // A home with no account (accounts off) pairs a bridge as before.
-    let (server, _dir) = server_without_account("pairbridge-off").await;
-    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let (status, _) = call(&server, pair_form(&code, "signal-bridge")).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
 #[test]
@@ -882,14 +878,21 @@ async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_in
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("data-authorize-app=\"Forgejo\"") && body.contains("data-authorize-host=\"node-alpha.local\""), "{body}");
 
-    // /pair and used /login link: task headings "Pair this device" and "Link expired" with single-use copy and way back.
+    // Stale under ruling A1: /pair is no page any more (the locked page answers it, no pairing form).
     let (status, pair_body) = call(&served, req("GET", "/pair").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(pair_body.contains(">Pair this device</h1>") && pair_body.contains("ten minutes") && pair_body.contains("href=\"/\""), "{pair_body}");
-
-    let (status, expired_body) = call(&served, req("GET", "/login?code=used").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(expired_body.contains(">Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/pair\""), "{expired_body}");
+    assert!(!pair_body.contains(">Pair this device</h1>"), "{pair_body}");
+
+    // Stale: an old `ragon web open` link (no `bridge=1`) now lands on the sign-in page (A2).
+    let response = server::router(served.clone()).oneshot(req("GET", "/login?code=used").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    // A phone bridge's used link: task heading "Link expired", single-use copy, and the way back
+    // is the sign-in page, never the retired pairing page.
+    let (status, expired_body) = call(&served, req("GET", "/login?code=used&bridge=1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(expired_body.contains(">Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/\""), "{expired_body}");
+    assert!(!expired_body.contains("href=\"/pair\"") && !expired_body.contains("Pair this device"), "{expired_body}");
 }
 
 #[tokio::test]
@@ -1007,14 +1010,15 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
     let endpoint = "/api/admin/v1/access/logins";
     let login = |ip| req("POST", endpoint).extension(peer(ip)).header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({"username": "member", "password": password, "remember_device": true}).to_string())).unwrap();
+    // Ruling B1: password sign-in is offered and allowed wherever the page is reachable, a public
+    // address included (stale: it was refused there); no page offers pairing any more (ruling A1).
     let public = Ipv4Addr::new(203, 0, 113, 9);
-    assert_eq!(app.clone().oneshot(login(public)).await.unwrap().status(), StatusCode::FORBIDDEN);
-    for (ip, offered) in [(Ipv4Addr::LOCALHOST, true), (Ipv4Addr::new(192,168,1,2), true),
-                          (Ipv4Addr::new(100,64,1,2), true), (public, false)] {
+    assert_eq!(app.clone().oneshot(login(public)).await.unwrap().status(), StatusCode::OK);
+    for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(192,168,1,2), Ipv4Addr::new(100,64,1,2), public] {
         let request = req("GET", "/").extension(peer(ip)).body(Body::empty()).unwrap();
         let (_, html) = call(&server, request).await;
-        assert_eq!(html.contains("autocomplete=\"current-password\""), offered);
-        assert!(html.contains("ragon web open") && html.contains("ragon web pair"));
+        assert!(html.contains("autocomplete=\"current-password\""), "{ip}: {html}");
+        assert!(!html.contains("ragon web pair") && !html.contains("href=\"/pair\""), "{ip}: {html}");
     }
     let response = app.clone().oneshot(login(Ipv4Addr::LOCALHOST)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -1028,6 +1032,7 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
     let (_, paired) = auth::add_device(&server.config.state_dir, "paired").unwrap();
     live.store(false, Ordering::SeqCst);
     assert_eq!(call(&server, read(cookie)).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::OK);
+    // A browser paired before sign-in replaced pairing is no credential (stale: it opened the home).
+    assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::UNAUTHORIZED);
     task.abort();
 }

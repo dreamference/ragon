@@ -297,13 +297,16 @@ pub fn withdraw_pairing_codes(state: &Path) {
     let _ = std::fs::remove_dir_all(state.join("pairing"));
 }
 
-/// What a paired device is: a browser (its token is a cookie that opens the UI), or a sync agent
+/// What a paired device is: a browser (its token is a cookie that opens the UI), a sync agent
 /// (`ragon sync enable` on another machine, specs/DREAMFERENCE_RAGON_SYNC.md §5.1), whose token
-/// is a bearer secret that opens `/api/sync/` and nothing else.
+/// is a bearer secret that opens `/api/sync/` and nothing else, or a primary node's automations
+/// hop (`ragon web owner-pairing issue` on this member), whose `ragon_device` cookie opens
+/// `/api/automations` and nothing else: no UI page, no bridge's powers, never a person's way in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKind {
     Browser,
     Sync,
+    Node,
 }
 
 impl DeviceKind {
@@ -311,6 +314,7 @@ impl DeviceKind {
         match self {
             DeviceKind::Browser => "browser",
             DeviceKind::Sync => "sync",
+            DeviceKind::Node => "node",
         }
     }
 }
@@ -372,6 +376,7 @@ pub fn load_devices(state: &Path) -> Vec<Device> {
                 last_used: item.get("last_used")?.as_u64()?,
                 kind: match item.get("kind").and_then(Value::as_str) {
                     Some("sync") => DeviceKind::Sync,
+                    Some("node") => DeviceKind::Node,
                     _ => DeviceKind::Browser,
                 },
                 scope: item.get("scope").and_then(Value::as_str).and_then(Scope::parse).unwrap_or(Scope::Control),
@@ -554,6 +559,12 @@ pub fn cookies<'a>(header: Option<&'a str>, name: &str) -> impl Iterator<Item = 
         let (key, value) = pair.split_once('=')?;
         (key.trim() == name).then_some(value.trim())
     })
+}
+
+/// The primary node's automations hop whose token one of the request's `ragon_device` cookies
+/// carries ([`DeviceKind::Node`]): only `/api/automations` asks for it.
+pub fn node_device_for_cookie(state: &Path, header: Option<&str>) -> Option<Device> {
+    cookies(header, DEVICE_COOKIE).find_map(|token| device_of_kind(state, token, DeviceKind::Node))
 }
 
 /// The paired device whose token one of the request's device cookies carries.

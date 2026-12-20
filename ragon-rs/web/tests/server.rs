@@ -1435,7 +1435,9 @@ async fn git_through_the_front_is_not_passed_on_whatever_host_the_front_forwards
 }
 
 #[tokio::test]
-async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_approves() {
+async fn a_mini_app_launch_no_longer_pairs_and_an_old_launch_device_opens_nothing() {
+    // Stale under web sign-in rulings A/B3: the Mini App's launch pairing (a pending request the bot
+    // approved into a `telegram-app` device cookie) is retired; the Mini App signs in like any browser.
     let scratch = scratch("tgpair");
     let mut config = config(&scratch.dir, 3100, vec!["192.168.50.105".to_string()]);
     config.public_names = vec!["node.example.ts.net".to_string()];
@@ -1446,82 +1448,41 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let front_host = "node.example.ts.net";
     let front_origin = "https://node.example.ts.net";
-
-    let post_pair = |init_data: &str, host: &str, origin: &str| {
-        Request::builder()
-            .method("POST")
-            .uri("/api/telegram/launch-pair")
-            .header(header::HOST, host)
-            .header(header::ORIGIN, origin)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "initData": init_data }).to_string()))
-            .unwrap()
-    };
-    let poll_pair = |pending: &str, init_data: &str, host: &str| {
-        Request::builder()
-            .method("GET")
-            .uri(format!("/api/telegram/launch-pair?pending={pending}"))
-            .header(header::HOST, host)
-            .header(ragon_web_server::telegram_app::INIT_DATA_HEADER, init_data)
-            .body(Body::empty())
-            .unwrap()
-    };
-
     let valid_init = telegram_launch("7:tok", 42, now);
+    let state = server.config.state_dir.clone();
+    let nothing_recorded = || {
+        assert!(auth::load_devices(&state).is_empty(), "no device minted");
+        assert!(ragon_web_server::telegram_app::list_pending_pairs(&state, now).is_empty(), "no pending request");
+    };
+    let gone = |status: StatusCode, headers: &axum::http::HeaderMap, body: &str, what: &str| {
+        assert_eq!(status, StatusCode::GONE, "{what}: {body}");
+        assert!(headers.get(header::SET_COOKIE).is_none(), "{what}: no cookie");
+        let answer: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(answer["ok"], false, "{what}");
+        assert_eq!(answer["error"]["code"], "pairing_removed", "{what}");
+        assert_eq!(answer["reason"], server::PAIRING_REPLACED, "{what}");
+    };
 
-    // A host other than the configured front (loopback, LAN, or an unknown name) is refused with 421.
-    for (host, origin) in [
-        ("127.0.0.1:3100", "http://127.0.0.1:3100"),
-        ("192.168.50.105:3100", "http://192.168.50.105:3100"),
-        ("evil.example", "https://evil.example"),
-    ] {
-        let (status, _, _) = call(&server, post_pair(&valid_init, host, origin)).await;
-        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "host {host} must be refused");
-    }
-    // A mismatched Origin on the front host is refused with 403.
-    let (status, _, _) = call(&server, post_pair(&valid_init, front_host, "http://127.0.0.1:3100")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    // Refused for an unpaired Telegram user, a stale launch, or a forged signature.
-    for (bad_init, why) in [
-        (telegram_launch("7:tok", 43, now), "not paired"),
-        (telegram_launch("7:tok", 42, now - 2 * 24 * 3600), "too old"),
-        (telegram_launch("8:forged", 42, now), "this Ragon's bot"),
-        (String::new(), "this Ragon's bot"),
-    ] {
-        let (status, headers, body) = call(&server, post_pair(&bad_init, front_host, front_origin)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(headers.get(header::SET_COOKIE).is_none());
-        let answer: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(answer["ok"], false);
-        assert!(answer["reason"].as_str().unwrap().contains(why), "{answer}");
-    }
-
-    // Valid first launch on the front creates a pending request and sets no cookie yet.
-    let (status, headers, body) = call(&server, post_pair(&valid_init, front_host, front_origin)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(headers.get(header::SET_COOKIE).is_none());
-    let created: Value = serde_json::from_str(&body).unwrap();
-    let pending_id = created["pending"].as_str().unwrap().to_string();
-    let code = created["code"].as_str().unwrap().to_string();
-    assert_eq!(code.len(), 7);
-
-    // Without the bot's Approve, polling answers pending and hands out no cookie.
-    let (status, headers, body) = call(&server, poll_pair(&pending_id, &valid_init, front_host)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(headers.get(header::SET_COOKIE).is_none());
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["status"], "pending");
-
-    // Polling from loopback or with a different launch's initData is refused.
-    assert_eq!(
-        call(&server, poll_pair(&pending_id, &valid_init, "127.0.0.1:3100")).await.0,
-        StatusCode::MISDIRECTED_REQUEST
-    );
-    let other_init = telegram_launch("7:tok", 42, now.saturating_sub(5));
-    assert_eq!(
-        call(&server, poll_pair(&pending_id, &other_init, front_host)).await.0,
-        StatusCode::FORBIDDEN
-    );
+    // A valid first launch on the configured front, and its poll: 410, no cookie, nothing recorded.
+    let post_pair = Request::builder()
+        .method("POST")
+        .uri("/api/telegram/launch-pair")
+        .header(header::HOST, front_host)
+        .header(header::ORIGIN, front_origin)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "initData": valid_init }).to_string()))
+        .unwrap();
+    let (status, headers, body) = call(&server, post_pair).await;
+    gone(status, &headers, &body, "launch-pair POST");
+    let poll = Request::builder()
+        .uri("/api/telegram/launch-pair?pending=0123456789abcdef")
+        .header(header::HOST, front_host)
+        .header(ragon_web_server::telegram_app::INIT_DATA_HEADER, &valid_init)
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, body) = call(&server, poll).await;
+    gone(status, &headers, &body, "launch-pair poll");
+    nothing_recorded();
 
     // Unauthenticated `/` includes `/bridge.js` only on the configured front host, never on loopback or LAN.
     let (status, _, locked_loopback) = call(&server, request("GET", "/").body(Body::empty()).unwrap()).await;
@@ -1542,37 +1503,10 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(locked_front.contains("/bridge.js"), "{locked_front}");
 
-    // Only the owner session or a `bridge=1` session (`ragon chat`) may list, approve or decline
-    // pending requests; a normal paired device or a Signal bridge device (`signal-bridge`) may not.
-    for forbidden_name in ["laptop", "signal-bridge", "signal-1"] {
-        let (dev_id, dev_token) = auth::add_device(&server.config.state_dir, forbidden_name).unwrap();
-        let dev_cookie = format!("{}={dev_token}", auth::DEVICE_COOKIE);
-        let list_req = request("GET", "/api/telegram/pending-pairs")
-            .header(header::COOKIE, &dev_cookie)
-            .body(Body::empty())
-            .unwrap();
-        // A paired browser (or any name that is no bridge's) opens nothing (401); a Signal bridge's device is refused here (403).
-        let refusal = if forbidden_name != "signal-bridge" { StatusCode::UNAUTHORIZED } else { StatusCode::FORBIDDEN };
-        assert_eq!(call(&server, list_req).await.0, refusal, "{forbidden_name} list");
-        for uri in ["/api/telegram/pending-pairs/approve", "/api/telegram/pending-pairs/decline"] {
-            let post_req = request("POST", uri)
-                .header(header::ORIGIN, ORIGIN)
-                .header(header::COOKIE, &dev_cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "id": pending_id }).to_string()))
-                .unwrap();
-            assert_eq!(call(&server, post_req).await.0, refusal, "{forbidden_name} {uri}");
-        }
-        auth::revoke_device(&server.config.state_dir, &dev_id).unwrap();
-    }
-    let list_as = |cookie: &str| {
-        request("GET", "/api/telegram/pending-pairs")
-            .header(header::COOKIE, cookie)
-            .body(Body::empty())
-            .unwrap()
-    };
-
-    // Sign in as `ragon chat`'s bridge session (`bridge=1`).
+    // The pending-request routes `ragon chat` used: still behind a credential (401 without one),
+    // and with the owner's session or a `bridge=1` session they list, approve and decline nothing.
+    let (status, _, _) = call(&server, request("GET", "/api/telegram/pending-pairs").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let login_code = auth::issue_login_code(&server.config.state_dir).unwrap();
     let (_, login_headers, _) = call(
         &server,
@@ -1580,95 +1514,42 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
     )
     .await;
     let bridge_cookie = login_headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
-
-    let (status, _, body) = call(&server, list_as(&bridge_cookie)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let listed: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(listed["pending"].as_array().unwrap().len(), 1);
-    assert_eq!(listed["pending"][0]["id"], pending_id);
-    assert_eq!(listed["pending"][0]["code"], code);
-    assert_eq!(listed["pending"][0]["user"], 42);
-
-    // Approve via the bridge session: no device is minted on disk before the webview claims it.
-    let approve_req = request("POST", "/api/telegram/pending-pairs/approve")
-        .header(header::ORIGIN, ORIGIN)
-        .header(header::COOKIE, &bridge_cookie)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "id": pending_id }).to_string()))
-        .unwrap();
-    let (status, _, body) = call(&server, approve_req).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(auth::load_devices(&server.config.state_dir).is_empty(), "device minted only on claim");
-
-    // The launching webview collects the device cookie exactly once.
-    let (status, headers, body) = call(&server, poll_pair(&pending_id, &valid_init, front_host)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["ok"], true);
-    let set_cookie = headers[header::SET_COOKIE].to_str().unwrap().to_string();
-    assert!(
-        set_cookie.starts_with("ragon_device=")
-            && set_cookie.contains("HttpOnly")
-            && set_cookie.contains("SameSite=Strict")
-            && set_cookie.contains("Max-Age="),
-        "{set_cookie}"
-    );
-    let device_cookie = set_cookie.split(';').next().unwrap().to_string();
-
-    // A second poll gets 404 and no Set-Cookie, and the same initData cannot pair a second device.
-    let (status, headers, _) = call(&server, poll_pair(&pending_id, &valid_init, front_host)).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(headers.get(header::SET_COOKIE).is_none());
-    let (status, _, _) = call(&server, post_pair(&valid_init, front_host, front_origin)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "claimed initData must not pair twice");
-
-    // Launch pairing is for a first launch: a request already carrying a credential (this device,
-    // or the owner's session) is refused, so a paired device never asks for a second one.
     let owner = sign_in(&server).await;
-    for cookie in [&device_cookie, &owner] {
-        let mut post = post_pair(&telegram_launch("7:tok", 42, now.saturating_sub(9)), front_host, front_origin);
-        post.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
-        let (status, headers, body) = call(&server, post).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(body.contains("already paired") && headers.get(header::SET_COOKIE).is_none(), "{body}");
-        let mut poll = poll_pair(&pending_id, &valid_init, front_host);
-        poll.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
-        let (status, _, body) = call(&server, poll).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(body.contains("already paired"), "{body}");
+    for cookie in [&owner, &bridge_cookie] {
+        let list = request("GET", "/api/telegram/pending-pairs").header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let (status, headers, body) = call(&server, list).await;
+        gone(status, &headers, &body, "pending-pairs list");
+        for uri in ["/api/telegram/pending-pairs/approve", "/api/telegram/pending-pairs/decline"] {
+            let post = request("POST", uri)
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "id": "0123456789abcdef" }).to_string()))
+                .unwrap();
+            let (status, headers, body) = call(&server, post).await;
+            gone(status, &headers, &body, uri);
+        }
     }
-    assert!(call(&server, poll_pair(&pending_id, &valid_init, front_host)).await.0 == StatusCode::NOT_FOUND);
+    nothing_recorded();
 
-    // The approved device is listed as `telegram-app` with Browser kind and Control scope.
-    let devices = auth::load_devices(&server.config.state_dir);
-    assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].name, "telegram-app");
-    assert_eq!(devices[0].kind, auth::DeviceKind::Browser);
-    assert_eq!(devices[0].scope, auth::Scope::Control);
-
-    // With the device cookie, the normal launch check passes.
-    let check_req = Request::builder()
+    // A `telegram-app` device a launch paired before the update opens nothing: not the launch
+    // check, not `/healthz`, not the page.
+    let (_, old_token) = auth::add_device(&server.config.state_dir, "telegram-app").unwrap();
+    let old_cookie = format!("{}={old_token}", auth::DEVICE_COOKIE);
+    let check = Request::builder()
         .method("POST")
         .uri("/api/telegram/check")
         .header(header::HOST, front_host)
         .header(header::ORIGIN, front_origin)
-        .header(header::COOKIE, &device_cookie)
+        .header(header::COOKIE, &old_cookie)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "initData": valid_init }).to_string()))
         .unwrap();
-    let (status, _, body) = call(&server, check_req).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["ok"], true);
-
-    // Revoking the device (`ragon web revoke`) immediately locks it out.
-    auth::revoke_device(&server.config.state_dir, "telegram-app").unwrap();
-    assert!(auth::load_devices(&server.config.state_dir).is_empty());
-    let after_revoke = Request::builder()
-        .uri("/healthz")
-        .header(header::HOST, front_host)
-        .header(header::COOKIE, &device_cookie)
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(call(&server, after_revoke).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&server, check).await.0, StatusCode::UNAUTHORIZED);
+    for uri in ["/healthz", "/"] {
+        let get = Request::builder().uri(uri).header(header::HOST, front_host).header(header::COOKIE, &old_cookie).body(Body::empty()).unwrap();
+        assert_eq!(call(&server, get).await.0, StatusCode::UNAUTHORIZED, "{uri}");
+    }
 }
 
 #[tokio::test]

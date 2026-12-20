@@ -214,8 +214,27 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
 
     // 1. Start member owner `ragon web` over TLS with its own scheduler store and credential.
     let owner = spawn_https_owner(&scratch.0, "node-member", "node-primary").await;
-    let (_owner_dev_id, owner_hop_token) =
-        auth::add_device(&owner.server.config.state_dir, "primary-hop").unwrap();
+    // The member issues the primary's hop credential (`ragon web owner-pairing issue`): a machine
+    // credential of its own kind, since a paired browser's cookie opens nothing any more.
+    let member = Environment {
+        home: scratch.0.join("member-home"),
+        codex_home: owner.server.config.codex_home.clone(),
+        ragon: scratch.0.join("no-ragon"),
+        child_env: vec![],
+    };
+    let issued = scratch.0.join("issued-hop-cookie");
+    let issue = ["owner-pairing", "issue", "primary-hop", issued.to_str().unwrap()].map(str::to_owned);
+    assert_eq!(run_cli(&issue, member.clone()).await, 0);
+    assert_eq!(run_cli(&issue, member).await, 1, "an existing cookie file is never overwritten");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(issued.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let hop_devices = auth::load_devices(&owner.server.config.state_dir);
+    assert_eq!(hop_devices.len(), 1);
+    assert_eq!((hop_devices[0].name.as_str(), hop_devices[0].kind), ("primary-hop", auth::DeviceKind::Node));
+    let owner_hop_token = std::fs::read_to_string(&issued).unwrap().trim().strip_prefix("ragon_device=").unwrap().to_owned();
 
     // Seed a copied foreign folder on `node-member` claiming `node-other`: `views()` must filter it out!
     let copied_auto = owner
@@ -614,7 +633,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
 
     let owner = spawn_https_owner(&scratch.0, "node-member", "node-primary").await;
     let (owner_dev_id, owner_hop_token) =
-        auth::add_device(&owner.server.config.state_dir, "primary-hop").unwrap();
+        auth::add_device_of(&owner.server.config.state_dir, "primary-hop", auth::DeviceKind::Node).unwrap();
 
     // Member/secondary `ragon web` must fail closed on `/api/automations/index`, `/owners/...`, and foreign creates.
     let owner_cookie = format!("ragon_device={owner_hop_token}");
@@ -696,9 +715,11 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
     ));
     assert!(install_automations(&primary, &primary_home, primary_api));
 
-    let (_, ctl_tok) = auth::add_device(&primary.config.state_dir, "ctl-laptop").unwrap();
+    // The callers on the primary: device cookies that still open its API are the Signal bridges'
+    // (a paired browser opens nothing any more), one with `control` and one with `watch`.
+    let (_, ctl_tok) = auth::add_device(&primary.config.state_dir, "signal-ctl").unwrap();
     let ctl_cookie = format!("ragon_device={ctl_tok}");
-    let (watch_id, watch_tok) = auth::add_device(&primary.config.state_dir, "watch-tablet").unwrap();
+    let (watch_id, watch_tok) = auth::add_device(&primary.config.state_dir, "signal-watch").unwrap();
     auth::set_scope(&primary.config.state_dir, &watch_id, auth::Scope::Watch).unwrap();
     let watch_cookie = format!("ragon_device={watch_tok}");
 

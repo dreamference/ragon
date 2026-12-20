@@ -376,6 +376,12 @@ impl Server {
         if self.owner_session(headers) || self.bridge_device(headers).is_some() {
             return true;
         }
+        // A primary node's automations hop opens the automations API and nothing else (auth.rs).
+        if (path == "/api/automations" || path.starts_with("/api/automations/"))
+            && auth::node_device_for_cookie(&self.config.state_dir, header_str(headers, header::COOKIE)).is_some()
+        {
+            return true;
+        }
         // A sync agent's secret opens the hub's routes and nothing else (sync_hub.rs).
         if path.starts_with("/api/sync/")
             && let Some(secret) = header_str(headers, header::AUTHORIZATION).and_then(|value| value.strip_prefix("Bearer "))
@@ -689,10 +695,10 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/automations/{*rest}", any(automations_route))
         .route("/api/ask/file", get(ask_file))
         .route("/api/telegram/check", post(telegram_check))
-        .route("/api/telegram/launch-pair", get(telegram_launch_pair_get).post(telegram_launch_pair_post))
-        .route("/api/telegram/pending-pairs", get(telegram_pending_pairs))
-        .route("/api/telegram/pending-pairs/approve", post(telegram_pending_pairs_approve))
-        .route("/api/telegram/pending-pairs/decline", post(telegram_pending_pairs_decline))
+        .route("/api/telegram/launch-pair", get(telegram_pairing_removed).post(telegram_pairing_removed))
+        .route("/api/telegram/pending-pairs", get(telegram_pairing_removed))
+        .route("/api/telegram/pending-pairs/approve", post(telegram_pairing_removed))
+        .route("/api/telegram/pending-pairs/decline", post(telegram_pairing_removed))
         .route("/api/monitor/status", get(monitor_json))
         .route("/api/monitor/notices", any(monitor_notices))
         .route("/status", get(monitor_page))
@@ -1330,199 +1336,20 @@ async fn telegram_check(State(server): State<Arc<Server>>, body: axum::body::Byt
     }
 }
 
-/// First launch of the Mini App with no device credential (specs/DREAMFERENCE_RAGON_CHAT_REPOS.md
-/// §12.1 G2): requires the configured HTTPS front (`Host` and `Origin`), verifies `initData`
-/// against `ragon chat`'s bot and paired users, and records a pending request that only the bot's
-/// `Approve` callback can turn into a `telegram-app` device credential.
-async fn telegram_launch_pair_post(
-    State(server): State<Arc<Server>>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    if !server.front_host_ok(&headers) {
-        return page_refusal(
-            StatusCode::MISDIRECTED_REQUEST,
-            &headers,
-            "/api/telegram/launch-pair",
-            "Telegram launch pairing is only served on the configured HTTPS front.\n",
-        );
-    }
-    if let Some(refused) = refuse_paired(&server, &headers) {
-        return refused;
-    }
-    let host = header_str(&headers, header::HOST).unwrap_or_default().trim().to_ascii_lowercase();
-    let expected_origin = format!("https://{host}");
-    if header_str(&headers, header::ORIGIN).is_none_or(|origin| !origin.trim().eq_ignore_ascii_case(&expected_origin)) {
-        return page_refusal(StatusCode::FORBIDDEN, &headers, "/api/telegram/launch-pair", "Requests from other sites are refused.\n");
-    }
-    let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let init_data = request.get("initData").and_then(|value| value.as_str()).unwrap_or_default();
-    let now = now_secs();
-    let user = match crate::telegram_app::bot(&server.config.codex_home) {
-        None => {
-            return json_response(
-                StatusCode::FORBIDDEN,
-                json!({ "ok": false, "reason": crate::telegram_app::Refusal::NoBot.reason() }),
-            );
-        }
-        Some((token, users)) => match crate::telegram_app::check_launch(init_data, &token, &users, now) {
-            Ok(user) => user,
-            Err(refusal) => {
-                return json_response(StatusCode::FORBIDDEN, json!({ "ok": false, "reason": refusal.reason() }));
-            }
-        },
-    };
-    match crate::telegram_app::create_pending_pair(&server.config.state_dir, user, init_data, now) {
-        Ok(pending) => json_response(StatusCode::OK, json!({ "pending": pending.id, "code": pending.code })),
-        Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => json_response(
-            StatusCode::FORBIDDEN,
-            json!({ "ok": false, "reason": err.to_string() }),
-        ),
-        Err(err) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "ok": false, "reason": format!("Could not record the pairing request: {err}") }),
-        ),
-    }
-}
-
-/// Launch pairing is for a first launch with no credential (CHAT_REPOS §12.1 G2): a request that
-/// already carries one (the owner's session, any paired device, a `watch` one included) is refused,
-/// so a paired device never asks the bot for a second, `control` credential. bridge.js asks only
-/// after the launch check answered 401.
-fn refuse_paired(server: &Server, headers: &HeaderMap) -> Option<Response> {
-    server.authenticated("/api/telegram/launch-pair", headers).then(|| {
-        json_response(
-            StatusCode::FORBIDDEN,
-            json!({ "ok": false, "reason": "This device is already paired; launch pairing is for a first launch." }),
-        )
-    })
-}
-
-/// Polled by the launching webview (`GET /api/telegram/launch-pair?pending=<id>`) with the same
-/// `initData` in `X-Telegram-Init-Data`: hands out the `telegram-app` device cookie once after
-/// the bot approves, and never before.
-async fn telegram_launch_pair_get(
-    State(server): State<Arc<Server>>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    if !server.front_host_ok(&headers) {
-        return page_refusal(
-            StatusCode::MISDIRECTED_REQUEST,
-            &headers,
-            "/api/telegram/launch-pair",
-            "Telegram launch pairing is only served on the configured HTTPS front.\n",
-        );
-    }
-    if let Some(refused) = refuse_paired(&server, &headers) {
-        return refused;
-    }
-    let id = query.get("pending").map(String::as_str).unwrap_or_default();
-    let init_data = headers
-        .get(crate::telegram_app::INIT_DATA_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let now = now_secs();
-    let user = match crate::telegram_app::bot(&server.config.codex_home) {
-        None => {
-            return json_response(
-                StatusCode::FORBIDDEN,
-                json!({ "ok": false, "reason": crate::telegram_app::Refusal::NoBot.reason() }),
-            );
-        }
-        Some((token, users)) => match crate::telegram_app::check_launch(init_data, &token, &users, now) {
-            Ok(user) => user,
-            Err(refusal) => {
-                return json_response(StatusCode::FORBIDDEN, json!({ "ok": false, "reason": refusal.reason() }));
-            }
-        },
-    };
-    match crate::telegram_app::claim_pending_pair(&server.config.state_dir, id, user, init_data, now) {
-        crate::telegram_app::ClaimOutcome::Pending => {
-            json_response(StatusCode::OK, json!({ "status": "pending", "ok": false }))
-        }
-        crate::telegram_app::ClaimOutcome::Approved(token) => {
-            let cookie = format!(
-                "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}",
-                auth::DEVICE_COOKIE
-            );
-            let mut response = json_response(StatusCode::OK, json!({ "status": "approved", "ok": true }));
-            if let Ok(value) = HeaderValue::from_str(&cookie) {
-                response.headers_mut().insert(header::SET_COOKIE, value);
-            }
-            response
-        }
-        crate::telegram_app::ClaimOutcome::Forbidden => json_response(
-            StatusCode::FORBIDDEN,
-            json!({ "ok": false, "reason": "This pairing request belongs to another launch." }),
-        ),
-        crate::telegram_app::ClaimOutcome::NotFound => json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "ok": false, "status": "expired", "reason": "That pairing request has expired or was declined." }),
-        ),
-    }
-}
-
-/// Pending launch-pair requests waiting for the bot's prompt (`GET /api/telegram/pending-pairs`):
-/// owner session or `ragon chat` (`bridge=1`) session only.
-async fn telegram_pending_pairs(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    if !server.owner_session(&headers) && !server.bridge_session(&headers) {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            json!({ "error": "only the owner session or ragon chat may list pending Telegram pairs" }),
-        );
-    }
-    let pending = crate::telegram_app::list_pending_pairs(&server.config.state_dir, now_secs());
-    json_response(StatusCode::OK, json!({ "pending": pending }))
-}
-
-/// Approves a pending launch-pair request (`POST /api/telegram/pending-pairs/approve {id}`):
-/// marks the request approved so the launching webview can claim a `telegram-app` device once.
-async fn telegram_pending_pairs_approve(
-    State(server): State<Arc<Server>>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    if !server.owner_session(&headers) && !server.bridge_session(&headers) {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            json!({ "error": "only the owner session or ragon chat may approve a Telegram pair" }),
-        );
-    }
-    let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let id = request.get("id").and_then(|value| value.as_str()).unwrap_or_default();
-    match crate::telegram_app::approve_pending_pair(&server.config.state_dir, id, now_secs()) {
-        Ok(true) => json_response(StatusCode::OK, json!({ "ok": true })),
-        Ok(false) => json_response(StatusCode::NOT_FOUND, json!({ "ok": false, "error": "no such pending pair" })),
-        Err(err) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "ok": false, "error": format!("Could not approve the pairing request: {err}") }),
-        ),
-    }
-}
-
-/// Declines and removes a pending launch-pair request (`POST /api/telegram/pending-pairs/decline {id}`).
-async fn telegram_pending_pairs_decline(
-    State(server): State<Arc<Server>>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    if !server.owner_session(&headers) && !server.bridge_session(&headers) {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            json!({ "error": "only the owner session or ragon chat may decline a Telegram pair" }),
-        );
-    }
-    let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let id = request.get("id").and_then(|value| value.as_str()).unwrap_or_default();
-    match crate::telegram_app::decline_pending_pair(&server.config.state_dir, id, now_secs()) {
-        Ok(true) => json_response(StatusCode::OK, json!({ "ok": true })),
-        Ok(false) => json_response(StatusCode::NOT_FOUND, json!({ "ok": false, "error": "no such pending pair" })),
-        Err(err) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "ok": false, "error": format!("Could not decline the pairing request: {err}") }),
-        ),
-    }
+/// The Telegram Mini App's launch pairing (`/api/telegram/launch-pair`, and the pending requests
+/// `ragon chat` approved under `/api/telegram/pending-pairs`) is retired with every other pairing:
+/// the Mini App signs in with the account's username and password like any browser (web sign-in
+/// rulings A and B3). Each answers 410 and records, mints and hands out nothing; the reason is in
+/// `reason` so bridge.js shows it as it showed any refusal, and `ragon chat`'s poller sees no list.
+async fn telegram_pairing_removed() -> Response {
+    json_response(
+        StatusCode::GONE,
+        json!({
+            "ok": false,
+            "reason": PAIRING_REPLACED,
+            "error": { "code": "pairing_removed", "message": PAIRING_REPLACED },
+        }),
+    )
 }
 
 /// The node's CA certificate, which a client pins at its first contact (AUTH §6): public, like the
@@ -1733,7 +1560,10 @@ async fn automations_route(
     body: axum::body::Bytes,
 ) -> Response {
     let changes = !matches!(method, Method::GET | Method::HEAD);
-    if changes && server.watch_device(&headers) {
+    // A primary node's hop (auth::DeviceKind::Node): the guard let it in on this route only.
+    let node_hop = auth::node_device_for_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE));
+    let node_watch = !server.owner_session(&headers) && node_hop.as_ref().is_some_and(|device| device.scope == auth::Scope::Watch);
+    if changes && (server.watch_device(&headers) || node_watch) {
         return json_response(StatusCode::FORBIDDEN, json!({ "error": "watch devices cannot modify automations" }));
     }
     if changes && !server.addresses.origin_ok(header_str(&headers, header::ORIGIN)) {
@@ -1743,6 +1573,11 @@ async fn automations_route(
     let caller = if server.owner_session(&headers) {
         crate::automations::Caller::owner_session(served_account)
     } else if let Some(device) = auth::device_for_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)) {
+        match device.scope {
+            auth::Scope::Watch => crate::automations::Caller::watch_device(device.id, served_account),
+            auth::Scope::Control => crate::automations::Caller::control_device(device.id, served_account),
+        }
+    } else if let Some(device) = node_hop {
         match device.scope {
             auth::Scope::Watch => crate::automations::Caller::watch_device(device.id, served_account),
             auth::Scope::Control => crate::automations::Caller::control_device(device.id, served_account),

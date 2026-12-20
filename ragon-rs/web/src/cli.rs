@@ -15,7 +15,8 @@
 //!   paired before sign-in, which open nothing now), and ending one;
 //!   `devices --scope <device> watch|control` narrows a device to watching other devices' threads,
 //!   or gives it control again (specs/DREAMFERENCE_RAGON_SYNC.md §5.1).
-//! - `owner-pairing register … | remove …`: automations hop credentials for a paired fleet node.
+//! - `owner-pairing issue … | register … | remove …`: automations hop credentials for a paired
+//!   fleet node (`issue` on the member writes one, `register` on the primary stores it).
 //! - `ask [--port N] <question>`: one Ask thread through the running server, for scripts and the
 //!   egress audit (ask_client.rs).
 //!
@@ -46,7 +47,7 @@ use crate::server::Server;
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <issue|register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -636,9 +637,11 @@ fn unexpected_argument(args: &[String]) -> Option<String> {
 }
 
 fn owner_pairing_command(args: &[&str], environment: &Environment) -> i32 {
-    const USAGE: &str = "Usage: ragon web owner-pairing register <owner> <node-id> <https-url> <device-cookie-file> <ca-pem-file> [account-id]\n       ragon web owner-pairing remove <owner>\nThe 0600 cookie file contains a dedicated member credential as ragon_device=<value>.";
+    const USAGE: &str = "Usage: ragon web owner-pairing issue <name> <device-cookie-file>\n       ragon web owner-pairing register <owner> <node-id> <https-url> <device-cookie-file> <ca-pem-file> [account-id]\n       ragon web owner-pairing remove <owner>\nThe 0600 cookie file contains a dedicated member credential as ragon_device=<value>.";
     let state = environment.state_dir();
     let result = match args {
+        // On the member: a hop credential for the primary, written to a new 0600 file, never shown.
+        ["issue", name, cookie_file] => return issue_owner_hop(&state, name, Path::new(cookie_file)),
         ["register", owner, node_id, url, cookie_file, ca_file, account_id @ ..]
             if account_id.len() <= 1 =>
         {
@@ -673,6 +676,45 @@ fn owner_pairing_command(args: &[&str], environment: &Environment) -> i32 {
         return 1;
     }
     0
+}
+
+/// `ragon web owner-pairing issue <name> <file>` on a member: a [`auth::DeviceKind::Node`]
+/// credential that opens this node's `/api/automations` and nothing else, written as
+/// `ragon_device=<token>` to a file that must not exist yet (mode 0600), for the primary's
+/// `owner-pairing register`. The token is never printed; `ragon web revoke <name>` ends it.
+fn issue_owner_hop(state: &Path, name: &str, cookie_file: &Path) -> i32 {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(cookie_file) {
+        Ok(file) => file,
+        Err(err) => {
+            eprintln!("Could not create {}: {err}", cookie_file.display());
+            return 1;
+        }
+    };
+    let written = auth::add_device_of(state, name, auth::DeviceKind::Node).and_then(|(id, token)| {
+        file.write_all(format!("{}={token}\n", auth::DEVICE_COOKIE).as_bytes()).and_then(|()| file.sync_all())?;
+        Ok(id)
+    });
+    match written {
+        Ok(_) => {
+            println!(
+                "Wrote an automations hop credential for {name} to {}. Copy it to the primary and run `ragon web owner-pairing register` there; `ragon web revoke {name}` ends it.",
+                cookie_file.display()
+            );
+            0
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(cookie_file);
+            eprintln!("Could not issue the automations hop credential: {err}");
+            1
+        }
+    }
 }
 
 pub async fn run_cli(args: &[String], environment: Environment) -> i32 {
@@ -1310,7 +1352,11 @@ fn devices(state: &Path) -> i32 {
         return 0;
     }
     for device in devices {
-        let kind = if device.kind == auth::DeviceKind::Sync { "sync agent, " } else { "" };
+        let kind = match device.kind {
+            auth::DeviceKind::Sync => "sync agent, ",
+            auth::DeviceKind::Node => "automations hop, ",
+            auth::DeviceKind::Browser => "",
+        };
         println!(
             "{}  {}  {kind}{}, paired {}, last used {}",
             device.id,
