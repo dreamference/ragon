@@ -17,7 +17,6 @@ from dreamference.node import move_primary as mp
 from dreamference.node.fleet_hub_fetch import FleetHubFetch
 from dreamference.node.move_primary import MovePrimary
 
-
 # NTFS has no POSIX mode bits (chmod only toggles read-only), so mode asserts are POSIX-only.
 POSIX = sys.platform != "win32"
 
