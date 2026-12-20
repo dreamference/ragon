@@ -1144,3 +1144,90 @@ mod radix_plus_tests {
         assert!(SidecarOptions::parse(&args("\u{668}080")).is_err());
     }
 }
+
+#[cfg(test)]
+mod status_gap_tests {
+    use super::*;
+    use crate::telegram::RuntimeState;
+    use serde_json::json;
+
+    #[test]
+    fn the_supervisor_air_gap_variable_accepts_four_spellings_in_any_case() {
+        for yes in ["1", "true", "TRUE", " On ", "yes", "Yes"] {
+            assert!(supervisor_env_airgapped(Some(yes)), "{yes:?}");
+        }
+        for no in ["", "0", "false", "off", "no", "2", "enabled"] {
+            assert!(!supervisor_env_airgapped(Some(no)), "{no:?}");
+        }
+        assert!(!supervisor_env_airgapped(None));
+    }
+
+    #[test]
+    fn a_running_flag_beats_the_state_word_and_only_live_states_count() {
+        assert!(entry_is_running(&json!({"running": true, "state": "stopped"})));
+        assert!(!entry_is_running(&json!({"running": false, "state": "running"})));
+        for live in ["running", "healthy", "starting"] {
+            assert!(entry_is_running(&json!({ "state": live })), "{live}");
+        }
+        for dead in ["stopped", "failed", "Running", ""] {
+            assert!(!entry_is_running(&json!({ "state": dead })), "{dead}");
+        }
+        assert!(!entry_is_running(&json!({})));
+        assert!(!entry_is_running(&json!({"running": "yes"})), "a non-bool flag falls to the state word");
+    }
+
+    #[test]
+    fn a_sidecar_is_found_in_a_list_a_sidecars_array_or_a_map_and_a_stranger_is_none() {
+        let list = json!([{"id": "a", "running": false}, {"id": "b", "state": "healthy"}]);
+        assert_eq!(extract_sidecar_running(&list, "b"), Some(true));
+        assert_eq!(extract_sidecar_running(&list, "a"), Some(false));
+        assert_eq!(extract_sidecar_running(&list, "c"), None);
+        let wrapped = json!({"sidecars": [{"id": "b", "state": "starting"}]});
+        assert_eq!(extract_sidecar_running(&wrapped, "b"), Some(true));
+        assert_eq!(extract_sidecar_running(&wrapped, "a"), None);
+        let map = json!({"b": {"state": "failed"}, "c": "running"});
+        assert_eq!(extract_sidecar_running(&map, "b"), Some(false));
+        assert_eq!(extract_sidecar_running(&map, "c"), None, "a map value that is not an object is not an entry");
+        assert_eq!(extract_sidecar_running(&json!(7), "b"), None);
+    }
+
+    #[test]
+    fn the_status_line_puts_secondary_and_unconfigured_first_and_air_gap_over_runtime() {
+        let on = Some(RuntimeState::Answering("bot".into()));
+        assert_eq!(format_status_detail(true, true, false, on.as_ref(), 2), "off (secondary node)");
+        assert_eq!(format_status_detail(false, false, false, on.as_ref(), 2), "off");
+        assert_eq!(format_status_detail(false, true, true, on.as_ref(), 2), "paused (air-gapped)");
+        assert_eq!(
+            format_status_detail(false, true, false, Some(&RuntimeState::PausedAirgapped), 2),
+            "paused (air-gapped)"
+        );
+    }
+
+    #[test]
+    fn the_status_line_names_each_runtime_state_and_the_paired_count() {
+        let line = |state: Option<RuntimeState>, n| format_status_detail(false, true, false, state.as_ref(), n);
+        assert_eq!(line(Some(RuntimeState::Answering("bot".into())), 3), "on (less private), @bot, 3 paired user(s)");
+        assert_eq!(line(Some(RuntimeState::Answering(String::new())), 0), "on (less private), 0 paired user(s)");
+        assert_eq!(line(Some(RuntimeState::Retrying), 1), "on (less private), retrying, 1 paired user(s)");
+        assert_eq!(line(Some(RuntimeState::Connecting), 1), "on (less private), connecting, 1 paired user(s)");
+        assert_eq!(line(None, 4), "on (less private), connecting, 4 paired user(s)");
+        assert_eq!(line(Some(RuntimeState::Unauthorized), 1), "refused: Telegram refused the bot token");
+    }
+
+    #[test]
+    fn the_web_state_is_the_explicit_one_else_the_node_web_folder_only_when_it_exists() {
+        let node = tempfile::tempdir().unwrap();
+        let explicit = node.path().join("elsewhere");
+        let home = node.path().join("home");
+        assert_eq!(resolve_web_state(Some(&explicit), Some(node.path()), &home), explicit);
+        let expected = node.path().join("web").join(".ragon").join("web");
+        std::fs::create_dir_all(node.path().join("web")).unwrap();
+        assert_eq!(resolve_web_state(None, Some(node.path()), &home), expected);
+        let bare = tempfile::tempdir().unwrap();
+        assert_ne!(
+            resolve_web_state(None, Some(bare.path()), &home),
+            bare.path().join("web").join(".ragon").join("web"),
+            "a node without a web folder falls back to the codex home"
+        );
+    }
+}

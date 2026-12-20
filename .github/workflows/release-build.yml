@@ -342,6 +342,9 @@ jobs:
           npm run typecheck
           test -x "$RAGON_REAL_BIN"
           npm test
+          # The air-gap gate against the real launcher must run here, never skip (audit row 108); the flag
+          # is for this one file, the rest of the suite keeps its own skips (no Codex source in this job).
+          RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
           npx vitest run src/credentials.test.ts
@@ -373,7 +376,7 @@ jobs:
           xvfb-run -a npm run e2e 2>&1 | tee e2e.log
           # A skipped spec guards nothing. Only the fixture-bound specs may skip here: they need
           # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
-          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'gate-signin|node-pieces|node-chat|admin-entry|web-signin'; then echo "playwright skipped specs that must run"; exit 1; fi
+          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'gate-signin|node-pieces|node-chat|admin-entry|web-signin|gate-forge'; then echo "playwright skipped specs that must run"; exit 1; fi
       # Audit row 47: the specs above run the unpackaged main process against stand-in.ts. These five run the
       # PACKAGED app `npm run make` left (fuses flipped, asar integrity on) with the `ragon` this build made
       # (resources/ragon), under the Chromium sandbox the .deb's install gives it (the AppArmor profile that
@@ -502,17 +505,29 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-airgapped -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.
       - name: Test the standalone ragon-rs crates in the export
         run: |
           src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"
-          for crate in automations automations-cli automations-runner automations-sched desk safegit; do
+          for crate in airgapped automations automations-cli automations-runner automations-sched desk safegit; do
             CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
               ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
           done
+      # Audit row 155: the desk PATH reaches a sandboxed shell. Without RAGON_SANDBOX_TEST the test above
+      # returns ok having run nothing; here it runs against the ragon this job built, and the release
+      # gate turns a missing binary or python3 into a failure.
+      - name: Desk sandbox PATH against the built ragon
+        run: |
+          # bubblewrap is the sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export RAGON_SANDBOX_TEST="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_SANDBOX_TEST"
+          RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
+            ~/.cargo/bin/cargo test --release --manifest-path "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
       # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
       # package settings, so they build only as members of it. The build and the steps above are
       # done, so this step lists them as members of the export's workspace (the lockfile may gain
@@ -559,6 +574,8 @@ jobs:
           gzip -9 -c "$bin/ragon-signal" > "dist/ragon-signal-$target.gz"
           # The delegation plugin's server, binary only (specs/DREAMFERENCE_RAGON_CLAUDE_PLUGIN.md §14).
           gzip -9 -c "$bin/ragon-delegate" > "dist/ragon-delegate-$target.gz"
+          # The node monitor, linked onto PATH by the installer (specs/DREAMFERENCE_MONITORING.md).
+          gzip -9 -c "$bin/ragon-node-monitor" > "dist/ragon-node-monitor-$target.gz"
           # Scheduled automations' standalone runner, invoked beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1).
           gzip -9 -c "$bin/ragon-automation-run-one" > "dist/ragon-automation-run-one-$target.gz"
           # Scheduled automations' CLI, dispatched beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §6.3).
@@ -571,7 +588,7 @@ jobs:
           (cd dist && sha256sum "ragon-$target.gz" "codex-code-mode-host-$target.gz" \
             "ragon-search-$target.gz" "ragon-fetch-$target.gz" "ragon-code-$target.gz" \
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
-            "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
+            "ragon-node-monitor-$target.gz" "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
       - name: Build plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
@@ -610,7 +627,7 @@ jobs:
       windows_engine_runner: ${{ inputs.windows_engine_runner }}
 
   # The Ragon WSL2 distribution tarballs, ragon-wsl-<amd64|arm64>.tar.gz and their manifests, which
-  # `install.ps1 -Role node` imports on a Windows node from 0.9.11 on (release.yml requires both).
+  # are available for Windows node installs that opt in with RAGON_ENABLE_WSL=1.
   wsl-distribution:
     needs: [test]
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}

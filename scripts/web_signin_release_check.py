@@ -6,8 +6,10 @@ every unit test passed. A release job runs it on a SPARE node with a TEST accoun
 
     python3 -I scripts/web_signin_release_check.py --url https://<node name>:3100/ --creds <folder>
 
-`<folder>` (mode 700) holds `admin-user` and `admin-pass`, optionally `user-user` and `user-pass`
-of a user-role test account. The passwords stay in those files: the browser spec reads them there,
+`<folder>` holds `admin-user` and `admin-pass`, optionally `user-user` and `user-pass`
+of a user-role test account. The check requires a private folder (mode 700) on POSIX. On Windows
+it checks that the required files exist. Restrict access with the folder's Windows ACL before
+running the check. The passwords stay in those files: the browser spec reads them there,
 and nothing here prints or passes one on a command line or in the environment. The spec is
 desktop/electron/e2e/web-signin.e2e.ts, run headless (xvfb-run when there is no display). Exit 0
 only when every test held.
@@ -32,7 +34,7 @@ def refusal(url: str, creds: Path) -> str | None:
         return "the page must be https, or a loopback address"
     if not (creds / "admin-user").is_file() or not (creds / "admin-pass").is_file():
         return "the folder has no admin-user and admin-pass"
-    if creds.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+    if os.name != "nt" and creds.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
         return "the credentials folder must be mode 700"
     return None
 

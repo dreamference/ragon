@@ -15,8 +15,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -31,7 +31,9 @@ PROMPT = "Check the repository and say pong."
 # setup (pwd, getuid) lives inside the test, so collection works on every platform.
 pytestmark = [
     pytest.mark.installed_binary,
-    pytest.mark.skipif(sys.platform != "linux", reason="the runner scopes the app-server with systemd-run"),
+    pytest.mark.skipif(
+        sys.platform != "linux", reason="the runner scopes the app-server with systemd-run"
+    ),
 ]
 
 
@@ -47,7 +49,12 @@ class StandIn(BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = json.dumps(
-            {"object": "list", "data": [{"id": MODEL, "object": "model", "owned_by": "sglang", "max_model_len": 65536}]}
+            {
+                "object": "list",
+                "data": [
+                    {"id": MODEL, "object": "model", "owned_by": "sglang", "max_model_len": 65536}
+                ],
+            }
         ).encode()
         self.send_response(200 if self.path.startswith("/v1/models") else 404)
         self.send_header("Content-Type", "application/json")
@@ -62,8 +69,18 @@ class StandIn(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}
-        done = dict(item, status="completed", content=[{"type": "output_text", "text": "pong", "annotations": []}])
+        item = {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "in_progress",
+            "content": [],
+        }
+        done = dict(
+            item,
+            status="completed",
+            content=[{"type": "output_text", "text": "pong", "annotations": []}],
+        )
         usage = {
             "input_tokens": 10,
             "output_tokens": 5,
@@ -74,9 +91,17 @@ class StandIn(BaseHTTPRequestHandler):
         for chunk in (
             event("response.created", response={"id": rid}),
             event("response.output_item.added", output_index=0, item=item),
-            event("response.output_text.delta", item_id="msg_1", output_index=0, content_index=0, delta="pong"),
+            event(
+                "response.output_text.delta",
+                item_id="msg_1",
+                output_index=0,
+                content_index=0,
+                delta="pong",
+            ),
             event("response.output_item.done", output_index=0, item=done),
-            event("response.completed", response={"id": rid, "status": "completed", "usage": usage}),
+            event(
+                "response.completed", response={"id": rid, "status": "completed", "usage": usage}
+            ),
         ):
             self.wfile.write(chunk)
         self.wfile.flush()
@@ -109,7 +134,7 @@ def test_a_run_goes_through_the_real_app_server_to_done(server, tmp_path, reques
     subprocess.run([*git, "-C", str(work), "add", "."], check=True)
     subprocess.run([*git, "-C", str(work), "commit", "-qm", "init"], check=True)
     env = {
-        "PATH": "/usr/bin:/bin:" + os.path.dirname(RAGON),
+        "PATH": "/usr/bin:/bin:" + str(Path(RAGON).parent),
         "HOME": str(home),
         "CODEX_HOME": str(home),
         "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{server.server_address[1]}",
@@ -122,7 +147,13 @@ def test_a_run_goes_through_the_real_app_server_to_done(server, tmp_path, reques
 
     def ragon(*args, timeout=60):
         return subprocess.run(
-            [RAGON, *args], cwd=work, env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
+            [RAGON, *args],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
         )
 
     added = ragon(
@@ -130,7 +161,16 @@ def test_a_run_goes_through_the_real_app_server_to_done(server, tmp_path, reques
         "--cwd", str(work), "--local", "--prompt", PROMPT, "--id", "pong1", "--json",
     )  # fmt: skip
     assert added.returncode == 0, added.stderr[-2000:]
-    ran = ragon("automations", "run-one", "run1", "--automation", "pong1", "--codex-home", str(home), timeout=170)
+    ran = ragon(
+        "automations",
+        "run-one",
+        "run1",
+        "--automation",
+        "pong1",
+        "--codex-home",
+        str(home),
+        timeout=170,
+    )
     assert ran.returncode == 0, (ran.stdout + ran.stderr)[-2000:]
     record = json.loads((home / "ragon-automations/pong1/runs/run1.json").read_text())
     assert record["state"] == "done", record

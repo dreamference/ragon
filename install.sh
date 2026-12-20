@@ -1006,7 +1006,7 @@ say "$SIGNATURE_NOTE"
 # linked like ragon (see the install loop below).
 REQUIRED="ragon codex-code-mode-host"
 OPTIONAL="ragon-search ragon-fetch ragon-code"
-[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-automation-run-one ragon-automations"
+[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1019,7 +1019,7 @@ for name in $REQUIRED $OPTIONAL; do
         [ "$FETCH_ERR" = missing ] || fail "$asset: $FETCH_ERR"
         case " $REQUIRED " in *" $name "*) fail "release $TAG is missing $asset." ;; esac
         case "$name" in
-            ragon-automation-run-one|ragon-automations)
+            ragon-automation-run-one|ragon-automations|ragon-node-monitor)
                 if [ -n "$wanted" ] || [ -n "$signed_wanted" ]; then
                     fail "release $TAG is missing $asset listed in ${wanted:+$SUMS}${wanted:-SHA256SUMS}; nothing was installed."
                 fi
@@ -1418,7 +1418,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         # A node updated from 0.9.9.2: the bridges bound there hold keys the accounts service
         # (0.9.10.1 and later) refuses; each gets a new one (nothing to do on any other node).
         if ! admin node user rekey-bridges; then
-            say "⚠️  Some chat bridges kept a binding key the accounts service refuses. Run \`ragon-admin node user rekey-bridges\` to retry."
+            say "⚠️  Some chat bridges are not finished (see the ❌ lines above). One that kept a binding key the accounts service refuses is retried by \`ragon-admin node user rekey-bridges\`; one whose unit did not start again needs the \`sudo systemctl start\` its line names."
         fi
     fi
 

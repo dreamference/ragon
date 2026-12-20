@@ -3969,3 +3969,41 @@ def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkey
     assert degraded_out["ok"] is True
     assert "s06-run" in degraded_out["fields"]["runs"]
     assert "phone-slice.txt" in degraded_out["fields"]["lists"]
+
+
+def test_chat_pair_code_is_greyed_on_a_real_node_not_run():
+    """`chat.pair-code` prints a secret and has no AdminRunner handler: the node greys it."""
+    from dreamference.admin.runner import AdminRunner
+
+    out = AdminRunner.run(
+        {"action": "chat.pair-code", "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
+    )
+    assert out["ok"] is False
+    assert out.get("greyed") is True
+    assert "prints a secret" in out["reason"]
+    assert out["once"] == {}
+
+
+def test_rest_pair_code_actions_match_the_real_runner_refusal():
+    """The Rust web test `x12-pair-code` runs a stand-in that answers 200 for these actions.
+
+    The actions it loops over must be exactly those the real node runner greys, so a
+    stand-in 200 can never cover an action the node actually runs (or the reverse).
+    """
+    import re
+    from pathlib import Path
+
+    from dreamference.admin.runner import AdminRunner
+
+    src = (Path(__file__).resolve().parent.parent / "ragon-rs/web/tests/admin.rs").read_text(
+        encoding="utf-8"
+    )
+    m = re.search(r'let env = env\("x12-pair-code".*?for action in \[([^\]]*)\]', src, re.S)
+    assert m, "x12-pair-code loop not found in admin.rs"
+    actions = re.findall(r'"([^"]+)"', m.group(1))
+    assert set(actions) == {"signal.pair-code", "chat.pair-code"}
+    for action in actions:
+        out = AdminRunner.run(
+            {"action": action, "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
+        )
+        assert out["ok"] is False and out.get("greyed") is True, (action, out)

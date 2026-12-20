@@ -89,8 +89,8 @@ impl Env {
         let mut env = Env::new(&home);
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
-        env.ca_file = var("RAGON_ADVISOR_CA").map(PathBuf::from);
-        env.paired = var("RAGON_ADVISOR_PAIRED").as_deref() == Some("1");
+        // `paired` and `ca_file` are never read from the environment: the launcher derives them,
+        // with the address, from one trusted record of a paired node (src/advise.rs; AD1 F3).
         env.level = match var("RAGON_ADVISOR_LEVEL").as_deref() {
             Some("off") => Level::Off,
             Some("verdict") => Level::Verdict,
@@ -256,7 +256,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
 
     // Whether the retry after the last stuck consult passed.
     if let Some((_, key, at)) = state.pending.clone()
-        && items.iter().skip(at).any(|i| i.key().as_deref() == Some(key.as_str()) && i.exit_code() == Some(0))
+        && items.iter().skip(at).any(|i| i.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str()) && i.exit_code() == Some(0))
     {
         store.record_retry(&session, "stuck", true);
         state.pending = None;
@@ -275,8 +275,8 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
                 ("stuck", Consult::Stuck { key, round, prior }, round, question, "PostToolUse")
             }
             Some(Consult::Exhausted { key }) => {
-                state.commands.entry(key.clone()).or_default().told = true;
-                store.log(&session, "stuck", "exhausted", &format!("two rounds spent on `{key}`; the user is told"));
+                state.commands.entry(crate::store::slot(&key)).or_default().told = true;
+                store.log(&session, "stuck", "exhausted", "two rounds spent on a failing command; the user is told");
                 store.save(&session, &state);
                 return Some(context_output(
                     "PostToolUse",
@@ -332,11 +332,11 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
             match consult_kind {
                 Consult::Stuck { .. } if !advice.is_empty() => {
                     let key = key.clone().unwrap_or_default();
-                    let entry = state.commands.entry(key.clone()).or_default();
+                    let entry = state.commands.entry(crate::store::slot(&key)).or_default();
                     entry.rounds = round;
                     entry.at = items.len();
                     entry.advice = advice.chars().take(1_500).collect();
-                    state.pending = Some((String::new(), key, items.len()));
+                    state.pending = Some((String::new(), crate::store::slot(&key), items.len()));
                     Some(context_output(event_name, &framed(&advice)))
                 }
                 Consult::Verdict if answer.verdict == Verdict::Revise && !advice.is_empty() => {
@@ -353,7 +353,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     if let Some(key) = key {
         // A failed or skipped consult must not leave the gate open to fire on the very next tool
         // call; a spent second round is told to the user on the next failure.
-        let entry = state.commands.entry(key).or_default();
+        let entry = state.commands.entry(crate::store::slot(&key)).or_default();
         entry.at = items.len();
         if round == 2 {
             entry.rounds = 2;

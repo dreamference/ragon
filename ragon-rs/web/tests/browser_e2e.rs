@@ -204,3 +204,100 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         assert!(checks.iter().any(|(name, ok, _)| *ok && name.starts_with(row)), "no passing check for audit row {row}");
     }
 }
+
+/// Row 71: a company sign-in that starts on the device approval page comes back to it, for a new
+/// identity (first-name screen) and for the same identity again. The accounts service is the real
+/// one with its enterprise flow; only the provider's side is a stand-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
+async fn company_signin_started_at_the_device_page_returns_to_the_device_form() {
+    let modules = env("RAGON_BROWSER_E2E_MODULES").expect("RAGON_BROWSER_E2E_MODULES names a folder with node_modules/playwright");
+    let dir = PathBuf::from("/tmp").join(format!("browser-company-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _scratch = Scratch(dir.clone());
+    std::fs::create_dir_all(dir.join("accounts")).unwrap();
+
+    let web_port = free_port();
+    let service = Command::new(python())
+        .args(["-I", "scripts/qa/web_browser_company_service.py"])
+        .arg(repo_root())
+        .arg(dir.join("accounts").join("accounts.db"))
+        .arg(format!("http://127.0.0.1:{web_port}"))
+        .current_dir(repo_root())
+        .env("HOME", dir.join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("the company accounts service starts");
+    let mut service = Accounts(service);
+    let mut first_line = String::new();
+    std::io::BufReader::new(service.0.stdout.take().unwrap()).read_line(&mut first_line).unwrap();
+    let ready: Value = serde_json::from_str(&first_line).unwrap_or_else(|_| panic!("the company accounts service said {first_line:?}"));
+    let accounts_port = ready["port"].as_u64().unwrap();
+
+    let config = Config {
+        accounts_addr: format!("127.0.0.1:{accounts_port}"),
+        accounts_url: Some(format!("http://127.0.0.1:{accounts_port}")),
+        ..Config::for_test(&dir, dir.join("home").join(".ragon"), web_port)
+    };
+    let served = Server::new(config).unwrap();
+    let codes: Vec<String> = (0..2).map(|_| auth::issue_login_code(&served.config.state_dir).unwrap()).collect();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", web_port)).await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(served.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let config = json!({
+        "url": format!("http://127.0.0.1:{web_port}"),
+        "accounts": format!("http://127.0.0.1:{accounts_port}"),
+        "idp": format!("http://127.0.0.1:{}", ready["idp"]),
+        "modules": modules,
+        "codes": codes,
+        "username": "dana",
+    });
+    let output = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(env("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|| "node".to_string()))
+            .arg(repo_root().join("scripts/qa/web_browser_company_drive.mjs"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("node runs the driver");
+        writeln!(child.stdin.take().unwrap(), "{config}").unwrap();
+        let mut checks: Vec<(String, bool, String)> = Vec::new();
+        let mut finished = false;
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+            let Ok(seen) = serde_json::from_str::<Value>(&line.unwrap()) else { continue };
+            if let Some(name) = seen.get("check").and_then(Value::as_str) {
+                let ok = seen["ok"].as_bool().unwrap_or(false);
+                let detail = seen["detail"].as_str().unwrap_or("").to_string();
+                println!("{} {name} {detail}", if ok { "ok  " } else { "FAIL" });
+                checks.push((name.to_string(), ok, detail));
+            } else if seen.get("done").is_some() {
+                finished = true;
+            }
+        }
+        let _ = child.wait();
+        (checks, finished)
+    })
+    .await
+    .unwrap();
+    let _ = stop.send(());
+    let _ = serving.await;
+
+    let (checks, finished) = output;
+    assert!(finished, "the driver did not reach its end");
+    let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
+    assert!(failed.is_empty(), "failed: {failed:#?}");
+    for name in ["71 a new company identity", "71 choosing the name returns", "71 a returning company identity", "71 first sign-in", "71 returning sign-in"] {
+        assert!(checks.iter().any(|(n, ok, _)| *ok && n.starts_with(name)), "no passing check {name}");
+    }
+}
