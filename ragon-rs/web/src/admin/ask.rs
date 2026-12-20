@@ -1581,11 +1581,19 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 // primary runs there and acts on the node its input names.
                 let named = named_nodes(question);
                 let (target, input, object) = primary_target(reference, question, &action, &inputs).map_or((Some(node), None, Some(node)), |(target, input, object)| (target, Some(input), object));
+                // A removal whose words name no node ("Wipe this node.") acts on the node in view only: the model
+                // choosing another paired node is a question back, and a wipe nobody asked for is off.
+                let in_view_only = input.is_some() && action == "node.remove" && named.is_empty();
+                let unasked_node = in_view_only && object != Some(question.node.as_str());
                 match (target, object) {
+                    _ if unasked_node => clarify = WHICH_NODE.to_string(),
                     (Some(target), Some(object)) if named.is_empty() || named == [object] => {
                         // The node acted on goes by its name, as the page's form labels it and the confirmation
                         // types it; by its fleet id when no name tells it apart.
                         let mut inputs = inputs;
+                        if in_view_only && inputs.get("wipe") == Some(&json!(true)) && !["wipe", "erase"].iter().any(|word| mentions(&question.words, word)) {
+                            inputs["wipe"] = json!(false);
+                        }
                         if let Some(input) = input {
                             let name = question.fleet.iter().find(|node| node.id == object).map(|node| node.name.as_str()).unwrap_or_default();
                             let unique = !name.is_empty() && question.fleet.iter().filter(|node| node.name == name).count() == 1;
@@ -2155,6 +2163,23 @@ mod tests {
         let proposal = checked(reference(), &catalogue(), &q, reply).proposal.unwrap();
         assert_eq!(proposal.node, "node-1");
         assert_eq!(proposal.inputs, json!({"name": q.fleet[1].name, "wipe": true}));
+    }
+
+    #[test]
+    fn a_removal_of_this_node_acts_on_the_node_in_view_and_wipes_only_when_asked() {
+        let mut q = question("nodes", "Wipe this node.");
+        q.node = "node-2".into();
+        let other = r#"{"answer":"Review it.","propose":{"action":"node.remove","node":"node-1","inputs":{"name":"node-3","wipe":true}}}"#;
+        let mut third = q.fleet[1].clone();
+        third.id = "node-3".into();
+        third.name = "bravo-box".into();
+        q.fleet.push(third);
+        assert!(checked(reference(), &catalogue(), &q, other).proposal.is_none());
+        let mut q = question("nodes", "Remove this node.");
+        q.node = "node-2".into();
+        let reply = r#"{"answer":"Review it.","propose":{"action":"node.remove","node":"node-1","inputs":{"name":"node-2","wipe":true}}}"#;
+        let proposal = checked(reference(), &catalogue(), &q, reply).proposal.unwrap();
+        assert_eq!(proposal.inputs["wipe"], json!(false));
     }
 
     #[test]
