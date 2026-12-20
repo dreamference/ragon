@@ -89,7 +89,7 @@ def test_a_complete_release_with_matching_sums_passes(tmp_path):
 
 
 def test_extra_files_that_do_not_exist_fail(tmp_path):
-    args, sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel"})
+    args, _sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel"})
     (tmp_path / "SHA256SUMS.sig").unlink()
     done = _run(args)
     assert done.returncode == 1
@@ -105,7 +105,9 @@ def test_a_zero_byte_archive_fails(tmp_path):
 
 def test_a_file_missing_from_sha256sums_fails(tmp_path):
     args, sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel", "b-0.9.2.deb": b"deb"})
-    sums.write_text("".join(line + "\n" for line in sums.read_text().splitlines() if "b-0.9.2.deb" not in line))
+    sums.write_text(
+        "".join(line + "\n" for line in sums.read_text().splitlines() if "b-0.9.2.deb" not in line)
+    )
     done = _run(args)
     assert done.returncode == 1
     assert "SHA256SUMS does not list b-0.9.2.deb" in done.stdout
