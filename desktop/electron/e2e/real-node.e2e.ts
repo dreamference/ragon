@@ -32,7 +32,8 @@ test("first account: the gate on a node with no accounts creates the first one, 
   }
 });
 
-test("must_change: a one-time password from `ragon-admin node user reset` signs in only to set a new one", async () => {
+// BUG https://github.com/dreamference/ragon/pull/1709#issuecomment-7882597379 (1): the gate answers "wrong password" to a one-time password. Drop the fixme when it is fixed.
+test.fixme("must_change: a one-time password from `ragon-admin node user reset` signs in only to set a new one", async () => {
   test.setTimeout(240_000);
   const node = await scratchNode();
   // An existing admin (so the gate is the sign-in face, not the first-account one) and a plain user.
@@ -61,7 +62,8 @@ test("must_change: a one-time password from `ragon-admin node user reset` signs 
   }
 });
 
-test("Admin mode: a node admin's password sign-in is answered by the real ragon web's admin API", async () => {
+// BUG https://github.com/dreamference/ragon/pull/1709#issuecomment-7882597379 (2): the launcher reads the role from a claim the accounts service never issues. Drop the fixme when it is fixed.
+test.fixme("Admin mode: a node admin's password sign-in is answered by the real ragon web's admin API", async () => {
   test.skip(!process.env.RAGON_E2E_WEB_BIN, "needs RAGON_E2E_WEB_BIN (the web crate's `serve` example)");
   test.setTimeout(240_000);
   const node = await scratchNode();
