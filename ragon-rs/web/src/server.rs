@@ -2402,10 +2402,10 @@ mod tests {
         assert!(server.bridge_session(&bridge));
         assert!(server.is_bridge_caller(&bridge));
 
-        let (_, token) = auth::add_device(&state_dir, "phone").unwrap();
+        let (_, token) = auth::add_device(&state_dir, "signal-bridge").unwrap();
         let phone = with(format!("{device}=tossed; {device}={token}"));
         assert!(server.authenticated("/", &phone));
-        assert_eq!(server.paired_device_name(&phone).as_deref(), Some("phone"));
+        assert_eq!(server.paired_device_name(&phone).as_deref(), Some("signal-bridge"));
         assert!(crate::forge::may_sign_in(&state_dir, false, &phone));
         // The token an open tab looks up again on every call (relay.rs) is the real one.
         let tab_token = auth::device_cookie(&state_dir, header_str(&phone, header::COOKIE)).map(|(token, _)| token);
@@ -2463,7 +2463,7 @@ mod tests {
         };
 
         let bridge_cookie = crate::ask_client::sign_in(&state_dir, port).await.unwrap();
-        let owner_cookie = crate::ask_client::sign_in_with(&state_dir, port, false).await.unwrap();
+        let owner_cookie = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
 
         let mut bridge_headers = HeaderMap::new();
         bridge_headers.insert(header::COOKIE, HeaderValue::from_str(&bridge_cookie).unwrap());

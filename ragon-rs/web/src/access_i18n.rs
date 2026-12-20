@@ -427,6 +427,11 @@ mod tests {
     fn english_pages_serve_unchanged_but_for_the_root_attributes() {
         for (name, page) in PAGES {
             let served = localize_to(page, "en");
+            if !page.contains("<html") {
+                // A fragment that is placed into a page has no root of its own.
+                assert_eq!(served, *page, "{name}");
+                continue;
+            }
             assert!(served.contains("<html dir=\"ltr\" lang=\"en\""), "{name}");
             assert_eq!(served.replacen("<html dir=\"ltr\" lang=\"en\"", "<html lang=\"en\"", 1), page, "{name}");
         }

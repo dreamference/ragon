@@ -1994,7 +1994,7 @@ for line in sys.stdin:
         // `/api/automations`) can be queried while repair is still gated.
         let login_code = auth::issue_login_code(&codex_home.join("web")).unwrap();
         let login_req = format!(
-            "GET /login?code={login_code} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            "GET /login?code={login_code}&bridge=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
         );
         let mut login_stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         login_stream.write_all(login_req.as_bytes()).await.unwrap();
