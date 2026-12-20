@@ -243,12 +243,8 @@ export class AskSession {
     this.sent.push(now);
     const turn: Turn = { id: this.nextId++, words, area: context.area, node: context.node };
     const history = this.history();
-    const card = this.turns.find(item => item.proposal === "open");
-    const review = card?.reply?.kind === "proposal" ? card.reply.proposal.review : undefined;
-    // A chat turn interrupts the sequence even if its response is lost.
-    this.nextReview = undefined;
-    if (review?.hasNext) review.hasNext = false;
-    const pendingReview = review?.id;
+    const card = this.turns.find(item => item.proposal === "open" && item.area === context.area && item.node === context.node);
+    const pendingReview = card?.reply?.kind === "proposal" ? card.reply.proposal.review?.id : undefined;
     this.start(turn, { ...context, history, pendingReview: pendingReview ?? "none" });
     return "sent";
   }
@@ -282,7 +278,7 @@ export class AskSession {
     }
     if (controller.signal.aborted) return;
     this.controller = undefined;
-    this.settle(turn, reply);
+    this.settle(turn, reply, context.pendingReview);
     this.trim();
     if (!this.continueReview()) this.changed();
   }
@@ -296,7 +292,7 @@ export class AskSession {
     return true;
   }
 
-  private settle(turn: Turn, reply: AskReply | { kind: "failed" }): void {
+  private settle(turn: Turn, reply: AskReply | { kind: "failed" }, pendingReview?: string): void {
     if (reply.kind === "throttled") {
       this.notice = { kind: "throttled", seconds: Math.max(1, Math.ceil(reply.retryAfterMs / 1000)) };
     }
@@ -313,7 +309,8 @@ export class AskSession {
     // drop it, which the answering route marks `dismiss` (row 59).
     const supersedes = turn.reply.kind === "proposal" && !turn.withheld;
     const answer = turn.reply.kind === "answer" ? turn.reply : undefined;
-    const withdrawn = answer?.withdrawnFollowUp;
+    // A lost response may have interrupted this review on the server. An explicit rejection leaves it intact.
+    const withdrawn = answer?.withdrawnFollowUp ?? (reply.kind === "failed" ? pendingReview : undefined);
     if (supersedes || (answer?.dismiss && !withdrawn)) {
       for (const other of this.turns) if (other !== turn && other.proposal === "open") other.proposal = "discarded";
     }

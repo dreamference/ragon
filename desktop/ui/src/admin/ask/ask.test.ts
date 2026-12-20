@@ -285,6 +285,26 @@ describe("Ask session limits (18.2)", () => {
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])("preserves the continuation on a rejected chat (different node: %s)", async differentNode => {
+    const { port: answer, ask } = port(words => words === "Prepare both cards." ? {
+      kind: "proposal",
+      proposal: {
+        action: "node.group.remove", node: context.node, inputs: { group: "eng" },
+        review: { id: "rv-group", expiresAt: "2099-01-01T00:00:00Z", hasNext: true },
+      },
+    } : { kind: "refusal", text: "" });
+    const session = new AskSession(answer);
+    session.send("Prepare both cards.", context);
+    await session.idle();
+    const card = session.snapshot().turns[0].id;
+    const chat = differentNode ? { ...context, node: "another-node" } : context;
+    session.send("How is this node doing?", chat);
+    await session.idle();
+    expect(ask).toHaveBeenLastCalledWith("How is this node doing?",
+      expect.objectContaining({ pendingReview: differentNode ? "none" : "rv-group" }), expect.anything());
+    expect(session.openProposal(card)?.review?.hasNext).toBe(true);
+  });
+
   it("preserves the exact ID when the server dismisses an open wipe", () => {
     expect(askReply({
       status: 200,
