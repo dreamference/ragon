@@ -16,9 +16,12 @@ best-of-3 33/44 and 33.0/44 against single runs of 29-31; version 2 (32.33/44) w
 """
 
 import json
+import os
 import random
 import re
+import ssl
 import urllib.request
+from pathlib import Path
 from collections.abc import Callable, Sequence
 from typing import Any, Final
 
@@ -264,6 +267,32 @@ class NightShiftChooser:
             "chosen": sorted(i for i, p in points.items() if p == top),
         }
 
+    @staticmethod
+    def gate_credential() -> str | None:
+        """The bearer the Model Gate wants of an unattended caller (AUTH §13), if there is one.
+
+        `RAGON_API_KEY` wins; else the node's service key file. None on a node without accounts.
+        """
+        key = os.environ.get("RAGON_API_KEY", "").strip()
+        if key:
+            return key
+        try:
+            from dreamference.node.service_key import ServiceKey
+        except ImportError:  # the standalone chooser test ships without the package
+            return None
+        return ServiceKey.read()
+
+    @staticmethod
+    def gate_opener() -> urllib.request.OpenerDirector:
+        """An opener with no proxy that trusts the node's own CA for an https gate (AUTH §6)."""
+        context = ssl.create_default_context()
+        ca = Path("~/.local/share/dreamference/tls/ca.pem").expanduser()
+        if ca.is_file():
+            context.load_verify_locations(cafile=str(ca))
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
+        )
+
     @classmethod
     def server_judge(
         cls,
@@ -290,14 +319,16 @@ class NightShiftChooser:
             Compare: (A, B) -> (rating of A, rating of B), or None.
         """
         base = server.rstrip("/").removesuffix("/v1") + "/v1"
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = cls.gate_opener()
+        credential = cls.gate_credential()
         model: dict[str, str] = {}
 
         def request(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
             data = None if payload is None else json.dumps(payload).encode()
-            req = urllib.request.Request(
-                base + path, data=data, headers={"Content-Type": "application/json"}
-            )
+            headers = {"Content-Type": "application/json"}
+            if credential:
+                headers["Authorization"] = f"Bearer {credential}"
+            req = urllib.request.Request(base + path, data=data, headers=headers)
             with opener.open(req, timeout=timeout) as response:
                 return json.loads(response.read())
 
