@@ -44,7 +44,9 @@ def test_only_the_mac_client_build_runs_the_sandbox_shell_test_with_the_gate() -
     names = [s.get("name") for s in steps]
     at = names.index("Test the desk PATH in a real sandbox")
     step = steps[at]
-    assert at > names.index("Smoke test") > names.index("Bin directory") > names.index("Build ragon")
+    assert (
+        at > names.index("Smoke test") > names.index("Bin directory") > names.index("Build ragon")
+    )
     assert step["if"] == "runner.os == 'macOS'"
     assert "test -x" in step["run"] and "RAGON_RELEASE_GATE=1" in step["run"]
     assert "--test sandbox_shell" in step["run"]
