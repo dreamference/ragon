@@ -24,6 +24,16 @@ can differ.
 
 ### Admin mode in the browser
 
+On a web home linked to an account, enter your username and password on the opening page.
+This works on the node itself, on the home network, and through remote access on the overlay.
+The page also offers the local sign-in command and device pairing. On a new home, use one of
+those methods for the first account sign-in.
+
+The browser stays signed in as that account. Open **Account → Sessions** to see its **Browser**
+entry or revoke it. An incorrect password makes the next try wait longer. Ten failed checks
+lock password sign-in for that account from that address for 15 minutes. Other addresses and
+paired devices keep working.
+
 When signed in with an `admin` account, the top bar shows **Ask / Work / Admin**: Admin opens the fleet dashboard, durable jobs, node and account controls, sidecars and the air-gap switch, TLS key and certificate inventory, and scrubbed support bundles. See [Admin mode](admin.md).
 
 ### A phone or another computer
