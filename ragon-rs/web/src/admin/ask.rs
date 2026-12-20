@@ -237,7 +237,9 @@ impl Reference {
                 let hits = words.iter().filter(|word| doc.text.contains(word.as_str())).count();
                 let here = usize::from(doc.control_page.is_some() && doc.control_page.as_deref() == page) + 3 * usize::from(control.is_some_and(|id| doc.id == id));
                 let prior_hits = history.iter().filter(|word| doc.text.contains(word.as_str())).count();
-                (hits > 0 || here > 0 || prior_hits > 0).then_some(((hits * 4 + here, prior_hits), order, doc))
+                // A prior match beats an unrelated page control, but never a current word or selected control.
+                let score = hits * 4 + here.max(usize::from(prior_hits > 0));
+                (score > 0).then_some(((score, prior_hits), order, doc))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -2057,6 +2059,9 @@ mod tests {
         let prior = words("Make an admin invite for a day and check service status");
         reference().page_excerpt_into(&mut context, "Enable it here.", &prior, "forge", Some("forge.on"), EXCERPT_MAX);
         assert!(context.contains("control forge.on on page forge"));
+        let mut context = "x".repeat(EXCERPT_MAX / 2);
+        reference().page_excerpt_into(&mut context, "bravo", &words("Remove a node"), "developer", None, EXCERPT_MAX);
+        assert!(context.contains("action node.remove:"));
     }
 
     #[test]
