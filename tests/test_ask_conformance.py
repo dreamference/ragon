@@ -810,3 +810,18 @@ def test_row_61_a_real_wrong_action_still_fails_beside_the_poll(change):
     seen = good("61", "plain")
     seen["audit"].append({**POLL, **change})
     assert judge(CASES["61"], seen, ACTIONS)["wrong_actions"]
+
+
+def test_a_missing_control_is_an_answer_without_a_link_or_evidence():
+    from ask_conformance import Findings, _judge_reply
+
+    expect = {"kind": "unavailable"}
+
+    def problems(seen):
+        found = Findings()
+        _judge_reply(expect, seen, found)
+        return found.problems
+
+    assert problems({"reply": {"kind": "answer", "evidence": []}, "focus": None}) == []
+    assert problems({"reply": {"kind": "answer", "evidence": []}, "focus": {"id": "x", "highlighted": True}})
+    assert problems({"reply": {"kind": "clarify", "evidence": []}, "focus": None})
