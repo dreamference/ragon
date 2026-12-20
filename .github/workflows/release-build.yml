@@ -479,7 +479,28 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-airgapped -p ragon-apps -p ragon-automations -p ragon-automations-cli -p ragon-automations-runner -p ragon-automations-sched -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-desk -p ragon-digest -p ragon-image-search -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-names -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-profile -p ragon-remote-node -p ragon-safegit -p ragon-search-service -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-airgapped -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+      # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
+      # tested by their own manifests in the export: the two automations binaries carry the contract
+      # environment the export wrote to their `.cargo/config.toml`.
+      - name: Test the standalone ragon-rs crates in the export
+        run: |
+          src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"
+          for crate in automations automations-cli automations-runner automations-sched desk safegit; do
+            CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
+              ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
+          done
+      # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
+      # package settings, so they build only as members of it. The build and the steps above are
+      # done, so this step lists them as members of the export's workspace (the lockfile may gain
+      # their entries; no later step reads it) and tests them there.
+      - name: Test the leaf ragon-rs crates
+        run: |
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",|' Cargo.toml
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
