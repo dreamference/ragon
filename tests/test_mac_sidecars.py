@@ -2,8 +2,10 @@
 
 import json
 import plistlib
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -360,47 +362,91 @@ def test_a_slow_embedder_refusal_stops_the_daemon_before_the_service(tmp_path, m
 
     from dreamference.chat import image_search_service, mac_image_daemon
 
-    def slow_refusal(_argv):
+    def slow_refusal(_argv, **_kwargs):
         time.sleep(1.0)
         return 2
 
     served: list[bool] = []
     monkeypatch.setattr(mac_image_daemon.siglip_onnx_server, "main", slow_refusal)
-    monkeypatch.setattr(mac_image_daemon, "embedder_listening", lambda _port: False)
     monkeypatch.setattr(image_search_service, "serve", lambda **_kw: served.append(True))
     assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 2
     assert not served
 
 
-def test_an_embedder_crash_or_timeout_stops_the_daemon_before_the_service(
-    tmp_path, monkeypatch
-) -> None:
-    """A load error the daemon does not name, or an embedder that never listens, exits nonzero."""
+def test_an_embedder_crash_stops_the_daemon_before_the_service(tmp_path, monkeypatch) -> None:
+    """A load error the daemon does not name exits nonzero."""
     from dreamference.chat import image_search_service, mac_image_daemon
 
     served: list[bool] = []
     monkeypatch.setattr(image_search_service, "serve", lambda **_kw: served.append(True))
-    monkeypatch.setattr(mac_image_daemon, "embedder_listening", lambda _port: False)
 
     class InvalidProtobufError(Exception):
         """Stands in for ONNX Runtime's error, which is outside any tuple the daemon names."""
 
-    def corrupt(_argv):
+    def corrupt(_argv, **_kwargs):
         raise InvalidProtobufError("bad model")
 
     monkeypatch.setattr(mac_image_daemon.siglip_onnx_server, "main", corrupt)
     assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 1
 
-    import threading
+    assert not served
+
+
+def test_embedder_deadline_expires_while_loading(tmp_path, monkeypatch) -> None:
+    from dreamference.chat import image_search_service, mac_image_daemon
 
     release = threading.Event()
-    monkeypatch.setattr(
-        mac_image_daemon.siglip_onnx_server, "main", lambda _argv: release.wait(5) and 0
-    )
+    entered = threading.Event()
+    served = threading.Event()
+    result = []
+
+    def loading(_argv, **_kwargs):
+        entered.set()
+        release.wait()
+        return 0
+
+    monkeypatch.setattr(siglip_onnx_server, "main", loading)
     monkeypatch.setattr(mac_image_daemon, "EMBEDDER_WAIT_S", 0.3)
-    assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 1
-    release.set()
-    assert not served
+    monkeypatch.setattr(image_search_service, "serve", lambda **_kw: served.set())
+    wrapper = threading.Thread(
+        target=lambda: result.append(mac_image_daemon.main(["--model-dir", str(tmp_path)]))
+    )
+    wrapper.start()
+    try:
+        assert entered.wait(2)
+        wrapper.join(timeout=2)
+        assert result == [1]
+        assert not served.is_set()
+    finally:
+        release.set()
+        wrapper.join(timeout=2)
+
+
+def test_other_listener_cannot_start_search(tmp_path, monkeypatch) -> None:
+    from dreamference.chat import image_search_service, mac_image_daemon
+    from dreamference.chat.searxng_macos import LOOPBACK
+
+    for name in ("text_model.onnx", "vision_model.onnx", "tokenizer.json"):
+        (tmp_path / name).touch()
+    served = threading.Event()
+    load_done = threading.Event()
+
+    def load(*_args):
+        served.wait(0.5)
+        load_done.set()
+        return siglip_onnx_server.StubSiglipBackend()
+
+    monkeypatch.setattr(siglip_onnx_server.OnnxSiglipBackend, "load", load)
+    monkeypatch.setattr(image_search_service, "serve", lambda **_kw: served.set())
+    with socket.socket() as listener:
+        listener.bind((LOOPBACK, 0))
+        listener.listen()
+        monkeypatch.setattr(siglip_onnx_server, "DEFAULT_PORT", listener.getsockname()[1])
+        try:
+            assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 1
+            assert not served.is_set()
+        finally:
+            assert load_done.wait(2)
 
 
 def test_the_daemon_serves_the_search_service_on_loopback_once_the_embedder_listens(
@@ -413,17 +459,30 @@ def test_the_daemon_serves_the_search_service_on_loopback_once_the_embedder_list
     from dreamference.chat.searxng_macos import LOOPBACK
 
     calls: list[dict] = []
-    import threading
-
+    for name in ("text_model.onnx", "vision_model.onnx", "tokenizer.json"):
+        (tmp_path / name).touch()
     release = threading.Event()
+    stopped = threading.Event()
+
+    def run_server(_server):
+        release.wait()
+        stopped.set()
+
+    monkeypatch.setattr(siglip_onnx_server, "DEFAULT_PORT", 0)
     monkeypatch.setattr(
-        mac_image_daemon.siglip_onnx_server, "main", lambda _argv: release.wait(5) and 0
+        siglip_onnx_server.OnnxSiglipBackend,
+        "load",
+        lambda *_args: siglip_onnx_server.StubSiglipBackend(),
     )
-    monkeypatch.setattr(mac_image_daemon, "embedder_listening", lambda _port: True)
+    monkeypatch.setattr(siglip_onnx_server.ThreadingHTTPServer, "serve_forever", run_server)
     monkeypatch.setattr(image_search_service, "serve", lambda **kw: calls.append(kw))
     monkeypatch.setattr(os, "environ", {})
-    assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 0
-    release.set()
+    monkeypatch.setattr(mac_image_daemon, "EMBEDDER_WAIT_S", 2)
+    try:
+        assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 0
+    finally:
+        release.set()
+        assert stopped.wait(2)
     secret = (tmp_path / "secret").read_text().strip()
     assert calls == [{"secret": secret, "host": LOOPBACK}]
     assert LOOPBACK in os.environ[image_search_service.SIGLIP_URL_ENV]
