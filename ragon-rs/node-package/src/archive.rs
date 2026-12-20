@@ -281,6 +281,28 @@ mod tests {
     }
 
     #[test]
+    fn read_capped_accepts_exactly_the_cap_and_refuses_one_byte_more_or_bad_utf8() {
+        assert_eq!(read_capped(&b"abcd"[..], 4, "x").unwrap(), "abcd");
+        assert!(read_capped(&b"abcde"[..], 4, "x").unwrap_err().contains("larger than 4"));
+        assert!(read_capped(&[0xff, 0xfe][..], 4, "x").unwrap_err().contains("could not read x"));
+    }
+
+    #[test]
+    fn parse_sums_skips_lines_without_a_name_and_keeps_names_with_spaces() {
+        let sums = parse_sums("ABCD  one.zip
+
+lonely
+ef01 *two.zip
+1234   spaced name.zip  
+5678  
+");
+        assert_eq!(sums.get("one.zip").map(String::as_str), Some("abcd"));
+        assert_eq!(sums.get("two.zip").map(String::as_str), Some("ef01"));
+        assert_eq!(sums.get("spaced name.zip").map(String::as_str), Some("1234"));
+        assert_eq!(sums.len(), 3, "{sums:?}");
+    }
+
+    #[test]
     fn the_signed_sums_must_name_the_archive_with_its_checksum() {
         let dir = tmp();
         let zip = dir.join("a.zip");
