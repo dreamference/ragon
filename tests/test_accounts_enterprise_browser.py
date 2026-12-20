@@ -146,9 +146,9 @@ class Stack:
 
     def session_of(self, seen):
         """The session the page kept in the browser, verified by the accounts service's own key."""
-        assert SESSION_KEY in seen["storage"], seen
-        session = json.loads(seen["storage"][SESSION_KEY])
-        return session, self.node.signer.verify(session["access_token"])
+        assert SESSION_KEY in seen["storage"], "the page stored no session"
+        session = Secret(json.loads(seen["storage"][SESSION_KEY]))
+        return session, Secret(self.node.signer.verify(session["access_token"]))
 
 
 @pytest.fixture
@@ -167,8 +167,10 @@ def test_a_company_person_new_to_the_node_chooses_a_name_and_the_page_takes_the_
     assert first["suggested"] and first["firstIntro"], first
     assert first["visible"] == ["done"], first
     session, claims = stack.session_of(first)
-    assert claims["preferred_username"] == "dana"
-    assert store.refresh_token_valid(session["refresh_token"])
+    named = claims["preferred_username"] == "dana"
+    assert named, "the session is not dana's"
+    valid = store.refresh_token_valid(session["refresh_token"])
+    assert valid, "the refresh token of the new session is not valid"
     dana = store.user_by_name("dana")
     assert dana["role"] == "user" and store.password_state("dana", "") == "none"
     assert len(store.list_users()) == before + 1
@@ -177,7 +179,8 @@ def test_a_company_person_new_to_the_node_chooses_a_name_and_the_page_takes_the_
     # The link is real: a new browser signs in with the company alone and is dana again.
     again = stack.drive("company", "second")
     assert again["afterProvider"] == ["done"] and again["visible"] == ["done"], again
-    assert stack.session_of(again)[1]["sub"] == dana["user_id"]
+    same = stack.session_of(again)[1]["sub"] == dana["user_id"]
+    assert same, "the new browser did not sign in as dana"
     assert len(store.list_users()) == before + 1  # no second account
 
 
@@ -189,7 +192,8 @@ def test_an_existing_account_is_linked_in_the_browser_and_then_signs_in_with_the
     status, _, session = node.oauth.token(
         {"content-type": "application/json"}, json.dumps(grant).encode()
     )
-    assert status == 200, session
+    assert status == 200, f"the password grant answered {status}"
+    session = Secret(session)
     assert AccountsEnterpriseLinks(node.state).link_for_user(bob["user_id"]) is None
     # The signed-in person's browser starts the link at the web (its cookie is what the callback
     # needs), signs in again at the provider, and the web callback says the link was made.
@@ -202,9 +206,11 @@ def test_an_existing_account_is_linked_in_the_browser_and_then_signs_in_with_the
     seen = stack.drive("company", "assigned")
     assert seen["afterProvider"] == ["done"] and seen["visible"] == ["done"], seen
     stored, claims = stack.session_of(seen)
-    assert claims["sub"] == bob["user_id"] and claims["preferred_username"] == "bob"
-    assert store.refresh_token_valid(stored["refresh_token"])
-    assert "POST /auth/enterprise/session 200" in seen["net"], seen["net"]
+    is_bob = claims["sub"] == bob["user_id"] and claims["preferred_username"] == "bob"
+    assert is_bob, "the company session is not bob's"
+    valid = store.refresh_token_valid(stored["refresh_token"])
+    assert valid, "the refresh token of the company session is not valid"
+    assert "POST /auth/enterprise/session 200" in seen["net"], "the page did not post the session"
     # Unlinking, by the person with their password (the real route, over the accounts service).
     request = urllib.request.Request(
         f"http://127.0.0.1:{stack.service.server_address[1]}/ragon/v1/users/me/sign-in-methods",
@@ -218,7 +224,8 @@ def test_an_existing_account_is_linked_in_the_browser_and_then_signs_in_with_the
     with urllib.request.urlopen(request, timeout=10) as answer:
         assert answer.status == 200 and json.loads(answer.read())["unlinked"] is True
     assert AccountsEnterpriseLinks(node.state).link_for_user(bob["user_id"]) is None
-    assert not store.refresh_token_valid(stored["refresh_token"])  # the company session ended
+    still_valid = store.refresh_token_valid(stored["refresh_token"])
+    assert not still_valid, "the refresh token is still valid after unlink"
     users = len(store.list_users())
     # The same provider sign-in no longer reaches bob: the page holds it as a new person and no
     # session is stored.
