@@ -127,7 +127,10 @@ def sha(data):
 def engine_tarball(members=None):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        for name, body in (members or {"bin/ragon-serve": b"#!/bin/sh\n", "sidecars/python/bin/python3": b"#!/bin/sh\n"}).items():
+        for name, body in (
+            members
+            or {"bin/ragon-serve": b"#!/bin/sh\n", "sidecars/python/bin/python3": b"#!/bin/sh\n"}
+        ).items():
             info = tarfile.TarInfo(name)
             info.mode = 0o755
             if isinstance(body, tuple):  # ("link", target): a symbolic link member
