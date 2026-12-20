@@ -49,6 +49,49 @@ def _problems() -> list[str]:
     return found
 
 
+FLAG: Final[re.Pattern[str]] = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
+
+
+def _flags(parser: argparse.ArgumentParser) -> set[str]:
+    """Return every long option the parser (and its nested subparsers) accepts."""
+    found: set[str] = set()
+    for action in parser._actions:
+        found.update(o for o in action.option_strings if o.startswith("--"))
+        if isinstance(action, argparse._SubParsersAction):
+            for child in action.choices.values():
+                found |= _flags(child)
+    return found
+
+
+def _flag_problems() -> tuple[int, list[str]]:
+    """Return (flags checked, documented ``ragon-admin ... --flag`` the parser rejects)."""
+    top = _choices(DreamferenceCLIController.build_parser()) or {}
+    checked, bad = 0, []
+    for path in _doc_files():
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for match in COMMAND.finditer(line):
+                group, sub = match.groups()
+                if group not in top:
+                    continue
+                if any(a.nargs == argparse.REMAINDER for a in top[group]._actions):
+                    continue  # forwards unparsed to another binary, which owns its options
+                subs = _choices(top[group]) or {}
+                parser = subs.get(sub) if sub in subs else top[group]
+                rest = re.split(r"[`|]|\s&&\s|;", line[match.end() :], maxsplit=1)[0]
+                for flag in FLAG.findall(rest):
+                    checked += 1
+                    if flag not in _flags(parser) | {"--help"}:
+                        bad.append(f"{path.relative_to(ROOT)}:{number}: ragon-admin {group} {sub or ''} {flag}")
+    return checked, bad
+
+
+def test_every_flag_documented_on_a_ragon_admin_command_exists() -> None:
+    """A flag renamed in the parser must also change in the docs (the check is not vacuous)."""
+    checked, bad = _flag_problems()
+    assert checked > 20
+    assert bad == []
+
+
 def test_the_parser_has_commands_to_check() -> None:
     """The guard is not vacuous: the parser has groups and the docs name commands."""
     assert _choices(DreamferenceCLIController.build_parser())
