@@ -197,7 +197,7 @@ jobs:
           npm run typecheck
           npm test
           npm run package
-          npx vitest run src/credentials.test.ts
+          npm run test:bundles
           echo "APP=$PWD/out/Ragon-darwin-${{ matrix.arch }}/Ragon.app" >> "$GITHUB_ENV"
 
       # The Developer ID, after `package`: its postPackage hook flips the fuses, which leaves an

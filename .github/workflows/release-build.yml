@@ -323,6 +323,7 @@ jobs:
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
           npx vitest run src/credentials.test.ts
+          npm run test:bundles
       # The account and local-index calls against the ragon this build bundles, not a stand-in script
       # (fake-tests audit rows 102, 104): a field renamed in `ragon login status --json` fails here.
       - name: Desktop calls against the bundled ragon
