@@ -3443,11 +3443,15 @@ async fn run(
         let asked_risk = if destructive && submission.is_none() { "danger" } else { risk.as_str() };
         let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
         if caller.owner {
-            // Accounts off, at the node itself: the node's own name stands for the password.
+            // Accounts off, at the node itself: the node's own name stands for the password. A blank
+            // proof is no proof, and a node whose name cannot be read now (gone from the fleet, or
+            // nameless) accepts none: nothing runs (x2-secrev-1696 round 2).
             let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
-            match given {
+            match given.map(str::trim).filter(|typed| !typed.is_empty()) {
                 None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": asked_risk, "confirm": "nodeName" })),
-                Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" })),
+                Some(typed) if name.trim().is_empty() || !crate::auth::same_secret(typed, name.trim()) => {
+                    return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" }));
+                }
                 Some(_) => {}
             }
         } else {

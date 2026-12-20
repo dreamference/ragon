@@ -858,6 +858,22 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
     assert_eq!(runs(&env), 0);
     assert_eq!(send(&env, &danger(3, Some("studio"))).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 1);
+    // A blank proof is none (x2-secrev-1696 round 2).
+    assert_eq!(send(&env, &danger(4, Some("   "))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    // The node's name cannot be read at confirmation (nameless, or gone): no proof is accepted and
+    // nothing is dispatched, the air gap switched off included.
+    for name in ["", "   "] {
+        env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: name.into() }, NodeInfo { id: N2.into(), name: "attic".into() }])));
+        for (nonce, action, inputs) in [(5, "node.disable", json!({})), (6, "airgap.set", json!({ "level": "off" }))] {
+            for (i, typed) in [" ", "studio", "x"].into_iter().enumerate() {
+                let mut body = run_body(N1, action, inputs.clone(), nonce * 10 + i as u32 + if name.is_empty() { 0 } else { 100 });
+                body["stepUp"] = json!(typed);
+                let (status, body) = send(&env, &own(Spec::post("run", body))).await;
+                assert!(matches!(status, StatusCode::PRECONDITION_REQUIRED | StatusCode::FORBIDDEN), "{action} {name:?} {typed:?}: {status} {body}");
+            }
+        }
+    }
+    assert_eq!(runs(&env), 1);
 }
 
 // T7: the overlay is decided from the connection.
