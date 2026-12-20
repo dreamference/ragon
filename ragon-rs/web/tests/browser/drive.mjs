@@ -6,6 +6,12 @@
 // default desktop/electron of this checkout.
 import { createRequire } from "node:module";
 import path from "node:path";
+import { createHmac } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import http from "node:http";
+import https from "node:https";
+import os from "node:os";
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +31,23 @@ async function signedInAccount(page, user, password) {
 }
 
 const rows = (page, id) => page.locator(`#${id} tr`);
+
+// The overlay's HTTPS front is external to ragon: it terminates TLS and forwards Host and Origin as the
+// browser sent them. A throw-away certificate stands in for the overlay's; returns its port.
+async function startFront(front) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rg-front-"));
+  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", `/CN=${front}`, "-addext", `subjectAltName=DNS:${front}`, "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem")], { stdio: "ignore" });
+  const server = https.createServer({ key: fs.readFileSync(path.join(dir, "k.pem")), cert: fs.readFileSync(path.join(dir, "c.pem")) }, (req, res) => {
+    const upstream = http.request({ host: "127.0.0.1", port: new URL(base).port, path: req.url, method: req.method, headers: req.headers }, (answer) => {
+      res.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(res);
+    });
+    req.pipe(upstream);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return server.address().port;
+}
 
 const scenarios = {
   // Row 65: revoke one session from the page, then all of them.
@@ -130,14 +153,51 @@ const scenarios = {
     await page.waitForSelector("#signed-in:not([hidden])", { timeout: 15000 });
     return { usage: usage.trim() };
   },
+  // Audit row 75: a Telegram Mini App opens the locked front, shows its pairing code, the bot's
+  // owner approves it through the real route, and the SAME open page reloads into the app without
+  // anyone reloading it. args: bot token, telegram user id, front host name.
+  async telegram(page, browser) {
+    const [token, userId, front] = args;
+    const authDate = Math.floor(Date.now() / 1000);
+    const check = `auth_date=${authDate}\nuser={"id":${userId}}`;
+    const secret = createHmac("sha256", "WebAppData").update(token).digest();
+    const hash = createHmac("sha256", secret).update(check).digest("hex");
+    const initData = `auth_date=${authDate}&user=${encodeURIComponent(`{"id":${userId}}`)}&hash=${hash}`;
+    const response = await page.goto(`https://${front}/#tgWebAppData=${encodeURIComponent(initData)}&tgWebAppThemeParams=%7B%7D`);
+    if (response.status() !== 401) throw new Error(`front status ${response.status()}`);
+    await page.waitForFunction(() => (document.querySelector("main h1")?.textContent || "").includes("Approve this device"));
+    const shown = (await page.textContent("main p")).trim();
+    await page.evaluate(() => { window.__notReloaded = true; });
+    // The bot's owner: a bridge session (what `ragon chat` holds) lists and approves the request.
+    const { request } = createRequire(path.join(root, "package.json"))("playwright");
+    const owner = await request.newContext();
+    const login = await owner.get(`${base}/login?code=${code}&bridge=1`);
+    if (!login.ok()) throw new Error(`bridge login ${login.status()}`);
+    const listed = await (await owner.get(`${base}/api/telegram/pending-pairs`)).json();
+    const pending = (listed.pending || []).find((p) => p.code === shown);
+    if (!pending) throw new Error(`no pending request with code ${shown}: ${JSON.stringify(listed)}`);
+    const approved = await owner.post(`${base}/api/telegram/pending-pairs/approve`, { headers: { Origin: base }, data: { id: pending.id } });
+    if (!approved.ok()) throw new Error(`approve ${approved.status()}`);
+    // Nothing else is done to the page: it must leave the locked front by itself.
+    await page.waitForFunction(() => window.__notReloaded === undefined && document.documentElement.dataset.unpaired !== "1", null, { timeout: 20000 });
+    const heading = ((await page.textContent("body")) || "").slice(0, 120);
+    if (heading.includes("Approve this device")) throw new Error("page still shows the pairing code");
+    const cookies = (await page.context().cookies()).map((c) => c.name);
+    if (!cookies.includes("ragon_device")) throw new Error(`no device cookie: ${cookies}`);
+    return { code: shown };
+  },
 };
 
 // RAGON_CHROMIUM names a Chromium binary when the installed one is not the version Playwright expects.
-const browser = await chromium.launch({ headless: true, executablePath: process.env.RAGON_CHROMIUM || undefined });
+// The Telegram scenario opens the HTTPS-front's name (port-less Host, as behind the overlay's front):
+// Chromium maps that name to the test server's port.
+const frontMap = scenario === "telegram" ? [`--host-resolver-rules=MAP ${args[2]} 127.0.0.1:${await startFront(args[2])}`, "--ignore-certificate-errors"] : [];
+const browser = await chromium.launch({ headless: true, executablePath: process.env.RAGON_CHROMIUM || undefined, args: frontMap });
 let status = 0;
 try {
   const page = await browser.newPage();
   page.on("console", (m) => log.push(`${m.type()}: ${m.text()}`));
+  page.on("response", async (r) => { if (r.status() >= 400) log.push(`http ${r.status()} ${r.url()} ${(await r.text().catch(() => "")).slice(0, 160)}`); });
   page.on("pageerror", (e) => log.push(`pageerror: ${e.message}`));
   const result = await scenarios[scenario](page, browser);
   process.stdout.write(`${JSON.stringify(result)}\n`);

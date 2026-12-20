@@ -234,3 +234,23 @@ async fn signed_out_front_and_sidecar_routes_answer_as_recorded() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && text.contains("8 passed"), "live sidecar conformance: {text}{}", String::from_utf8_lossy(&output.stderr));
 }
+
+/// Audit row 75: a Mini App launch on the locked front shows its pairing code, the bot's owner approves
+/// it through the real route, and the page that is already open reloads into the app by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn telegram_front_reloads_by_itself_once_the_bot_approves() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture_with("telegram", &[], |c| {
+        c.public_names = vec!["node.example.ts.net".to_string()];
+        let chat = c.codex_home.join("chat");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::write(chat.join("telegram.json"), r#"{"token":"7:tok","consented":1,"users":[42]}"#).unwrap();
+    })
+    .await;
+    drive(&fx, "telegram", &["7:tok", "42", "node.example.ts.net"]).await;
+    let devices = auth::load_devices(&fx.server.config.state_dir);
+    assert_eq!(devices.len(), 1, "exactly the approved Mini App is paired");
+    assert_eq!(devices[0].name, "telegram-app");
+}
