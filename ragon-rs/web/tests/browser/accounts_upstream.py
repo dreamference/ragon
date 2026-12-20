@@ -50,19 +50,23 @@ def main() -> int:
     if mode == "probe":
         return probe(oauth, store, sys.argv[3:])
     refresh: dict[str, list[str]] = {}
+    session_ids: dict[str, list[int]] = {}
     for spec in sys.argv[3:]:
         name, password, *extra = spec.split(":")
         store.create_user(name, password)
         refresh[name] = []
+        session_ids[name] = []
         for _ in range(int(extra[0]) if extra else 0):
             status, payload = token(oauth, {"grant_type": "password", "username": name, "password": password})
             assert status == 200, payload
             refresh[name].append(payload["refresh_token"])
+            # The id the page's Revoke button names for this session.
+            session_ids[name].append(oauth.session_of({"authorization": "Bearer " + payload["access_token"]}))
         for _ in range(int(extra[1]) if len(extra) > 1 else 0):
             store.record_usage(name, "web", 7, 5)
     httpd = AccountsService.server(oauth, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    print(json.dumps({"port": httpd.server_address[1], "refresh": refresh}), flush=True)
+    print(json.dumps({"port": httpd.server_address[1], "refresh": refresh, "sessions": session_ids}), flush=True)
     sys.stdin.read()
     return 0
 

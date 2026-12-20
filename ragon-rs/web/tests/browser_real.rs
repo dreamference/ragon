@@ -54,6 +54,7 @@ struct Fixture {
     base: String,
     server: Arc<Server>,
     refresh: Value,
+    sessions: Value,
 }
 
 impl Drop for Fixture {
@@ -98,7 +99,7 @@ async fn fixture_with(tag: &str, users: &[&str], tune: impl FnOnce(&mut Config))
     tokio::spawn(async move {
         let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
     });
-    Fixture { dir, upstream, base: format!("http://127.0.0.1:{port}"), server, refresh: ready["refresh"].clone() }
+    Fixture { dir, upstream, base: format!("http://127.0.0.1:{port}"), server, refresh: ready["refresh"].clone(), sessions: ready["sessions"].clone() }
 }
 
 /// Runs one browser scenario; the page's JSON answer, or a panic carrying the page's console.
@@ -138,11 +139,16 @@ async fn account_page_revokes_exactly_the_session_it_names() {
     }
     let fx = fixture("sessions-one", &["alice:alice-pw-1:2"]).await;
     let tokens = refresh_tokens(&fx, "alice");
-    drive(&fx, "sessions", &["alice", "alice-pw-1", "2", "one"]).await;
-    // The page revoked one of the two seeded sessions (the one that is not this browser's): the
-    // accounts service refuses exactly one of their refresh tokens.
-    let live = tokens.iter().filter(|t| accepts(&fx, &["refresh", t])).count();
-    assert_eq!(live, 1, "one revoke must end one session, {live} of 2 seeded sessions are live");
+    let seen = drive(&fx, "sessions", &["alice", "alice-pw-1", "2", "one"]).await;
+    // The row the page revoked stands for one seeded session (named by the id in its DELETE): that
+    // session's refresh token alone is refused, the other seeded session still works.
+    let revoked = seen["revokedId"].as_str().unwrap().to_string();
+    let ids: Vec<String> = fx.sessions["alice"].as_array().unwrap().iter().map(|i| i.to_string()).collect();
+    let index = ids.iter().position(|id| *id == revoked).unwrap_or_else(|| panic!("revoked id {revoked} is not one of the seeded sessions {ids:?}"));
+    for (i, token) in tokens.iter().enumerate() {
+        let live = accepts(&fx, &["refresh", token]);
+        assert_eq!(live, i != index, "seeded session {i} (id {}) live={live}; the page revoked session {index}", ids[i]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

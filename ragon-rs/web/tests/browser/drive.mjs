@@ -57,9 +57,12 @@ const scenarios = {
     const total = Number(seeded) + 1;
     await page.waitForFunction((n) => document.querySelectorAll("#sessions tr").length === n, total);
     const other = rows(page, "sessions").filter({ hasNotText: "this browser" }).first();
+    // The id of the session the clicked row stands for is what the page sends in the DELETE.
+    const sent = page.waitForRequest((r) => r.method() === "DELETE" && /\/account\/sessions\/[^/]+$/.test(new URL(r.url()).pathname));
     await other.locator("button").click();
+    const revokedId = decodeURIComponent(new URL((await sent).url()).pathname.split("/").pop());
     await page.waitForFunction((n) => document.querySelectorAll("#sessions tr").length === n, total - 1);
-    if (mode === "one") return { before: total, afterOne: total - 1 };
+    if (mode === "one") return { before: total, afterOne: total - 1, revokedId };
     await page.click("#revoke-all");
     await page.click("#revoke-all-confirm");
     // Every session ends, this browser's too: the page falls back to the sign-in form.
