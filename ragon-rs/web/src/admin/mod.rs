@@ -1845,12 +1845,26 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             words: question.words.clone(),
             context: ask::ReviewContext::of(&question),
         });
-        if let Some(review) = &review {
-            reply.body["review"] = review.wire();
-        }
+        let wire = review.as_ref().map(ask::Review::wire);
         // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
-        if let Some(said) = kept {
-            server.admin.conversations.remember(&session, &question.words, &said, review);
+        // A held review offered again is kept only while the session still holds it: one discarded, cancelled
+        // or confirmed while the model answered stays ended, and the card is not shown (x2-secrev-1473 round 5).
+        let kept = match (kept, reply.reissued_from.clone()) {
+            (said, Some(from)) => {
+                let said = said.unwrap_or_else(|| ask::history_turn(&reply));
+                server.admin.conversations.remember_reissue(&session, &caller.user_id, &question.words, &said, review, &from)
+            }
+            (Some(said), None) => {
+                server.admin.conversations.remember(&session, &question.words, &said, review);
+                true
+            }
+            (None, None) => true,
+        };
+        if !kept {
+            return ask::review_ended();
+        }
+        if let Some(wire) = wire {
+            reply.body["review"] = wire;
         }
     }
     reply
@@ -3699,11 +3713,12 @@ async fn run(
                 desk.burn(&caller.user_id, id);
                 false
             } else {
-                let spent = desk.spend(&caller.user_id, id, &nonce);
-                if spent && let Some(from) = ticket.review.as_deref() {
-                    admin.conversations.drop_review_id(&session, &caller.user_id, from);
+                // One decision under the conversation lock: the review still held, the ticket spent and the
+                // review ended together, so a discard or a later answer never falls in between (x2-secrev-1473 round 5).
+                match ticket.review.as_deref() {
+                    Some(from) => admin.conversations.spend_review(&session, &caller.user_id, from, || desk.spend(&caller.user_id, id, &nonce)),
+                    None => desk.spend(&caller.user_id, id, &nonce),
                 }
-                spent
             }
         }
         None => true,
