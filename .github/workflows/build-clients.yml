@@ -241,6 +241,17 @@ jobs:
       # Apple's notary knows each binary from here on, so Gatekeeper accepts one that arrives with a
       # quarantine mark (downloaded by a browser). A bare binary cannot carry a stapled ticket; the
       # check is online. Notarising does not change the files.
+      # Audit row 155: Seatbelt keeps the desk PATH order. ragon-rs/desk/tests/sandbox_shell.rs runs the
+      # built ragon in a desk folder and in a code folder; RAGON_RELEASE_GATE=1 makes a missing
+      # prerequisite fail, never skip. The export holds the desk crate beside the build the steps above made.
+      - name: Desk sandbox PATH under Seatbelt
+        if: runner.os == 'macOS'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export RAGON_SANDBOX_TEST="$RAGON_BIN/ragon"
+          test -x "$RAGON_SANDBOX_TEST"
+          desk="$(python -c 'import os; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C; print(os.path.join(C, "src", "codex-rs", "ragon", "desk", "Cargo.toml"))')"
+          RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$RUNNER_TEMP/desk-target" cargo test --release --manifest-path "$desk" --test sandbox_shell -- --nocapture
       - name: Notarise the binaries
         if: ${{ steps.apple.outputs.sign == 'true' }}
         env:
