@@ -71,6 +71,8 @@ pub struct Control {
     pub id: String,
     pub kind: String,
     pub action: Option<String>,
+    /// The action input a field control sets (`expires` for `node.user.invite.expires`).
+    pub field: Option<String>,
 }
 
 /// One searchable entry of the reference.
@@ -108,6 +110,7 @@ impl Reference {
                 id: text_of(item, "id"),
                 kind: text_of(item, "kind"),
                 action: item.get("action").and_then(Value::as_str).map(str::to_string),
+                field: item.get("field").and_then(Value::as_str).map(str::to_string),
             })
             .collect();
         let mut docs = Vec::new();
@@ -143,7 +146,12 @@ impl Reference {
                 control_page: Some(control.page.clone()),
                 proposal_pages: Vec::new(),
                 text: format!("{} {} {}", control.page, control.id.replace(['.', '-'], " "), help).to_lowercase(),
-                summary: format!("control {} on page {} ({})", control.id, control.page, control.kind),
+                // A field line names the input it sets: beside the "proposable <action>(<inputs>)" index the
+                // model otherwise read an input as settable only by proposing and pointed nowhere (row 18).
+                summary: match (&control.action, &control.field) {
+                    (Some(action), Some(field)) => format!("control {} on page {} ({}: sets the {field} input of {action})", control.id, control.page, control.kind),
+                    _ => format!("control {} on page {} ({})", control.id, control.page, control.kind),
+                },
             });
         }
         for command in list("cli")? {
@@ -2112,6 +2120,21 @@ mod tests {
                 assert!(context.contains(&format!("- proposable {}(", doc.id)), "{}", doc.id);
             }
             assert!(context.len() <= EXCERPT_MAX);
+        }
+    }
+
+    #[test]
+    fn a_field_control_line_names_the_input_it_sets() {
+        let reference = reference();
+        let mut context = "x".repeat(EXCERPT_MAX / 2);
+        reference.page_excerpt_into(&mut context, "Where do I set the invite expiry?", &[], "accounts", None, EXCERPT_MAX);
+        assert!(context.contains("- control node.user.invite.expires on page accounts (field: sets the expires input of node.user.invite)\n"), "{context}");
+        let fields: Vec<_> = reference.controls.iter().filter(|control| control.kind == "field").collect();
+        assert!(!fields.is_empty());
+        for control in fields {
+            let (Some(action), Some(field)) = (&control.action, &control.field) else { panic!("{} has no action input", control.id) };
+            let line = format!("control {} on page {} (field: sets the {field} input of {action})", control.id, control.page);
+            assert!(reference.docs.iter().any(|doc| doc.summary == line), "{line}");
         }
     }
 
