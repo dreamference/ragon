@@ -562,6 +562,8 @@ jobs:
           gzip -9 -c "$bin/ragon-signal" > "dist/ragon-signal-$target.gz"
           # The delegation plugin's server, binary only (specs/DREAMFERENCE_RAGON_CLAUDE_PLUGIN.md §14).
           gzip -9 -c "$bin/ragon-delegate" > "dist/ragon-delegate-$target.gz"
+          # The node monitor, linked onto PATH by the installer (specs/DREAMFERENCE_MONITORING.md).
+          gzip -9 -c "$bin/ragon-node-monitor" > "dist/ragon-node-monitor-$target.gz"
           # Scheduled automations' standalone runner, invoked beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1).
           gzip -9 -c "$bin/ragon-automation-run-one" > "dist/ragon-automation-run-one-$target.gz"
           # Scheduled automations' CLI, dispatched beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §6.3).
@@ -574,7 +576,7 @@ jobs:
           (cd dist && sha256sum "ragon-$target.gz" "codex-code-mode-host-$target.gz" \
             "ragon-search-$target.gz" "ragon-fetch-$target.gz" "ragon-code-$target.gz" \
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
-            "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
+            "ragon-node-monitor-$target.gz" "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
       - name: Build plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
