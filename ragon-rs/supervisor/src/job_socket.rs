@@ -396,4 +396,104 @@ mod tests {
         handle.join().unwrap().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = PathBuf::from("/tmp").join(format!("rsj-gap-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn text(answer: Vec<u8>) -> String {
+        String::from_utf8(answer).unwrap()
+    }
+
+    #[test]
+    fn handle_refuses_malformed_and_unknown_requests() {
+        let dir = scratch("handle");
+        let server = SocketServer::new(Store::new(dir.join("jobs")));
+        assert_eq!(text(server.handle("")), "error empty%20request\n");
+        assert!(text(server.handle("frobnicate")).starts_with("error the%20job%20socket%20takes%20submit"));
+        // A word that is not a job id never reaches the store, whatever the verb.
+        for verb in ["status", "fetched", "cancel", "logs"] {
+            assert_eq!(text(server.handle(&format!("{verb} ../../etc"))), "error no%20such%20job\n", "{verb}");
+        }
+        // A well-formed id that has no record.
+        for verb in ["status", "fetched", "cancel", "logs"] {
+            assert_eq!(text(server.handle(&format!("{verb} 20260101-0000-abc"))), "error no%20such%20job\n", "{verb}");
+        }
+        assert_eq!(text(server.handle("list")), "ok\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn submit_rejects_bad_base64_and_non_json() {
+        let dir = scratch("submit");
+        let server = SocketServer::new(Store::new(dir.join("jobs")));
+        let err = parse_unit_answer(&server.handle("submit on !!!notbase64!!!")).unwrap_err();
+        assert!(err.contains("base64"), "{err}");
+        // Valid base64url of "not json".
+        let err = parse_unit_answer(&server.handle("submit on bm90IGpzb24")).unwrap_err();
+        assert!(err.contains("not JSON"), "{err}");
+        // Nothing was accepted, so the list stays empty.
+        assert!(parse_lines_answer(&server.handle("list")).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn answer_parsers_cover_error_and_malformed_headers() {
+        assert_eq!(parse_unit_answer(b"ok\n"), Ok(()));
+        assert_eq!(parse_unit_answer(b"ok"), Ok(()));
+        assert_eq!(parse_unit_answer(b"error the%20job%20is%20not%20running\n"), Err("the job is not running".into()));
+        assert!(parse_unit_answer(b"nope\n").unwrap_err().contains("unexpected answer: nope"));
+        assert!(parse_unit_answer(&[0xff, 0xfe, b'\n']).unwrap_err().contains("non-UTF-8"));
+        assert!(parse_json_answer(b"ok\n{not json}\n").unwrap_err().contains("bad JSON answer"));
+        assert!(parse_json_answer(b"ok 5\nhello").unwrap_err().contains("unexpected answer"));
+        assert!(parse_json_answer(b"ok\n{\"a\": 1}\n").is_ok());
+        assert_eq!(parse_lines_answer(b"ok\none\n\n  \ntwo\n").unwrap(), vec!["one", "two"]);
+        assert_eq!(parse_lines_answer(b"error bad%0Areason\n"), Err("bad\nreason".into()));
+    }
+
+    #[test]
+    fn logs_answer_is_length_framed_and_clamped() {
+        assert_eq!(parse_logs_answer(b"ok 5\nhelloEXTRA").unwrap(), b"hello");
+        // A size beyond the payload gives what arrived, not a panic.
+        assert_eq!(parse_logs_answer(b"ok 99\nabc").unwrap(), b"abc");
+        assert_eq!(parse_logs_answer(b"ok 0\n").unwrap(), b"");
+        assert!(parse_logs_answer(b"ok\n").unwrap_err().contains("unexpected logs answer"));
+        assert!(parse_logs_answer(b"ok x\nabc").unwrap_err().contains("bad logs size"));
+        assert_eq!(parse_logs_answer(b"error no%20such%20job\n"), Err("no such job".into()));
+    }
+
+    #[test]
+    fn logs_offset_must_be_a_number() {
+        let dir = scratch("offset");
+        let server = SocketServer::new(Store::new(dir.join("jobs")));
+        assert_eq!(
+            text(server.handle("logs 20260101-0000-abc nope")),
+            "error offset%20must%20be%20a%20number\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wake_returns_at_once_after_a_notify_and_times_out_otherwise() {
+        let wake = Wake::default();
+        wake.notify();
+        let start = std::time::Instant::now();
+        wake.wait_timeout(Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // The notification was consumed: the next wait runs to its timeout.
+        let start = std::time::Instant::now();
+        wake.wait_timeout(Duration::from_millis(80));
+        assert!(start.elapsed() >= Duration::from_millis(60));
+    }
+
+    #[test]
+    fn decode_keeps_truncated_escapes_and_encode_escapes_the_percent() {
+        assert_eq!(decode("a%4"), "a%4");
+        assert_eq!(encode("100%"), "100%25");
+        assert!(!encode("a b\n").contains(' '));
+        assert!(!encode("a b\n").contains('\n'));
+    }
 }
