@@ -372,6 +372,64 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_not_a_zip_or_has_no_manifest_is_refused() {
+        let dir = tmp();
+        let zip = dir.join("a.zip");
+        assert!(open(&dir.join("missing.zip")).err().unwrap().contains("could not open"));
+        std::fs::write(&zip, b"this is not a zip").unwrap();
+        assert!(open(&zip).err().unwrap().contains("not a readable zip"));
+        // A valid zip without the manifest entry.
+        use zip::write::SimpleFileOptions;
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        writer.start_file("bin/x.dll", SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap();
+        assert!(open(&zip).err().unwrap().contains(&format!("has no {MANIFEST}")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_descriptor_is_refused_before_it_is_parsed() {
+        let dir = tmp();
+        let zip = dir.join("a.zip");
+        let mut files = voice_files();
+        let big = vec![b' '; (DESCRIPTOR_CAP as usize) + 1];
+        files[0].1 = &big;
+        write_zip(&zip, &files, None);
+        assert!(open(&zip).err().unwrap().contains("is larger than"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_sidecar_the_manifest_names_but_the_archive_does_not_describe_is_refused() {
+        let dir = tmp();
+        let zip = dir.join("a.zip");
+        let manifest = {
+            write_zip(&zip, &voice_files(), None);
+            let mut m = open(&zip).unwrap().manifest;
+            m.sidecars.push("ghost".into());
+            m.to_json()
+        };
+        write_zip(&zip, &voice_files(), Some(manifest));
+        assert!(open(&zip).err().unwrap().contains("describes"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_that_differs_only_in_case_counts_as_a_duplicate() {
+        let dir = tmp();
+        let zip = dir.join("a.zip");
+        write_zip(&zip, &voice_files(), None);
+        let manifest = open(&zip).unwrap().manifest.to_json();
+        // The manifest lists the program once; the zip carries a second copy that Windows would merge.
+        let mut files = voice_files();
+        files.push(("BIN/VOICE/RAGON-VOICE.EXE", b"MZ other"));
+        write_zip(&zip, &files, Some(manifest));
+        assert!(open(&zip).err().unwrap().contains("twice"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn each_descriptor_needs_its_program_and_its_own_name() {
         let dir = tmp();
         let zip = dir.join("a.zip");

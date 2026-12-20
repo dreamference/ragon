@@ -199,4 +199,43 @@ mod tests {
         assert!(!pending(&s));
         std::fs::remove_dir_all(s).unwrap();
     }
+
+    #[test]
+    fn a_journal_that_is_not_json_fails_the_rollback_and_stays_pending() {
+        let s = store();
+        std::fs::create_dir_all(s.join(".rollback")).unwrap();
+        std::fs::write(s.join(".rollback/journal.json"), "{not json").unwrap();
+        assert!(rollback(&s).unwrap_err().contains("not JSON"));
+        // The journal is kept, so the next start sees the update as still pending.
+        assert!(pending(&s));
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn a_journal_naming_paths_outside_the_store_is_not_followed() {
+        let s = store();
+        let outside = s.parent().unwrap().join(format!("outside-{}", crate::unique_suffix()));
+        std::fs::write(&outside, b"keep").unwrap();
+        let name = outside.file_name().unwrap().to_str().unwrap();
+        std::fs::create_dir_all(s.join(".rollback")).unwrap();
+        let journal = format!(r#"{{"replaced":["../{name}"],"added":["../{name}","whisper/../../{name}"]}}"#);
+        std::fs::write(s.join(".rollback/journal.json"), journal).unwrap();
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        assert!(!pending(&s));
+        std::fs::remove_file(outside).unwrap();
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn commit_and_staged_with_nothing_to_do_are_harmless() {
+        let s = store();
+        std::fs::remove_dir_all(s.join(".incoming")).unwrap();
+        assert_eq!(staged(&s).unwrap(), Vec::<String>::new());
+        commit(&s).unwrap();
+        commit(&s).unwrap();
+        assert!(!pending(&s));
+        std::fs::remove_dir_all(s).unwrap();
+    }
 }
