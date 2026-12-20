@@ -284,7 +284,9 @@ describe("Ask session limits (18.2)", () => {
       expect(ask.mock.calls.at(-1)![1].pendingReview).toBe("rv-2");
       session.setProposal(turn.id, "discarded");
       expect(session.openProposal(turn.id)).toBeUndefined();
-      expect(session.snapshot().turns[0].ended).toHaveLength(2);
+      // The last card stays the turn's own card, now ended; the first keeps its place above it.
+      expect(session.snapshot().turns[0].proposal).toBe("discarded");
+      expect(session.snapshot().turns[0].ended).toHaveLength(1);
     }
     // A newer proposal, a dismiss or a page change before the first card ends drops the second with it.
     const session = new AskSession(answer);
