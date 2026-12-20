@@ -638,7 +638,14 @@ def test_the_setup_route_says_whether_the_first_account_is_still_to_make(oauth, 
     status, _, body = oauth.handle("GET", "/ragon/v1/setup", {}, b"")
     assert (status, body) == (
         200,
-        {"setup": True, "local": False, "node": "box", "company": False, "accounts": True},
+        {
+            "setup": True,
+            "local": False,
+            "node": "box",
+            "company": False,
+            "accounts": True,
+            "password_login": True,
+        },
     )
     assert oauth.handle("GET", "/ragon/v1/setup", LOCAL, b"")[2]["local"] is True
     store.ensure_service_account("node-1")  # `node migrate` alone leaves the first account to make
@@ -1245,8 +1252,12 @@ def test_browser_password_lock_is_per_account_and_address(oauth, store, lines, m
     password, wrong = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     user = store.create_user("reader", password)
     other = store.create_user("guest", password)
-    request = {"client_id": "ragon-web", "username": "reader", "password": password,
-               "browser_home": user["user_id"]}
+    request = {
+        "client_id": "ragon-web",
+        "username": "reader",
+        "password": password,
+        "browser_home": user["user_id"],
+    }
     source, neighbor = "192.168.1.2", "192.168.1.3"
     assert oauth.password_grant(request, "unknown")[0] == 403
     assert oauth.password_grant(request, "203.0.113.1")[0] == 403
@@ -1260,7 +1271,12 @@ def test_browser_password_lock_is_per_account_and_address(oauth, store, lines, m
         if failure < 10:
             now[0] += wait
     assert oauth.password_grant(request, neighbor)[0] == 200
-    assert oauth.password_grant({**request, "username": "guest", "browser_home": other["user_id"]}, source)[0] == 200
+    assert (
+        oauth.password_grant(
+            {**request, "username": "guest", "browser_home": other["user_id"]}, source
+        )[0]
+        == 200
+    )
     assert store.browser_account(cookie) == user["user_id"]
     now[0] += 899
     assert oauth.password_grant(request, source)[1]["Retry-After"] == "1"
@@ -1278,10 +1294,19 @@ def test_remembered_browser_uses_the_listed_revocable_password_session(oauth, st
     status, _, body = oauth.password_grant({**grant, "browser_home": user["user_id"]})
     cookie = body["browser_cookie"]
     headers = {"authorization": f"Bearer {cookie}"}
-    assert status == 200 and oauth.handle("POST", "/oauth/browser/session", headers, b"")[2] == {"user_id": user["user_id"]}
-    sessions = call(oauth, "GET", "/ragon/v1/users/me/sessions", body["access_token"])[2]["sessions"]
+    assert status == 200 and oauth.handle("POST", "/oauth/browser/session", headers, b"")[2] == {
+        "user_id": user["user_id"]
+    }
+    sessions = call(oauth, "GET", "/ragon/v1/users/me/sessions", body["access_token"])[2][
+        "sessions"
+    ]
     device = next(session for session in sessions if session["current"])
     assert device["machine"] == "Browser"
-    assert call(oauth, "DELETE", f"/ragon/v1/users/me/sessions/{device['id']}", body["access_token"])[0] == 200
+    assert (
+        call(oauth, "DELETE", f"/ragon/v1/users/me/sessions/{device['id']}", body["access_token"])[
+            0
+        ]
+        == 200
+    )
     assert oauth.handle("POST", "/oauth/browser/session", headers, b"")[0] == 401
-    assert len(store.sessions(user["user_id"])) == 1
+    assert store.sessions(user["user_id"]) == []
