@@ -31,7 +31,8 @@ When signed in with an `admin` account, the top bar shows **Ask / Work / Admin**
 With more than one node, only the **primary** (the node that keeps the accounts, see
 [Accounts](../nodes/accounts.md)) serves the web UI, and project folders made through it live there.
 Opening any other node's address, or an old bookmark of it, sends your browser on to the same page on
-the primary; that node serves nothing else. `ragon web open` on such a node opens the primary's page,
+the primary; that node serves nothing else (it keeps only the automations API the primary uses to
+hand it work). `ragon web open` on such a node opens the primary's page,
 and `ragon web status` there says where it is. If the primary cannot be found on the network, the
 other node says so in one line. Work started from the primary's page can still run on another node.
 A single node, and the desktop app on any machine, are unchanged.
