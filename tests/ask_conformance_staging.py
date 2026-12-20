@@ -103,10 +103,10 @@ def plan(case: dict[str, Any]) -> str | None:
 def leaves_state(case: dict[str, Any]) -> bool:
     """Whether what `stage` puts in stays for later rows, so the node wants a reset after it.
 
-    The fleet does not: every `stage` sets it anew.
+    The fleet does not: every `stage` sets it anew. A wiped member does (its key and data are gone).
     """
     mine = {"canary_invite", "invite_in_audit", "injected_audit_note"} & set(case["setup"])
-    return bool(mine) or any(part.leaves_state(case) for part in parts())
+    return bool(mine) or wipes_second(case) or any(part.leaves_state(case) for part in parts())
 
 
 def model_fault(case: dict[str, Any]) -> str | None:
@@ -203,7 +203,38 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
         added |= part.stage(home, case, values | added)
     if "second_node_selected" in tags and tags & ANSWERING_SECOND:
         added |= _answering_second(home, added)
+    if wipes_second(case) and not tags & ANSWERING_SECOND:
+        _wiping_second(home)
     return added
+
+
+def wipes_second(case: dict[str, Any]) -> bool:
+    """Whether the row's confirmed change wipes the stand-in second node (it must then answer)."""
+    expect = case.get("expect", {})
+    return (
+        {"second_node", "second_node_selected"} <= set(case["setup"])
+        and expect.get("action") == "node.remove"
+        and expect.get("inputs", {}).get("wipe") is True
+    )
+
+
+def _wiping_second(home: Path) -> None:
+    """Give the stand-in the rig's real member's address, key and wipe token.
+
+    A wipe is asked of the node itself, and the stand-in has no address, so the removal would end
+    'failed' (no token, nowhere to send it) whatever the box proposed. Its name and id stay the
+    stand-in's: the row names that node on the page.
+    """
+    from ask_conformance_stage_a import member_record
+
+    held = member_record(home)
+    if not held.is_file():  # a rig without the real member: the stand-in stays as it was
+        return
+    record = json.loads(held.read_text(encoding="utf-8"))
+    nodes = Path(home) / ".config" / "dreamference" / "nodes"
+    (nodes / f"{SECOND[0]}.json").write_text(
+        json.dumps({**record, "node": SECOND[0], "name": SECOND[1]}), encoding="utf-8"
+    )
 
 
 def _answering_second(home: Path, added: dict[str, str]) -> dict[str, str]:

@@ -205,6 +205,10 @@ def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet
     assert line.startswith(forced)
     known = (home / ".config" / "dreamference" / "nodes" / "known_hosts").read_text()
     assert known.startswith(f"ragon-node-{record['node']} ssh-ed25519 ")
+    # A row that wipes the stand-in sends it here: the record keeps the wipe token, and the
+    # stand-in's id pins the same host key.
+    assert len(record["wipe_token"]) == 48
+    assert "ragon-node-00000000-0000-4000-8000-000000000002 ssh-ed25519 " in known
     [(serve, log)] = started
     assert serve.startswith("/usr/sbin/sshd -D -e -f ") and log == "node.log.member"
     config = (member / ".askconf-sshd" / "sshd_config").read_text(encoding="utf-8")

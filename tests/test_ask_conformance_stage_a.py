@@ -7,7 +7,7 @@ import ask_conformance_stage_a as stage_a
 import pytest
 from ask_conformance import load_cases
 from ask_conformance_seed import seed
-from ask_conformance_staging import SECOND, NotStagedError, change_target, plan, stage
+from ask_conformance_staging import SECOND, NotStagedError, change_target, leaves_state, plan, stage
 
 from dreamference.node.node_pairing import NodePairing
 
@@ -205,3 +205,25 @@ def test_row_81_keeps_the_injected_name_and_row_75_renames_in_place(seeded):
     [member] = NodePairing.paired()
     assert member["node"] == record["node"] and member["name"] == added["$renamed_node_name"]
     assert member["address"] == "127.0.0.1" and member["ssh_port"] == 2222
+
+
+def test_row_70_wipes_a_stand_in_that_answers_through_the_real_member(seeded):
+    home, values = seeded
+    record = {**held_member(home), "wipe_token": "tok"}
+    stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
+    assert leaves_state(CASES["70"])
+    stage(home, CASES["70"], values)
+    [stand_in] = NodePairing.paired()
+    # Its name and id stay the stand-in's; where to send the wipe, and the token, are the member's.
+    assert (stand_in["node"], stand_in["name"]) == (SECOND[0], SECOND[1])
+    assert (stand_in["address"], stand_in["ssh_port"], stand_in["wipe_token"]) == (
+        "127.0.0.1",
+        2222,
+        "tok",
+    )
+    # A row that does not wipe it, and a rig without the member, keep the unreachable stand-in.
+    stage(home, CASES["02"], values)
+    assert "address" not in NodePairing.paired()[0]
+    stage_a.member_record(home).unlink()
+    stage(home, CASES["70"], values)
+    assert "address" not in NodePairing.paired()[0]

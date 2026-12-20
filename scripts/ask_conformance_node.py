@@ -30,9 +30,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import io
 import getpass
 import http.client
+import io
 import json
 import os
 import shlex
@@ -56,6 +56,7 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 import ask_conformance_evidence as evidence  # noqa: E402 (lives with the tests)
 import ask_conformance_seed as seeding  # noqa: E402
 import ask_conformance_stage_a as stage_a  # noqa: E402
+import ask_conformance_staging as staging  # noqa: E402
 
 from dreamference.node.node_admin_runtime import NodeAdminRuntime  # noqa: E402
 from dreamference.node.node_pairing import INFO_OPERATION, NodePairing  # noqa: E402
@@ -411,6 +412,8 @@ def second_node(options: argparse.Namespace, values: dict[str, str]) -> dict[str
     known.parent.mkdir(parents=True, exist_ok=True)
     with known.open("a", encoding="utf-8") as out:
         out.write(f"{alias} {host_key}\n")
+        # The stand-in second node of a row that wipes it reaches this member under its own id.
+        out.write(f"{NodePairing.host_alias(staging.SECOND[0])} {host_key}\n")
     record = {
         "node": member_id,
         "name": name,
