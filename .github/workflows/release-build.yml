@@ -328,6 +328,20 @@ jobs:
       - name: Desktop calls against the bundled ragon
         working-directory: desktop/electron
         run: RAGON_REAL_BIN="$PWD/resources/ragon" npx vitest run src/real-ragon.test.ts
+      # The Electron specs and the Admin browser suites (audit rows 46 and 47): a regression in the
+      # app's flows fails the release, not only a manual run. Linux needs a display: xvfb.
+      - name: Electron e2e specs
+        working-directory: desktop/electron
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb
+          npx playwright install --with-deps chromium
+          xvfb-run -a npm run e2e
+      - name: Admin and Ask browser suites
+        working-directory: desktop/ui
+        run: |
+          (cd ../electron && npx playwright install --with-deps chromium)
+          export CHROMIUM_EXECUTABLE="$(cd ../electron && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          node --test src/admin/hosts.e2e.mjs src/admin/locale.e2e.mjs src/admin/ask/ask.e2e.mjs
       # The fresh-machine check of the app install: unpack the .deb the way install.sh does (per
       # user, `dpkg-deb -x`, nothing system-wide), put `ragon-app` on PATH as the installer's link
       # does, and have it answer `--version` with the version this build carries.
@@ -414,17 +428,19 @@ jobs:
       - name: Test the local file index
         working-directory: ragon-docs-rs
         run: ~/.cargo/bin/cargo test --release --locked
-      # The messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
+      # Every ragon-rs member's tests (the web server first: 1,000+ tests, the whole web UI's backend), among
+      # them the messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
       # (ragon-rs/loop-guard), in the
       # export the build above left, with its profile, so nothing is compiled twice. Their
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
-      - name: Test the messenger bridges
+      - name: Test every ragon-rs crate
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard -p ragon-advise
+            ~/.cargo/bin/cargo test --release \
+            -p ragon-web-server -p ragon-advise -p ragon-airgapped -p ragon-apps -p ragon-automations -p ragon-automations-cli -p ragon-automations-runner -p ragon-automations-sched -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-desk -p ragon-digest -p ragon-image-search -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-names -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-profile -p ragon-remote-node -p ragon-safegit -p ragon-search-service -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
