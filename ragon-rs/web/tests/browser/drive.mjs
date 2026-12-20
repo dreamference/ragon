@@ -43,6 +43,46 @@ const scenarios = {
     await page.waitForSelector("#signin:not([hidden])", { timeout: 15000 });
     return { before: total, afterOne: total - 1 };
   },
+  // Row 71: a clean browser asks the locked front page, then follows its link to the pairing form.
+  async front(page) {
+    const response = await page.goto(`${base}/`);
+    if (response.status() !== 401) throw new Error(`front page status ${response.status()}`);
+    const heading = (await page.textContent("h1")).trim();
+    if (heading !== "Sign in to Ragon") throw new Error(`front page heading ${heading}`);
+    if ((await page.getAttribute("html", "data-unpaired")) !== "1") throw new Error("front page is not the locked page");
+    await page.click('a[href="/pair"]');
+    await page.waitForSelector("#code");
+    return { heading };
+  },
+  // Row 67: the owner shows a pairing code on /devices, a second browser pairs with it through the
+  // /pair form, the owner changes its scope and revokes it; the phone is signed out.
+  async devices(page, browser) {
+    await page.goto(`${base}/login?code=${code}`);
+    await page.goto(`${base}/devices`);
+    await page.click('form[action="/devices/pair"] button');
+    await page.waitForFunction(() => /\b\d{4} \d{4}\b/.test(document.body.innerText));
+    const pairing = (await page.innerText("body")).match(/\b(\d{4}) (\d{4})\b/).slice(1).join("");
+    const phone = await (await browser.newContext()).newPage();
+    await phone.goto(`${base}/pair`);
+    await phone.fill("#code", pairing);
+    await phone.fill("#name", "phone-one");
+    await phone.click('button[type="submit"]');
+    await phone.waitForURL(`${base}/`);
+    const signedIn = await phone.goto(`${base}/`);
+    if (signedIn.status() !== 200) throw new Error(`paired phone gets ${signedIn.status()}`);
+    await page.goto(`${base}/devices`);
+    const item = page.locator("li").filter({ hasText: "phone-one" });
+    const before = await item.innerText();
+    await item.locator('form[action="/devices/scope"] button').click();
+    await page.waitForFunction(() => document.querySelector("li")); // the page reloads on redirect
+    const after = await page.locator("li").filter({ hasText: "phone-one" }).innerText();
+    if (after === before) throw new Error("the scope button changed nothing on the page");
+    await page.locator("li").filter({ hasText: "phone-one" }).locator('form[action="/devices/revoke"] button').click();
+    await page.waitForFunction(() => ![...document.querySelectorAll("li")].some((l) => l.textContent.includes("phone-one")));
+    const gone = await phone.goto(`${base}/`);
+    if (gone.status() !== 401) throw new Error(`revoked phone still gets ${gone.status()}`);
+    return { before, after };
+  },
   // Row 65: delete the signed-in account by typing its username.
   async delete_self(page) {
     const [user, password] = args;
@@ -99,10 +139,11 @@ try {
   const page = await browser.newPage();
   page.on("console", (m) => log.push(`${m.type()}: ${m.text()}`));
   page.on("pageerror", (e) => log.push(`pageerror: ${e.message}`));
-  const result = await scenarios[scenario](page);
+  const result = await scenarios[scenario](page, browser);
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch (error) {
-  process.stderr.write(`${scenario} failed: ${error.message}\n${log.join("\n")}\n`);
+  const seen = await browser.contexts().at(-1)?.pages().at(-1)?.innerText("body").catch(() => "");
+  process.stderr.write(`${scenario} failed: ${error.message}\npage text: ${String(seen).slice(0, 400)}\n${log.join("\n")}\n`);
   status = 1;
 } finally {
   await browser.close();

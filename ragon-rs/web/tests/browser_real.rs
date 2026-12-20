@@ -67,6 +67,10 @@ impl Drop for Fixture {
 /// The accounts service seeded with `users` (`name:password[:sessions[:usage rows]]`) behind the real
 /// web server on a real port.
 async fn fixture(tag: &str, users: &[&str]) -> Fixture {
+    fixture_with(tag, users, |_| {}).await
+}
+
+async fn fixture_with(tag: &str, users: &[&str], tune: impl FnOnce(&mut Config)) -> Fixture {
     let dir = std::env::temp_dir().join(format!("rg-browser-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -84,10 +88,11 @@ async fn fixture(tag: &str, users: &[&str]) -> Fixture {
     let ready: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("accounts service said {line:?}"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let config = Config {
+    let mut config = Config {
         accounts_url: Some(format!("http://127.0.0.1:{}", ready["port"])),
         ..Config::for_test(&dir, dir.join("home"), port)
     };
+    tune(&mut config);
     let server = Server::new(config).unwrap();
     let app = server::router(server.clone());
     tokio::spawn(async move {
@@ -187,4 +192,45 @@ async fn account_page_changes_the_password_and_shows_usage() {
     drive(&fx, "password_and_usage", &["alice", "alice-pw-1", "alice-pw-NEW", "12"]).await;
     assert!(!accepts(&fx, &["login", "alice", "alice-pw-1"]), "the old password still signs in");
     assert!(accepts(&fx, &["login", "alice", "alice-pw-NEW"]), "the new password does not sign in");
+}
+
+/// Row 67: the Devices page and the pairing form, end to end between two browsers.
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_page_pairs_scopes_and_revokes_a_phone() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture_with("devices", &[], |c| c.lan_names = vec!["ragon-box.local".into()]).await;
+    drive(&fx, "devices", &[]).await;
+}
+
+/// Row 71: the packaged listener answers a clean browser, and every recorded signed-out sidecar route
+/// answers as recorded (tests/test_sidecar_conformance_web.py in its live mode against this server).
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_out_front_and_sidecar_routes_answer_as_recorded() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture("front", &[]).await;
+    drive(&fx, "front", &[]).await;
+    let (base, root) = (fx.base.clone(), repo());
+    let output = tokio::task::spawn_blocking(move || {
+        let mut command = python();
+        if let Some(lib) = std::env::var_os("RAGON_PYTEST_PATH") {
+            let mut path = std::ffi::OsString::from(root.as_os_str());
+            path.push(":");
+            path.push(lib);
+            command.env("PYTHONPATH", path);
+        }
+        command
+            .current_dir(&root)
+            .env("RAGON_SIDECAR_WEB_URL", &base)
+            .args(["-m", "pytest", "tests/test_sidecar_conformance_web.py", "-k", "live", "-q", "-p", "no:cacheprovider"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && text.contains("8 passed"), "live sidecar conformance: {text}{}", String::from_utf8_lossy(&output.stderr));
 }
