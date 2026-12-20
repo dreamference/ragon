@@ -813,6 +813,18 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     {
         return secured(next.run(request).await);
     }
+    // A phone bridge's binding key of another account (AUTH §14.6) is told so at the socket: 403,
+    // not the sign-in page's 401, so the bridge stops retrying and tells its chat once. An unknown or
+    // revoked key, and a person's JWT of another account, keep the 401.
+    if path == "/ws"
+        && !server.authenticated(path, headers)
+        && server.served_account().is_some()
+        && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
+        && server.verify_served(token).await.is_none()
+        && server.login.verify(token).await.is_some_and(|identity| identity.is_binding())
+    {
+        return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
+    }
     // Admin routes take a Bearer only, never a cookie: they judge the credential themselves. So do
     // the emergency page's: at the node itself, on a secondary, with a code minted by sudo.
     if admin_path || crate::admin::emergency::is_emergency_path(path) {
