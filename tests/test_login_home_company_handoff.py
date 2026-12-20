@@ -3,11 +3,16 @@ link, then polls the home-only session route until the approved session arrives.
 primary-only /auth/enterprise/session (a home never holds that session) would leave the person with a
 code and no sign-in. Runs the shipped login.js in a bare node sandbox (tests/login_home_driver.js).
 
-Scope: this guards the page's client flow only. The driver supplies the device code and the tokens, so it
-does not prove the packaged desktop, the provider approval or the identity the live app-server reports on the
-secondary. That proof is a kit smoke (company-only account, desktop on a secondary, provider approval in the
-home browser, then GET /auth/enterprise/session on the secondary shows the expected identity); it is not
-claimed here and stays open for a GO."""
+Scope: this file guards the page's client flow only. The driver supplies the device code and the tokens, so
+it does not prove the packaged desktop, the provider approval or the identity the live app-server reports.
+Where each part is proved:
+- the server side of the handoff (code and cookie, the session taken once, the wrong-account refusal) by the
+  Rust tests in ragon-rs/web/tests/enterprise.rs, which CI runs; the last test here pins that they exist and
+  that the server checks the identity (verify_served) before it hands tokens to a home;
+- a company-only login from the packaged desktop on a secondary, through the real provider, then the secondary's
+  app-server session route (POST /api/auth/session, registered in server.rs) reporting the expected identity:
+  a kit smoke on a secondary box with a company-only account. It needs a real provider and an installed
+  desktop, so it has not run; it waits for a GO and is the open part of row 92."""
 
 import json
 import shutil
@@ -81,3 +86,21 @@ def test_every_route_the_driver_answers_is_registered_by_the_server_with_the_sam
     ]:
         assert f'.route("{path}", {verb}(' in rust, path
         assert f'"{path}"' in DRIVER.read_text(), path
+
+
+def test_the_server_side_identity_checks_the_scope_note_relies_on_exist():
+    """The identity part of row 92 lives in the server: a home refuses tokens of an account it does not serve
+    and a stranger's browser, and hands the session over once. Fails if that check or its Rust tests go away,
+    or if the verb the scope note names for the identity route is not the registered one."""
+    server = (ROOT / "ragon-rs" / "web" / "src" / "server.rs").read_text()
+    assert '.route("/api/auth/session", post(' in server
+    home = ROUTES.read_text()
+    body = home[home.index("async fn home_session") :]
+    body = body[: body.index("\nasync fn ", 10)] if "\nasync fn " in body[10:] else body
+    assert "verify_served" in body and "wrong-account" in body
+    rust_tests = (ROOT / "ragon-rs" / "web" / "tests" / "enterprise.rs").read_text()
+    for name in (
+        "a_home_gets_a_code_and_a_cookie_and_takes_its_session_once",
+        "a_home_drops_the_tokens_of_an_account_it_does_not_serve",
+    ):
+        assert f"async fn {name}" in rust_tests, name
