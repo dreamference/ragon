@@ -177,10 +177,9 @@ pub struct Policy {
     pub desktop_account: BTreeMap<String, BTreeMap<String, AccountField>>,
     /// The HTTP feed for a bound admin's fleet-monitor notices.
     pub monitor_notices: MonitorNotices,
-    /// The HTTP device-pairing routes and referrer policy under PW-33 (`devicePairing`).
-    pub device_pairing: DevicePairing,
-    /// The owner-only HTTP `/devices` routes and referrer policy under PW-33 (`ownerDevices`).
-    pub owner_devices: OwnerDevices,
+    /// The browser's one way in, the account sign-in, and the pairing routes it replaced
+    /// (`browserSignIn`).
+    pub browser_sign_in: BrowserSignIn,
     /// Admin mode's action catalogue (`adminActions`), checked at parse time.
     pub admin_actions: AdminCatalogue,
 }
@@ -198,18 +197,13 @@ impl MonitorNotices {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DevicePairing {
-    pub path: String,
-    pub script_path: String,
-    pub referrer_policy: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OwnerDevices {
-    pub path: String,
-    pub script_path: String,
-    pub post_paths: Vec<String>,
-    pub referrer_policy: String,
+pub struct BrowserSignIn {
+    /// Where the page posts the username and password.
+    pub sign_in_path: String,
+    /// The cookie that alone opens the UI's pages to a browser.
+    pub device_cookie: String,
+    /// The pairing routes that no longer exist: each answers 404 to every caller.
+    pub removed_paths: Vec<String>,
 }
 
 /// What one field of an account message may hold (policy.json `desktopAccount`).
@@ -344,36 +338,19 @@ impl Policy {
         if !notice_path.starts_with('/') {
             return Err("policy.json: `monitorNotices.path` must start with /".to_string());
         }
-        let device_pairing = value
-            .get("devicePairing")
+        let browser_sign_in = value
+            .get("browserSignIn")
             .filter(|value| value.is_object())
-            .ok_or_else(|| "policy.json: `devicePairing` must be an object".to_string())?;
-        let pair_path = string(device_pairing, "path")?;
-        let pair_script_path = string(device_pairing, "scriptPath")?;
-        let pair_referrer_policy = string(device_pairing, "referrerPolicy")?;
-        if !pair_path.starts_with('/') || !pair_script_path.starts_with('/') {
-            return Err("policy.json: `devicePairing` paths must start with /".to_string());
-        }
-        if pair_referrer_policy != "no-referrer" {
-            return Err("policy.json: `devicePairing.referrerPolicy` must be `no-referrer` (PW-33)".to_string());
-        }
-        let owner_devices = value
-            .get("ownerDevices")
-            .filter(|value| value.is_object())
-            .ok_or_else(|| "policy.json: `ownerDevices` must be an object".to_string())?;
-        let devices_path = string(owner_devices, "path")?;
-        let devices_script_path = string(owner_devices, "scriptPath")?;
-        let devices_post_paths = strings(owner_devices, "postPaths")?;
-        let devices_referrer_policy = string(owner_devices, "referrerPolicy")?;
-        if !devices_path.starts_with('/')
-            || !devices_script_path.starts_with('/')
-            || devices_post_paths.is_empty()
-            || devices_post_paths.iter().any(|path| !path.starts_with("/devices/"))
+            .ok_or_else(|| "policy.json: `browserSignIn` must be an object".to_string())?;
+        let sign_in_path = string(browser_sign_in, "signInPath")?;
+        let device_cookie = string(browser_sign_in, "deviceCookie")?;
+        let removed_paths = strings(browser_sign_in, "removedPaths")?;
+        if !sign_in_path.starts_with('/')
+            || device_cookie.is_empty()
+            || removed_paths.is_empty()
+            || removed_paths.iter().any(|path| !path.starts_with('/') || *path == sign_in_path)
         {
-            return Err("policy.json: `ownerDevices` paths must start with / and list `/devices/*` postPaths".to_string());
-        }
-        if devices_referrer_policy != "no-referrer" {
-            return Err("policy.json: `ownerDevices.referrerPolicy` must be `no-referrer` (PW-33)".to_string());
+            return Err("policy.json: `browserSignIn` needs an absolute signInPath, a deviceCookie and absolute removedPaths".to_string());
         }
         let policy = Policy {
             allowed_requests: strings(&value, "allowedRequests")?.into_iter().collect(),
@@ -448,17 +425,7 @@ impl Policy {
                 path: notice_path,
                 role: string(monitor_notices, "role")?,
             },
-            device_pairing: DevicePairing {
-                path: pair_path,
-                script_path: pair_script_path,
-                referrer_policy: pair_referrer_policy,
-            },
-            owner_devices: OwnerDevices {
-                path: devices_path,
-                script_path: devices_script_path,
-                post_paths: devices_post_paths,
-                referrer_policy: devices_referrer_policy,
-            },
+            browser_sign_in: BrowserSignIn { sign_in_path, device_cookie, removed_paths },
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
         for (name, spec) in &policy.window_tools {
@@ -2146,24 +2113,14 @@ mod tests {
         }
         for entry in [
             Value::Null,
-            serde_json::json!({"path": "/pair", "scriptPath": "/pair.js", "referrerPolicy": "origin"}),
-            serde_json::json!({"path": "pair", "scriptPath": "/pair.js", "referrerPolicy": "no-referrer"}),
-            serde_json::json!({"path": "/pair", "scriptPath": "pair.js", "referrerPolicy": "no-referrer"}),
+            serde_json::json!({"signInPath": "api/auth/login", "deviceCookie": "c", "removedPaths": ["/pair"]}),
+            serde_json::json!({"signInPath": "/api/auth/login", "deviceCookie": "", "removedPaths": ["/pair"]}),
+            serde_json::json!({"signInPath": "/api/auth/login", "deviceCookie": "c", "removedPaths": []}),
+            serde_json::json!({"signInPath": "/api/auth/login", "deviceCookie": "c", "removedPaths": ["pair"]}),
+            serde_json::json!({"signInPath": "/api/auth/login", "deviceCookie": "c", "removedPaths": ["/api/auth/login"]}),
         ] {
             let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
-            file["devicePairing"] = entry;
-            assert!(Policy::parse(&file.to_string()).is_err());
-        }
-        for entry in [
-            Value::Null,
-            serde_json::json!({"path": "/devices", "scriptPath": "/devices.js", "postPaths": ["/devices/pair"], "referrerPolicy": "origin"}),
-            serde_json::json!({"path": "devices", "scriptPath": "/devices.js", "postPaths": ["/devices/pair"], "referrerPolicy": "no-referrer"}),
-            serde_json::json!({"path": "/devices", "scriptPath": "devices.js", "postPaths": ["/devices/pair"], "referrerPolicy": "no-referrer"}),
-            serde_json::json!({"path": "/devices", "scriptPath": "/devices.js", "postPaths": [], "referrerPolicy": "no-referrer"}),
-            serde_json::json!({"path": "/devices", "scriptPath": "/devices.js", "postPaths": ["/other"], "referrerPolicy": "no-referrer"}),
-        ] {
-            let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
-            file["ownerDevices"] = entry;
+            file["browserSignIn"] = entry;
             assert!(Policy::parse(&file.to_string()).is_err());
         }
     }

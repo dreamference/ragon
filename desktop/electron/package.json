@@ -11,6 +11,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
+    "test:bundles": "vitest run -c vitest.bundles.config.ts",
     "e2e": "playwright test -c e2e/playwright.config.ts",
     "start": "electron-forge start",
     "package": "electron-forge package",

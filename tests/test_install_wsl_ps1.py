@@ -168,4 +168,5 @@ function Get-CimInstance { @{ TotalPhysicalMemory = 32GB } }
     assert ("wsl --import Ragon" in done.stdout) == (release == "0.9.11")
     assert ("one restart" in done.stdout.lower()) == (release == "0.9.11")
     assert "The node, in order" in done.stdout
-    assert list(tmp_path.iterdir()) == []
+    # pwsh itself makes AppData under USERPROFILE on Windows; the script writes nothing.
+    assert [p.name for p in tmp_path.iterdir() if p.name != "AppData"] == []
