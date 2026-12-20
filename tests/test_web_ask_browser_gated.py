@@ -14,6 +14,7 @@ when the release check sets the variables below; without them they skip.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -66,6 +67,7 @@ def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: P
     assert judged.returncode == 0, judged.stdout[-1500:] + judged.stderr[-500:]
 
 
+@pytest.mark.installed_binary
 def test_the_chat_driver_fails_when_no_node_answers() -> None:
     """The row 63 driver can fail: against a port nothing listens on it exits non-zero."""
     modules = os.environ.get("RAGON_BROWSER_E2E_MODULES")
@@ -73,3 +75,5 @@ def test_the_chat_driver_fails_when_no_node_answers() -> None:
         pytest.skip("needs playwright: set RAGON_BROWSER_E2E_MODULES")
     run = _chat("http://127.0.0.1:9", "echo http://127.0.0.1:9/login?code=none", modules)
     assert run.returncode == 1, run.stdout + run.stderr
+    # The failure is the refused connection, not an unrelated startup error (a missing module, a bad flag).
+    assert re.search(r"ECONNREFUSED|ERR_CONNECTION_REFUSED|connect|refused", run.stdout + run.stderr, re.I), run.stdout + run.stderr
