@@ -1,6 +1,6 @@
 """A real accounts service on loopback for the chat pairing test.
 
-Usage: accounts_host.py <state-dir>. Prints one JSON line (port, user key, machine service key,
+Usage: accounts_host.py <state-dir>. Prints one JSON line (port, user key, machine service key)
 node id) and then serves until killed.
 """
 

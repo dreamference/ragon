@@ -1,0 +1,171 @@
+//! `ragon login`, `ragon pair <kind>` and `ragon sessions` against the real Python accounts
+//! service on loopback (not a stub), with the bridge redeeming through `ragon_chat::bindings`.
+//! A drift of a JSON key, a status code or a `chat_kind` name between the launcher, the chat
+//! crate and `AccountsOauth` fails here.
+//!
+//! The service's Python package comes from a source checkout: `RAGON_SOURCE_CHECKOUT` (the
+//! directory holding `dreamference/`), else the crate's grandparent when it holds the package.
+//! The Python is `RAGON_TEST_PYTHON` or `python3`. The pinned-TLS path is not covered here: the
+//! Python service speaks plain HTTP only.
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Cursor;
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+
+use ragon_chat::bindings::Bindings;
+use ragon_chat::bindings::KINDS;
+use ragon_chat::bindings::Refused;
+use ragon_launcher::auth::commands;
+use ragon_launcher::auth::commands::Io;
+use serde_json::Value;
+
+struct Host {
+    child: Child,
+    gate: String,
+    service_key: String,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn source_checkout() -> PathBuf {
+    if let Some(dir) = std::env::var_os("RAGON_SOURCE_CHECKOUT") {
+        return PathBuf::from(dir);
+    }
+    let guess = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    assert!(
+        guess.join("dreamference/accounts").is_dir(),
+        "set RAGON_SOURCE_CHECKOUT to the source checkout holding dreamference/accounts"
+    );
+    guess
+}
+
+fn start(state: &Path) -> Host {
+    let python = std::env::var("RAGON_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/accounts_host.py");
+    let mut child = Command::new(python)
+        .arg(fixture)
+        .arg(state)
+        .env("PYTHONPATH", source_checkout())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn python accounts host");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let hello: Value = serde_json::from_str(line.trim()).unwrap_or_else(|_| panic!("accounts host said {line:?}"));
+    Host {
+        child,
+        gate: format!("http://{}:{}", Ipv4Addr::LOCALHOST, hello["port"]),
+        service_key: hello["service_key"].as_str().unwrap().into(),
+    }
+}
+
+async fn run(which: &str, args: &[&str], host: &Host, home: &Path, stdin: &str) -> (i32, String) {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+    let mut input = Cursor::new(stdin.as_bytes().to_vec());
+    let mut out = Vec::new();
+    let outcome = {
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        commands::run(which, &args, &host.gate, home, &mut io).await.unwrap()
+    };
+    (outcome.code, String::from_utf8(out).unwrap())
+}
+
+async fn pair_code(kind: &str, host: &Host, home: &Path, profile: &Path) -> String {
+    let args = vec![kind.to_string()];
+    let mut input = Cursor::new(Vec::new());
+    let mut out = Vec::new();
+    let outcome = {
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        commands::run_pair_for_platform(&args, &host.gate, home, Some(profile), &mut io, true).await.unwrap()
+    };
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(outcome.code, 0, "{kind}: {out}");
+    let prefix = format!("Pairing code for {kind}: ");
+    let rest = out.split(&prefix).nth(1).unwrap_or_else(|| panic!("{kind}: no code line in {out}"));
+    rest.split_whitespace().next().unwrap().to_string()
+}
+
+fn session_ids(out: &str) -> Vec<(u64, bool)> {
+    out.lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("session ")?;
+            let id = rest.split_whitespace().next()?.parse().ok()?;
+            Some((id, line.contains("(this session)")))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn login_pair_every_kind_and_sessions_work_against_the_real_accounts_service() {
+    let tmp = std::env::temp_dir().join(format!("ragon-pairing-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let host = start(&tmp.join("state"));
+    let (home, other, profile) = (tmp.join("apps/codex"), tmp.join("apps/other"), tmp.join("profile"));
+    for dir in [&home, &other, &profile.join(".config/dreamference")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(profile.join(".config/dreamference/service-key"), format!("{}\n", host.service_key)).unwrap();
+
+    let (code, out) = run("login", &["--username", "alice", "--password-stdin"], &host, &home, "pw-alice-1\n").await;
+    assert_eq!(code, 0, "{out}");
+
+    let chat_dir = home.join("chat");
+    for kind in KINDS {
+        let code = pair_code(kind, &host, &home, &profile).await;
+        assert_eq!(code.len(), 6, "{kind}: {code}");
+        if kind == "kakao" {
+            // A Kakao bridge redeems with its own setup file, which this node does not have.
+            continue;
+        }
+        let identity = format!("id-{kind}");
+        let chat = format!("{kind}:{identity}");
+        let (redeemed, line) =
+            ragon_chat::bindings::pair(&chat_dir, &profile, kind, &code, &identity, &chat).await.unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+        assert_eq!(redeemed.username, "alice", "{kind}");
+        assert!(line.starts_with("Paired to alice on "), "{kind}: {line}");
+        let bound = Bindings::load(&chat_dir).for_chat(&chat).unwrap().key.clone();
+        let me: Value = reqwest::Client::new()
+            .get(format!("{}/ragon/v1/users/me", host.gate))
+            .bearer_auth(&bound)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(me["username"], "alice", "{kind}: {me}");
+        // A spent code, and a code minted for another kind, are refused.
+        let again = ragon_chat::bindings::pair(&chat_dir, &profile, kind, &code, &identity, &chat).await.unwrap_err();
+        assert_eq!(again, Refused::Invalid, "{kind} reuse");
+    }
+    let tg = pair_code("telegram", &host, &home, &profile).await;
+    let wrong = ragon_chat::bindings::pair(&chat_dir, &profile, "discord", &tg, "x", "discord:x").await.unwrap_err();
+    assert_eq!(wrong, Refused::Invalid);
+
+    // Two real sessions: revoking the other one by id leaves this one and signs the other out.
+    let (code, out) = run("login", &["--username", "alice", "--password-stdin"], &host, &other, "pw-alice-1\n").await;
+    assert_eq!(code, 0, "{out}");
+    let (code, listing) = run("sessions", &[], &host, &home, "").await;
+    assert_eq!(code, 0, "{listing}");
+    let ids = session_ids(&listing);
+    assert!(ids.len() >= 2 && ids.iter().filter(|(_, current)| *current).count() == 1, "{listing}");
+    let other_id = ids.iter().find(|(_, current)| !current).unwrap().0.to_string();
+    let (code, out) = run("sessions", &["--revoke", &other_id], &host, &home, "").await;
+    assert_eq!(code, 0, "{out}");
+    let (_, after) = run("sessions", &[], &host, &home, "").await;
+    assert!(!session_ids(&after).iter().any(|(id, _)| id.to_string() == other_id), "{after}");
+    assert!(session_ids(&after).iter().any(|(_, current)| *current), "{after}");
+    let (code, out) = run("sessions", &[], &host, &other, "").await;
+    assert_ne!(code, 0, "the revoked session still lists: {out}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
