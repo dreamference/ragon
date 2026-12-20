@@ -146,8 +146,16 @@ def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(seeded, a
 def test_a_forge_on_row_is_not_staged_when_docker_has_nothing_to_run(seeded, ask_docker):
     home, values = seeded
     ask_docker.images = []
+    ask_docker.can_pull = False
     with pytest.raises(NotStagedError, match="no docker"):
         stage(home, CASES["45"], values)
+
+
+def test_a_forge_on_row_pulls_a_stand_in_when_the_daemon_has_no_image(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.images = []  # the rig's own daemon starts empty
+    stage(home, CASES["45"], values)
+    assert ("pull", "busybox") in ask_docker.calls and ask_docker.up
 
 
 def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
