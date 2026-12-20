@@ -272,6 +272,33 @@ async fn every_password_and_device_code_route_names_the_browser_and_keeps_retry_
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Audit row 8: a reset account's sign-in from the Account page carries its replacement password
+/// through the adapter to the accounts service, which refuses the grant without it.
+#[tokio::test]
+async fn the_account_token_route_forwards_the_replacement_password_of_a_reset_account() {
+    let scratch = scratch("replacement");
+    let (url, seen) = stand_in_answering("200 OK", "", r#"{"access_token":"at"}"#).await;
+    let mut built = config(&scratch.0, Some(url.clone()));
+    built.accounts_addr = url.trim_start_matches("http://").to_string();
+    let server = Arc::new(Server::new(built).unwrap());
+    let cookie = cookie(&server).await;
+    let grant = r#"{"grant_type":"password","username":"t-alice","password":"one-time","new_password":"brand-new-pw-3"}"#;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/admin/v1/account/token")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(grant))
+        .unwrap();
+    let (status, _, _) = call(&server, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = seen.lock().unwrap().pop().unwrap();
+    assert!(sent.starts_with("POST /oauth/token"), "{sent}");
+    assert!(sent.contains("new_password=brand-new-pw-3") && sent.contains("password=one-time"), "{sent}");
+}
+
 #[tokio::test]
 async fn a_proxied_browser_is_the_last_forwarded_address_and_never_the_node_itself() {
     let scratch = scratch("forwarded");
