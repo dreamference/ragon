@@ -212,6 +212,7 @@ class AccountsOauth:
                 (GET,),
                 lambda _h, _b: (200, {}, self.discovery()),
             ),
+            "/oauth/browser/session": ((POST,), self.browser_session),
             "/oauth/token": ((POST,), self.token),
             AUTHORIZE_PATH: ((GET,), lambda headers, _b: self.authorize_redirect(headers)),
             AUTHORIZE_PATH + "/info": ((GET,), lambda headers, _b: self.authorize_info(headers)),
@@ -486,6 +487,12 @@ class AccountsOauth:
             return None
         return [str(value) for value in values]
 
+    def browser_session(self, headers: dict[str, str], _body: bytes) -> Answer:
+        """Checks only the web device cookie, returning no OAuth credentials."""
+        cookie = self.credential(headers)
+        account = self.store.browser_account(cookie) if cookie else None
+        return (200, {}, {"user_id": account}) if account else self.unauthorized()
+
     def password_grant(self, fields: dict[str, Any], source: str = LOCAL_SOURCE) -> Answer:
         """Signs in with a username and password (possibly empty); `create` makes the account."""
         values = self.text_fields(fields, "username", "password", "client_id")
@@ -495,11 +502,18 @@ class AccountsOauth:
             )
         username, password, client_id = values
         machine = str(fields.get("machine") or "")
+        browser_or_desktop = client_id == RESERVED_CLIENT or fields.get("surface") == "desktop"
+        if browser_or_desktop and not AccountsSource.password_network(source):
+            self.store.audit("signin", username, "web", "network_refused")
+            return self.oauth_error(403, "access_denied", SIGNIN_FAILED)
         if self.is_true(fields.get("create")):
             refused = self.create_for_grant(source, username, password)
             if refused is not None:
                 return refused
-        user, wait = self.limits.sign_in(source, username, password)
+        if browser_or_desktop:
+            user, wait = self.store.browser_password(username, password, source)
+        else:
+            user, wait = self.limits.sign_in(source, username, password)
         if user is None or Enforcement.password_refused(self.store, user, client_id):
             said = SIGNIN_FAILED if user is None else USE_COMPANY
             refusal = self.oauth_error(400, "invalid_grant", said)
@@ -520,6 +534,14 @@ class AccountsOauth:
             except AccountsError as error:
                 return self.oauth_error(400, "invalid_request", str(error))
             user = {**user, "must_change": False}
+        if (
+            client_id == RESERVED_CLIENT and password and fields.get("browser_home") == user["user_id"]
+            and not self.is_true(fields.get("create"))
+        ):
+            refresh, sid = self.store.open_session(username, client_id, "Browser")
+            tokens = self.token_set(user, client_id, "Browser", sid, refresh)
+            tokens["browser_cookie"] = self.store.remember_browser(sid, user["user_id"])
+            return 200, {}, tokens
         return 200, {}, self.new_session(user, client_id, machine)
 
     def create_for_grant(self, source: str, username: str, password: str) -> Answer | None:

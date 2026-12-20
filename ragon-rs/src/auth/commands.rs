@@ -380,10 +380,19 @@ impl Primary {
     /// # Errors
     /// The accounts server is unreachable or the entry cannot be written; a refusal is `Ok(Err(text))`.
     pub async fn sign_in(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        let body = json!({
+        self.password_sign_in(username, password, false).await
+    }
+
+    /// The app's policy-checked password message uses the same source restriction and failure
+    /// counter as a browser. The issued account credential keeps the launcher's client id.
+    pub(super) async fn password_sign_in(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
+        let mut body = json!({
             "grant_type": "password", "username": username, "password": password,
             "client_id": CLIENT_ID, "machine": machine_name(),
         });
+        if desktop {
+            body["surface"] = json!("desktop");
+        }
         self.store(self.token_request("/oauth/token", body).await?)
     }
 

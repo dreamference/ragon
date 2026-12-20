@@ -10,6 +10,9 @@ import ipaddress
 from collections.abc import Callable
 from typing import Final
 
+from dreamference.node.node_pairing import MONITOR_LAN_PREFIXES, MONITOR_ULA
+from dreamference.remote.remote_enrolment import OVERLAY_RANGE
+
 LOCAL_SOURCE: Final[str] = "local"
 UNKNOWN_SOURCE: Final[str] = "unknown"
 LOCAL_HEADER: Final[str] = "x-ragon-local"
@@ -37,6 +40,23 @@ class AccountsSource:
     def is_loopback(cls, address: str) -> bool:
         """Whether `address` (as `address()` spells it) is a loopback one."""
         return address != UNKNOWN_SOURCE and ipaddress.ip_address(address).is_loopback
+
+    @classmethod
+    def password_network(cls, source: str) -> bool:
+        """Whether the trusted ingress identified the console, LAN or overlay."""
+        if source == LOCAL_SOURCE:
+            return True
+        # A pinned secondary prefixes its own console address with the member source.
+        if "/" in source:
+            member, _, client = source.partition("/")
+            return cls.is_loopback(cls.address(client)) and cls.password_network(member)
+        try:
+            ip = ipaddress.ip_address(source)
+        except ValueError:
+            return False
+        if isinstance(ip, ipaddress.IPv4Address):
+            return ip.is_loopback or ip in OVERLAY_RANGE or ip.packed.startswith(MONITOR_LAN_PREFIXES)
+        return ip.is_loopback or ip.is_link_local or ip in MONITOR_ULA
 
     @classmethod
     def of(cls, headers: dict[str, str], member: Callable[[str], bool] | None = None) -> str:

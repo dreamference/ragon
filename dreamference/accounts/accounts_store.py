@@ -7,6 +7,7 @@ line never carries a password, a token or a key.
 
 import base64
 import contextlib
+import math
 import hashlib
 import json
 import os
@@ -73,6 +74,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS users_name ON users(username_lower) WHERE remo
 CREATE TABLE IF NOT EXISTS tokens (
     token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_id TEXT NOT NULL,
     machine TEXT NOT NULL, created REAL NOT NULL, last_use REAL, revoked REAL
+);
+CREATE TABLE IF NOT EXISTS browser_password_attempts (
+    account TEXT NOT NULL, source TEXT NOT NULL, failures INTEGER NOT NULL, until REAL NOT NULL,
+    PRIMARY KEY (account, source)
+);
+CREATE INDEX IF NOT EXISTS browser_attempt_expiry ON browser_password_attempts(until);
+CREATE TABLE IF NOT EXISTS browser_devices (
+    cookie_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL UNIQUE, user_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS keys (
     key_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, key_name TEXT NOT NULL,
@@ -523,6 +532,59 @@ class AccountsStore:
             "SELECT rowid FROM tokens WHERE token_hash = ?", (self._hash(token),)
         ).fetchone()
         return token, int(row[0])
+
+    def browser_password(
+        self, username: str, password: str, source: str
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Checks a browser password and updates only this account/address pair.
+
+        The accounts HTTP service serializes checks. The retry deadline survives a restart.
+        """
+        now = time.time()
+        account = username.lower()
+        with self.db:
+            self.db.execute("DELETE FROM browser_password_attempts WHERE until < ?", (now - 86400,))
+            row = self.db.execute(
+                "SELECT failures, until FROM browser_password_attempts WHERE account = ? AND source = ?",
+                (account, source),
+            ).fetchone()
+            if row and row["until"] > now:
+                self.audit("signin", username, "web", "rate-limited")
+                return None, math.ceil(row["until"] - now)
+            user = self.verify_password(username, password, client="web")
+            if user:
+                self.db.execute(
+                    "DELETE FROM browser_password_attempts WHERE account = ? AND source = ?",
+                    (account, source),
+                )
+                return user, 0
+            failures = (row["failures"] if row else 0) + 1
+            delay = 900 if failures == 10 else 2 ** (failures - 1)
+            self.db.execute(
+                "INSERT OR REPLACE INTO browser_password_attempts VALUES (?, ?, ?, ?)",
+                (account, source, failures % 10, time.time() + delay),
+            )
+            return None, delay
+
+    def remember_browser(self, session_id: int, user_id: str) -> str:
+        """Binds an opaque browser cookie to the account session that lists this device."""
+        cookie = secrets.token_urlsafe(32)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO browser_devices VALUES (?, ?, ?)",
+                (self._hash(cookie), session_id, user_id),
+            )
+        return cookie
+
+    def browser_account(self, cookie: str) -> str | None:
+        """Returns the bound account only while the original browser session is live."""
+        row = self.db.execute(
+            "SELECT d.user_id FROM browser_devices d JOIN tokens t ON t.rowid = d.session_id"
+            " AND t.user_id = d.user_id JOIN users u ON u.user_id = t.user_id"
+            " WHERE d.cookie_hash = ? AND t.revoked IS NULL AND u.removed IS NULL AND t.created > ?",
+            (self._hash(cookie), time.time() - 400 * 86400),
+        ).fetchone()
+        return str(row[0]) if row else None
 
     def session_for_refresh(self, token: str) -> dict[str, Any] | None:
         """Finds the live session of a refresh token and records its use.
