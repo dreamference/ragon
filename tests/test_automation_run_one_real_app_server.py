@@ -10,9 +10,9 @@ context), and what the model was sent shows what the app-server did with them.
 
 import json
 import os
-import pwd
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -25,11 +25,14 @@ from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 MODEL = "stand-in/automation-model"
-# The conftest points HOME at /tmp; the account's own cache directory is not under it.
-REAL_CACHE = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
 PROMPT = "Check the repository and say pong."
 
-pytestmark = pytest.mark.installed_binary
+# The runner starts the app-server in a `systemd-run --user --scope`: Linux only. The POSIX-only
+# setup (pwd, getuid) lives inside the test, so collection works on every platform.
+pytestmark = [
+    pytest.mark.installed_binary,
+    pytest.mark.skipif(sys.platform != "linux", reason="the runner scopes the app-server with systemd-run"),
+]
 
 
 def event(kind: str, **fields) -> bytes:
@@ -90,7 +93,11 @@ def server():
 
 def test_a_run_goes_through_the_real_app_server_to_done(server, tmp_path, request):
     # Not under /tmp: the app-server refuses to create its helper binaries there.
-    base = Path(tempfile.mkdtemp(prefix="run-one-", dir=REAL_CACHE))
+    import pwd
+
+    # The conftest points HOME at /tmp; the account's own cache directory is not under it.
+    real_cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
+    base = Path(tempfile.mkdtemp(prefix="run-one-", dir=real_cache))
     request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
     home = base / "home"
     work = base / "work"

@@ -94,11 +94,18 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP "voice-$env:GITHUB_RUN_ID"
           & sidecars/voice/build.ps1 -ModelFile $env:RAGON_VOICE_MODEL_FILE -Stage "$work\stage" -VcpkgRoot $env:RAGON_VCPKG_ROOT -Build "$work\build"
           if ($LASTEXITCODE -ne 0) { throw "voice build failed" }
-          $proc = Start-Process "$work\stage\bin\voice\ragon-voice.exe" -ArgumentList '--port', '8100', '--model', "$work\stage\models\ggml-small.bin", '--device', 'cpu' -PassThru -NoNewWindow
+          # A job-specific free port: a voice service already on a fixed port could answer for a child that died.
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $proc = Start-Process "$work\stage\bin\voice\ragon-voice.exe" -ArgumentList '--port', "$port", '--model', "$work\stage\models\ggml-small.bin", '--device', 'cpu' -PassThru -NoNewWindow
           try {
             Start-Sleep -Seconds 20
-            python tests/speech_conformance.py --sidecar http://127.0.0.1:8100
+            if ($proc.HasExited) { throw "ragon-voice exited with $($proc.ExitCode) before readiness" }
+            python tests/speech_conformance.py --sidecar "http://127.0.0.1:$port"
             if ($LASTEXITCODE -ne 0) { throw "speech_conformance failed with exit $LASTEXITCODE" }
+            if ($proc.HasExited) { throw "ragon-voice exited with $($proc.ExitCode) during conformance" }
           } finally {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
