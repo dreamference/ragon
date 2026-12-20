@@ -5,20 +5,17 @@ name: Desk on macOS
 
 on:
   pull_request:
-    paths:
+    paths: &inputs
       - "ragon-rs/Cargo.toml"
       - "ragon-rs/desk/**"
       - "ragon-rs/safegit/**"
       - "ragon-rs/airgapped/**"
       - "codex-patches/Cargo.lock"
       - ".github/workflows/desk-macos.yml"
+      - "desktop/ui/src/desk.ts"
   push:
     branches: [main]
-    paths:
-      - "ragon-rs/desk/**"
-      - "ragon-rs/safegit/**"
-      - "ragon-rs/airgapped/**"
-      - "codex-patches/Cargo.lock"
+    paths: *inputs
 
 permissions:
   contents: read
