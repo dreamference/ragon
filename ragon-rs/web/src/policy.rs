@@ -85,6 +85,12 @@ pub trait PromptSource: Send + Sync {
     fn work_folder(&self, _cwd: &str) -> bool {
         false
     }
+    /// Whether `path` may be a root of a project the page creates or changes: in `ragon web`, only
+    /// a folder Ragon made for the served account (project_folders.rs, the New project dialog).
+    /// None: no rule here (the app's own main process, an editor's panel).
+    fn project_root(&self, _path: &str) -> Option<bool> {
+        None
+    }
     /// The workspace sandbox the policy writes on a repository thread's `turn/start` without Full
     /// Access, as the thread `thread_id` would get it from `sandbox: "workspace-write"`: the user's
     /// `[sandbox_workspace_write]` in `$CODEX_HOME/config.toml`, with no network while the thread's
@@ -571,6 +577,16 @@ impl Policy {
                     return Err(self.airgapped_refusal_reasons.get(&method).cloned().unwrap_or_else(|| {
                         format!("airgapped is on: {method} fetches a plugin or a marketplace with git outside the sandbox. Run ragon airgapped default off to install one.")
                     }));
+                }
+                if matches!(method.as_str(), "project/create" | "project/update")
+                    && let Some(roots) = object.get("params").and_then(|params| params.get("roots")).and_then(Value::as_array)
+                {
+                    for root in roots {
+                        let path = root.get("path").and_then(Value::as_str).unwrap_or_default();
+                        if prompts.project_root(path) == Some(false) {
+                            return Err("a project's folder is the one Ragon made for it on this node".to_string());
+                        }
+                    }
                 }
                 let opener = self.thread_openers.contains(&method);
                 let names_prompt =
@@ -1752,6 +1768,45 @@ mod tests {
         let mut value: Value = serde_json::from_str(POLICY_JSON).unwrap();
         value["airgappedRefusalReasons"] = serde_json::json!({"thread/list": "no"});
         assert!(Policy::parse(&value.to_string()).is_err(), "a reason for a request not refused at on");
+    }
+
+    /// A project's roots are vetted by the source (`ragon web`: only a folder Ragon made for the
+    /// account); a source with no rule leaves them, and an update that sends no roots is not judged.
+    #[test]
+    fn a_projects_roots_are_judged_by_the_source() {
+        struct Own(Option<bool>);
+        impl PromptSource for Own {
+            fn composed(&self, name: &str) -> Result<String, String> {
+                Ok(name.to_string())
+            }
+            fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+                Err("none".to_string())
+            }
+            fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+                None
+            }
+            fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+                false
+            }
+            fn repo_checkout(&self, _cwd: &str) -> Option<bool> {
+                None
+            }
+            fn repo_thread_cwd(&self, _thread_id: &str) -> Option<String> {
+                None
+            }
+            fn project_root(&self, path: &str) -> Option<bool> {
+                self.0.map(|rule| rule && path.starts_with("/own/"))
+            }
+        }
+        let policy = Policy::embedded();
+        let create = |path: &str| serde_json::json!({"id": 1, "method": "project/create", "params": {"name": "p", "roots": [{"path": path}], "idempotencyKey": "k"}});
+        let update = |roots: serde_json::Value| serde_json::json!({"id": 2, "method": "project/update", "params": {"projectId": "p1", "name": "q", "roots": roots}});
+        let ruled = Own(Some(true));
+        assert!(policy.vet_outgoing(&create("/own/p"), &mut HashSet::new(), &ruled).is_ok());
+        assert!(policy.vet_outgoing(&create("/etc"), &mut HashSet::new(), &ruled).is_err());
+        assert!(policy.vet_outgoing(&update(serde_json::json!([{"path": "/own/p"}, {"path": "/home/x"}])), &mut HashSet::new(), &ruled).is_err());
+        assert!(policy.vet_outgoing(&serde_json::json!({"id": 3, "method": "project/update", "params": {"projectId": "p1", "name": "q"}}), &mut HashSet::new(), &ruled).is_ok());
+        assert!(policy.vet_outgoing(&create("/etc"), &mut HashSet::new(), &Own(None)).is_ok());
     }
 
     /// The level asked for is the named thread's: a `!` command names one, an install does not.

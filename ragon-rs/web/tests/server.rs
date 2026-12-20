@@ -131,6 +131,10 @@ const PROTECTED: &[(&str, &str)] = &[
     ("POST", "/forge/user/logout"),
     ("GET", "/healthz"),
     ("POST", "/api/upload?thread=t&kind=file"),
+    ("POST", "/api/projects/folder"),
+    ("DELETE", "/api/projects/folder?folder=/tmp"),
+    ("GET", "/api/projects/own?folder=/tmp"),
+    ("POST", "/api/projects/file?folder=/tmp&path=a.txt"),
     ("POST", "/api/transcribe"),
     ("GET", "/api/apps"),
     ("GET", "/api/airgapped"),
@@ -1012,6 +1016,58 @@ async fn uploads_go_to_an_ask_threads_folder_within_the_caps() {
     // Not an Ask thread: no folder of the user's is ever written.
     let (status, _, _) = call(&server, upload("/api/upload?thread=thr-other&name=a.txt&kind=file".into(), b"x".to_vec())).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The New project dialog's routes (project_folders.rs): a project's own folder from its name, a
+/// second of the name refused, files only into this account's project folders and never outside them.
+#[tokio::test]
+async fn a_new_project_gets_its_own_folder_and_files_go_only_into_it() {
+    let scratch = scratch("projects");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"u-1","username":"ann"}"#).unwrap();
+    let send = |method: &str, uri: String, body: Vec<u8>| {
+        request(method, &uri).header(header::ORIGIN, ORIGIN).header(header::COOKIE, &cookie).body(Body::from(body)).unwrap()
+    };
+    let (status, _, body) = call(&server, send("POST", "/api/projects/folder".into(), br#"{"name":"Web Site"}"#.to_vec())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let folder = serde_json::from_str::<Value>(&body).unwrap()["path"].as_str().unwrap().to_string();
+    assert!(folder.ends_with("/ragon-projects/ann/web-site"), "{folder}");
+    let (status, _, body) = call(&server, send("POST", "/api/projects/folder".into(), br#"{"name":"web site"}"#.to_vec())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("You already have a project called web site."), "{body}");
+    let encoded = |text: &str| text.replace('/', "%2F").replace(' ', "%20");
+    let (status, _, body) = call(&server, send("POST", format!("/api/projects/file?folder={}&path=src%2Fmain.rs", encoded(&folder)), b"fn main() {}".to_vec())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(std::fs::read(PathBuf::from(&folder).join("src/main.rs")).unwrap(), b"fn main() {}");
+    for bad in ["..%2Fescape.txt", "%2Fetc%2Fx", ".git%2Fconfig"] {
+        let (status, _, body) = call(&server, send("POST", format!("/api/projects/file?folder={}&path={bad}", encoded(&folder)), b"x".to_vec())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    assert!(!PathBuf::from(&folder).parent().unwrap().join("escape.txt").exists());
+    let big = vec![0u8; (ragon_web_server::project_folders::FILE_LIMIT + 1) as usize];
+    let (status, _, _) = call(&server, send("POST", format!("/api/projects/file?folder={}&path=big.bin", encoded(&folder)), big)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(!PathBuf::from(&folder).join("big.bin").exists());
+    // Another account's project and any other folder are never this account's.
+    let theirs = ragon_web_server::project_folders::create(&server.config.codex_home, "bob", "secret").unwrap();
+    for other in [theirs.to_string_lossy().into_owned(), scratch.dir.to_string_lossy().into_owned()] {
+        let (status, _, _) = call(&server, send("POST", format!("/api/projects/file?folder={}&path=a.txt", encoded(&other)), b"x".to_vec())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{other}");
+        let (_, _, body) = call(&server, send("GET", format!("/api/projects/own?folder={}", encoded(&other)), Vec::new())).await;
+        assert!(body.contains(r#""own":false"#), "{body}");
+        let (status, _, _) = call(&server, send("DELETE", format!("/api/projects/folder?folder={}", encoded(&other)), Vec::new())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{other}");
+    }
+    assert!(!theirs.join("a.txt").exists() && theirs.is_dir());
+    // A folder with files in it is never taken back; an empty one is.
+    let (_, _, body) = call(&server, send("DELETE", format!("/api/projects/folder?folder={}", encoded(&folder)), Vec::new())).await;
+    assert!(body.contains(r#""removed":false"#), "{body}");
+    let (_, _, body) = call(&server, send("POST", "/api/projects/folder".into(), br#"{"name":"empty"}"#.to_vec())).await;
+    let empty = serde_json::from_str::<Value>(&body).unwrap()["path"].as_str().unwrap().to_string();
+    let (_, _, body) = call(&server, send("DELETE", format!("/api/projects/folder?folder={}", encoded(&empty)), Vec::new())).await;
+    assert!(body.contains(r#""removed":true"#) && !PathBuf::from(&empty).exists(), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
