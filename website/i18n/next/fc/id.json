@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ragon belum diperiksa pada generasi chip ini ({chip}); sementara waktu perangkat dapat memakai Ragon sebagai klien suatu node.",
   "fc.next_node": "Pasang node melalui install.sh --role node (di Windows, install.ps1 -Role node).",
   "fc.next_client": "Pasang klien melalui install.sh (atau install.ps1 di Windows) lalu hubungkan ke node di jaringan setempat.",
-  "fc.next_free_disk": "Kosongkan sekitar {disk_short_gb} GB lagi ruang diska sebelum memasang node."
+  "fc.next_free_disk": "Kosongkan sekitar {disk_short_gb} GB lagi ruang diska sebelum memasang node.",
+  "fc.cmd.install_note": "Perintah ini hanya memeriksa mesin Anda dan tidak memasang apa pun. Untuk memasang, gunakan perintah di halaman pemasangan:"
 }

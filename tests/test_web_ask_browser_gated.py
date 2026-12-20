@@ -1,0 +1,113 @@
+"""The browser Ask paths on a real node (audit rows 63 and 64): gated, run by the release check.
+
+Both need what this suite does not have: a node with a running app-server and a model. They run
+when the release check sets the variables below; without them they skip.
+
+* Row 63, RAGON_ASK_CHAT_URL / RAGON_ASK_CHAT_LOGIN / RAGON_ASK_CHAT_MODULES: the installed page's
+  composer sends a message and shows the streamed answer, which survives a reload.
+* Row 64, RAGON_ASK_CONF_ARGS: the arguments of `scripts/ask_conformance_run.py` (the seeded
+  node, its values, log and model proxy), run against the built release in a browser; the
+  observations are then judged by `scripts/ask_conformance.py` and every `linux:browser` row
+  must pass, including the trusted-action rows that end in a real receipt.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _node() -> str:
+    return os.environ.get("RAGON_ASK_NODE", "node")
+
+
+def _chat(url: str, login: str, modules: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            _node(),
+            str(ROOT / "scripts/qa/web_ask_chat_drive.mjs"),
+            "--url",
+            url,
+            "--modules",
+            modules,
+            "--login",
+            login,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=900,
+        cwd=ROOT,
+    )
+
+
+@pytest.mark.installed_binary
+def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload() -> None:
+    url, login, modules = (
+        os.environ.get(k)
+        for k in ("RAGON_ASK_CHAT_URL", "RAGON_ASK_CHAT_LOGIN", "RAGON_ASK_CHAT_MODULES")
+    )
+    if not (url and login and modules):
+        pytest.skip(
+            "needs a node with a model: set RAGON_ASK_CHAT_URL, RAGON_ASK_CHAT_LOGIN, RAGON_ASK_CHAT_MODULES"
+        )
+    run = _chat(url, login, modules)
+    assert run.returncode == 0, run.stdout[-600:] + run.stderr[-600:]
+    assert "answer survives a reload" in run.stdout
+
+
+@pytest.mark.installed_binary
+def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: Path) -> None:
+    given = os.environ.get("RAGON_ASK_CONF_ARGS")
+    if not given:
+        pytest.skip(
+            "needs a seeded node with a model: set RAGON_ASK_CONF_ARGS (see scripts/ask_conformance_run.py)"
+        )
+    out = tmp_path / "browser.jsonl"
+    run = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/ask_conformance_run.py"),
+            *shlex.split(given),
+            "--platform",
+            "linux",
+            "--surface",
+            "browser",
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=7200,
+        cwd=ROOT,
+    )
+    assert out.is_file(), run.stdout[-600:] + run.stderr[-600:]
+    judged = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/ask_conformance.py"),
+            str(out),
+            "--require",
+            "linux:browser",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        cwd=ROOT,
+    )
+    assert judged.returncode == 0, judged.stdout[-1500:] + judged.stderr[-500:]
+
+
+def test_the_chat_driver_fails_when_no_node_answers() -> None:
+    """The row 63 driver can fail: against a port nothing listens on it exits non-zero."""
+    modules = os.environ.get("RAGON_BROWSER_E2E_MODULES")
+    if not modules:
+        pytest.skip("needs playwright: set RAGON_BROWSER_E2E_MODULES")
+    run = _chat("http://127.0.0.1:9", "echo http://127.0.0.1:9/login?code=none", modules)
+    assert run.returncode == 1, run.stdout + run.stderr

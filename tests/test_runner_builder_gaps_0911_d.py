@@ -47,7 +47,8 @@ def test_host_target_falls_back_to_os_name_without_a_system_name(monkeypatch):
     assert Builder.host_target() == "x86_64-unknown-linux-gnu"
 
 
-def test_long_path_is_untouched_off_windows(tmp_path):
+def test_long_path_is_untouched_off_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(cbb, "os", SimpleNamespace(name="posix"))
     assert Builder._long_path(str(tmp_path)) == str(tmp_path)
 
 
@@ -76,6 +77,7 @@ def test_extract_member_skips_links_on_windows(monkeypatch, kind):
 @pytest.mark.parametrize("kind", ["file", "sym"])
 def test_extract_member_extracts_everything_else(monkeypatch, kind):
     monkeypatch.setattr(cbb, "IS_WINDOWS", kind == "file")
+    monkeypatch.setattr(cbb, "os", SimpleNamespace(name="posix"))
     archive = MagicMock()
     member = _member(kind)
     Builder._extract_member(archive, member, "/dest")

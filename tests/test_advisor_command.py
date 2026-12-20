@@ -97,11 +97,14 @@ def test_setup_fetches_only_its_half_and_loads_the_engine(env, capsys):
 
 def test_status_before_and_after_setup(env, capsys):
     assert run(env, "status") == 3
-    assert "not set up" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "not set up" in out and "Preview" in out
     run(env, "setup", "--half", "1", "--peer", "p")
-    capsys.readouterr()
+    out = capsys.readouterr().out
+    assert "Preview" in out and "on by default" in out and "off by default" not in out
     assert run(env, "status") == 0
     out = capsys.readouterr().out
+    assert "Advisor (Preview)" in out
     assert "half 1" in out and "model: present" in out and "text-only: yes" in out
     env.engine.fail_health = True
     assert run(env, "status") == 1

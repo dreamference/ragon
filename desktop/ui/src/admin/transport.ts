@@ -46,6 +46,12 @@ export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
 }
 
+// Installed by the web bridge on the node's page. Native sessions use their own transport.
+export async function accountToken(): Promise<string | null> {
+  const page = globalThis as typeof globalThis & { ragonDeviceSession?: { access(): Promise<string | null> } };
+  return page.ragonDeviceSession ? page.ragonDeviceSession.access() : localStorage.getItem("ragon.account.token");
+}
+
 async function ownBrowserToken(): Promise<string | null> {
   try {
     const reply = await fetch("/api/auth/browser-session", { cache: "no-store", credentials: "same-origin" });
@@ -62,7 +68,7 @@ async function ownBrowserToken(): Promise<string | null> {
 
 // The web Account page uses the same signed-in profile. A missing profile cannot attest locality.
 export async function webSession(): Promise<Session | null> {
-  let token = localStorage.getItem("ragon.account.token");
+  let token = await accountToken();
   // A browser signed in by this machine's own link holds a cookie and no token: the server hands it
   // the account session it holds, once (404 without one: the node has no accounts, or none is held).
   if (!token) token = await ownBrowserToken();

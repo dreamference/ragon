@@ -19,6 +19,7 @@ release's files were downloaded to (searched recursively) and ``--extra`` names 
 """
 
 import argparse
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -29,8 +30,8 @@ _PRE_RELEASE = re.compile(r"-(rc|beta)\.(\d+)$")
 _PEP440_LABEL = {"rc": "rc", "beta": "b"}
 
 # Windows files: the pc-windows-msvc binaries, the installers, the Windows node engine and the
-# PowerShell scripts (install.ps1, fit.ps1).
-_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$|\.ps1$")
+# PowerShell scripts (install.ps1, fit.ps1) and the WSL2 distribution tarballs (ragon-wsl-<arch>.tar.gz).
+_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|^ragon-wsl-|\.exe$|\.msi$|\.ps1$")
 
 
 def _pep440(version: str) -> str:
@@ -53,6 +54,11 @@ def is_windows_asset(name: str) -> bool:
     return bool(_WINDOWS_ASSET.search(name))
 
 
+def _is_deb(name: str, arch: str) -> bool:
+    """Whether this is the desktop app's .deb of one architecture (``ragon_<version>_<arch>.deb``)."""
+    return name.startswith("ragon_") and name.endswith(f"_{arch}.deb")
+
+
 def _spellings(name: str, previous_version: str, version: str) -> set[str]:
     """The names a new release may carry for one previous asset name, one per spelling of the version.
 
@@ -66,6 +72,7 @@ def _spellings(name: str, previous_version: str, version: str) -> set[str]:
         # The names of an uploaded release: the host publishes the maker's ~ as a dot.
         names.add(name.replace(_deb_published(previous_version), _deb_published(version)))
         names.add(name.replace(previous_version, _deb_published(version)))
+        names.add(name.replace(previous_version, _deb(version)))
     return names
 
 
@@ -93,6 +100,38 @@ def missing_assets(
     return sorted(missing)
 
 
+def integrity_problems(files: list[Path], extra: list[Path]) -> list[str]:
+    """Problems with the files themselves, not their names.
+
+    Every file of ``--files`` and ``--extra`` must exist and be non-empty. When a ``SHA256SUMS`` is
+    among the extras, every file of ``--files`` must be listed in it under its name with its real
+    SHA-256, and no listed name may lack a file (the sums file is read as ``sha256sum`` writes it).
+    """
+    problems = [f"{p} does not exist" for p in extra if not p.is_file()]
+    problems += [
+        f"{p.name} is empty" for p in [*files, *extra] if p.is_file() and p.stat().st_size == 0
+    ]
+    sums_file = next((p for p in extra if p.name == "SHA256SUMS" and p.is_file()), None)
+    if sums_file is None:
+        return problems
+    listed: dict[str, set[str]] = {}
+    for line in sums_file.read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.strip().partition(" ")
+        if digest and name:
+            listed.setdefault(name.strip().lstrip("*"), set()).add(digest)
+    have = {p.name for p in files}
+    problems += [
+        f"SHA256SUMS lists {n}, which is not among the files" for n in sorted(set(listed) - have)
+    ]
+    for path in files:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if path.name not in listed:
+            problems.append(f"SHA256SUMS does not list {path.name}")
+        elif digest not in listed[path.name]:
+            problems.append(f"SHA256SUMS has a different digest for {path.name}")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the check; exit 1 when assets are missing and fewer are not allowed."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -104,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-fewer", action="store_true")
     # A release built without the Windows client: the previous release's Windows assets are not expected.
     parser.add_argument("--without-windows", action="store_true")
+    # A desktop architecture this release builds no .deb for: the previous release's deb of it is not expected.
+    parser.add_argument("--without-deb", action="append", default=[], choices=["arm64", "amd64"])
     # Names the release must carry although the previous one did not (a new platform's asset).
     parser.add_argument("--require", action="append", default=[])
     args = parser.parse_args(argv)
@@ -114,12 +155,29 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(
             f"Without Windows: {len(skipped)} Windows assets of the previous release not expected.\n"
         )
-    names = [p.name for p in args.files.rglob("*") if p.is_file()]
+    for arch in args.without_deb:
+        skipped = [n for n in previous if _is_deb(n.strip(), arch)]
+        previous = [n for n in previous if not _is_deb(n.strip(), arch)]
+        sys.stdout.write(f"Without a {arch} deb: {len(skipped)} of the previous release not expected.\n")
+    found = [p for p in args.files.rglob("*") if p.is_file()]
+    names = [p.name for p in found]
     names += [Path(e).name for e in args.extra]
+    problems = integrity_problems(found, [Path(e) for e in args.extra])
+    if problems:
+        for problem in problems:
+            print(f"::error::{problem}")
+        print(
+            "::error::The release files do not match SHA256SUMS or are empty. Nothing was published."
+        )
+        return 1
     missing = missing_assets(
         [n.strip() for n in previous], names, args.previous_version, args.version
     )
-    missing = sorted(set(missing) | {r for r in args.require if r not in names})
+    # A required name may spell the version any way the release does (a pre-release's deb has a dot).
+    missing = sorted(
+        set(missing)
+        | {r for r in args.require if not _spellings(r, args.version, args.version) & set(names)}
+    )
     if args.without_windows:
         windows = sorted(n for n in names if is_windows_asset(n))
         if windows:
