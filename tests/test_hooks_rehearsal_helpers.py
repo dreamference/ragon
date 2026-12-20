@@ -1,5 +1,8 @@
-"""The Docker-free parts of scripts/qa/hooks_rehearsal.py: the fake hooks server's request check,
-the docker wrapper's arguments, and cleanup when the rehearsal fails part-way."""
+"""The Docker-free parts of scripts/qa/hooks_rehearsal.py.
+
+The fake hooks server's request check, the docker wrapper's arguments, and cleanup when the
+rehearsal fails part-way.
+"""
 
 import io
 import pathlib

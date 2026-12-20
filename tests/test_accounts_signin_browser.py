@@ -40,7 +40,9 @@ DRIVER = Path(__file__).with_name("signin_page_driver.js")
 
 
 def _start(tmp_path, users):
-    assert GATE, "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
+    assert GATE, (
+        "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
+    )
     store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
     signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
     for name in users:
@@ -53,8 +55,20 @@ def _start(tmp_path, users):
     port = _free_port()
     accounts_url = f"http://127.0.0.1:{service.server_address[1]}"
     env = dict(os.environ, HOME=str(home), RAGON_ACCOUNTS_URL=accounts_url)
-    web = subprocess.Popen([RAGON, "web", "serve", "--port", str(port), "--accounts-port", str(service.server_address[1])],
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    web = subprocess.Popen(
+        [
+            RAGON,
+            "web",
+            "serve",
+            "--port",
+            str(port),
+            "--accounts-port",
+            str(service.server_address[1]),
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     base = f"http://127.0.0.1:{port}"
     deadline = time.time() + 30
     while time.time() < deadline:
@@ -95,7 +109,9 @@ def drive(stack, action, user="alice", password=PASSWORD, **extra):
         NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
         **extra,
     )
-    done = subprocess.run([NODE, str(DRIVER), action], env=env, capture_output=True, text=True, timeout=120)
+    done = subprocess.run(
+        [NODE, str(DRIVER), action], env=env, capture_output=True, text=True, timeout=120
+    )
     assert done.returncode == 0, done.stderr[-1500:]
     return json.loads(done.stdout.strip().splitlines()[-1])
 
@@ -128,7 +144,9 @@ def test_the_signin_form_opens_a_session_the_service_honours_and_a_wrong_passwor
     assert store.user_by_name("alice")["username"] == "alice"
 
 
-def test_the_create_form_refuses_an_empty_node_with_its_own_command_and_then_adds_a_member(empty_stack):
+def test_the_create_form_refuses_an_empty_node_with_its_own_command_and_then_adds_a_member(
+    empty_stack,
+):
     store = empty_stack["store"]
     refused = drive(empty_stack, "create", user="founder")
     # An empty node's first account is made on the node itself: the page says so and creates nothing.
@@ -140,7 +158,9 @@ def test_the_create_form_refuses_an_empty_node_with_its_own_command_and_then_add
     assert store.user_by_name("newcomer")["role"] != "admin"
     assert store.verify_password("newcomer", PASSWORD)
     assert store.refresh_token_valid(json.loads(made["storage"]["ragon.session"])["refresh_token"])
-    taken = drive(empty_stack, "create", user="newcomer")  # the same name again is refused, not merged
+    taken = drive(
+        empty_stack, "create", user="newcomer"
+    )  # the same name again is refused, not merged
     assert taken["visible"] == ["signin"] and taken["message"]
 
 
@@ -154,7 +174,9 @@ def _start_device(stack):
 
 
 def _poll(stack, entry):
-    time.sleep(entry.get("interval", 5) + 0.5)  # an RFC 8628 client waits the interval or is told slow_down
+    time.sleep(
+        entry.get("interval", 5) + 0.5
+    )  # an RFC 8628 client waits the interval or is told slow_down
     return _form(
         stack["accounts"] + "/oauth/token",
         {
@@ -165,7 +187,9 @@ def _poll(stack, entry):
     )
 
 
-def test_a_device_code_is_pending_until_the_page_approves_it_and_then_the_client_gets_a_session(stack):
+def test_a_device_code_is_pending_until_the_page_approves_it_and_then_the_client_gets_a_session(
+    stack,
+):
     entry = _start_device(stack)
     assert _poll(stack, entry)[1].get("error") == "authorization_pending"
     done = drive(stack, "device-approve", USER_CODE=entry["user_code"])
@@ -201,8 +225,15 @@ def _register_forgejo(stack):
 
 def test_the_authorize_page_sends_the_browser_back_with_a_code_that_signs_that_person_in(stack):
     client_id = _register_forgejo(stack)
-    query = urllib.parse.urlencode({"client_id": client_id, "redirect_uri": CALLBACK, "response_type": "code", "state": "st-1"})
-    done = drive(stack, "authorize", AUTH_URL=f"{stack['base']}/oauth/authorize?{query}", REDIRECT_PREFIX="http://forge.test/")
+    query = urllib.parse.urlencode(
+        {"client_id": client_id, "redirect_uri": CALLBACK, "response_type": "code", "state": "st-1"}
+    )
+    done = drive(
+        stack,
+        "authorize",
+        AUTH_URL=f"{stack['base']}/oauth/authorize?{query}",
+        REDIRECT_PREFIX="http://forge.test/",
+    )
     assert done["afterSignin"] == ["authorize"], done
     landed = urllib.parse.urlsplit(done["landed"])
     assert f"{landed.scheme}://{landed.netloc}{landed.path}" == CALLBACK
@@ -212,11 +243,20 @@ def test_the_authorize_page_sends_the_browser_back_with_a_code_that_signs_that_p
     basic = base64.b64encode(f"{client_id}:{FORGE_SECRET}".encode()).decode()
     request = urllib.request.Request(
         stack["accounts"] + "/oauth/token",
-        data=urllib.parse.urlencode({"grant_type": "authorization_code", "code": params["code"][0], "redirect_uri": CALLBACK}).encode(),
+        data=urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": params["code"][0],
+                "redirect_uri": CALLBACK,
+            }
+        ).encode(),
         headers={"Authorization": "Basic " + basic},
     )
     with urllib.request.urlopen(request, timeout=10) as r:
         tokens = json.loads(r.read())
-    me = urllib.request.Request(stack["accounts"] + "/oauth/userinfo", headers={"Authorization": "Bearer " + tokens["access_token"]})
+    me = urllib.request.Request(
+        stack["accounts"] + "/oauth/userinfo",
+        headers={"Authorization": "Bearer " + tokens["access_token"]},
+    )
     with urllib.request.urlopen(me, timeout=10) as r:
         assert json.loads(r.read())["nickname"] == "alice"

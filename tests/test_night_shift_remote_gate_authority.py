@@ -15,7 +15,7 @@ from dreamference.night_shift import NightShiftSettings, NightShiftTaskRun
 from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
 
 
-def sandbox_environment(setup):
+def sandbox_environment(setup):  # noqa: F811
     task = {
         "id": "20151001-0100-f00",
         "repo": str(setup["repo"]),
@@ -37,7 +37,10 @@ def sandbox_environment(setup):
 
 
 def test_a_remote_task_sandbox_carries_a_key_the_enforcing_gate_accepts(
-    live, setup, tmp_path, monkeypatch  # noqa: F811
+    live,  # noqa: F811
+    setup,  # noqa: F811
+    tmp_path,
+    monkeypatch,
 ):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv(KEY_VARIABLE, raising=False)

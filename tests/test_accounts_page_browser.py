@@ -24,14 +24,25 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.accounts import (
+    AccountsError,
+    AccountsJwt,
+    AccountsOauth,
+    AccountsService,
+    AccountsStore,
+)
 
 DRIVER = Path(__file__).with_name("accounts_page_driver.js")
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 PLAYWRIGHT_DIR = os.environ.get("RAGON_E2E_PLAYWRIGHT_DIR", "")
 REQUIRED = os.environ.get("RAGON_E2E_REQUIRE") == "1"
 NODE = shutil.which("node")
-GATE = bool(RAGON and PLAYWRIGHT_DIR and NODE and Path(PLAYWRIGHT_DIR, "node_modules", "playwright").is_dir())
+GATE = bool(
+    RAGON
+    and PLAYWRIGHT_DIR
+    and NODE
+    and Path(PLAYWRIGHT_DIR, "node_modules", "playwright").is_dir()
+)
 
 pytestmark = [
     pytest.mark.installed_binary,
@@ -52,7 +63,9 @@ def _free_port() -> int:
 
 @pytest.fixture
 def stack(tmp_path):
-    assert GATE, "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
+    assert GATE, (
+        "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
+    )
     store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
     signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
     store.create_user("alice", PASSWORD)
@@ -63,7 +76,11 @@ def stack(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     port = _free_port()
-    env = dict(os.environ, HOME=str(home), RAGON_ACCOUNTS_URL=f"http://127.0.0.1:{service.server_address[1]}")
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        RAGON_ACCOUNTS_URL=f"http://127.0.0.1:{service.server_address[1]}",
+    )
     web = subprocess.Popen(
         [RAGON, "web", "serve", "--port", str(port)],
         env=env,
@@ -80,10 +97,23 @@ def stack(tmp_path):
             break
         except OSError:
             time.sleep(0.3)
-    login_url = subprocess.run(
-        [RAGON, "web", "open", "--print-url"], env=env, capture_output=True, text=True, timeout=30
-    ).stdout.strip().splitlines()[0]
-    yield {"store": store, "base": base, "login_url": login_url, "state": str(tmp_path / "state.json")}
+    login_url = (
+        subprocess.run(
+            [RAGON, "web", "open", "--print-url"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        .stdout.strip()
+        .splitlines()[0]
+    )
+    yield {
+        "store": store,
+        "base": base,
+        "login_url": login_url,
+        "state": str(tmp_path / "state.json"),
+    }
     web.terminate()
     web.wait(timeout=20)
     service.shutdown()
@@ -100,7 +130,9 @@ def drive(stack, action, **extra):
         NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
         **extra,
     )
-    done = subprocess.run([NODE, str(DRIVER), action], env=env, capture_output=True, text=True, timeout=120)
+    done = subprocess.run(
+        [NODE, str(DRIVER), action], env=env, capture_output=True, text=True, timeout=120
+    )
     assert done.returncode == 0, done.stderr[-1500:]
     return json.loads(done.stdout.strip().splitlines()[-1])
 
@@ -109,10 +141,14 @@ def test_sign_out_revokes_this_browsers_session_and_only_that_one(stack):
     store = stack["store"]
     first = drive(stack, "signin")["stored"]
     assert first["refresh"] and store.refresh_token_valid(first["refresh"])
-    other = store.issue_refresh_token("alice", "ragon-web", "elsewhere")  # a second signed-in session
+    other = store.issue_refresh_token(
+        "alice", "ragon-web", "elsewhere"
+    )  # a second signed-in session
     after = drive(stack, "signout")["stored"]
     assert after == {"token": None, "refresh": None}
-    assert not store.refresh_token_valid(first["refresh"])  # revoked at the service, not only forgotten
+    assert not store.refresh_token_valid(
+        first["refresh"]
+    )  # revoked at the service, not only forgotten
     assert store.refresh_token_valid(other)
 
 
@@ -121,7 +157,9 @@ def test_a_key_minted_in_the_page_is_the_key_shown_and_revoking_it_kills_that_ke
     drive(stack, "signin")
     minted = drive(stack, "mint-key", KEY_NAME="sdk-key")
     assert minted["key"] and minted["key"] in minted["snippet"]
-    assert store.verify_key(minted["key"])["username"] == "alice"  # the displayed key really authenticates
+    assert (
+        store.verify_key(minted["key"])["username"] == "alice"
+    )  # the displayed key really authenticates
     drive(stack, "revoke-key", KEY_NAME="sdk-key")
     assert store.verify_key(minted["key"]) is None
 
@@ -140,6 +178,6 @@ def test_self_delete_removes_that_account_and_not_the_other(stack):
     store = stack["store"]
     drive(stack, "signin", USER="bystander")
     drive(stack, "delete-account", USER="bystander")
-    with pytest.raises(Exception):
+    with pytest.raises(AccountsError):
         store.user_by_name("bystander")
     assert store.user_by_name("alice")

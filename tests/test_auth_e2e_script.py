@@ -646,6 +646,7 @@ def test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path: Path) -> None:
     assert "[FAIL] E11:" in done.stdout and "AUTH_E2E_REQUIRE_E11" in done.stdout
     assert "RED: hold the release" in done.stdout
 
+
 def test_a_broken_owner_step_fails_e11(tmp_path: Path) -> None:
     env, _, evidence = _fake(tmp_path)
     secrets = tmp_path / "no-secrets"
