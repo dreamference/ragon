@@ -54,6 +54,10 @@ BOUNDARY_MARKER: Final[str] = "boundary="
 HEALTH_PATH: Final[str] = "/health"
 TRANSCRIPTIONS_PATH: Final[str] = "/v1/audio/transcriptions"
 FILE_FIELD: Final[str] = "file"
+PROMPT_FIELD: Final[str] = "prompt"
+UNDECODABLE_DETAIL: Final[str] = (
+    "Failed to decode audio. The provided file type is not supported."
+)
 THROTTLE_SECONDS: Final[int] = 10
 
 
@@ -159,24 +163,37 @@ class SpeechHandler(BaseHTTPRequestHandler):
             return None
         return body
 
-    def _recording(self) -> tuple[str, bytes] | None:
+    def _refuse_form(self, missing: list[str]) -> None:
+        """Answers the SC11 "missing form" contract: 422 and a FastAPI-style detail list."""
+        self._send(
+            422,
+            {
+                "detail": [
+                    {"loc": ["body", name], "type": "missing", "msg": "Field required"}
+                    for name in missing
+                ]
+            },
+        )
+
+    def _recording(self) -> tuple[str, bytes, str] | None:
         """Reads and checks the upload; answers the refusal itself and returns None when refused."""
         body = self._upload()
         if body is None:
             return None
         try:
             fields = parse_multipart(self.headers.get("Content-Type", ""), body)
-        except ValueError as exc:
-            self._send(400, {"error": str(exc)})
+        except ValueError:
+            self._refuse_form([FILE_FIELD, "model"])
             return None
         if FILE_FIELD not in fields:
-            self._send(400, {"error": "no file part"})
+            self._refuse_form([FILE_FIELD])
             return None
         media, audio = fields[FILE_FIELD]
         if not audio:
-            self._send(400, {"error": "empty recording"})
+            self._send(415, {"detail": UNDECODABLE_DETAIL})
             return None
-        return media, audio
+        prompt = fields.get(PROMPT_FIELD, ("", b""))[1].decode("utf-8", "replace").strip()
+        return media, audio, prompt
 
     def do_POST(self) -> None:
         """Transcribes one recording."""
@@ -186,9 +203,13 @@ class SpeechHandler(BaseHTTPRequestHandler):
         recording = self._recording()
         if recording is None:
             return
-        media, audio = recording
+        media, audio, prompt = recording
         try:
-            text = self.transcriber.transcribe(audio, media)
+            text = (
+                self.transcriber.transcribe(audio, media, prompt=prompt)
+                if prompt
+                else self.transcriber.transcribe(audio, media)
+            )
         except SpeechUnavailable as exc:
             self._send(503, {"error": f"{SIDECAR_UNAVAILABLE}: {exc}"})
             return
