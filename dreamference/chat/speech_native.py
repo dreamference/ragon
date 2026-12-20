@@ -54,6 +54,9 @@ BOUNDARY_MARKER: Final[str] = "boundary="
 HEALTH_PATH: Final[str] = "/health"
 TRANSCRIPTIONS_PATH: Final[str] = "/v1/audio/transcriptions"
 FILE_FIELD: Final[str] = "file"
+MODEL_FIELD: Final[str] = "model"
+PROMPT_FIELD: Final[str] = "prompt"
+UNDECODABLE_DETAIL: Final[str] = "Failed to decode audio. The provided file type is not supported."
 THROTTLE_SECONDS: Final[int] = 10
 
 
@@ -159,24 +162,35 @@ class SpeechHandler(BaseHTTPRequestHandler):
             return None
         return body
 
-    def _recording(self) -> tuple[str, bytes] | None:
+    def _recording(self) -> tuple[str, bytes, str] | None:
         """Reads and checks the upload; answers the refusal itself and returns None when refused."""
         body = self._upload()
         if body is None:
             return None
         try:
             fields = parse_multipart(self.headers.get("Content-Type", ""), body)
-        except ValueError as exc:
-            self._send(400, {"error": str(exc)})
-            return None
+        except ValueError:
+            fields = {}
         if FILE_FIELD not in fields:
-            self._send(400, {"error": "no file part"})
+            # SC11, as the Linux speech server answers it: 422 and a `detail` list naming what is
+            # missing (`file`, and `model` when the whole form is absent).
+            missing = [FILE_FIELD] + ([MODEL_FIELD] if MODEL_FIELD not in fields else [])
+            self._send(
+                422,
+                {
+                    "detail": [
+                        {"loc": ["body", name], "type": "missing", "msg": "Field required"}
+                        for name in missing
+                    ]
+                },
+            )
             return None
         media, audio = fields[FILE_FIELD]
         if not audio:
-            self._send(400, {"error": "empty recording"})
+            self._send(415, {"detail": UNDECODABLE_DETAIL})
             return None
-        return media, audio
+        prompt = fields.get(PROMPT_FIELD, ("", b""))[1].decode("utf-8", "replace").strip()
+        return media, audio, prompt
 
     def do_POST(self) -> None:
         """Transcribes one recording."""
@@ -186,9 +200,9 @@ class SpeechHandler(BaseHTTPRequestHandler):
         recording = self._recording()
         if recording is None:
             return
-        media, audio = recording
+        media, audio, prompt = recording
         try:
-            text = self.transcriber.transcribe(audio, media)
+            text = self.transcriber.transcribe(audio, media, prompt)
         except SpeechUnavailable as exc:
             self._send(503, {"error": f"{SIDECAR_UNAVAILABLE}: {exc}"})
             return
