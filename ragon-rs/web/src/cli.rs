@@ -1436,6 +1436,7 @@ fn devices(state: &Path) -> i32 {
         let kind = match device.kind {
             auth::DeviceKind::Sync => "sync agent, ",
             auth::DeviceKind::Node => "automations hop, ",
+            auth::DeviceKind::Bridge => "phone bridge, ",
             auth::DeviceKind::Browser => "",
         };
         println!(

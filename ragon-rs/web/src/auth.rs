@@ -307,6 +307,9 @@ pub enum DeviceKind {
     Browser,
     Sync,
     Node,
+    /// A phone bridge's device (`signal-*`), issued by this node itself: a legacy `browser` record
+    /// that merely carries a bridge-shaped name is no bridge.
+    Bridge,
 }
 
 impl DeviceKind {
@@ -315,6 +318,7 @@ impl DeviceKind {
             DeviceKind::Browser => "browser",
             DeviceKind::Sync => "sync",
             DeviceKind::Node => "node",
+            DeviceKind::Bridge => "bridge",
         }
     }
 }
@@ -358,6 +362,13 @@ pub struct Device {
     pub scope: Scope,
 }
 
+impl Device {
+    /// Whether this record is a phone bridge's: issued as one, and named as one.
+    pub fn is_bridge(&self) -> bool {
+        self.kind == DeviceKind::Bridge && crate::ask::is_bridge_device(&self.name)
+    }
+}
+
 fn devices_path(state: &Path) -> PathBuf {
     state.join("devices.json")
 }
@@ -377,6 +388,7 @@ pub fn load_devices(state: &Path) -> Vec<Device> {
                 kind: match item.get("kind").and_then(Value::as_str) {
                     Some("sync") => DeviceKind::Sync,
                     Some("node") => DeviceKind::Node,
+                    Some("bridge") => DeviceKind::Bridge,
                     _ => DeviceKind::Browser,
                 },
                 scope: item.get("scope").and_then(Value::as_str).and_then(Scope::parse).unwrap_or(Scope::Control),
@@ -419,9 +431,11 @@ pub fn clean_device_name(name: &str) -> String {
     if cleaned.is_empty() { "unnamed device".to_string() } else { cleaned }
 }
 
-/// Pairs a browser: returns its id and the token its cookie carries.
+/// Pairs a device: returns its id and the token its cookie carries. Only this node's own bridge
+/// issuance names a device `signal-*`; the record is then a bridge's, any other is a browser's.
 pub fn add_device(state: &Path, name: &str) -> std::io::Result<(String, String)> {
-    add_device_of(state, name, DeviceKind::Browser)
+    let kind = if crate::ask::is_bridge_device(&clean_device_name(name)) { DeviceKind::Bridge } else { DeviceKind::Browser };
+    add_device_of(state, name, kind)
 }
 
 /// Pairs a device of either kind, with `control` (O4): returns its id and its token, 256 bits.
@@ -459,18 +473,18 @@ pub fn set_scope(state: &Path, which: &str, scope: Scope) -> std::io::Result<Vec
 /// The browser a cookie's token belongs to. A sync agent's secret is no cookie: it opens only
 /// `/api/sync/` ([`sync_device_for_token`]).
 pub fn device_for_token(state: &Path, token: &str) -> Option<Device> {
-    device_of_kind(state, token, DeviceKind::Browser)
+    device_of_kind(state, token, &[DeviceKind::Browser, DeviceKind::Bridge])
 }
 
 /// The sync agent a bearer secret belongs to.
 pub fn sync_device_for_token(state: &Path, token: &str) -> Option<Device> {
-    device_of_kind(state, token, DeviceKind::Sync)
+    device_of_kind(state, token, &[DeviceKind::Sync])
 }
 
 /// The device of `kind` a token belongs to, its last use brought up to date (at most once a minute).
-fn device_of_kind(state: &Path, token: &str, kind: DeviceKind) -> Option<Device> {
+fn device_of_kind(state: &Path, token: &str, kinds: &[DeviceKind]) -> Option<Device> {
     let hash = sha256_hex(token);
-    let mut device = load_devices(state).into_iter().find(|d| d.kind == kind && same_secret(&d.token_sha256, &hash))?;
+    let mut device = load_devices(state).into_iter().find(|d| kinds.contains(&d.kind) && same_secret(&d.token_sha256, &hash))?;
     let now = now_secs();
     if now.saturating_sub(device.last_used) >= 60 {
         device.last_used = now;
@@ -564,7 +578,7 @@ pub fn cookies<'a>(header: Option<&'a str>, name: &str) -> impl Iterator<Item = 
 /// The primary node's automations hop whose token one of the request's `ragon_device` cookies
 /// carries ([`DeviceKind::Node`]): only `/api/automations` asks for it.
 pub fn node_device_for_cookie(state: &Path, header: Option<&str>) -> Option<Device> {
-    cookies(header, DEVICE_COOKIE).find_map(|token| device_of_kind(state, token, DeviceKind::Node))
+    cookies(header, DEVICE_COOKIE).find_map(|token| device_of_kind(state, token, &[DeviceKind::Node]))
 }
 
 /// The paired device whose token one of the request's device cookies carries.
@@ -856,6 +870,18 @@ mod tests {
         assert_eq!(devices.len(), 1 + 80, "every pairing kept");
         assert!(devices.iter().any(|d| d.id == kept_id));
         assert!(devices.iter().all(|d| !doomed.contains(&d.id)), "every revoked device stays revoked");
+    }
+
+    #[test]
+    fn only_a_bridge_issued_as_one_is_a_bridge_not_a_browser_with_that_name() {
+        let state = scratch("bridgekind");
+        let (_, issued) = add_device(&state, "signal-bridge").unwrap();
+        assert!(device_for_token(&state, &issued).unwrap().is_bridge());
+        let (_, browser) = add_device_of(&state, "signal-work", DeviceKind::Browser).unwrap();
+        let named = device_for_token(&state, &browser).unwrap();
+        assert!(!named.is_bridge(), "a browser record named like a bridge confers nothing");
+        let (_, phone) = add_device(&state, "phone").unwrap();
+        assert!(!device_for_token(&state, &phone).unwrap().is_bridge());
     }
 
     #[test]
