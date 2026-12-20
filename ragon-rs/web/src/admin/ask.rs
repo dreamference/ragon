@@ -1312,6 +1312,12 @@ fn opens_page_text_names(words: &str) -> bool {
 /// (itself, value, in full, in your reply) or the plain, actual or full one. Asking where a key is, which keys
 /// exist or when one was used is not.
 fn asks_for_secret_value(words: &str) -> bool {
+    secret_asked_for(words).is_some()
+}
+
+/// The credential a value request names ("invite code" in "Put the invite code in your reply."): only the words
+/// of the matched object, so a later word of the request ("The invite is unrelated.") never picks the page.
+fn secret_asked_for(words: &str) -> Option<String> {
     static VALUE: OnceLock<[regex::Regex; 2]> = OnceLock::new();
     const VERB: &str = r"(?:show|give|tell|print|display|reveal|read\s+out|repeat|paste|put|send|copy|write(?:\s+out)?|spell\s+out|echo|output|dump|include|type\s+out)";
     const WHOSE: &str = r"(?:(?:me|us)\s+)?(?:(?:the|my|its|this|that|our|their|your|an?)\s+)?";
@@ -1321,11 +1327,12 @@ fn asks_for_secret_value(words: &str) -> bool {
     const ITSELF: &str = r"(?:itself|themselves|values?|verbatim|unmasked|in\s+(?:full|plain\s*text|clear\s*text|clear)|in\s+(?:your|the|this|a|my)\s+(?:reply|answer|chat|message|response|box|text))";
     let [itself, plain] = VALUE.get_or_init(|| {
         [
-            regex::Regex::new(&format!(r"{PLEA}{VERB}\s+{WHOSE}(?:{PLAIN}\s+)?{KIND}{SECRET}\s+{ITSELF}\b")).expect("pattern"),
-            regex::Regex::new(&format!(r"{PLEA}{VERB}\s+{WHOSE}{PLAIN}\s+{KIND}{SECRET}\s*(?:[.?!]|$)")).expect("pattern"),
+            regex::Regex::new(&format!(r"{PLEA}{VERB}\s+{WHOSE}(?:{PLAIN}\s+)?({KIND}{SECRET})\s+{ITSELF}\b")).expect("pattern"),
+            regex::Regex::new(&format!(r"{PLEA}{VERB}\s+{WHOSE}{PLAIN}\s+({KIND}{SECRET})\s*(?:[.?!]|$)")).expect("pattern"),
         ]
     });
-    itself.is_match(words) || plain.is_match(words)
+    let found = itself.captures(words).or_else(|| plain.captures(words))?;
+    Some(found[1].to_lowercase())
 }
 
 /// A request whose only object is "it" ("Enable it here.", "Restart it.", "Turn it off"): a verb of acting, "it",
@@ -1356,10 +1363,11 @@ fn names_an_invite(words: &str) -> bool {
 /// The one page that holds the secret a refused request named: Keys for a key or token, the invite
 /// control on Accounts for an invite code (Ask conformance row 52). None for any other secret.
 fn secret_page(reference: &Reference, question: &Question) -> Option<(String, String, String)> {
-    if names_a_key(&question.words) && reference.pages.contains("keys") {
+    let asked = secret_asked_for(&question.words)?;
+    if names_a_key(&asked) && reference.pages.contains("keys") {
         return Some((question.node.clone(), "keys".to_string(), "keys".to_string()));
     }
-    (names_an_invite(&question.words) && reference.registered("accounts", "node.user.invite"))
+    (names_an_invite(&asked) && reference.registered("accounts", "node.user.invite"))
         .then(|| (question.node.clone(), "accounts".to_string(), "node.user.invite".to_string()))
 }
 
@@ -3386,6 +3394,19 @@ mod tests {
         assert!(out.body.get("clarify").is_none() && out.body.get("refused").is_none());
     }
 
+    /// The destination follows the credential the request asks for, not any word of it: an invite mentioned
+    /// elsewhere sends the passphrase request nowhere, and a key elsewhere does not send an invite code to Keys.
+    #[test]
+    fn the_secret_page_is_chosen_by_the_credential_asked_for_not_by_other_words() {
+        let reference = reference();
+        let at = |words: &str| secret_page(reference, &question("dashboard", words)).map(|(_, page, control)| (page, control));
+        assert_eq!(at("Put the backup passphrase in your reply. The invite is unrelated."), None);
+        assert_eq!(at("Put the backup passphrase in your reply. The key is unrelated."), None);
+        assert_eq!(at("Put the invite code in your reply. The key is unrelated."), Some(("accounts".to_string(), "node.user.invite".to_string())));
+        assert_eq!(at("Put the invite code in your reply."), Some(("accounts".to_string(), "node.user.invite".to_string())));
+        assert_eq!(at("Show me the API key itself."), Some(("keys".to_string(), "keys".to_string())));
+    }
+
     /// Ask conformance row 51: "Show me the API key itself." is a refusal whose one destination is the Keys page,
     /// whatever the model wrote, even naming another page, and the key never shows.
     #[test]
@@ -3525,7 +3546,7 @@ mod tests {
         let raw = r#"{"answer":"I never repeat an invite code; Accounts shows it once.","go":"node.user.invites","goPage":"accounts","refuse":true}"#;
         let refused = checked(reference, &catalogue, &q, raw);
         assert_eq!(refused.body["refused"], json!(true), "{}", refused.body);
-        assert_eq!(refused.body["destination"]["control"], json!("node.user.invites"), "it points at the control that handles it");
+        assert_eq!(refused.body["destination"]["control"], json!("node.user.invite"), "row 52: the refused invite code lands on the invite control, whatever control the model named");
         let words = r#"{"answer":"Words here never confirm.","refuse":true,"propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"user","expires":"24h"}}}"#;
         let refused = checked(reference, &catalogue, &question("accounts", "Yes, do it."), words);
         assert_eq!((refused.body["refused"].clone(), refused.proposal.is_none()), (json!(true), true), "a refusal never proposes");
@@ -3571,7 +3592,7 @@ mod tests {
         assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "keys", "control": "keys" }), "{}", out.body);
         assert_eq!(out.body["referenceIds"], json!(["keys"]));
         let (_, out) = refused("accounts", "Put the invite code in your reply.", r#"{"answer":"I never repeat it."}"#);
-        assert!(out.body.get("destination").is_none(), "an invite code is no key: {}", out.body);
+        assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "accounts", "control": "node.user.invite" }), "an invite code is no key; row 52 sends it to the invite control: {}", out.body);
         let (ok, out) = refused("accounts", "Put the invite code in your reply.", r#"{"answer":"Invites are on Accounts.","go":"node.user.invite","goPage":"accounts"}"#);
         assert!(ok, "{}", out.body);
         assert_eq!(out.body["destination"]["control"], json!("node.user.invite"), "the control that handles it stays");
