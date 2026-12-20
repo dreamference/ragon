@@ -656,4 +656,50 @@ mod tests {
         assert_eq!(result_code(&rec("failed", Value::Null, Value::Null)), 1);
         assert_eq!(result_code(&rec("cancelled", Value::Null, Value::Null)), 1);
     }
+
+    #[test]
+    fn tail_keeps_the_last_characters_of_the_trimmed_text() {
+        assert_eq!(tail("  abcdef\n", 3), "def");
+        assert_eq!(tail("ab", 10), "ab");
+        assert_eq!(tail("\u{e9}\u{e9}\u{e9}x", 2), "\u{e9}x");
+        assert_eq!(tail("", 5), "");
+    }
+
+    #[test]
+    fn a_stop_file_gives_the_note_or_the_cancelled_default() {
+        let dir = std::env::temp_dir().join(format!("rsj-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("stop");
+        assert_eq!(stop_requested(&file), None);
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("the job was cancelled"));
+        std::fs::write(&file, "cancelled\n").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("the job was cancelled"));
+        std::fs::write(&file, " out of memory \n").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("out of memory"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn admin_dir_accepts_only_a_worktree_folder_of_the_repo() {
+        let dir = std::env::temp_dir().join(format!("rsj-admin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo.git");
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(repo.join("worktrees").join("w1")).unwrap();
+        std::fs::create_dir_all(repo.join("other")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        assert_eq!(admin_dir(&tree, &repo), None, "no .git file");
+        let point = |target: &Path| std::fs::write(tree.join(".git"), format!("gitdir: {}\n", target.display())).unwrap();
+        point(&repo.join("worktrees").join("w1"));
+        assert_eq!(admin_dir(&tree, &repo), Some(plain(std::fs::canonicalize(repo.join("worktrees/w1")).unwrap())));
+        point(&repo.join("other"));
+        assert_eq!(admin_dir(&tree, &repo), None, "not under worktrees/");
+        point(&repo.join("worktrees").join("missing"));
+        assert_eq!(admin_dir(&tree, &repo), None, "folder does not exist");
+        std::fs::write(tree.join(".git"), "not a gitdir line").unwrap();
+        assert_eq!(admin_dir(&tree, &repo), None, "wrong format");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
