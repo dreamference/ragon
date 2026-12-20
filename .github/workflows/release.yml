@@ -298,8 +298,11 @@ jobs:
 
   # The env-gated conformance suites, switched on, on the release node: a suite that skips or a node
   # that is not armed fails the release (scripts/release_check_suites.py).
+  # They test the ragon-binaries artifact, which only the ragon build uploads: with build_ragon off
+  # there is nothing to test, the job is skipped and the release does not wait on it.
   suites:
     needs: [validate, build]
+    if: ${{ inputs.build_ragon }}
     permissions:
       contents: read
       actions: read
@@ -316,7 +319,7 @@ jobs:
       attestations: write
     # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
     # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && needs.suites.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || needs.suites.result == 'skipped') }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release

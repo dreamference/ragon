@@ -96,6 +96,10 @@ def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> 
         assert jobs["suites"]["uses"] == "./.github/workflows/release-check-suites.yml"
     assert "suites" in release["release"]["needs"]
     assert "needs.suites.result == 'success'" in release["release"]["if"]
+    # build_ragon=false uploads no ragon-binaries artifact: the suites are skipped, not failed,
+    # and a skipped result must not block the release.
+    assert release["suites"]["if"] == "${{ inputs.build_ragon }}"
+    assert "needs.suites.result == 'skipped'" in release["release"]["if"]
     assert "suites" in dry["report"]["needs"]
     assert "needs.suites.result == 'success'" in dry["report"]["env"]["PASSED"]
 
