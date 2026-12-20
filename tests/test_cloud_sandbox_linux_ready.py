@@ -64,7 +64,9 @@ sys.exit(subprocess.run(rest, cwd=work, stdin=sys.stdin.buffer).returncode)
 '''
 
 
-def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_it(tmp_path, monkeypatch):
+def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_it(
+    tmp_path, monkeypatch
+):
     """Row 144: `NodeJob` + `subprocess_step` + the real `Sandbox.wrap` argv, a real local git
     repository, and a podman on PATH that rejects a wrong flag. The real-podman proof is gated."""
     import subprocess
@@ -80,29 +82,53 @@ def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_
     (bin_dir / "podman").write_text(_PODMAN.format(python=sys.executable))
     (bin_dir / "podman").chmod(0o755)
     _tool(bin_dir, "ip")
-    git = subprocess.run(["which", "git"], capture_output=True, text=True, check=True).stdout.strip()
+    git = subprocess.run(
+        ["which", "git"], capture_output=True, text=True, check=True
+    ).stdout.strip()
     (bin_dir / "sh").symlink_to("/bin/sh")
     origin = tmp_path / "origin"
     subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
     (origin / "f").write_text("x\n")
     subprocess.run(["git", "-C", str(origin), "add", "f"], check=True)
     subprocess.run(
-        ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"],
+        [
+            "git",
+            "-C",
+            str(origin),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "i",
+        ],
         check=True,
     )
     url = "https://example.invalid/acme/repo.git"
     # The clone reads the local repository through git's own URL rewrite, the rest is unchanged.
-    (bin_dir / "git").write_text(f'#!/bin/sh\nexport GIT_ALLOW_PROTOCOL=file; exec {git} -c "url.{origin}.insteadOf={url}" "$@"\n')
+    (bin_dir / "git").write_text(
+        f'#!/bin/sh\nexport GIT_ALLOW_PROTOCOL=file; exec {git} -c "url.{origin}.insteadOf={url}" "$@"\n'
+    )
     (bin_dir / "git").chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
-    document = {"task_id": "task_row144", "repo_url": url, "branch": "main",
-                "setup_script": "echo y >> f", "prompt": "noop", "report_secret": "s"}
+    document = {
+        "task_id": "task_row144",
+        "repo_url": url,
+        "branch": "main",
+        "setup_script": "echo y >> f",
+        "prompt": "noop",
+        "report_secret": "s",
+    }
 
     def run() -> tuple[object, list[str]]:
         made: list[str] = []
         job = NodeJob(
-            Isolation(str(tmp_path / f"jobs{len(list(tmp_path.glob('jobs*')))}"),
-                      lambda name: made.append(name) or True, lambda name: None),
+            Isolation(
+                str(tmp_path / f"jobs{len(list(tmp_path.glob('jobs*')))}"),
+                lambda name: made.append(name) or True,
+                lambda name: None,
+            ),
             cloud_task_sandbox.Sandbox("linux"),
             subprocess_step,
         )
@@ -116,7 +142,10 @@ def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_
     original = cloud_task_sandbox.Sandbox.wrap
 
     def broken(self, space, command):
-        return [a.replace("--read-only", "--nonexistent-podman-flag-broken") for a in original(self, space, command)]
+        return [
+            a.replace("--read-only", "--nonexistent-podman-flag-broken")
+            for a in original(self, space, command)
+        ]
 
     monkeypatch.setattr(cloud_task_sandbox.Sandbox, "wrap", broken)
     failed, _ = run()
