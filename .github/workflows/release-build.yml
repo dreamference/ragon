@@ -143,8 +143,15 @@ jobs:
         run: pip install -e ".[dev]" pytest
       # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
+      # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
+      # (test_makensis_builds_the_installer), so a broken installer script fails the release's tests.
+      - name: Install NSIS
+        if: ${{ inputs.run_tests }}
+        run: sudo apt-get install -y --no-install-recommends nsis
       - name: Test
         if: ${{ inputs.run_tests }}
+        env:
+          RAGON_TEST_MAKENSIS: makensis
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:
