@@ -36,6 +36,17 @@ fn an_unknown_flag_is_a_usage_error_not_a_question() {
     assert_eq!(run_cli(&args(&["--bogus", "is this a question?"])), 2);
 }
 
+fn set(name: &str, value: impl AsRef<std::ffi::OsStr>) {
+    // SAFETY: this is the only test in this file that reads or writes these variables, and the
+    // other tests here never touch the environment.
+    unsafe { std::env::set_var(name, value) }
+}
+
+fn unset(name: &str) {
+    // SAFETY: as in `set`.
+    unsafe { std::env::remove_var(name) }
+}
+
 /// AD1 F3: a thread with no policy of its own inherits its parent session's `on`, so a manual
 /// consult to a node that is not paired is refused before any connection.
 #[test]
@@ -53,17 +64,17 @@ fn a_parent_only_air_gap_restriction_refuses_the_manual_consult_before_any_conne
             .iter()
             .map(|name| (*name, std::env::var(name).ok()))
             .collect();
-    std::env::set_var("CODEX_HOME", home.path());
-    std::env::set_var("CODEX_THREAD_ID", "0b6e5c1a-7f43-4d1e-9c2a-5d8e3f0a1b2c");
-    std::env::set_var("CODEX_SESSION_ID", parent);
-    std::env::set_var("RAGON_ADVISOR_URL", format!("http://127.0.0.1:{port}"));
-    std::env::set_var("RAGON_ADVISOR_HOME", home.path().join("advisor"));
-    std::env::remove_var("RAGON_ADVISOR_PAIRED");
+    set("CODEX_HOME", home.path());
+    set("CODEX_THREAD_ID", "0b6e5c1a-7f43-4d1e-9c2a-5d8e3f0a1b2c");
+    set("CODEX_SESSION_ID", parent);
+    set("RAGON_ADVISOR_URL", format!("http://127.0.0.1:{port}"));
+    set("RAGON_ADVISOR_HOME", home.path().join("advisor"));
+    unset("RAGON_ADVISOR_PAIRED");
     let code = run_cli(&args(&["why is this slow?"]));
     for (name, value) in keep {
         match value {
-            Some(v) => std::env::set_var(name, v),
-            None => std::env::remove_var(name),
+            Some(v) => set(name, v),
+            None => unset(name),
         }
     }
     assert_eq!(code, 1);
