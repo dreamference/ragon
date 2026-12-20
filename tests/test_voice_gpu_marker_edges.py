@@ -1,6 +1,8 @@
-"""Edge cases of the voice sidecar's GPU-fault marker not covered by gpu_marker_test.cpp:
-a marker dated in the future (clock set back), a missing or non-numeric field, an empty device,
-a rewrite over an existing marker, a write that cannot happen, and a marker surviving a restart
+"""Edge cases of the voice sidecar's GPU-fault marker.
+
+Not covered by gpu_marker_test.cpp: a marker dated in the future (clock set back), a missing
+or non-numeric field, an empty device, a rewrite over an existing marker, a write that cannot
+happen, and a marker surviving a restart
 (a second process reads what the first wrote). Header-only, no whisper or GPU needed.
 """
 
@@ -51,6 +53,13 @@ int main(int argc, char **argv) {
     CHECK(gpu_marker::write(m, "gpu0", t, true));
     CHECK(gpu_marker::write(m, "gpu1", t + 100, true));
     CHECK(gpu_marker::blocks(m, "gpu1", t + 101, true));
+    {
+        std::ifstream in(m, std::ios::binary);
+        std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(body.find("gpu1") != std::string::npos && body.find("gpu0") == std::string::npos);
+        CHECK(body.find(std::to_string(t + 100)) != std::string::npos);
+        CHECK(body.find("time=" + std::to_string(t) + "\n") == std::string::npos);
+    }
     CHECK(!fs::exists(fs::path(m).concat(".tmp")));
     gpu_marker::clear(m, true);
     // Clearing a marker that does not exist is harmless.
