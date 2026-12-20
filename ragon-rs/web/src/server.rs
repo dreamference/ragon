@@ -2431,6 +2431,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_guards_own_binding_marker_makes_a_binding_caller() {
+        // The marker is a per-process secret the guard sets; a client's copy of the header, whatever
+        // it says, is no binding caller (a guess, an empty value, a near miss of the real mark).
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        let with = |value: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            if let Some(value) = value {
+                headers.insert(BINDING_CALLER_HEADER, header::HeaderValue::from_str(value).unwrap());
+            }
+            headers
+        };
+        let mark = binding_caller_mark();
+        assert!(server.binding_caller(&with(Some(mark))));
+        assert!(!server.binding_caller(&with(None)));
+        assert!(!server.binding_caller(&with(Some("guess"))));
+        assert!(!server.binding_caller(&with(Some(""))));
+        assert!(!server.binding_caller(&with(Some(&mark[..mark.len() - 1]))));
+        assert!(!server.binding_caller(&with(Some(&format!("{mark}0")))));
+    }
+
+    #[test]
     fn file_names_are_made_safe() {
         assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
         assert_eq!(clean_file_name("C:\\Users\\me\\photo.jpg"), "photo.jpg");
