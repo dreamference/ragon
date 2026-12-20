@@ -1,6 +1,7 @@
 """FeedbackStore: retention, cap, admin-only listing, damaged state (no network)."""
 
 import json
+import os
 import stat
 
 import pytest
@@ -36,7 +37,8 @@ def test_submit_keeps_the_entry_and_lists_newest_first(tmp_path):
     entries = store.list(ADMIN)
     assert [e["id"] for e in entries] == [second, first]
     assert entries[0]["username"] == "lee" and entries[0]["text"] == "two"
-    assert stat.S_IMODE((tmp_path / fs.FEEDBACK_FILE).stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE((tmp_path / fs.FEEDBACK_FILE).stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("actor", [None, {}, MEMBER, SERVICE])
