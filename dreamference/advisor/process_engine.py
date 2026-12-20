@@ -1,13 +1,18 @@
 """The real advisor engine: one detached `ragon-glm53-pair` stage process per box."""
 
+import json
 import os
 import signal
 import socket
 import subprocess
+import sys
 import time
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
+
+from dreamference.advisor.state import AdvisorState
 
 ENGINE_BINARY: Final[str] = "ragon-glm53-pair"
 FIRST_LAYER_OF_HALF_1: Final[int] = 24
@@ -54,6 +59,7 @@ class ProcessAdvisorEngine:
         self._spawn = spawn or self._spawn_detached
         self._alive = alive or self._pid_alive
         self.port = SERVE_PORT  # the loopback port served on; replaceable
+        self.link_port = LINK_PORT  # the stage-1 link port; replaceable
         self.serving: Callable[[str, int], bool] = self._port_open  # seam: does (host, port) answer
 
     @staticmethod
@@ -102,12 +108,23 @@ class ProcessAdvisorEngine:
         base = [self.binary, "--ckpt", str(model_dir), "--stage", str(half)]
         if half == 1:
             layers = f"{FIRST_LAYER_OF_HALF_1}-{LAST_LAYER}"
-            return [*base, "--layers", layers, "--listen", str(LINK_PORT), *link]
+            return [*base, "--layers", layers, "--listen", str(self.link_port), *link]
         address = self.peer_address()
         if not address:
             raise RuntimeError("the peer is not on the network")
         layers = f"0-{FIRST_LAYER_OF_HALF_1 - 1}"
-        return [*base, "--layers", layers, "--peer", f"{address}:{LINK_PORT}", *link]
+        return [*base, "--layers", layers, "--peer", f"{address}:{self.link_port}", *link]
+
+    def command(self, stage_argv: list[str], model_dir: Path, half: int) -> list[str]:
+        """What is spawned: half 0 runs the HTTP front over the stage command, half 1 the stage itself."""
+        if half == 1:
+            return stage_argv
+        return [
+            sys.executable, "-m", "dreamference.advisor.http_server",
+            "--stage-argv", json.dumps(stage_argv),
+            "--ckpt", str(model_dir),
+            "--port", str(self.port),
+        ]  # fmt: skip
 
     def _pid(self) -> int | None:
         try:
@@ -124,7 +141,7 @@ class ProcessAdvisorEngine:
         argv = self.argv(model_dir, half)
         self.unload()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        pid = self._spawn(argv, self.root / LOG_NAME)
+        pid = self._spawn(self.command(argv, model_dir, half), self.root / LOG_NAME)
         (self.root / PID_NAME).write_text(str(pid), encoding="utf-8")
         if not self._alive(pid):
             raise RuntimeError(f"the engine stopped at start; see {self.root / LOG_NAME}")
@@ -142,10 +159,32 @@ class ProcessAdvisorEngine:
         (self.root / PID_NAME).unlink(missing_ok=True)
 
     def endpoint(self) -> tuple[str, str]:
-        """The local address the engine serves on and no CA (the stage listens on loopback)."""
+        """Half 0 serves HTTP on loopback (no CA); half 1 only listens for the link, so no address."""
+        if self.half() == 1:
+            return "", ""
         return f"http://{SERVE_HOST}:{self.port}", ""
 
+    def half(self) -> int | None:
+        """The half this box runs, from the state file (None when not set up)."""
+        half = AdvisorState.read(self.root).half
+        return half if half in (0, 1) else None
+
     def healthy(self) -> bool:
-        """True while the process runs AND its serving endpoint accepts a connection."""
+        """True while the process runs AND it is ready: half 0 answers `/v1/models` ready, half 1 listens."""
         pid = self._pid()
-        return pid is not None and self._alive(pid) and self.serving(SERVE_HOST, self.port)
+        if pid is None or not self._alive(pid):
+            return False
+        if self.half() == 1:
+            return self.serving(SERVE_HOST, self.link_port)
+        return self.ready()
+
+    def ready(self) -> bool:
+        """Whether GET /v1/models on the endpoint answers 200 with a ready model."""
+        try:
+            with urllib.request.urlopen(
+                f"http://{SERVE_HOST}:{self.port}/v1/models", timeout=PROBE_TIMEOUT_S
+            ) as r:
+                model = json.load(r)["data"][0]
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            return False
+        return model.get("state") in (None, "ready")
