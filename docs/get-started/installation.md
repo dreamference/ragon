@@ -93,6 +93,23 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 
 The order of the two does not matter, and each is safe to repeat. A client has no `ragon-admin`, so `ragon update` is all it needs.
 
+### Updated from 0.9.9.2: re-issue the bridge keys {#bridge-keys-from-0992}
+
+This applies only to a node updated from 0.9.9.2 that has a Signal or Telegram bridge bound to an account. The accounts service of 0.9.10.1 and later accepts a bridge's binding key only if it was minted by that version, so a key minted by 0.9.9.2 is refused: the bridge shows `webConnected` false or a 401 in its log, and your phone gets no answer. Nodes that were never on 0.9.9.2 are not affected, and a later release re-issues the keys by itself.
+
+On the node, for each bound person (`<name>`) and phone number (`<number>`), stop the bridge, replace the key and start it again. The key travels on a pipe and never on a command line:
+
+```bash
+sudo systemctl stop ragon-signal
+ragon-admin node user unbind <name> signal <number>
+ragon-admin node user bind <name> signal <number> | sudo -u ragon-signal /usr/local/lib/ragon/ragon-signal account-bind --state /var/lib/ragon-signal
+sudo systemctl start ragon-signal
+```
+
+A second Signal instance has its own unit, user and state folder (for example `ragon-signal@work`); repeat the four lines for it. For a Telegram chat, remove the pairing with `ragon chat telegram remove <id>` and pair again with `ragon chat telegram pair`. Phones and threads are not touched.
+
+Check: `ragon signal status` shows the bridge running and connected, and a message to Note to Self gets an answer.
+
 ## Install from a checkout
 
 The steps below install from a checkout, which is what you want for changing Ragon itself.
