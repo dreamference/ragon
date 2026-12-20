@@ -35,6 +35,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.parse
+import urllib.request
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -50,6 +51,18 @@ import ask_conformance_staging as staging  # noqa: E402
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
 # A cold forge.on pulls the pinned image (up to 1800 s) then waits for readiness: the budget covers
 # both and is set with ASK_FORGE_WAIT_S (seconds).
+def post_json(url: str, path: str, token: str, body: dict[str, Any]) -> Any:
+    """One authenticated POST of a JSON body."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"not a node address: {url}")
+    request = urllib.request.Request(
+        f"{url.rstrip('/')}{path}", data=json.dumps(body).encode(), method="POST",
+        headers={"authorization": f"Bearer {token}", "content-type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response) if response.length != 0 else {}
+
+
 def forge_budget(text: str | None) -> float:
     """The forge job budget in seconds: finite and positive, or the default."""
     if text is None:
@@ -261,7 +274,7 @@ class Run:
             argv += ["--surface", self.options.surface, *self.options.driver_args]
             self.driver = Driver(argv, self.seeded, self.page_token)
         before = self.state()
-        second = self.values.get("$node_second")
+        second = command.get("values", {}).get("$node_second") or self.values.get("$node_second")
         try:
             held = self.with_target_forge(before, second)
         except (OSError, ValueError, KeyError):
@@ -338,13 +351,17 @@ class Run:
         ]
         if not sent:
             return None
+        target = self.forge_target(seen) or self.values["$node_primary"]
         job = next(
-            (line["job"] for line in reversed(lines or []) if line.get("job") and "forge" in json.dumps(line)),
+            (
+                line["job"] for line in reversed(lines or [])
+                if line.get("job") and line.get("node") == target and "forge" in str(line.get("action", ""))
+            ),
             None,
         )
         if not job:
             return {"settled": False, "state": "missing", "job": None, "waited_s": 0.0}
-        node = urllib.parse.quote(self.forge_target(seen) or self.values["$node_primary"], safe="")
+        node = urllib.parse.quote(target, safe="")
         start = FORGE_CLOCK()
         while True:
             state = str(self.read_operation(f"/nodes/{node}/operations/{job}").get("state", "unknown"))
@@ -371,24 +388,15 @@ class Run:
         return {**state, "forge": {"service": "on" if forge["enabled"] else "off", "role": forge["role"]}}
 
     def read_operation(self, path: str) -> dict[str, Any]:
-        """A GET of the operation; a reader the idle lock shut out (423) signs in once more."""
+        """A GET of the operation; a reader the idle lock shut out (423) is unlocked with its password."""
         try:
             return self.get(path)
         except urllib.error.HTTPError as error:
             if error.code != 423:
                 raise
-        self.sign_in_again()
+        # The lock is the account's, so a new token would not clear it: the password does.
+        post_json(self.options.url, "/api/admin/v1/unlock", self.token, {"password": self.seeded["$step_up_password"]})
         return self.get(path)
-
-    def sign_in_again(self) -> None:
-        """A fresh session for the seeded reader: a long cold start outlasts its idle lock."""
-        import ask_conformance_node as node
-
-        token = node.sign_in(
-            self.options.url, f"{evidence.PREFIX}{node.READER}", self.seeded["$step_up_password"]
-        )
-        self.token = token
-        self.get = evidence.fetch(self.options.url, token)
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:
         """The reader's account, another administrator, asks first: its words reach no one else."""
