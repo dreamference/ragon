@@ -555,6 +555,7 @@ fn v1_operation(action: &str) -> (&'static str, &'static str, Option<&'static st
         "update.roll" => ("POST", "updates:roll", None, false),
         "fleet.run" => ("POST", "fleet:run", Some("nodes"), false),
         "fleet.import" => ("POST", "fleet:import", None, true),
+        "airgap.set" => ("POST", "air-gap:set", None, false),
         other => panic!("unmapped test operation: {other}"),
     }
 }
@@ -744,10 +745,25 @@ async fn an_ask_review_of_switching_the_air_gap_off_asks_for_the_typed_node_name
     let off = reviewed(&env, &review("Switch the air gap off.", N1, "airgap.set", json!({ "level": "off" }))).await;
     assert_eq!((off["risk"].as_str(), off["stepUp"].as_bool()), (Some("danger"), Some(true)), "{off}");
     assert_eq!(off["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{off}");
+    assert_eq!(runs(&env), 0);
+    // Executing the OFF card: the typed phrase is the node's name (the ticket's check), with the step-up.
+    let id = ticket(&off);
+    let card = |nonce: u32, phrase: &str| {
+        ask_run(N1, "airgap.set", json!({ "level": "off" }), nonce, &id, Some(phrase))
+            .with_confirm_target("airgap.set", N1, N1)
+            .with_step_up("good")
+    };
+    let (status, body) = send(&env, &card(1, "attic")).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::PRECONDITION_REQUIRED, "ask_confirm"), "{body}");
+    assert_eq!(runs(&env), 0);
+    let (status, body) = send(&env, &card(2, "studio")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs(&env), 1);
+    // Switching it on is an ordinary change (a new review replaces a pending one, so it comes last).
     let on = reviewed(&env, &review("Switch the air gap on.", N1, "airgap.set", json!({ "level": "on" }))).await;
     assert_eq!(on["risk"].as_str(), Some("change"), "{on}");
     assert_eq!(on["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{on}");
-    assert_eq!(runs(&env), 0);
+    assert_eq!(runs(&env), 1);
 }
 
 // x2-secrev-1473 round 2, High: the review route never reads a left-out state switch or benchmark safeguard

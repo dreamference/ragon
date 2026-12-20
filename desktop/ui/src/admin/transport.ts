@@ -92,7 +92,16 @@ export interface Action {
   effect: (node: string, inputs: Inputs) => string;
   command: (inputs: Inputs) => string;
 }
-export interface Request { node: string; action: string; inputs: Inputs; ask?: AskSubmission }
+export interface Request {
+  node: string; action: string; inputs: Inputs; ask?: AskSubmission;
+  /** The node's name as typed on the page's confirmation of a protection switched off (`typedNodeName`). */
+  nodeName?: string;
+}
+/** A protection switched off (owner Q76b): its confirmation also asks for the node's name, typed, with the
+ * password when accounts are on. The server's list is `TYPED_NODE_NAME` in ragon-rs/web/src/admin/mod.rs. */
+const TYPED_NODE_NAME: readonly (readonly [string, string, string])[] = [["airgap.set", "level", "off"]];
+export const typedNodeName = (action: string, inputs: Inputs): boolean =>
+  TYPED_NODE_NAME.some(([id, field, value]) => id === action && inputs[field] === value);
 /** The Ask Ragon box's proposal (ADMIN_UI §18.2): one catalogue action for one node and the administrator's words. Nothing in it is trusted. */
 export interface AskReviewRequest { node: string; action: string; inputs: Inputs; words: string }
 /** A page input the box never carries: the page's masked or file control supplies it at confirmation. */
