@@ -35,6 +35,7 @@ NODE = shutil.which("node")
 def run_page(answers: dict, kind: str, click: str | None = None) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
+        "html": (PAGE / "account.html").read_text(),
         "answers": answers,
         "kind": kind,
         "click": click,
@@ -53,7 +54,8 @@ def run_page(answers: dict, kind: str, click: str | None = None) -> dict:
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
 def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, store, users):  # noqa: F811
     token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
-    bridge = store.mint_key("t-bob", "bridge")  # any bridge key may redeem in this unit setup
+    service = store.ensure_service_account("0123abcd")
+    bridge = store.mint_key(service["username"], "node")  # only a node's service key may redeem a code
     answers = {"GET /api/admin/v1/account": {"username": "t-alice", "role": "user"}}
     page = run_page(
         {**answers, "POST " + V1 + "/bindings": {"once": {"code": "ABC123"}}},
@@ -69,9 +71,9 @@ def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, s
     fields = {"code": made["code"], "chat_kind": "telegram", "chat_identity": "42"}
     redeemed = post_json(oauth, "/ragon/v1/bindings/redeem", fields, bridge)
     listed = call(oauth, "GET", "/ragon/v1/bindings", token)[2]
-    if redeemed[0] == 200:
-        shown = run_page({**answers, "GET " + V1 + "/bindings": listed}, "signal")["bindings"]
-        assert shown[0][0] == "telegram" and shown[0][1] == "42"
+    assert redeemed[0] == 200, redeemed
+    shown = run_page({**answers, "GET " + V1 + "/bindings": listed}, "signal")["bindings"]
+    assert shown[0][0] == "telegram" and shown[0][1] == "42", shown
 
 
 def test_a_name_that_cannot_be_revoked_from_the_page_is_not_minted():
