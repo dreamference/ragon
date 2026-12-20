@@ -558,3 +558,8 @@ def test_fresh_session_makes_every_attempt_sign_in_for_itself():
 def test_fresh_session_without_a_login_command_is_refused():
     with pytest.raises(SystemExit):
         RUN["arguments"]([*base_argv(), "--fresh-session"])
+
+
+def test_the_forge_wait_outlasts_the_first_image_pull(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert type(run).forge_job_settled.__globals__["FORGE_WAIT_S"] >= 120
