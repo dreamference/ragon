@@ -187,3 +187,11 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
         fetch = script.index("node node_modules/electron/install.js")
         assert script.index("npm ci") < fetch < script.index("npm test"), name
         assert all(m.start() > fetch for m in re.finditer(r"npm test|vitest", script)), name
+
+
+def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
+    steps = workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+    step = next(s for s in steps if s.get("working-directory") == "desktop/electron" and "npm test" in s["run"])
+    assert step["env"]["RAGON_REAL_BIN"] == "${{ github.workspace }}/desktop/electron/resources/ragon"
+    lines = step["run"].splitlines()
+    assert lines.index('test -x "$RAGON_REAL_BIN"') < lines.index("npm test")
