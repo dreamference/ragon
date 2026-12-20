@@ -1,0 +1,43 @@
+"""scripts/mac_sidecars_health.py: the native-install evidence for the Mac engine tarball.
+
+The daemons start only on a Mac with a produced tarball (RAGON_MAC_ENGINE_TARBALL, and
+RAGON_MAC_SIGLIP_DIR for image search); elsewhere the script refuses and the test checks that.
+"""
+
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "mac_sidecars_health.py"
+spec = importlib.util.spec_from_file_location("mac_sidecars_health", SCRIPT)
+health = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(health)
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="refusal is for other platforms")
+def test_it_refuses_off_a_mac(tmp_path, capsys):
+    assert health.main([str(tmp_path / "e.tar.gz")]) == 2
+    assert "Mac" in capsys.readouterr().err
+
+
+def test_the_ports_are_the_daemons():
+    from dreamference.chat import mac_sidecars, searxng_macos
+
+    assert health.PORTS["searxng"][0] == searxng_macos.PORT
+    assert health.PORTS["images"][0] == mac_sidecars.IMAGES_PORT
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not os.environ.get("RAGON_MAC_ENGINE_TARBALL"),
+    reason="needs a Mac and a produced engine tarball",
+)
+def test_the_produced_tarballs_daemons_answer_their_health_checks(capsys):
+    siglip = os.environ.get("RAGON_MAC_SIGLIP_DIR")
+    args = [os.environ["RAGON_MAC_ENGINE_TARBALL"]] + (["--siglip-dir", siglip] if siglip else [])
+    assert health.main(args) == 0
+    out = capsys.readouterr().out
+    assert "searxng: ok" in out and "speech: ok" in out
+    assert ("images: ok" in out) if siglip else ("images: skipped" in out)
