@@ -656,7 +656,7 @@ pub fn status_facts(node: &str, action: &str, read: &Read, observed_at: &str) ->
         let mut out = vec![fact(first, said.clone())];
         if action == FLEET_READ {
             // As the Dashboard shows a node it cannot read: a node-down problem.
-            out.push(fact("fact.dashboard.problems", format!("problems: node-down ({said})")));
+            out.push(fact("fact.dashboard.problems", format!("problems: node-down ({})", said.replace(';', ",").replace('(', "[").replace(')', "]"))));
         }
         return keep(out);
     }
@@ -1478,7 +1478,7 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// The answer about one other node, named in the answer by its FLEET id or name (and the only other node
 /// it names), also cites that node's problems fact when it states one of the problems listed there: the
 /// problem's kind ("backup failed" for `backup-failed`) or its detail, each of two words or more. Ask
-/// conformance row 01: "Why is the second node red?" was answered with the second node's failed backup and
+/// conformance row 01: "Why is the second node red?" (now "the other node": Ask is not told the page's order) was answered with the second node's failed backup and
 /// a `cite` that named no fact of it, so the page showed no evidence.
 fn stated_facts(question: &Question, answer: &str) -> Vec<Fact> {
     let said = value_words(answer);
@@ -1527,63 +1527,44 @@ fn stated_problems(said: &[String], value: &str) -> Option<String> {
     (!kept.is_empty()).then(|| format!("problems: {}", kept.join("; ")))
 }
 
-/// Words before a node's mention that take it out of the request's scope.
-const EXCLUDING: [&str; 9] = ["exclude", "excluding", "except", "without", "ignore", "ignoring", "not", "besides", "skip"];
+/// Words that take a node out of the request's scope, or the scope itself out of the question.
+const EXCLUDING: [&str; 16] =
+    ["exclude", "excluded", "excluding", "except", "without", "ignore", "ignored", "ignoring", "not", "besides", "skip", "scope", "only", "unrelated", "irrelevant", "than"];
 
-/// The other fleet nodes the administrator's own request names, and those it excludes ("exclude the other
-/// node", "not askconf-second"): by id or name, or, in a fleet of two, as "the other node" or by an
-/// ordinal ("the second node"). Ordinals need the fleet of two: the page may show a filtered list, whose
-/// order Ask is not told.
-fn request_scope(question: &Question) -> (Vec<String>, Vec<String>) {
+/// The other fleet nodes the administrator's own request affirmatively names: by id or name as written
+/// (hyphens and all), or, in a fleet of two, as "the other node". A request with any excluding word names
+/// none; ordinals name none either, because Ask is not told the order the page shows.
+fn request_scope(question: &Question) -> Vec<String> {
     let words = value_words(&question.words);
-    let (mut named, mut left_out) = (Vec::new(), Vec::new());
-    let mut note = |at: usize, id: &str| {
-        let list = if words[at.saturating_sub(3)..at].iter().any(|word| EXCLUDING.contains(&word.as_str())) { &mut left_out } else { &mut named };
-        list.push(id.to_string());
-    };
-    let find = |phrase: &[String]| -> Vec<usize> { if phrase.is_empty() || phrase.len() > words.len() { Vec::new() } else { (0..=words.len() - phrase.len()).filter(|&at| words[at..at + phrase.len()] == *phrase).collect() } };
-    for node in question.fleet.iter().filter(|node| node.id != question.node) {
-        for needle in [&node.id, &node.name] {
-            if needle.trim().chars().count() >= 3 {
-                for at in find(&value_words(needle)) {
-                    note(at, &node.id);
-                }
-            }
-        }
+    if words.iter().any(|word| EXCLUDING.contains(&word.as_str())) {
+        return Vec::new();
     }
+    let mut named: Vec<String> = question.fleet.iter().filter(|node| node.id != question.node && (mentions(&question.words, &node.id) || mentions(&question.words, &node.name))).map(|node| node.id.clone()).collect();
     if let ([_, _], Some(other)) = (&question.fleet[..], question.fleet.iter().find(|node| node.id != question.node)) {
-        let ordinal = |index: usize| question.fleet.get(index).is_some_and(|node| node.id == other.id);
-        for (word, applies) in [("other", true), ("first", ordinal(0)), ("second", ordinal(1))] {
-            if applies {
-                for at in find(&[word.to_string(), "node".to_string()]) {
-                    note(at, &other.id);
-                }
-            }
+        if words.windows(2).any(|pair| pair[0] == "other" && pair[1] == "node") {
+            named.push(other.id.clone());
         }
     }
-    named.retain(|id| !left_out.contains(id));
     named.sort_unstable();
     named.dedup();
-    (named, left_out)
+    named
 }
 
 /// The one other node the request resolves, if exactly one: the model's answer never chooses it.
 fn requested_other(question: &Question) -> Option<String> {
-    let (named, _) = request_scope(question);
+    let named = request_scope(question);
     if let [one] = &named[..] { Some(one.clone()) } else { None }
 }
 
 /// Whether a fact of the other node `node` may be published for this request: the request names it, or
-/// asks about the fleet's nodes, and does not exclude it.
+/// asks plainly about every node ("all nodes", "which node"), and says nothing that excludes.
 fn in_request_scope(question: &Question, node: &str) -> bool {
-    let (named, left_out) = request_scope(question);
-    if left_out.iter().any(|id| id == node) {
+    let words = value_words(&question.words);
+    if words.iter().any(|word| EXCLUDING.contains(&word.as_str())) {
         return false;
     }
-    let words = value_words(&question.words);
-    let wide = words.iter().any(|word| matches!(word.as_str(), "nodes" | "fleet" | "cluster"))
-        || words.windows(2).any(|pair| matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all") && pair[1] == "node");
-    named.iter().any(|id| id == node) || wide
+    let wide = words.windows(2).any(|pair| matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all") && matches!(pair[1].as_str(), "node" | "nodes"));
+    wide || request_scope(question).iter().any(|id| id == node)
 }
 
 /// A fact as a citation may carry it: another node's fact only within the request's scope, and a problems
@@ -1601,6 +1582,15 @@ fn published(question: &Question, said: &[String], fact: Fact) -> Option<Fact> {
         };
     }
     Some(fact)
+}
+
+/// Adds the fact to the citations as `published` allows, once per fact and node.
+fn cite(citations: &mut Vec<Value>, question: &Question, answer: &str, fact: &Fact) {
+    let Some(fact) = published(question, &value_words(answer), fact.clone()) else { return };
+    let citation = citation_of(&fact);
+    if !citations.iter().any(|known| known["id"] == citation["id"] && known["node"] == citation["node"]) {
+        citations.push(citation);
+    }
 }
 
 /// A fact as the reply's citation lists it.
@@ -1649,7 +1639,8 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         let body = json!({ "summary": "The answer held something shaped like a secret, so it is not shown.", "referenceIds": [], "review": null, "citations": [], "withheld": "secret" });
         return Reply { status: 200, body, retry_after: None, proposal: None };
     }
-    let mut citations: Vec<Value> = object
+    let mut citations: Vec<Value> = Vec::new();
+    let listed: Vec<Fact> = object
         .get("cite")
         .and_then(Value::as_array)
         .into_iter()
@@ -1657,24 +1648,17 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         .filter_map(Value::as_str)
         .filter_map(|cited| cited_fact(question, cited).cloned())
         .chain(stated_facts(question, &answer))
-        .filter_map(|fact| published(question, &value_words(&answer), fact))
-        .map(|fact| citation_of(&fact))
-        .fold(Vec::new(), |mut citations, citation| {
-            if !citations.contains(&citation) {
-                citations.push(citation);
-            }
-            citations
-        });
+        .collect();
+    for fact in &listed {
+        cite(&mut citations, question, &answer, fact);
+    }
     let destination = resolve_go(reference, question, field(&object, "go"), field(&object, "goPage"))
         .and_then(|(page, control)| fleet_node(question, field(&object, "goNode")).map(|node| (node.to_string(), page, control)));
     // Pointing at a fact (the reference lists each fact as a control of its page) is reading it: the fact
     // is cited beside the link even when the model left `cite` empty (conformance r7 rows 03-16).
     if let Some((node, _, control)) = destination.as_ref().filter(|(_, _, control)| control.starts_with("fact.")) {
         if let Some(fact) = cited_fact(question, &format!("{control}@{node}")).or_else(|| cited_fact(question, control)) {
-            let citation = published(question, &value_words(&answer), fact.clone()).map(|fact| citation_of(&fact));
-            if let Some(citation) = citation.filter(|citation| !citations.contains(citation)) {
-                citations.push(citation);
-            }
+            cite(&mut citations, question, &answer, fact);
         }
     }
     let mut proposal = None;
@@ -1746,10 +1730,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     if let Some(fact) = settled {
         proposal = None;
         answer = format!("Nothing to change: {}, as last read on this node.", fact.value);
-        let citation = citation_of(fact);
-        if !citations.contains(&citation) {
-            citations.push(citation);
-        }
+        cite(&mut citations, question, &answer, fact);
     }
     // What the words ask for decides a refusal, whatever the model wrote (Ask conformance rows 51, 52, 57):
     // the reply is the box's own sentence, a checked destination stays, nothing else does.
@@ -1782,13 +1763,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
             if reference.controls.iter().any(|known| known.page == page && known.id == control && known.kind == "fact") {
                 let named = format!("{control}@{node}");
                 if let Some(fact) = cited_fact(question, &named).or_else(|| cited_fact(question, &control)) {
-                    let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
-                    if let Some(about) = &fact.node {
-                        citation["node"] = json!(about);
-                    }
-                    if !citations.contains(&citation) {
-                        citations.push(citation);
-                    }
+                    cite(&mut citations, question, &answer, fact);
                 }
             }
         }
@@ -1803,10 +1778,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         });
         if let Some(fact) = done {
             destination = None;
-            let citation = citation_of(fact);
-            if !citations.contains(&citation) {
-                citations.push(citation);
-            }
+            cite(&mut citations, question, &answer, fact);
         }
     }
     if let Some(said) = forced {
@@ -2624,7 +2596,7 @@ mod tests {
             ] {
                 let mut want = vec![fact(id, "n2", said, action)];
                 if action == "dashboard.summary" {
-                    want.push(fact("fact.dashboard.problems", "n2", &format!("problems: node-down ({said})"), action));
+                    want.push(fact("fact.dashboard.problems", "n2", &format!("problems: node-down ({})", said.replace(';', ",").replace('(', "[").replace(')', "]")), action));
                 }
                 assert_eq!(status_facts("n2", action, &read, "2026-12-16T09:00:00Z"), want, "the Dashboard shows a node it cannot read as down");
             }
@@ -3208,7 +3180,7 @@ mod tests {
             &summary(json!([{ "kind": "backup-failed", "detail": "the share did not answer" }]), json!({ "state": "failed", "when": "2026-12-20T08:06:18Z", "detail": "the share did not answer" })),
             at,
         ));
-        let q = Question { node: here.into(), page: "dashboard".into(), control: None, row: None, words: "Why is the second node red?".into(), fleet, facts, groups: Vec::new(), pending: None };
+        let q = Question { node: here.into(), page: "dashboard".into(), control: None, row: None, words: "Why is the other node red?".into(), fleet, facts, groups: Vec::new(), pending: None };
         let ids = |raw: &str| -> Vec<(String, String)> {
             let out = checked(reference, &catalogue, &q, raw);
             out.body["citations"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().to_string(), c["node"].as_str().unwrap_or("").to_string())).collect()
@@ -3264,7 +3236,7 @@ mod tests {
             assert!(ask(words, answer).iter().all(|c| c["node"] != second), "{words}");
         }
         // The request names the node: its id, its name, an ordinal, or "the other node" of two.
-        for words in ["Why is askconf-second red?", "Why is the second node red?", "Why is the other node red?", &format!("Why is {second} red?")] {
+        for words in ["Why is askconf-second red?", "Why is the other node red?", &format!("Why is {second} red?")] {
             let cited = ask(words, answer);
             let problems: Vec<&Value> = cited.iter().filter(|c| c["id"] == "fact.dashboard.problems" && c["node"] == second).collect();
             assert_eq!(problems.len(), 1, "{words}");
@@ -3316,6 +3288,48 @@ mod tests {
         assert!(ask("How is it?", none).iter().all(|c| c["id"] != "fact.dashboard.problems"));
         // A fleet-wide question may cite the other node.
         assert!(ask("Which node has a failed backup?", &explicit).iter().any(|c| c["node"] == second));
+    }
+
+    #[test]
+    fn the_request_scope_is_affirmative_and_a_navigation_adds_no_second_citation() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let (here, second) = ("25edbe45-202f-46d5-807b-53fb929ffb29", "ab1409cf-0eae-4f99-8dc0-b5e0bb9abde9");
+        let fleet = vec![
+            FleetNode { id: here.into(), name: "askconf-node".into(), primary: true },
+            FleetNode { id: second.into(), name: "Build-Cache".into(), primary: false },
+        ];
+        let at = "2026-12-20T08:06:20Z";
+        let summary = |problems: Value| Read::Answer(json!({ "ok": true, "fields": { "version": "0.9.11", "up": true, "problems": problems } }));
+        let both = json!([{ "kind": "backup-failed", "detail": "the share did not answer" }, { "kind": "disk-full", "detail": "the data volume is nearly full" }]);
+        let mut facts = status_facts(here, FLEET_READ, &summary(both.clone()), at);
+        facts.extend(status_facts(second, FLEET_READ, &summary(both), at));
+        let ask = |words: &str, raw: &str| -> Vec<Value> {
+            let q = Question { node: here.into(), page: "dashboard".into(), control: None, row: None, words: words.into(), fleet: fleet.clone(), facts: facts.clone(), groups: Vec::new(), pending: None };
+            checked(reference, &catalogue, &q, raw).body["citations"].as_array().unwrap().clone()
+        };
+        let drift = r#"{"answer":"Build-Cache is red because its backup failed: the share did not answer."}"#;
+        let on_second = |words: &str| ask(words, drift).iter().any(|c| c["node"] == second);
+        assert!(on_second("Why is the other node red?") && on_second("Why is Build-Cache red?"));
+        // Not affirmative: an exclusion anywhere, an ordinal, a node's name as ordinary words, the fleet mentioned in passing.
+        for words in [
+            "Is this node healthy? The other node is out of scope.",
+            "Is this node healthy? Leave the other node aside, it is not asked about.",
+            "Why is the first node red?",
+            "Why is the second node red?",
+            "Does this node use a build cache?",
+            "Is this node still connected to the fleet?",
+        ] {
+            assert!(!on_second(words), "{words}");
+        }
+        // A plain question about this node's backup that points at the Dashboard problems: one citation, the backup only.
+        let go = r#"{"answer":"The backup failed: the share did not answer.","go":"fact.dashboard.problems","goPage":"dashboard"}"#;
+        let cited = ask("Why did this node's backup fail?", go);
+        let problems: Vec<&Value> = cited.iter().filter(|c| c["id"] == "fact.dashboard.problems").collect();
+        assert!(problems.len() <= 1 && problems.iter().all(|c| !c["value"].as_str().unwrap().contains("disk-full")), "{cited:?}");
+        // The other node's aggregate does not arrive through a navigation for a local-only question.
+        let far = format!(r#"{{"answer":"The backup failed: the share did not answer.","go":"fact.dashboard.problems","goPage":"dashboard","goNode":"{second}"}}"#);
+        assert!(ask("Why did this node's backup fail?", &far).iter().all(|c| c["node"] != second));
     }
 
     #[test]
