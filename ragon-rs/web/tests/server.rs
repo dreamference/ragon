@@ -1979,7 +1979,7 @@ fn telegram_launch(token: &str, user: i64, auth_date: u64) -> String {
 /// what it did (tests/bridge_http_driver.js: real HTTP with the page's Host and Origin and a cookie
 /// jar). None when Node is not installed, unless CI or RAGON_REQUIRE_NODE is set: there a missing
 /// Node fails the test rather than skipping it.
-async fn run_bridge_page(port: u16, init_data: &str, search: &str, state: &str) -> Option<Value> {
+async fn run_bridge_page(port: u16, init_data: &str, search: &str, expected: &str) -> Option<Value> {
     let found = tokio::process::Command::new("node").arg("--version").output().await;
     if !found.as_ref().is_ok_and(|out| out.status.success()) {
         assert!(
@@ -1996,7 +1996,7 @@ async fn run_bridge_page(port: u16, init_data: &str, search: &str, state: &str) 
         .arg("node.example.ts.net")
         .arg(init_data)
         .arg(search)
-        .arg(state)
+        .arg(expected)
         .output()
         .await
         .unwrap();
@@ -2019,9 +2019,18 @@ async fn a_mini_app_page_pairs_and_launches_over_real_http() {
     std::fs::write(chat.join("telegram.json"), r#"{"token":"7:tok","consented":1,"users":[42]}"#).unwrap();
     let server = Server::new(config).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
-        let _ = stopped.await;
+    // Hold the final HTTP response beyond the driver's former idle timeout.
+    let app = server::router(server.clone()).layer(axum::middleware::map_request(async |request: Request<Body>| {
+        if request.uri().path() == "/api/telegram/check" {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        request
     }));
+    let serving = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .with_graceful_shutdown(async { let _ = stopped.await; })
+            .await
+    });
     let (host, origin) = (format!("127.0.0.1:{port}"), format!("http://127.0.0.1:{port}"));
     let request = |method: &str, uri: &str| Request::builder().method(method).uri(uri).header(header::HOST, host.as_str());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
@@ -2053,7 +2062,7 @@ async fn a_mini_app_page_pairs_and_launches_over_real_http() {
     };
 
     let init = telegram_launch("7:tok", 42, now);
-    let Some(page) = run_bridge_page(port, &init, "?open=thread:0123abcd", "unpaired").await else {
+    let Some(page) = run_bridge_page(port, &init, "?open=thread:0123abcd", "connected").await else {
         eprintln!("node is not installed: the Mini App page was not run");
         return;
     };
@@ -2086,7 +2095,7 @@ async fn a_mini_app_page_pairs_and_launches_over_real_http() {
 
     // A Telegram user the bot does not know is refused by the server, and the page says why.
     let stranger = telegram_launch("7:tok", 43, now);
-    let refused = run_bridge_page(port, &stranger, "", "unpaired").await.unwrap();
+    let refused = run_bridge_page(port, &stranger, "", "refused").await.unwrap();
     assert_eq!(refused["sockets"], 0, "{refused}");
     assert!(refused["body"].as_str().unwrap().contains("not paired"), "{refused}");
     assert_eq!(refused["jar"], json!([]));

@@ -2,11 +2,11 @@
 // that talks real HTTP to a real `ragon web` server: it sends the page's Host and Origin, keeps a
 // cookie jar from Set-Cookie and sends it back, as a browser does (tests/server.rs,
 // a_mini_app_page_pairs_and_launches_over_real_http). Arguments: bridge.js, port, front host,
-// initData, location search, "unpaired" or "paired". Prints one JSON record on the last line.
+// initData, location search, and expected outcome ("connected" or "refused"). Prints one JSON record on the last line.
 const vm = require("vm");
 const fs = require("fs");
 const http = require("http");
-const [source, port, host, initData, search, state] = [
+const [source, port, host, initData, search, expected] = [
   fs.readFileSync(process.argv[2], "utf8"),
   Number(process.argv[3]),
   process.argv[4],
@@ -54,7 +54,7 @@ function fetch(url, init = {}) {
   });
 }
 
-const documentElement = { dataset: state === "unpaired" ? { unpaired: "1" } : {}, style: { setProperty() {} } };
+const documentElement = { dataset: { unpaired: "1" }, style: { setProperty() {} } };
 const document = {
   documentElement,
   body: { textContent: "x", append(...nodes) { record.body = nodes.map((n) => n.children.map((c) => c.textContent).join(" | ")).join(" "); } },
@@ -93,10 +93,19 @@ const finish = () => {
   console.log(JSON.stringify(record));
   process.exit(0);
 };
-// The page is done when its last request has answered and a quiet moment has passed.
-let seen = -1;
+// A pairing code is an intermediate screen. The page has finished only when the
+// approved launch opens its socket or the refused launch renders the server's reason.
+const deadline = setTimeout(() => {
+  console.error("Mini App did not reach its expected page state before the deadline");
+  process.exit(1);
+}, 20000);
 const tick = setInterval(() => {
-  if (record.fetches.length === seen && record.fetches.length > 0) { clearInterval(tick); finish(); }
-  seen = record.fetches.length;
-}, 400);
-setTimeout(finish, 20000);
+  const done = expected === "refused"
+    ? record.body !== null && record.body.includes("not paired")
+    : record.sockets > 0;
+  if (done) {
+    clearInterval(tick);
+    clearTimeout(deadline);
+    finish();
+  }
+}, 20);
