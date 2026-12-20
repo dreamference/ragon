@@ -2185,6 +2185,18 @@ mod tests {
         assert!(matches!(resolve(&Inputs::default(), &none_main), Resolution::Choose { .. }));
     }
 
+    // The refusals `ragon app-server` ends with where no question can be asked are the signal the desktop app's
+    // start-up node picker reads (desktop/ui/src/nodechoice.ts): the same vector file is read by its test.
+    #[test]
+    fn the_refusal_headings_are_the_ones_the_desktop_picker_reads() {
+        let vectors = include_str!("../vectors/node-choice-refusals.txt").lines().collect::<Vec<_>>();
+        assert_eq!(vectors.len(), 2);
+        let several = choose(&[spark1(), spark2()], None, false).unwrap_err().to_string();
+        assert_eq!(several.lines().next(), Some(vectors[0]));
+        let gone = choose(&[spark2()], Some("spark-1"), false).unwrap_err().to_string();
+        assert_eq!(gone.lines().next(), Some(vectors[1]));
+    }
+
     #[test]
     fn where_no_question_can_be_asked_the_choice_is_refused_with_the_list() {
         let error = choose(&[spark1(), spark2()], None, false).unwrap_err().to_string();
