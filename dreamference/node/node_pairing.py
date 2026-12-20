@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
@@ -644,6 +645,16 @@ class NodePairing:
             Optional[Dict[str, Any]]: The record, or None if no paired node matches.
         """
         wanted = name.strip().lower()
+        # Full fleet IDs are authoritative, even when the pairing has since disappeared.
+        try:
+            canonical = str(uuid.UUID(wanted))
+        except ValueError:
+            canonical = None
+        if canonical == wanted:
+            record = cls._monitor_record(wanted)
+            if record is not None and browse:
+                cls.resolve(record)
+            return record
         for record in cls.paired():
             if wanted in (
                 record.get("name", "").lower(),
