@@ -133,7 +133,12 @@ def identity_error(suite: Suite, environ: dict[str, str]) -> str | None:
     if not want:
         return "not armed: RAGON_CANDIDATE_VERSION not set (the candidate under test is unnamed)"
     for key in named:
-        done = subprocess.run([environ[key], "--version"], capture_output=True, text=True, check=False, timeout=60)
+        try:
+            done = subprocess.run(
+                [environ[key], "--version"], capture_output=True, text=True, check=False, timeout=60
+            )
+        except OSError as err:  # not an executable of this platform: it cannot be the candidate
+            return f"{key} is not runnable ({err}), so it is not the candidate {want}"
         last = (done.stdout.strip().splitlines() or [""])[-1].split()
         got = last[-1] if last else ""
         if done.returncode != 0 or _normal(got) != _normal(want):
