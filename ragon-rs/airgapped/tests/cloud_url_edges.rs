@@ -74,3 +74,30 @@ fn only_the_whole_vendor_domain_is_refused_not_look_alikes() {
     // A root slash on its own adds nothing; a bare origin gets the default path once.
     assert_eq!(validate_cloud_tasks_base_url("https://node.internal/").unwrap(), "https://node.internal/backend-api");
 }
+
+#[test]
+fn a_dot_dot_path_segment_is_refused_but_a_dotted_name_is_not() {
+    for bad in [
+        "https://node.internal/..",
+        "https://node.internal/../backend-api",
+        "https://node.internal/a/../b",
+        "http://127.0.0.1:8000/a/..",
+    ] {
+        assert!(validate_cloud_tasks_base_url(bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(
+        validate_cloud_tasks_base_url("https://node.internal/a..b/c").unwrap(),
+        "https://node.internal/a..b/c"
+    );
+}
+
+#[test]
+fn normalizing_adds_backend_api_only_to_a_bare_origin() {
+    use ragon_airgapped::normalize_cloud_tasks_base_url as norm;
+    assert_eq!(norm("https://node.internal"), "https://node.internal/backend-api");
+    assert_eq!(norm("https://node.internal///"), "https://node.internal/backend-api");
+    assert_eq!(norm("https://node.internal/api/"), "https://node.internal/api");
+    assert_eq!(norm("https://node.internal:8443/x/y"), "https://node.internal:8443/x/y");
+    // No scheme separator: nothing to append to.
+    assert_eq!(norm("node.internal/"), "node.internal");
+}
