@@ -46,7 +46,8 @@ export type AskReply =
    * `dismiss`: the administrator asked to drop the pending review (spec row 59); nothing else ends it but a new proposal.
    */
   | { kind: "answer"; text: string; target?: AskTarget; evidence?: AskTarget[]; withheld?: boolean; dismiss?: boolean }
-  | { kind: "proposal"; text?: string; proposal: AskProposal }
+  /** `then`: a second change the same words ask for (conformance row 73), its own card once the first has ended. */
+  | { kind: "proposal"; text?: string; proposal: AskProposal; then?: AskProposal }
   | { kind: "question"; text: string; nodes?: string[]; evidence?: AskTarget[] }
   | { kind: "refusal"; text: string; target?: AskTarget }
   | { kind: "busy"; retryAfterMs?: number }
