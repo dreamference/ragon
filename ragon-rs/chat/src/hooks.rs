@@ -480,4 +480,5 @@ mod tests {
         assert_eq!(find(b"abc", b"x"), None);
         assert_eq!(find(b"ab", b"abc"), None, "a needle longer than the haystack is not found");
     }
+
 }

@@ -1039,6 +1039,7 @@ mod tests {
     }
 
     #[test]
+
     fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_whitespace() {
         assert_eq!(clean_bot_token("123:abc\n").as_deref(), Some("123:abc"));
         assert_eq!(clean_bot_token("  123:abc  ").as_deref(), Some("123:abc"));
@@ -1103,4 +1104,5 @@ mod tests {
         assert!(WechatConfig::load_unchecked(&dir).is_none(), "an empty token is none");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
 }
