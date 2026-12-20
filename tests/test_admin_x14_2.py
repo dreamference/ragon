@@ -102,9 +102,12 @@ def test_chat_telegram_setup_users_remove_and_off(
     # What the dashboard's bridge lights and the egress audit's declared exceptions say once the
     # unit runs: Telegram is on, though telegram.json holds no token.
     import shutil
+    import sys
 
     from dreamference.audit.egress_audit import CHAT_UNIT
 
+    # This is the systemd branch of the readers: pin it whatever platform the suite runs on.
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/" + name)
     monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
     monkeypatch.setattr(EgressAudit, "_signal_instances", lambda: [])
