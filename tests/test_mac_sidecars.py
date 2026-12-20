@@ -1,6 +1,7 @@
 """The three Apple-silicon daemons as one set: caps (C3), plists, installer and status lines (M1)."""
 
 import json
+import os
 import plistlib
 import subprocess
 import sys
@@ -198,12 +199,14 @@ def test_status_wiring_on_darwin_only(monkeypatch):
 
 
 def test_installer_main(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(mac_sidecars, "_client_secret", lambda: "fixture")
     layout = make_bundle(tmp_path / "bundle")
     monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", tmp_path / "ld")
     monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(mac_sidecars, "LOG_DIR", tmp_path / "log")
     run = PerLabelLaunchctl({})
     assert mac_sidecars.main(["install", "--bundle", str(layout.root)], run) == 0
+    assert (tmp_path / "data/images-data/secret").read_text() == "fixture"
     assert "bootstrapped" in capsys.readouterr().out
     assert mac_sidecars.main(["install", "--bundle", "relative"], run) == 2
     bad = tmp_path / "e.json"
@@ -297,6 +300,7 @@ def test_stale_plist_temporary_link_is_never_followed(tmp_path):
 
 @pytest.mark.parametrize("config", ["entry", "settings"])
 def test_oversized_valid_config_is_refused_before_install(tmp_path, monkeypatch, capsys, config):
+    monkeypatch.setattr(mac_sidecars, "_client_secret", lambda: "fixture")
     run = PerLabelLaunchctl({})
     layout = make_bundle(tmp_path / "runtime")
     ld, data = tmp_path / "ld", tmp_path / "data"
@@ -411,12 +415,13 @@ def test_install_provisions_an_owned_store_and_keeps_the_secret_out_of_the_plist
         tmp_path / "data",
         tmp_path / "log",
         client_secret="s3cret-value",
-        chown=chowned.append,
+        chown=lambda fd: chowned.append(os.fstat(fd).st_ino),
     )
     store = tmp_path / "data" / "images-data"
     assert (store / "secret").read_text() == "s3cret-value"
     assert (store / "secret").stat().st_mode & 0o777 == 0o600
-    assert (store / "data").is_dir() and store in chowned and store / "secret" in chowned
+    assert store.stat().st_mode & 0o777 == 0o711
+    assert set(chowned) == {(store / name).stat().st_ino for name in ("data", "secret")}
     plist = (tmp_path / "ld" / f"{mac_sidecars.IMAGES_LABEL}.plist").read_bytes()
     assert b"s3cret-value" not in plist
     env = plistlib.loads(plist)["EnvironmentVariables"]
@@ -424,3 +429,66 @@ def test_install_provisions_an_owned_store_and_keeps_the_secret_out_of_the_plist
     assert "RAGON_IMAGE_SECRET" not in env
     assert env["RAGON_IMAGE_BIND_HOST"] == "127.0.0.1"
     assert env["RAGON_DATA_DIR"] == str(store / "data")
+
+
+@pytest.mark.parametrize("name", ["data", "secret"])
+def test_image_store_refuses_linked_children(tmp_path, name):
+    store = tmp_path / "store"
+    store.mkdir()
+    target = tmp_path / "target"
+    if name == "data":
+        target.mkdir()
+    else:
+        target.write_text("original")
+    (store / name).symlink_to(target)
+    with pytest.raises((ValueError, OSError)):
+        mac_sidecars._prepare_images(store, "fixture", lambda fd: None)
+    if name == "secret":
+        assert target.read_text() == "original"
+
+
+def test_installer_provisions_the_invoking_clients_secret(tmp_path, monkeypatch):
+    import pwd
+    from types import SimpleNamespace
+
+    client = tmp_path / "client"
+    installer = tmp_path / "installer"
+    client.mkdir()
+    installer.mkdir()
+    monkeypatch.setenv("HOME", str(installer))
+    monkeypatch.setenv("SUDO_UID", "4567")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        pwd, "getpwuid", lambda uid: SimpleNamespace(pw_uid=uid, pw_gid=4568, pw_dir=str(client))
+    )
+    run = subprocess.run
+
+    def run_as_client(args, *, user, group, extra_groups, **kwargs):
+        assert (user, group, extra_groups) == (4567, 4568, [])
+        assert args[1:3] == ["-I", "-c"]
+        # The packed interpreter has the package installed. Use the checkout for this child.
+        code = f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); "
+        return run([*args[:-1], code + args[-1]], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_as_client)
+    secret = mac_sidecars._client_secret()
+    monkeypatch.undo()
+    store = tmp_path / "store"
+    mac_sidecars._prepare_images(store, secret, lambda fd: None)
+    client_file = client / ".config/dreamference/image-search/secret"
+    assert client_file.read_text() == (store / "secret").read_text() == secret
+    assert secret and client_file.stat().st_mode & 0o777 == 0o600
+    assert list(installer.iterdir()) == []
+
+
+def test_reinstall_preserves_image_data_and_rotates_the_daemon_copy(tmp_path):
+    store = tmp_path / "store"
+    data = store / "data"
+    data.mkdir(parents=True)
+    (data / "existing").write_bytes(b"image")
+    (store / "secret").write_text("previous")
+    store.chmod(0o770)
+    mac_sidecars._prepare_images(store, "current", lambda fd: None)
+    assert store.stat().st_mode & 0o777 == 0o711
+    assert (data / "existing").read_bytes() == b"image"
+    assert (store / "secret").read_text() == "current"
