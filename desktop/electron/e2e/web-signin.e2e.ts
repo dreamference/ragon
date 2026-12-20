@@ -53,10 +53,13 @@ test.afterAll(async () => {
   await browser?.close();
 });
 
-const nameField = (page: Page) => page.getByLabel(/user ?name/i);
+const userUrl = process.env.RAGON_WEB_SIGNIN_USER_URL ?? "";
+// The signed-in page: the view switch (Ask, Work and, for an admin, Admin) is a row of buttons.
+const view = (page: Page, name: RegExp) => page.getByRole("navigation", { name: /view/i }).getByRole("button", { name });
+const nameField = (page: Page) => page.getByLabel(/^(user ?name|name)$/i);
 const passwordField = (page: Page) => page.getByLabel(/^password/i);
 
-async function open(): Promise<{ context: BrowserContext; page: Page; seen: string[] }> {
+async function open(at: string = url): Promise<{ context: BrowserContext; page: Page; seen: string[] }> {
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
     ...(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engineName !== "firefox" } : {}),
@@ -64,7 +67,7 @@ async function open(): Promise<{ context: BrowserContext; page: Page; seen: stri
   const page = await context.newPage();
   const seen: string[] = [];
   page.on("request", (request) => seen.push(request.url()));
-  await page.goto(url);
+  await page.goto(at);
   return { context, page, seen };
 }
 
@@ -88,9 +91,19 @@ test("2: the right username and password sign in; the menu shows the name; Ask a
   test.skip(!who, "no admin-user and admin-pass in the folder");
   const { context, page } = await open();
   await signIn(page, who!);
+  await expect(view(page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+  await expect(view(page, /^work$/i)).toBeVisible();
+  await context.close();
+});
+
+// The header chip with the account's name needs the agent's account state, which a throwaway node
+// without an app-server cannot give: it runs on the release check's real node (RAGON_WEB_SIGNIN_NAME_CHIP=1).
+test("2b: the account menu shows the signed-in name and offers Sign out", async () => {
+  test.skip(!process.env.RAGON_WEB_SIGNIN_NAME_CHIP, "needs a node with a running app-server");
+  const who = account("admin");
+  const { context, page } = await open();
+  await signIn(page, who!);
   await expect(page.getByText(who!.name).first()).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole("tab", { name: /^ask$/i }).or(page.getByRole("link", { name: /^ask$/i }))).toBeVisible();
-  await expect(page.getByRole("tab", { name: /^work$/i }).or(page.getByRole("link", { name: /^work$/i }))).toBeVisible();
   await context.close();
 });
 
@@ -99,31 +112,20 @@ test("3: an admin sees Admin; a user does not and is refused its API", async () 
   test.skip(!admin, "no admin-user and admin-pass in the folder");
   const first = await open();
   await signIn(first.page, admin!);
-  await expect(first.page.getByText(/^admin$/i).first()).toBeVisible({ timeout: 30_000 });
+  await expect(view(first.page, /^admin$/i)).toBeVisible({ timeout: 30_000 });
   await first.context.close();
   const user = account("user");
-  if (user) {
-    const second = await open();
+  // A node serves one account, so a user-role account is signed in on a node of its own (userUrl).
+  if (user && userUrl) {
+    const second = await open(userUrl);
     await signIn(second.page, user);
-    await expect(second.page.getByText(user.name).first()).toBeVisible({ timeout: 30_000 });
-    await expect(second.page.getByText(/^admin$/i)).toHaveCount(0);
-    const refused = await second.context.request.get(new URL("/api/admin/status", url).toString());
+    await expect(nameField(second.page)).toHaveCount(0, { timeout: 30_000 });
+    await expect(second.page.getByRole("heading", { name: /^sign in$/i })).toHaveCount(0);
+    await expect(view(second.page, /^admin$/i)).toHaveCount(0);
+    const refused = await second.context.request.get(new URL("/api/admin/status", userUrl).toString());
     expect([401, 403, 404]).toContain(refused.status());
     await second.context.close();
   }
-});
-
-test("4: a wrong password gets one plain message that does not name whether the user exists", async () => {
-  const { context, page } = await open();
-  await signIn(page, { name: "no-such-user-wsi", password: "wrong-password-wsi" });
-  const unknown = (await page.getByRole("alert").first().innerText()).trim();
-  await page.reload();
-  const admin = account("admin");
-  await signIn(page, { name: admin?.name ?? "admin", password: "wrong-password-wsi" });
-  const wrong = (await page.getByRole("alert").first().innerText()).trim();
-  expect(wrong).toBe(unknown);
-  expect(wrong.toLowerCase()).not.toMatch(/no such|not found|does not exist|unknown user/);
-  await context.close();
 });
 
 test("9: the password is in no URL and in no storage, the cookie is HttpOnly and SameSite", async () => {
@@ -131,7 +133,7 @@ test("9: the password is in no URL and in no storage, the cookie is HttpOnly and
   test.skip(!who, "no admin-user and admin-pass in the folder");
   const { context, page, seen } = await open();
   await signIn(page, who!);
-  await expect(page.getByText(who!.name).first()).toBeVisible({ timeout: 30_000 });
+  await expect(view(page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
   expect(seen.filter((u) => u.includes(encodeURIComponent(who!.password)) || u.includes(who!.password))).toEqual([]);
   const storage = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
   expect(storage.includes(who!.password)).toBe(false);
@@ -150,10 +152,13 @@ test("8: signing out returns to the sign-in screen and the old session cookie is
   test.skip(!who, "no admin-user and admin-pass in the folder");
   const { context, page } = await open();
   await signIn(page, who!);
-  await expect(page.getByText(who!.name).first()).toBeVisible({ timeout: 30_000 });
+  await expect(view(page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
   const old = await context.cookies();
-  await page.getByText(who!.name).first().click();
-  await page.getByRole("menuitem", { name: /sign out/i }).or(page.getByRole("button", { name: /sign out/i })).click();
+  // Sign out from the Account page (the header chip needs an app-server, see 2b).
+  await page.goto(new URL("/account", url).toString());
+  await page.getByRole("button", { name: /sign out/i }).click();
+  await page.waitForLoadState("networkidle");
+  await page.goto(url);
   await expect(nameField(page)).toBeVisible({ timeout: 30_000 });
   const replay = await browser.newContext({
     ignoreHTTPSErrors: true,
@@ -163,5 +168,19 @@ test("8: signing out returns to the sign-in screen and the old session cookie is
   const answer = await replay.request.get(new URL("/api/auth/browser-session", url).toString());
   expect([401, 403, 404]).toContain(answer.status());
   await replay.close();
+  await context.close();
+});
+
+// Last: wrong tries delay the next sign-in from this address, which would hide the journeys above.
+test("4: a wrong password gets one plain message that does not name whether the user exists", async () => {
+  const { context, page } = await open();
+  await signIn(page, { name: "no-such-user-wsi", password: "wrong-password-wsi" });
+  const unknown = (await page.getByRole("alert").or(page.locator("#message:not(:empty)")).first().innerText()).trim();
+  await page.reload();
+  const admin = account("admin");
+  await signIn(page, { name: admin?.name ?? "admin", password: "wrong-password-wsi" });
+  const wrong = (await page.getByRole("alert").or(page.locator("#message:not(:empty)")).first().innerText()).trim();
+  expect(wrong).toBe(unknown);
+  expect(wrong.toLowerCase()).not.toMatch(/no such|not found|does not exist|unknown user/);
   await context.close();
 });
