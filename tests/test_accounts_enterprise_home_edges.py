@@ -1,15 +1,28 @@
 """Edges of the per-account home transaction (enterprise sign-in §3): refusals, one take, expiry."""
 
+import json
 import secrets
 
+import pytest
 from test_accounts_enterprise_clients import APPROVE, as_json
-from test_accounts_enterprise_modes import HOME_ORIGIN, home, p  # noqa: F401  (the `p` fixture)
+from test_accounts_enterprise_links import Primary
+from test_accounts_enterprise_modes import HOME_ORIGIN, USER_PW, home
 
 from dreamference.accounts.accounts_enterprise_home import (
     HOME_START_PATH,
     HOME_TAKE_PATH,
     MIN_HANDLE,
 )
+from dreamference.accounts.accounts_enterprise_preview import AccountsEnterprisePreview
+
+
+@pytest.fixture
+def p(tmp_path, monkeypatch):
+    """A primary in Optional with the local user `ann` (the same set-up as the modes tests)."""
+    monkeypatch.setattr(AccountsEnterprisePreview, "paired_members", classmethod(lambda cls: []))
+    primary = Primary(tmp_path / "accounts.db")
+    primary.store.create_user("ann", USER_PW)
+    return primary
 
 
 def open_home(p, handle=None):
@@ -26,9 +39,7 @@ def approve(p, tokens, code):
 
 
 def test_a_handle_shorter_than_the_minimum_is_refused_at_start(p):
-    status, answer = home(
-        p, HOME_START_PATH, handle="x" * (MIN_HANDLE - 1), origin=HOME_ORIGIN
-    )
+    status, answer = home(p, HOME_START_PATH, handle="x" * (MIN_HANDLE - 1), origin=HOME_ORIGIN)
     assert (status, answer["error"]) == (400, "invalid")
 
 
@@ -66,9 +77,7 @@ def test_a_wrong_origin_gets_nothing_and_leaves_the_approved_code_for_the_right_
 
 
 def test_an_unknown_handle_is_an_expired_token(p):
-    status, answer = home(
-        p, HOME_TAKE_PATH, handle=secrets.token_urlsafe(24), origin=HOME_ORIGIN
-    )
+    status, answer = home(p, HOME_TAKE_PATH, handle=secrets.token_urlsafe(24), origin=HOME_ORIGIN)
     assert (status, answer["error"]) == (400, "expired_token")
 
 
@@ -92,10 +101,13 @@ def test_a_code_expires_after_five_minutes_even_when_approved(p):
     assert (status, answer["error"]) == (400, "expired_token")
 
 
-def test_starting_again_with_the_same_handle_drops_the_earlier_code(p):
+def test_starting_again_with_the_same_handle_drops_the_earlier_code(p, monkeypatch):
     p.oauth.device.clock = p.clock
     tokens = p.first("dana")
-    handle, first_code = open_home(p)
+    handle = secrets.token_urlsafe(24)
+    codes = iter(["ABCD2345", "EFGH6789"])
+    monkeypatch.setattr(type(p.oauth.device), "new_user_code", classmethod(lambda cls: next(codes)))
+    handle, first_code = open_home(p, handle)
     _same, second_code = open_home(p, handle)
     assert first_code != second_code
     status, _h, _answer = as_json(p, APPROVE, {"user_code": first_code}, tokens["access_token"])
@@ -104,8 +116,18 @@ def test_starting_again_with_the_same_handle_drops_the_earlier_code(p):
     assert home(p, HOME_TAKE_PATH, handle=handle, origin=HOME_ORIGIN)[0] == 200
 
 
+def take_from(p, source, handle):
+    """A take of `handle` as seen from the peer address `source`."""
+    body = json.dumps({"handle": handle, "origin": HOME_ORIGIN}).encode()
+    headers = {"content-type": "application/json", "x-ragon-peer": source}
+    status, _h, answer = p.oauth.handle("POST", HOME_TAKE_PATH, headers, body)
+    return status, answer
+
+
 def test_takes_are_rate_limited_per_source_with_429(p):
     handle = secrets.token_urlsafe(24)
-    statuses = [home(p, HOME_TAKE_PATH, handle=handle, origin=HOME_ORIGIN)[0] for _ in range(40)]
+    statuses = [take_from(p, "192.0.2.9", handle)[0] for _ in range(40)]
     assert statuses[0] == 400
     assert statuses[-1] == 429
+    status, answer = take_from(p, "192.0.2.77", handle)
+    assert (status, answer["error"]) == (400, "expired_token")
