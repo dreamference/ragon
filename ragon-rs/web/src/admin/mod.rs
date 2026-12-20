@@ -1843,6 +1843,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             action: proposed.action,
             inputs: proposed.inputs,
             words: question.words.clone(),
+            context: ask::ReviewContext::of(&question),
         });
         if let Some(review) = &review {
             reply.body["review"] = review.wire();

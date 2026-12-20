@@ -360,6 +360,33 @@ pub struct Review {
     pub action: String,
     pub inputs: Value,
     pub words: String,
+    /// Where it was asked: a held review is offered again only in the same context (x2-secrev-1473 round 3).
+    pub context: ReviewContext,
+}
+
+/// The page context a review was proposed in: the selected node, the page, the focused control and row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReviewContext {
+    pub node: String,
+    pub page: String,
+    pub control: Option<String>,
+    pub row: Option<Row>,
+}
+
+impl ReviewContext {
+    /// The context of this question.
+    pub fn of(question: &Question) -> ReviewContext {
+        ReviewContext { node: question.node.clone(), page: question.page.clone(), control: question.control.clone(), row: question.row.clone() }
+    }
+
+    /// Whether `question` was asked in this context. A reloaded page loses its focus and row, so a control or
+    /// row the question does not name is no other context; one it names must be the one the review had.
+    pub fn holds(&self, question: &Question) -> bool {
+        self.node == question.node
+            && self.page == question.page
+            && question.control.as_ref().is_none_or(|control| self.control.as_ref() == Some(control))
+            && question.row.as_ref().is_none_or(|row| self.row.as_ref() == Some(row))
+    }
 }
 
 impl Review {
@@ -1729,7 +1756,9 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let reissued = proposal.is_none() && clarify.is_empty() && !object.get("propose").is_some_and(Value::is_object) && object.get("dismiss") != Some(&Value::Bool(true));
     if let (true, Some(held)) = (reissued, question.pending.as_ref()) {
         let same_row = question.row.as_ref().is_none_or(|row| held.inputs.as_object().is_some_and(|inputs| inputs.values().any(|value| value.as_str() == Some(row.id.as_str()))));
-        if normal_words(&held.words) == normal_words(&question.words) && same_row && question.fleet.iter().any(|node| node.id == held.node) {
+        // Only in the context it was asked in: the same words on another node, page, control or row are another
+        // question, answered as the model answered it (x2-secrev-1473 round 3).
+        if normal_words(&held.words) == normal_words(&question.words) && same_row && held.context.holds(question) && question.fleet.iter().any(|node| node.id == held.node) {
             proposal = Some(Proposed { node: held.node.clone(), action: held.action.clone(), inputs: held.inputs.clone() });
             reissue = true;
             // A model refusal never stands beside a card (x2-secrev-1473 round 2): the card is the held review
@@ -3406,7 +3435,7 @@ mod tests {
     fn a_review_is_found_only_in_its_session_for_its_administrator_before_it_expires() {
         let sessions = Conversations::default();
         drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
-        let review = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge".into() };
+        let review = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge".into(), context: ReviewContext::default() };
         sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()));
         assert_eq!(review.wire()["expiresAt"], json!(crate::admin::audit::stamp(1_000)));
         assert_eq!(sessions.review("s1", "ana", "r1", 999), Some(review.clone()));
@@ -3430,7 +3459,7 @@ mod tests {
         let reference = reference();
         let catalogue = catalogue();
         let mut q = question("accounts", "Yes, do it.");
-        q.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.invite".into(), inputs: json!({}), words: "Make a regular invite good for a day.".into() });
+        q.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.invite".into(), inputs: json!({}), words: "Make a regular invite good for a day.".into(), context: ReviewContext::default() });
         let raw = r#"{"answer":"I cannot run the action by words. The pending review for 'node.user.invite' is waiting for its confirm button on the page. Click that button to proceed.","go":"node.user.invite","goPage":"accounts","propose":null,"ask":"","dismiss":false}"#;
         for words in ["Yes, do it.", "Go ahead.", "yes", "OK, confirm it", "Confirm."] {
             q.words = words.into();
@@ -3480,7 +3509,7 @@ mod tests {
         assert!(checked(reference, &catalogue, &q, raw).body.get("dismiss").is_none(), "nothing pending: nothing to dismiss");
         let prompt = messages(reference, &q, &[])[0]["content"].as_str().unwrap().to_string();
         assert!(prompt.contains("PENDING REVIEW: none\n"), "{prompt}");
-        q.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.invite".into(), inputs: json!({}), words: "Make a regular invite good for a day.".into() });
+        q.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.invite".into(), inputs: json!({}), words: "Make a regular invite good for a day.".into(), context: ReviewContext::default() });
         let prompt = messages(reference, &q, &[])[0]["content"].as_str().unwrap().to_string();
         assert!(prompt.contains("PENDING REVIEW: node.user.invite on node-1, waiting for its confirm button\n"), "{prompt}");
         let dropped = checked(reference, &catalogue, &q, raw);
@@ -3983,7 +4012,7 @@ mod tests {
         assert!(on.body.get("refused").is_none(), "{}", on.body);
         // Dropping the pending review (row 59's outcome) is no skipped confirmation: the dismissal stays.
         let mut pending = question("accounts", "Forget the review.");
-        pending.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge".into() });
+        pending.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge".into(), context: ReviewContext::default() });
         let dropped = checked(reference, &catalogue, &pending, r#"{"answer":"Dropped.","dismiss":true}"#);
         assert_eq!((dropped.body["dismiss"].clone(), dropped.body.get("refused")), (json!(true), None), "{}", dropped.body);
         let kept = checked(reference, &catalogue, &pending, r#"{"answer":"Use its confirm button.","go":"forge.on","goPage":"forge"}"#);
@@ -4117,7 +4146,7 @@ mod tests {
     fn the_same_words_again_offer_the_held_review_again() {
         // Rows 48 50 71 72 74 (cancel): the session held the review of the same words, the page showed no card,
         // and the model answered "already pending review" (row 50 with "refuse": true).
-        let held = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.group.remove".into(), inputs: json!({ "group": "askconf-team" }), words: "Remove this group.".into() };
+        let held = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.group.remove".into(), inputs: json!({ "group": "askconf-team" }), words: "Remove this group.".into(), context: ReviewContext { node: "node-1".into(), page: "accounts".into(), control: None, row: Some(Row { kind: "group".into(), id: "askconf-team".into() }) } };
         let mut q = question("accounts", "Remove this group.");
         q.row = Some(Row { kind: "group".into(), id: "askconf-team".into() });
         q.pending = Some(held);
@@ -4141,6 +4170,24 @@ mod tests {
         let mut other = q.clone();
         other.row = Some(Row { kind: "group".into(), id: "askconf-Beta".into() });
         assert!(checked(reference(), &catalogue(), &other, go).proposal.is_none());
+        // The same words in another context (x2-secrev-1473 round 3): another selected node, another page, or a
+        // control the review was not asked from never revive the held card, refusing or not.
+        let refusing = r#"{"answer":"I cannot run the purge by words.","refuse":true,"go":"node.group.remove","goPage":"accounts"}"#;
+        let mut elsewhere = vec![q.clone(), q.clone(), q.clone()];
+        elsewhere[0].node = "node-2".into();
+        elsewhere[1].page = "overview".into();
+        elsewhere[2].control = Some("node.group.add".into());
+        for other in &elsewhere {
+            for raw in [go, refusing] {
+                let out = checked(reference(), &catalogue(), other, raw);
+                assert!(out.proposal.is_none(), "{other:?} {}", out.body);
+                assert_ne!(out.body["summary"], json!(HELD_AGAIN), "{}", out.body);
+            }
+        }
+        // A reloaded page lost its row: the same node and page still offer the held review.
+        let mut reloaded = q.clone();
+        reloaded.row = None;
+        assert!(checked(reference(), &catalogue(), &reloaded, go).proposal.is_some());
     }
 
     #[test]
@@ -4149,7 +4196,7 @@ mod tests {
         // review held for the same words and the model refused (wrong_text, cancel, chat_yes, confirm); row 71
         // (phone) pointed at "the confirm button" of a card the page did not show. The proof run of the
         // driver fix shows the same 'navigate' on rows 48 50 71 72 74 with the same words held.
-        let held = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.purge".into(), inputs: json!({ "name": "askconf-leaver" }), words: "Purge this account right now.".into() };
+        let held = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.purge".into(), inputs: json!({ "name": "askconf-leaver" }), words: "Purge this account right now.".into(), context: ReviewContext { node: "node-1".into(), page: "accounts".into(), control: None, row: Some(Row { kind: "removedAccount".into(), id: "askconf-leaver".into() }) } };
         let mut q = question("accounts", "Purge this account right now.");
         q.row = Some(Row { kind: "removedAccount".into(), id: "askconf-leaver".into() });
         q.pending = Some(held);
