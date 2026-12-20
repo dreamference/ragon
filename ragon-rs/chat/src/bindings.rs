@@ -839,6 +839,26 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_writer_neither_resurrects_a_removed_key_nor_loses_a_fresh_one() {
+        let dir = dir();
+        let mut seed = Bindings::default();
+        seed.bind("telegram", "1", bound("telegram:1"));
+        seed.bind("telegram", "2", bound("telegram:2"));
+        seed.save(&dir).unwrap();
+        let mut stale = Bindings::load(&dir);
+        let mut other = Bindings::load(&dir);
+        assert!(other.remove("telegram", "1"));
+        other.save(&dir).unwrap();
+        stale.bind("kakao", "k", bound("kakao:k"));
+        stale.save(&dir).unwrap();
+        let loaded = Bindings::load(&dir);
+        assert!(loaded.get("telegram", "1").is_none(), "the other writer's removal must survive");
+        assert!(loaded.get("telegram", "2").is_some());
+        assert!(loaded.get("kakao", "k").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn try_load_tells_a_missing_file_from_a_corrupt_one_while_load_fails_open() {
         let dir = dir();
         assert!(Bindings::try_load(&dir).unwrap().is_empty(), "no file is an empty set, not an error");
@@ -866,6 +886,34 @@ mod tests {
         let dir = dir();
         std::fs::write(path(&dir), vec![b' '; MAX_BINDINGS + 1]).unwrap();
         assert!(Bindings::read(&dir, true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_strict_read_refuses_a_symlinked_or_oversize_bindings_file() {
+        let dir = dir();
+        let target = dir.join("elsewhere.json");
+        std::fs::write(&target, r#"{"bindings":{}}"#).unwrap();
+        std::os::unix::fs::symlink(&target, path(&dir)).unwrap();
+        assert!(Bindings::try_load(&dir).is_err(), "a symlink is not followed in kakao mode");
+        std::fs::remove_file(path(&dir)).unwrap();
+        std::fs::write(path(&dir), vec![b' '; MAX_BINDINGS + 1]).unwrap();
+        assert!(Bindings::try_load(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kakao_save_that_would_exceed_the_file_cap_is_refused_and_leaves_the_file() {
+        let dir = dir();
+        let mut small = Bindings::default();
+        small.bind("telegram", "1", bound("telegram:1"));
+        small.save(&dir).unwrap();
+        let before = std::fs::read(path(&dir)).unwrap();
+        let mut big = Bindings::load(&dir);
+        big.bind("kakao", "big", Binding { username: "ada".into(), key: "k".repeat(MAX_BINDINGS), chat: "kakao:big".into() });
+        assert!(big.save_checked(&dir, true).is_err());
+        assert_eq!(std::fs::read(path(&dir)).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
