@@ -257,17 +257,24 @@ def _workflow_steps() -> list[dict]:
     return data["jobs"]["suites"]["steps"]
 
 
+def _github_env_block(run: str) -> str:
+    """The lines of the `{ ... } >> "$GITHUB_ENV"` group; fails when the redirect is missing."""
+    closing = '} >> "$GITHUB_ENV"'
+    assert "{" in run and closing in run, "the env writes lack their GITHUB_ENV redirect"
+    return run.split("{", 1)[1].split(closing, 1)[0]
+
+
 def test_the_browser_suite_is_armed_by_the_workflow_with_the_candidate_and_a_runner_dir() -> None:
     steps = _workflow_steps()
     names = [s.get("name", "") for s in steps]
     unpack = next(s for s in steps if s.get("name") == "Unpack the candidate")
-    block = unpack["run"].split("{", 1)[1].split('} >> "$GITHUB_ENV"', 1)[0]
+    block = _github_env_block(unpack["run"])
     assert 'echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"' in block
     runner = next(s for s in steps if "RAGON_E2E_PLAYWRIGHT_DIR=" in s.get("run", ""))
     run = runner["run"]
     assert "npm ci" in run and "playwright install" in run
     # the dir and the absolute browser cache both reach the gate through GITHUB_ENV
-    env_block = run.split("{", 1)[1].split('} >> "$GITHUB_ENV"', 1)[0]
+    env_block = _github_env_block(run)
     assert 'echo "RAGON_E2E_PLAYWRIGHT_DIR=$PWD"' in env_block
     assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"' in env_block
     # the install runs with that absolute path, never under the per-test HOME cache
