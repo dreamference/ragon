@@ -3219,7 +3219,10 @@ async fn run(
                             }
                         }
                         let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
-                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
+                        // A later answer, a discard or another confirm ended the review this ticket was
+                        // issued from: the ticket ends with it (x2-secrev-1473 round 4).
+                        let superseded = ticket.review.as_deref().is_some_and(|from| !admin.conversations.holds_review(&session, &caller.user_id, from));
+                        if expired || superseded || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
                             admin.ask().burn(&caller.user_id, id);
                             return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
                         }
@@ -3551,7 +3554,15 @@ async fn run(
         }
     }
     let spent = match &ask {
-        Some((id, _)) => admin.ask().spend(&caller.user_id, id, &nonce),
+        // The review a spent ticket came from ends here: it never issues a second ticket.
+        Some((id, ticket)) => {
+            let current = ticket.review.as_deref().is_none_or(|from| admin.conversations.holds_review(&session, &caller.user_id, from));
+            let spent = current && admin.ask().spend(&caller.user_id, id, &nonce);
+            if spent && let Some(from) = ticket.review.as_deref() {
+                admin.conversations.drop_review_id(&session, &caller.user_id, from);
+            }
+            spent
+        }
         None => true,
     };
     if !spent {

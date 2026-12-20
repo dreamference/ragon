@@ -604,6 +604,9 @@ pub struct Ticket {
     pub words: String,
     /// The undo the page offers after its success (`undo()`): the only review a spent ticket opens.
     pub undo: Option<Value>,
+    /// The conversation review it was issued from (none for an undo): it is spent only while the session
+    /// still holds that review (x2-secrev-1473 round 4).
+    pub review: Option<String>,
     pub created: u64,
     /// The nonce of the submission that used it.
     pub used: Option<String>,
@@ -712,20 +715,34 @@ impl Desk {
         }
     }
 
-    /// Takes the undo a spent ticket of this administrator offered, once: only after the action succeeded
-    /// (or started its job) on `node`, within `UNDO_LIFETIME`, and only when `shown` accepts it. A later
-    /// review from the same ticket finds no undo.
-    pub fn take_undo(&mut self, user_id: &str, session: &str, id: &str, node: &str, now: u64, shown: impl Fn(&Value) -> bool) -> Option<Value> {
-        let ticket = self.tickets.get_mut(id)?;
+    /// Whether a spent ticket of this administrator offers its undo: only after the action succeeded (or
+    /// started its job) on `node`, within `UNDO_LIFETIME`, and only when `shown` accepts it. Takes nothing.
+    pub fn undo_offered(&self, user_id: &str, session: &str, id: &str, node: &str, now: u64, shown: impl Fn(&Value) -> bool) -> bool {
+        let Some(ticket) = self.tickets.get(id) else { return false };
         let succeeded = matches!(ticket.outcome, Some(TicketOutcome::Succeeded { .. } | TicketOutcome::Job { .. }));
         let fresh = now.saturating_sub(ticket.created) < UNDO_LIFETIME;
-        if ticket.user_id != user_id || ticket.session != session || ticket.node != node || ticket.used.is_none() || !succeeded || !fresh {
+        ticket.user_id == user_id && ticket.session == session && ticket.node == node && ticket.used.is_some() && succeeded && fresh
+            && ticket.undo.as_ref().is_some_and(&shown)
+    }
+
+    /// Takes the undo `from` offered (`undo_offered`), once. A later review from the same ticket finds no undo.
+    pub fn take_undo(&mut self, user_id: &str, session: &str, from: &str, node: &str, now: u64, shown: impl Fn(&Value) -> bool) -> Option<Value> {
+        if !self.undo_offered(user_id, session, from, node, now, shown) {
             return None;
         }
-        if !ticket.undo.as_ref().is_some_and(&shown) {
-            return None;
+        self.tickets.get_mut(from)?.undo.take()
+    }
+
+    /// Opens the review of the undo `from` offered, taking the offer in the same step: a review refused
+    /// before this point (an unavailable primary, a stale fleet) leaves the offer for a retry
+    /// (x2-secrev-1473 round 4). False, and nothing opened, when the offer is gone or no longer matches.
+    pub fn open_undo(&mut self, from: &str, id: String, ticket: Ticket, shown: impl Fn(&Value) -> bool) -> bool {
+        let (user_id, session, node, now) = (ticket.user_id.clone(), ticket.session.clone(), ticket.node.clone(), ticket.created);
+        if self.take_undo(&user_id, &session, from, &node, now, shown).is_none() {
+            return false;
         }
-        ticket.undo.take()
+        self.open(id, ticket);
+        true
     }
 
     /// Ends an unused ticket (mismatched or stale). Never removes an already-spent ticket's replay guard.
@@ -906,6 +923,9 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let shown_as = |reviewed: &Value| {
         reviewed_inputs(catalogue, &action, reviewed).is_ok_and(|held| box_inputs(catalogue, &action, &held) == box_inputs(catalogue, &action, &inputs))
     };
+    let offered = |offer: &Value| offer.get("action").and_then(Value::as_str) == Some(action.as_str()) && shown_as(offer.get("inputs").unwrap_or(&json!({})));
+    let from_review = body.get("review").and_then(Value::as_str).map(str::to_string);
+    let from_undo = body.get("undo").and_then(Value::as_str).map(str::to_string);
     match (body.get("review").and_then(Value::as_str), body.get("undo").and_then(Value::as_str)) {
         (Some(id), None) => {
             let Some(held) = admin.conversations.review(&session, &caller.user_id, id, now) else {
@@ -916,8 +936,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             }
         }
         (None, Some(id)) => {
-            let offered = |offer: &Value| offer.get("action").and_then(Value::as_str) == Some(action.as_str()) && shown_as(offer.get("inputs").unwrap_or(&json!({})));
-            if admin.ask().take_undo(&caller.user_id, &session, id, raw_node, now, offered).is_none() {
+            if !admin.ask().undo_offered(&caller.user_id, &session, id, raw_node, now, offered) {
                 return stale("no undo is offered for this card");
             }
         }
@@ -979,29 +998,36 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     } else {
         json!({ "id": target, "name": target_name, "scope": if accounts { "primary" } else { "node" } })
     };
-    admin.ask().open(
-        id.clone(),
-        Ticket {
-            user_id: caller.user_id.clone(),
-            session: session_of(headers),
-            node: selected.clone(),
-            target: target.clone(),
-            target_name: target_name.clone(),
-            action: action.clone(),
-            hash: inputs_hash(catalogue, &action, &inputs),
-            risk: risk.clone(),
-            confirm: confirm.as_ref().map(|(_, phrase)| phrase.clone()),
-            selector,
-            members,
-            snapshot,
-            words,
-            undo: undo(catalogue, &action, &inputs),
-            created: now,
-            used: None,
-            outcome: None,
-            wrong: 0,
-        },
-    );
+    let ticket = Ticket {
+        user_id: caller.user_id.clone(),
+        session: session_of(headers),
+        node: selected.clone(),
+        target: target.clone(),
+        target_name: target_name.clone(),
+        action: action.clone(),
+        hash: inputs_hash(catalogue, &action, &inputs),
+        risk: risk.clone(),
+        confirm: confirm.as_ref().map(|(_, phrase)| phrase.clone()),
+        selector,
+        members,
+        snapshot,
+        words,
+        undo: undo(catalogue, &action, &inputs),
+        review: from_review,
+        created: now,
+        used: None,
+        outcome: None,
+        wrong: 0,
+    };
+    match from_undo {
+        Some(from) => {
+            if !admin.ask().open_undo(&from, id.clone(), ticket, offered) {
+                write(&asked, &target, selected_audit, &action, shown, &risk, "refused: ask_stale");
+                return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": "no undo is offered for this card" }));
+            }
+        }
+        None => admin.ask().open(id.clone(), ticket),
+    }
     write(&asked, &target, selected_audit, &action, shown.clone(), &risk, "reviewed");
     answer(
         StatusCode::OK,
@@ -1031,11 +1057,26 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
     let id = body.get("ticket").and_then(Value::as_str).unwrap_or_default().to_string();
+    let review = body.get("review").and_then(Value::as_str).map(str::to_string);
+    let one = body.contains_key("ticket") != body.contains_key("review");
     body.insert("type".to_string(), json!("admin/askCancel"));
-    if catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
+    if !one || catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     }
-    let (mut cancel_state, mut receipt) = server.admin.ask().cancel(&caller.user_id, &session_of(headers), &id);
+    let session = session_of(headers);
+    // A card discarded before its ticket ends the conversation's review, so its id issues nothing later
+    // (x2-secrev-1473 round 4); a review already gone or replaced is reported unknown.
+    if let Some(review) = review {
+        let dropped = server.admin.conversations.drop_review_id(&session, &caller.user_id, &review);
+        let state = if dropped { "cancelled" } else { "unknown" };
+        return answer(StatusCode::OK, json!({ "ok": true, "cancelled": dropped, "state": state }));
+    }
+    // A discarded ticket ends the review it was issued from too: that review never issues another.
+    let found = server.admin.ask().lookup(&caller.user_id, &session, &id);
+    if let Lookup::Found(Ticket { review: Some(from), .. }) = found {
+        server.admin.conversations.drop_review_id(&session, &caller.user_id, &from);
+    }
+    let (mut cancel_state, mut receipt) = server.admin.ask().cancel(&caller.user_id, &session, &id);
     if matches!(cancel_state, CancelState::Unknown) {
         // The ticket is gone from memory (a restart): one handed to the runner was used, never "nothing ran".
         let now = server.admin.clock.now();
@@ -1244,7 +1285,7 @@ mod tests {
         let mut desk = Desk::default();
         let ticket = |user: &str, created: u64| Ticket {
             user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
-            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo: None, created, used: None, outcome: None, wrong: 0,
+            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo: None, review: None, created, used: None, outcome: None, wrong: 0,
         };
         desk.open("a".into(), ticket("u1", 0));
         desk.open("b".into(), ticket("u1", 1));
@@ -1287,7 +1328,7 @@ mod tests {
         let offer = json!({ "action": "node.user.restore", "inputs": { "name": "ana" } });
         let ticket = |created: u64| Ticket {
             user_id: "u1".into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.user.remove".into(), hash: String::new(),
-            risk: "danger".into(), confirm: Some("ana".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo: Some(offer.clone()), created, used: None, outcome: None, wrong: 0,
+            risk: "danger".into(), confirm: Some("ana".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo: Some(offer.clone()), review: None, created, used: None, outcome: None, wrong: 0,
         };
         let any = |_: &Value| true;
         desk.open("a".into(), ticket(0));
@@ -1311,5 +1352,30 @@ mod tests {
         assert!(desk.spend("u1", "c", "k3"));
         desk.finish("u1", "c", "k3", TicketOutcome::Job { job: "j".into() });
         assert_eq!(desk.take_undo("u1", "s", "c", "n", 20 + UNDO_LIFETIME - 1, any), Some(offer), "a started job offers it too, until the bound");
+    }
+
+    #[test]
+    fn an_undo_offer_is_taken_only_by_the_review_it_opens() {
+        let mut desk = Desk::default();
+        let offer = json!({ "action": "node.user.restore", "inputs": { "name": "ana" } });
+        let ticket = |created: u64, undo: Option<Value>| Ticket {
+            user_id: "u1".into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.user.remove".into(), hash: String::new(),
+            risk: "danger".into(), confirm: None, selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo, review: None, created, used: None, outcome: None, wrong: 0,
+        };
+        let any = |_: &Value| true;
+        desk.open("a".into(), ticket(0, Some(offer.clone())));
+        assert!(desk.spend("u1", "a", "k1"));
+        desk.finish("u1", "a", "k1", TicketOutcome::Succeeded { summary: "done".into() });
+        // The route checks first and opens last: a review refused in between (the primary unavailable)
+        // leaves the offer for the retry.
+        assert!(desk.undo_offered("u1", "s", "a", "n", 1, any));
+        assert!(desk.undo_offered("u1", "s", "a", "n", 2, any), "checking takes nothing");
+        assert!(!desk.open_undo("a", "x".into(), ticket(2, None), |_: &Value| false), "a card other than the offer opens nothing");
+        assert!(matches!(desk.lookup("u1", "s", "x"), Lookup::Unknown));
+        assert!(desk.open_undo("a", "b".into(), ticket(2, None), |shown: &Value| shown == &offer), "the retry opens it");
+        assert!(matches!(desk.lookup("u1", "s", "b"), Lookup::Found(_)));
+        assert!(!desk.undo_offered("u1", "s", "a", "n", 3, any), "taken with the review it opened");
+        assert!(!desk.open_undo("a", "c".into(), ticket(3, None), any), "once");
+        assert!(matches!(desk.lookup("u1", "s", "c"), Lookup::Unknown));
     }
 }
