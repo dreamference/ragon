@@ -5,27 +5,32 @@ name: Desk on macOS
 
 on:
   pull_request:
-    paths: &inputs
-      - "ragon-rs/Cargo.toml"
-      - "ragon-rs/desk/**"
-      - "ragon-rs/safegit/**"
-      - "ragon-rs/airgapped/**"
-      - "codex-patches/Cargo.lock"
-      - ".github/workflows/desk-macos.yml"
-      - "desktop/ui/src/desk.ts"
   push:
     branches: [main]
-    paths: *inputs
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: desk-macos-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      paths: |
+        ragon-rs/Cargo.toml
+        ragon-rs/desk/**
+        ragon-rs/safegit/**
+        ragon-rs/airgapped/**
+        codex-patches/Cargo.lock
+        .github/workflows/desk-macos.yml
+        desktop/ui/src/desk.ts
+
   desk:
+    needs: select
+    if: needs.select.outputs.run == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

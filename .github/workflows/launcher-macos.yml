@@ -12,33 +12,40 @@ name: Launcher on macOS
 
 on:
   pull_request:
-    paths: &inputs
-      - "ragon-rs/**"
-      - "codex-patches/**"
-      - "contracts/ragon-rs-automations/v1/**"
-      - "codex"
-      - ".gitmodules"
-      - "dreamference/runner/**"
-      - "setup.py"
-      - "pyproject.toml"
-      - ".github/workflows/launcher-macos.yml"
-      - "dreamference/__init__.py"
-      - "README.md"
+    # Admit every nonempty diff, including one whose first launcher input comes after file 300.
+    paths: &launcher_trigger ["ragon-rs/**", "codex-patches/**", "**"]
   push:
     branches: [main]
-    paths: *inputs
+    paths: *launcher_trigger
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: launcher-macos-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      paths: |
+        ragon-rs/**
+        codex-patches/**
+        contracts/ragon-rs-automations/v1/**
+        codex
+        .gitmodules
+        dreamference/runner/**
+        setup.py
+        pyproject.toml
+        .github/workflows/launcher-macos.yml
+        dreamference/__init__.py
+        README.md
+
   launcher:
-    if: ${{ vars.LAUNCHER_MACOS_CI == 'true' || github.event_name == 'workflow_dispatch' }}
+    needs: select
+    if: ${{ needs.select.outputs.run == 'true' && (vars.LAUNCHER_MACOS_CI == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: macos-15
     timeout-minutes: 120
     steps:
