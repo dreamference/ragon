@@ -764,3 +764,7 @@
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
 /tests/test_admin_enterprise_settings.py       @dreamference/nodes
 /tests/test_node_api_command_report.py         @dreamference/nodes
+/.github/workflows/desktop-real-node.yml  @dreamference/release @dreamference/desktop
+/desktop/electron/e2e/real-node.ts           @dreamference/desktop
+/desktop/electron/e2e/real-node.e2e.ts       @dreamference/desktop
+/desktop/electron/e2e/real/gate.py           @dreamference/desktop
