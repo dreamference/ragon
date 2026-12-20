@@ -18,8 +18,8 @@ anywhere. When one is on, `ragon-admin audit egress` lists it in every report as
 | **WeChat** | Not private: Tencent reads every message, unencrypted. Through Tencent's ClawBot plugin. | `ragon chat wechat setup`, then `ragon chat start` | `ragon chat wechat off` |
 
 All of them need `ragon web` running on the node (`ragon web start`). The air gap applies to the
-three that leave the machine. At `/airgapped on`, Signal sends nothing, not even a read receipt, and
-Telegram and Discord pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
+five that leave the machine. At `/airgapped on`, Signal sends nothing, not even a read receipt, and
+Telegram, Discord, KakaoTalk and WeChat pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
 working, because its homeserver is on the node and has no route out.
 
 Setup pages: [KakaoTalk](kakaotalk.md) and [WeChat](wechat.md). Looking for WeChat with a third-party client instead? That is not part of Ragon and is against WeChat's terms; see the [add-on page](../../messengers-wechat-addon.md), after reading the warning at its top.

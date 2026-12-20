@@ -201,8 +201,8 @@ export function AccountGate(props: {
     void send(false);
   };
 
-  if (view.kind === "remoteSetup" || view.kind === "unreachable") {
-    const body = view.kind === "remoteSetup" ? say(text, "FirstAccountElsewhere", node) : `${say(text, "AccountsUnreachable")} ${view.error}`;
+  if (view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable") {
+    const body = view.kind === "remoteSetup" ? say(text, "FirstAccountElsewhere", node) : view.kind === "passwordUnavailable" ? say(text, "DeviceHint") : `${say(text, "AccountsUnreachable")} ${view.error}`;
     return (
       <div className="dialog-backdrop" onKeyDown={keys}>
         <section className="dialog account-gate" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-body">

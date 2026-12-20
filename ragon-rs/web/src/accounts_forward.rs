@@ -80,7 +80,7 @@ pub fn forwarded(path: &str) -> bool {
 pub fn parse_primary_url(url: &str) -> Option<(String, u16)> {
     let rest = url.trim().strip_prefix("https://")?.trim_end_matches('/');
     let (host, port) = match rest.rsplit_once(':') {
-        Some((host, port)) => (host, port.parse::<u16>().ok()?),
+        Some((host, port)) => (host, crate::ascii_uint::<u16>(port)?),
         None => (rest, 8000),
     };
     let plain = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
@@ -185,7 +185,7 @@ pub fn body_length(head: &str) -> Result<usize, String> {
         }
     }
     let Some(value) = length.filter(|value| !value.is_empty()) else { return Ok(0) };
-    match value.parse::<i64>() {
+    match crate::ascii_int(value).ok_or(()) {
         Ok(n) if n < 0 || n as u64 > MAX_BODY as u64 => Err(api_error(413, "Payload Too Large", "body_too_large", "The body is too large.")),
         Ok(n) => Ok(n as usize),
         Err(_) => Err(api_error(400, "Bad Request", "invalid_request", "Bad Content-Length.")),
@@ -549,5 +549,20 @@ mod tests {
         let wrong = start(&crate::node_tls::ca_pem(&dir.join("other")).unwrap()).await;
         let (status, body) = crate::web_login::call(&wrong, "GET", "/ragon/v1/users/me", &[("Authorization", "Bearer x")], None).await.unwrap();
         assert_eq!(status, 401, "another CA's primary is never trusted: {body}");
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_length_or_port_is_refused() {
+        assert_eq!(body_length("POST / HTTP/1.1\r\nContent-Length: 12").unwrap(), 12);
+        assert!(body_length("POST / HTTP/1.1\r\nContent-Length: +12").is_err());
+        assert!(body_length("POST / HTTP/1.1\r\nContent-Length: \u{661}2").is_err());
+        assert!(parse_primary_url("https://example.org:8443").is_some());
+        assert!(parse_primary_url("https://example.org:+8443").is_none());
+        assert!(parse_primary_url("https://example.org:\u{668}443").is_none());
     }
 }

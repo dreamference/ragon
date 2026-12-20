@@ -16,6 +16,7 @@ import pytest
 
 from dreamference.admin import catalogue
 from dreamference.admin.runner import AdminRunner
+from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
 try:
@@ -184,6 +185,12 @@ def test_t17_the_level_of_the_node_decides_when_not_given(monkeypatch):
     out = run(monkeypatch, "update.check", {}, platform="linux")
     assert out["refused"] == "airgapped"
     monkeypatch.setattr(AdminRunner, "airgap_level", classmethod(lambda cls: "off"))
+    # No real release feed: a build host without a route to it would refuse as unavailable.
+    monkeypatch.setattr(
+        AdminUpdatePowerActions,
+        "_fetch_latest_release",
+        classmethod(lambda cls, repo: {"tag_name": "v0.0.1", "assets": []}),
+    )
     assert run(monkeypatch, "update.check", {}, platform="linux").get("refused") is None
 
 
@@ -2911,6 +2918,10 @@ def test_a44_host_check_and_root_helper_actions(monkeypatch):
     assert helper_status["fields"]["works"] is True
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="the host setup runs the Linux helper verbs, which a Darwin host does not have",
+)
 def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     import subprocess
 

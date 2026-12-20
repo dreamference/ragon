@@ -1,0 +1,14 @@
+{
+  "_comment": "Pins for scripts/build_wsl_distribution.py (SC2). An empty arch pin makes the build refuse: base and Docker Engine hashes are fetched from their publishers by the CI job's pin step (later row). The searxng and speech images float on the Linux node today (:latest); here they must be digests (a later row pins them).",
+  "source_date_epoch": 1796601600,
+  "images": {
+    "forge": "codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c",
+    "image_search": "python:3-slim@sha256:ce40764625a4ff50df3548277632e7f96c4e77fe75fa848aae9885476e7df5a4",
+    "search": "",
+    "speech": ""
+  },
+  "arches": {
+    "amd64": {"base": null, "debs": []},
+    "arm64": {"base": null, "debs": []}
+  }
+}

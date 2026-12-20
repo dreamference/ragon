@@ -87,6 +87,11 @@ impl Params {
                 return Err(invalid(&language, "language"));
             }
         }
+        // Providers match a lower-case primary subtag: "DE" must not fall back to English.
+        let language = match language.split_once('-') {
+            Some((lang, region)) => format!("{}-{region}", lang.to_ascii_lowercase()),
+            None => language.to_ascii_lowercase(),
+        };
         let mut categories: Vec<Category> = self
             .categories
             .split(',')
@@ -198,6 +203,13 @@ mod tests {
             parse("q=x&time_range=hour").unwrap_err(),
             "Invalid value hour for parameter time_range"
         );
+    }
+
+    #[test]
+    fn an_upper_case_language_code_is_normalised_so_providers_receive_it() {
+        assert_eq!(parse("q=x&language=DE").unwrap().0.language, "de");
+        assert_eq!(parse("q=x&language=EN-us").unwrap().0.language, "en-us");
+        assert_eq!(parse("q=x&language=PT-BR").unwrap().0.language, "pt-BR");
     }
 
     #[test]

@@ -142,6 +142,7 @@ function scriptedRagon(dir: string, askFolder: string): string {
   const threads = [...THREADS, { id: "t-ask", cwd: path.join(askFolder, "q-0123456789abcdef") }];
   return nodeScript(dir, "ragon", `const fs = require("fs");
 const args = process.argv.slice(2);
+if (args[0] === "desk") process.exit(0);
 if (args[0] === "airgapped") {
   process.stdout.write('{"level":"off","tier":"default","source":"stub","invalid":[]}\\n');
   process.exit(0);

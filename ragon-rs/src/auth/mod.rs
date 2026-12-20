@@ -119,6 +119,8 @@ pub struct Setup {
     pub open: bool,
     /// The caller is on the node (the gate saw a local peer).
     pub local: bool,
+    /// The accounts service allows passwords on this connection.
+    pub password_login: bool,
     /// Company sign-in can be started here (the mode is on and the provider is set up).
     pub company: bool,
 }
@@ -128,7 +130,7 @@ pub fn parse_setup(text: &str) -> Option<Setup> {
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     let open = json.get("setup")?.as_bool()?;
     let flag = |name: &str| json.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false);
-    Some(Setup { open, local: flag("local"), company: flag("company") })
+    Some(Setup { open, local: flag("local"), company: flag("company"), password_login: json.get("password_login").and_then(serde_json::Value::as_bool).unwrap_or_else(|| flag("local")) })
 }
 
 /// What an interactive start does on a node with accounts (§8.6): `Create` opens the sign-in

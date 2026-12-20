@@ -205,7 +205,7 @@ See [Web UI](../apps/web.md).
 For a window of its own:
 
 ```bash
-ragon-admin desktop install     # build tools for the desktop app (asks for sudo once)
+ragon-admin desktop install     # the desktop app's packages (from npm) and its AppArmor profile (asks for sudo once)
 ragon-admin desktop run
 ```
 

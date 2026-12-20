@@ -266,3 +266,20 @@ def test_status_does_not_need_systemctl(env, capsys):
     capsys.readouterr()
     assert run(env, "status") == 0
     assert "text-only: unknown" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "reading",
+    [
+        LinkReading(float("nan"), float("nan")),
+        LinkReading(float("nan"), 900.0),
+        LinkReading(5.0, float("nan")),
+        LinkReading(-1.0, 900.0),
+    ],
+)
+def test_an_unreadable_link_measurement_is_refused(env, reading, capsys):
+    env.probe.reading = reading
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert "not good enough" in capsys.readouterr().out
+    assert env.source.served == [] and env.system.sets == []
+    assert not AdvisorState.read(env.root).installed

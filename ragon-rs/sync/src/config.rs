@@ -120,13 +120,24 @@ impl Settings {
 }
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from)
+    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
 }
 
-/// `~/x` and absolute paths; anything relative names no folder.
+/// The home folder from given values: `HOME`, else `USERPROFILE` (a Windows account often has
+/// only the latter); the first that is set and not empty.
+fn home_from(home: Option<std::ffi::OsString>, userprofile: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    home.filter(|home| !home.is_empty()).or_else(|| userprofile.filter(|home| !home.is_empty())).map(PathBuf::from)
+}
+
+/// `~/x` (and `~\x` on Windows) and absolute paths; anything relative names no folder.
 fn expand(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+    expand_for(path, home, cfg!(windows))
+}
+
+fn expand_for(path: &str, home: Option<&Path>, windows: bool) -> Option<PathBuf> {
     let path = path.trim();
-    if let Some(rest) = path.strip_prefix("~/") {
+    let rest = path.strip_prefix("~/").or_else(|| if windows { path.strip_prefix("~\\") } else { None });
+    if let Some(rest) = rest {
         return home.map(|home| home.join(rest));
     }
     if path == "~" {
@@ -289,5 +300,50 @@ mod tests {
         assert!(Settings::read(&config, None).is_err());
         assert!(add_exclude(&config, Path::new("/w/other")).is_err());
         assert_eq!(std::fs::read(&config).unwrap(), bytes);
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn os(text: &str) -> Option<OsString> {
+        Some(OsString::from(text))
+    }
+
+    #[test]
+    fn home_falls_back_to_userprofile() {
+        assert_eq!(home_from(None, os("C:\\Users\\a")), Some(PathBuf::from("C:\\Users\\a")));
+        assert_eq!(home_from(os(""), os("/u")), Some(PathBuf::from("/u")));
+        assert_eq!(home_from(os("/h"), os("/u")), Some(PathBuf::from("/h")));
+        assert_eq!(home_from(None, None), None);
+        assert_eq!(home_from(os(""), os("")), None);
+    }
+
+    #[test]
+    fn tilde_forms_expand() {
+        let home = Path::new("/home/a");
+        assert_eq!(expand_for("~/x", Some(home), false), Some(home.join("x")));
+        assert_eq!(expand_for("~/x", Some(home), true), Some(home.join("x")));
+        assert_eq!(expand_for("~\\x", Some(home), true), Some(home.join("x")));
+        assert_eq!(expand_for("~\\x", Some(home), false), None);
+        assert_eq!(expand_for("~", Some(home), true), Some(home.to_path_buf()));
+        assert_eq!(expand_for("~/x", None, true), None);
+    }
+
+    #[test]
+    fn relative_path_names_no_folder() {
+        let home = Path::new("/home/a");
+        assert_eq!(expand_for("docs/x", Some(home), true), None);
+        assert_eq!(expand_for("docs/x", Some(home), false), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backslash_exclude_parses() {
+        let home = Path::new("C:\\Users\\a");
+        let settings = Settings::parse("[sync]\nexclude = [\"~\\\\Documents\\\\x\", \"~/y\"]\n", Some(home));
+        assert_eq!(settings.exclude.len(), 2);
     }
 }

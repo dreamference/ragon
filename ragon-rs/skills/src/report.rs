@@ -561,4 +561,29 @@ mod tests {
         assert!(!text.contains("[overlaps docx"), "{text}");
         assert!(text.contains("Ragon's built-in skills (linked as from-ragon)"), "{text}");
     }
+
+    #[test]
+    fn office_extensions_match_whole_extensions_only_and_ignore_case() {
+        assert_eq!(office_extensions("Edit .DOCX and .Pdf files"), vec![".docx", ".pdf"]);
+        assert_eq!(office_extensions("ends with .pptx"), vec![".pptx"]);
+        assert_eq!(office_extensions("a .pdf."), vec![".pdf"]);
+        assert!(office_extensions("a .docxy and .xlsxm and .csv2 thing").is_empty());
+        assert!(office_extensions("docx without a dot, pdf too").is_empty());
+        // Reported in the table's order, not the text's.
+        assert_eq!(office_extensions(".tsv then .docx"), vec![".docx", ".tsv"]);
+    }
+
+    #[test]
+    fn an_overlap_note_names_every_other_skill_that_shares_a_type() {
+        let fixture = Fixture::new("report-overlap-many");
+        described(&fixture, ".claude/skills/a", "a", "Handles .pdf and .docx.");
+        described(&fixture, ".claude/skills/b", "b", "Handles .pdf only.");
+        described(&fixture, ".claude/skills/c", "c", "Handles .docx only.");
+        let machine = fixture.machine();
+        let plan = plan(&machine, &Settings::default());
+        let notes = overlaps(&plan);
+        assert_eq!(notes["a"], "overlaps b on .pdf; c on .docx");
+        assert_eq!(notes["b"], "overlaps a on .pdf");
+        assert_eq!(notes["c"], "overlaps a on .docx");
+    }
 }

@@ -658,7 +658,7 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
     }
     let query = head.uri.query().and_then(|_| Query::<HashMap<String, String>>::try_from_uri(&head.uri).ok()).map(|Query(pairs)| pairs).unwrap_or_default();
     let Some(given) = query.get("ticket").filter(|given| !given.is_empty()) else { return hidden() };
-    let from = query.get("from").and_then(|from| from.parse::<usize>().ok()).unwrap_or(0);
+    let from = query.get("from").and_then(|from| crate::ascii_uint::<usize>(from)).unwrap_or(0);
     // The upgrade is taken first: it has no side effect, and a ticket is not spent on a request that cannot open a socket.
     let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut head, &()).await else { return hidden() };
     let admin = &server.admin;

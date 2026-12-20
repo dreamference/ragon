@@ -984,18 +984,6 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .welcome-dots { display: flex; gap: 6px; justify-content: center; margin-top: 10px; }
 .welcome-dots span { width: 28px; height: 3px; border-radius: 2px; background: var(--line); }
 .welcome-dots span.on { background: var(--text); }
-/* The Getting started card on the home screen: collapsible, ours (find the node, pick a folder, first task). */
-.getting-started { width: calc(100% - 28px); max-width: 792px; margin: 0 auto 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); box-sizing: border-box; }
-.getting-started header { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 10px; }
-.getting-started-toggle { display: inline-flex; align-items: center; gap: 8px; background: none; border: none; padding: 6px 0; }
-.getting-started-count { color: var(--muted); font-size: 12.5px; }
-.getting-started ul { list-style: none; margin: 0; padding: 0 12px 10px; display: flex; flex-direction: column; gap: 8px; }
-.getting-started li { display: flex; gap: 10px; align-items: flex-start; }
-.getting-started-mark { flex: none; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
-.getting-started li.done .getting-started-mark { background: var(--accent); border-color: var(--accent); color: #fff; }
-.getting-started-text { flex: 1; display: flex; flex-direction: column; font-size: 13.5px; }
-.getting-started-text span { color: var(--muted); font-size: 12.5px; }
-.getting-started-done { color: var(--muted); font-size: 12.5px; }
 .dialog.welcome { max-width: 560px; }
 .welcome-head { display: flex; align-items: center; gap: 12px; }
 .welcome-choices { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
@@ -1204,7 +1192,6 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .composer .send.round.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
 .composer .send.round.primary:hover:not(:disabled) { background: var(--text); filter: none; opacity: 0.82; }
 .composer .send.round.primary:disabled { opacity: 0.35; }
-.getting-started li.done .getting-started-mark { background: var(--text); border-color: var(--text); color: var(--canvas); }
 .welcome-choice.selected { border-color: var(--text); background: var(--hover); }
 .welcome-buttons button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
 .welcome-buttons button.primary:disabled { opacity: 0.35; }
@@ -1266,13 +1253,10 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .palette-summary { display: block; color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .menu-row .count { margin-left: auto; color: var(--faint); font-size: 12px; }
 
-/* Home (rule 24): the empty new chat centres the heading, the box and the ideas under it. */
+/* Home (rule 24): the empty new chat centres the heading and the box under it. */
 .thread-pane.home .turns { flex: 0 0 auto; margin-top: auto; overflow: visible; padding-bottom: 18px; }
 .thread-pane.home .work-empty, .thread-pane.home .ask-empty { margin-top: 0; }
-.thread-pane.home .composer { padding-bottom: 8px; }
-.home-suggestions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 0 auto auto; padding: 8px 16px 24px; max-width: calc(var(--column) + 32px); }
-.home-suggestions .suggestion { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
-.home-suggestions .suggestion:hover { background: var(--hover); color: var(--text); }
+.thread-pane.home .composer { padding-bottom: 8px; margin-bottom: auto; }
 
 
 /* The chat header's "…" menu (R23): entries with their keys at the right, a separator before ours, submenus open below their entry. */

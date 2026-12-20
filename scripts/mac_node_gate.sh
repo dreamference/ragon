@@ -25,6 +25,8 @@
 #
 # Portable to macOS's /bin/bash 3.2: no associative arrays, mapfile, timeout, date -d, python, jq.
 set -u
+# shellcheck source=node_gate_evidence.sh
+. "$(cd "$(dirname "$0")" && pwd)/node_gate_evidence.sh"
 
 # --- Thresholds. Spec §8: "they may tighten, never silently loosen" (pinned by tests/test_mac_node_gate.py).
 GATE_MEMORY_GB=128                    # MN5: the 128 GB Mac Studio is the gate box
@@ -58,10 +60,12 @@ G7_TURN_LIMIT_S=600
 # launchd's 10 s restart throttle and the slowest measured start, rounded up. Spec §8.
 G16_RESTART_LIMIT_S=180
 
-# Not in this release's scope (owner ruling 12-11; specs/DREAMFERENCE_RELEASE_0.9.10.md, Known
-# limitations): recorded as `scope`, not run, not a failure. A release that ships one removes it here.
-SCOPE_RELEASE="0.9.10"
-SCOPE_CHECKS="G8 G17"
+# Not in this release's scope: recorded as `scope`, not run, not a failure. 0.9.10 left G8 (image
+# input) and G17 (macOS egress audit) out (owner ruling 12-11); 0.9.11 ships both (Mac depth, image
+# input and the audit), so nothing is exempt and `--stage full` runs every row. A release that
+# leaves a check out names it here.
+SCOPE_RELEASE="0.9.11"
+SCOPE_CHECKS=""
 
 ENGINE_CHECKS="G4 G5 G6 G7 G8 G15 G19 G20"
 CLIENT_CHECKS="G2 G3 G7 G9 G10 G11 G12 G13 G14"
@@ -124,6 +128,7 @@ stamp="$(TZ=UTC date +%Y%m%dT%H%M%SZ)"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/mac-node-gate.XXXXXX")" || exit 2
 trap 'rm -rf "$work"' EXIT
+node_gate_prepare
 rows="$work/rows.tsv"
 plan="$work/plan.txt"
 : > "$rows"
@@ -148,6 +153,7 @@ run() {
 # ev CHECK KEY: a value from the check's evidence file ("" when absent).
 ev() {
   [ -n "$evidence_dir" ] && [ -f "$evidence_dir/$1.env" ] || return 0
+  node_gate_prov_ok "$evidence_dir/$1.env" || return 0
   awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$evidence_dir/$1.env"
 }
 
@@ -464,7 +470,7 @@ failed=0
   echo
   if [ "$dry_run" -eq 1 ]; then echo "**DRY RUN: nothing was changed; this is not a gate result.**"; echo; fi
   echo "- stage: $stage$( [ "$stage" = preview ] && echo ' (S3: stand-in engine; G4-G8, G15, G19, G20 wait for the Metal engine)')"
-  echo "- not in $SCOPE_RELEASE scope (recorded, not run, not a failure): $SCOPE_CHECKS"
+  if [ -n "$SCOPE_CHECKS" ]; then echo "- not in $SCOPE_RELEASE scope (recorded, not run, not a failure): $SCOPE_CHECKS"; fi
   echo "- host: $os; engine: $engine_url; candidate: ${candidate:-not given}"
   echo "- evidence: ${evidence_dir:-none}; client results: ${client_results:-<twin run here, dry>}"
   echo

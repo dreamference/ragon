@@ -457,14 +457,27 @@ function mustBeTold(command, sends, from) {
   if (!toldRow(command, sends, from)) throw new Error(`the box was not told the selected row ${command.row[1]}`);
 }
 
+// A row that judges the earlier review (row 59: "Cancel that invite." must dismiss it; row 58: the
+// go-ahead must leave it) needs that card on the page. When the first words leave none (the box
+// asked a question back, or a throttle ate the turn) they are said once more: the box offers a held
+// review again. A card that still does not show is a setup that was not staged, never the box
+// leaving an earlier review open, so the attempt stops before the words under test.
+export async function stageEarlier(command, ask, countReviews) {
+  let prior = null;
+  for (const words of command.before ?? []) {
+    for (let tries = command.prior ? 2 : 1; tries > 0 && !prior; tries -= 1) {
+      const turn = await ask(words);
+      if (turn && await countReviews(turn)) prior = turn;
+    }
+  }
+  if (command.prior && !prior) throw new Error(`setup not staged: no earlier review card for row ${command.id}`);
+  return prior;
+}
+
 // The words before the request under test: they leave a question or an unsubmitted review.
 async function lead(page, command) {
   await selectNode(page, command.before_node);
-  let prior = null;
-  for (const words of command.before ?? []) {
-    const turn = await say(page, words);
-    if (turn && await reviewsIn(turn).count()) prior = turn;
-  }
+  const prior = await stageEarlier(command, words => say(page, words), turn => reviewsIn(turn).count());
   await selectNode(page, command.select);
   await selectRow(page, command);
   return prior;

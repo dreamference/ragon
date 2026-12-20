@@ -185,3 +185,21 @@ def test_every_refusal_key_has_its_text():
         assert f"refused.{key}" in MESSAGES
     assert str(RootTicketError("verb", verb="probe")).startswith("probe is not")
     assert time.time() > 0
+
+
+def test_keygen_executable_is_plain_ssh_keygen_off_windows(monkeypatch):
+    monkeypatch.setattr(root_ticket, "WINDOWS_OS", "not-this-os")
+    monkeypatch.setattr(root_ticket.shutil, "which", lambda _name: "/should/not/be/used")
+    assert RootTicket.keygen_executable() == "ssh-keygen"
+
+
+def test_keygen_executable_prefers_the_git_openssh_tool_on_windows(monkeypatch):
+    monkeypatch.setattr(root_ticket, "WINDOWS_OS", root_ticket.os.name)
+    monkeypatch.setattr(root_ticket.shutil, "which", lambda name: name)
+    assert RootTicket.keygen_executable() == root_ticket.GIT_OPENSSH_KEYGEN
+
+
+def test_keygen_executable_falls_back_when_git_is_not_installed_on_windows(monkeypatch):
+    monkeypatch.setattr(root_ticket, "WINDOWS_OS", root_ticket.os.name)
+    monkeypatch.setattr(root_ticket.shutil, "which", lambda _name: None)
+    assert RootTicket.keygen_executable() == "ssh-keygen"

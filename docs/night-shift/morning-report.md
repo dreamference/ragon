@@ -8,19 +8,25 @@ how to read it, how the chosen attempt is picked, and how to bring its changes i
 `/night report` (or `ragon night report`) shows the latest report. Annotated sample:
 
 ```text
-# Night Shift report                                  <- the night's report, one file per run
+# Night Shift — 2026-12-18                            <- one report per run, reports/<date>.md
+Run started 01:00, finished 03:12.
+## Summary                                            <- counts, then each task with its next command
+1 done
+- t1 (ready to apply): Fix the off-by-one in the pager — finished, its changes are on a branch; `ragon night apply t1`
 ## example-repo                                       <- tasks grouped by repository
-### Fix the off-by-one in the pager                   <- the task's first line
-- Branch: `night/t1`, not merged; review it, then    <- the chosen result lives on this branch
-  `ragon night apply t1`
+### t1 — done                                         <- the task's id and its status
+- Task: Fix the off-by-one in the pager              <- the task's first line
+- Branch: `night/t1`, not merged; `ragon night apply t1` brings it into your checkout
+- Changes: 2 files changed, 14 insertions(+), 3 deletions(-)
 - Tests: `pytest tests/test_pager.py -q` (task): passed
-- Attempts: 1, nudges: 0, wall time: 14 min
-- Best of 3: 3 ran; chose attempt 2 by judge         <- how the chooser decided
-  - Why: attempt 2 also fixed the second caller       <- the judge's reason
-  - attempt 1: done, 2 files, tests failed, 12 min    <- dropped: its tests failed
-  - attempt 2: done, 2 files, tests passed, 14 min, chosen: the branch
-  - attempt 3: done, 3 files, tests passed, 15 min
+- Attempts: 3, nudges: 0, wall time: 14 min 5 s
+- Best of 3: 3 of 3 attempts ran; chose attempt 2 by judge   <- how the chooser decided
+  - Why: attempt 2 also fixed the second caller (deciding stage: the judge compared the attempts that passed the tests)
+  - Attempt 1: done, 2 files, tests failed, 12 min 0 s, diff `...`   <- dropped: its tests failed
+  - Attempt 2: done, 2 files, tests passed, 14 min 5 s, chosen: the branch
+  - Attempt 3: done, 3 files, tests passed, 15 min 2 s, diff `...`
 - Last message: the agent's closing note
+## Review                                             <- a git diff per branch
 ## Notes                                              <- anything odd about the night
 ```
 

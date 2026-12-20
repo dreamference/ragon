@@ -563,7 +563,13 @@ pub fn file_from_tar_gz(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
         };
         let name = text(0..100);
         let prefix = text(345..500);
-        let size = usize::from_str_radix(text(124..136).trim_matches(char::from(0)), 8).ok()?;
+        let size_field = text(124..136);
+        let size_field = size_field.trim_matches(char::from(0));
+        // `from_str_radix` takes a leading `+`: a tar size is octal digits only.
+        if !size_field.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            return None;
+        }
+        let size = usize::from_str_radix(size_field, 8).ok()?;
         let kind = header[156];
         let full = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let start = offset + 512;
@@ -1652,12 +1658,12 @@ fn reset_pin_with(home: &Path, id: &str, os: &str, tool: Option<&str>, run: &mut
     let _lock = crate::node::node_file_lock(home).map_err(|error| error.to_string())?;
     let staged = ca_entry::staged_file(&home.join("remote"), id);
     let old = std::fs::read_to_string(&staged).ok();
-    let steps = ca_entry::remove_steps(os, id, tool, old.as_deref())?;
-    // On Linux the entry is one named file; with none there is no root step to ask for.
+    // On Linux the entry is one named file; with none (or no trust tool at all, so nothing could
+    // have installed it) there is no root step to ask for, and the steps are not even built.
     let steps = if os == "linux" && !tool.and_then(|tool| SystemStore::for_tool(Path::new("/"), tool)).is_some_and(|store| store.dir.join(format!("{}.crt", ca_entry::entry_name(id))).exists()) {
         Vec::new()
     } else {
-        steps
+        ca_entry::remove_steps(os, id, tool, old.as_deref())?
     };
     if !steps.is_empty() {
         run(&steps).map_err(|error| format!("{error}; the pin of {id} was kept. As an administrator run:\n{}\nthen run this again.", ca_entry::printable(&steps)))?;
@@ -2141,6 +2147,24 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tar_size_with_a_sign_is_refused() {
+        let build = |size: &str| {
+            let mut header = [0u8; 512];
+            header[..7].copy_from_slice(b"netbird");
+            header[124..124 + size.len()].copy_from_slice(size.as_bytes());
+            header[156] = b'0';
+            let mut tar = header.to_vec();
+            tar.extend_from_slice(b"abc");
+            tar.resize(1024 + 1024, 0);
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut gz, &tar).unwrap();
+            gz.finish().unwrap()
+        };
+        assert_eq!(file_from_tar_gz(&build("00000000003\0"), "netbird"), Some(b"abc".to_vec()));
+        assert_eq!(file_from_tar_gz(&build("+0000000003\0"), "netbird"), None);
+    }
 
     #[test]
     fn watch_only_accepts_a_loopback_listener() {
@@ -3782,6 +3806,16 @@ mod tests {
         assert!(said[0].contains("Forgot the pins") && said[0].contains("ragon-node-7c1e0c7a"), "{said:?}");
         assert!(!gate.exists() && !ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists());
         assert!(reset_pin_with(home.path(), "not-an-id", "darwin", None, &mut |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_reset_on_a_linux_without_a_trust_tool_forgets_the_pin_and_asks_for_no_root_step() {
+        let home = held_home("gx10-1a2b");
+        let gate = crate::auth::pin::path(home.path(), NODE_ID);
+        assert!(gate.exists());
+        let said = reset_pin_with(home.path(), NODE_ID, "linux", None, &mut |_| panic!("a root step ran")).unwrap();
+        assert!(said[0].contains("Forgot the pins"), "{said:?}");
+        assert!(!gate.exists() && !ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists());
     }
 
     #[test]
