@@ -65,7 +65,8 @@ def test_entries_older_than_thirty_days_are_hidden_and_dropped_by_the_next_submi
     clock = Clock()
     store = FeedbackStore(tmp_path, clock)
     store.submit("u1", "kim", "old")
-    clock.now += fs.FEEDBACK_DAYS * DAY - 1
+    assert fs.FEEDBACK_DAYS == 30
+    clock.now += 30 * DAY - 1
     assert [e["text"] for e in store.list(ADMIN)] == ["old"]
     clock.now += 2
     assert store.list(ADMIN) == []
@@ -96,6 +97,8 @@ def test_the_file_never_holds_more_than_the_cap(tmp_path, monkeypatch):
         clock.now += 1
         store.submit("u1", "kim", f"n{i}")
     assert [e["text"] for e in store.list(ADMIN)] == ["n4", "n3", "n2"]
+    stored = json.loads((tmp_path / fs.FEEDBACK_FILE).read_text())
+    assert sorted(e["text"] for e in stored) == ["n2", "n3", "n4"]
 
 
 @pytest.mark.parametrize("content", ["{not json", '{"a": 1}', "5"])
