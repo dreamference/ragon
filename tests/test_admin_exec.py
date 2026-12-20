@@ -3984,3 +3984,17 @@ def test_the_messenger_pair_code_actions_are_greyed_on_a_real_node_not_run(actio
     assert out.get("greyed") is True
     assert "prints a secret" in out["reason"]
     assert out["once"] == {}
+
+
+def test_the_chat_pair_code_action_is_greyed_on_a_real_node_not_run():
+    """Audit row 127: `chat.pair-code` has no handler on the node and prints a secret."""
+    from dreamference.admin.runner import SECRET_OUTPUT, AdminRunner
+
+    assert "chat.pair-code" in SECRET_OUTPUT
+    out = AdminRunner.run(
+        {"action": "chat.pair-code", "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
+    )
+    assert out["ok"] is False
+    assert out.get("greyed") is True
+    assert "prints a secret" in out["reason"]
+    assert out["once"] == {}
