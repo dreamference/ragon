@@ -424,9 +424,12 @@
 /tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
 /tests/test_accounts_limiter.py               @dreamference/nodes @dreamference/security
+/tests/test_web_signin_throttle.py              @dreamference/nodes @dreamference/security
+/tests/test_web_signin_real.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_control_watch.py         @dreamference/nodes @dreamference/security
 /tests/test_accounts_browser_password.py        @dreamference/nodes @dreamference/security
 /tests/test_accounts_service_start.py          @dreamference/nodes
+/tests/test_accounts_gate_real.py             @dreamference/nodes @dreamference/security
 /tests/enterprise_certificates.py                  @dreamference/nodes @dreamference/security
 /tests/enterprise_fake_provider.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise.py                 @dreamference/nodes @dreamference/security
@@ -472,6 +475,9 @@
 /tests/test_mac_engine_tarball.py               @dreamference/nodes
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security
+/scripts/web_signin_release_check.py          @dreamference/nodes @dreamference/security
+/tests/test_web_signin_release_check.py       @dreamference/nodes @dreamference/security
+/scripts/web_signin_browser_run.py            @dreamference/nodes @dreamference/security
 /scripts/placement_box_proof.py                  @dreamference/nodes
 /tests/test_placement_box_proof.py               @dreamference/nodes
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
@@ -515,6 +521,7 @@
 /ragon-rs/src/node_advertise_windows.rs          @dreamference/nodes
 /ragon-rs/src/node_job_macos.rs                  @dreamference/nodes
 /ragon-rs/vectors/node-txt-keys.json             @dreamference/nodes
+/ragon-rs/vectors/node-choice-refusals.txt      @dreamference/nodes
 /ragon-rs/src/metal_recipe.rs                   @dreamference/nodes
 /ragon-rs/src/mac_engine.rs                     @dreamference/nodes
 /ragon-rs/vectors/metal-recipes.json             @dreamference/nodes

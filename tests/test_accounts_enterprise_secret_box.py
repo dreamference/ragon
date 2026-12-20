@@ -1,6 +1,7 @@
 """EnterpriseSecretBox: key file creation, sealing bound to a purpose, and damaged input."""
 
 import base64
+import os
 import stat
 
 import pytest
@@ -11,6 +12,14 @@ from dreamference.accounts.accounts_enterprise_secret_box import (
     SECRET_KEY_BYTES,
     EnterpriseSecretBox,
 )
+from dreamference.node.service_key import is_private_path
+
+
+def _assert_private(path):
+    if os.name == "nt":
+        assert is_private_path(path)
+    else:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_the_key_is_made_on_first_use_with_mode_0600(tmp_path):
@@ -19,7 +28,7 @@ def test_the_key_is_made_on_first_use_with_mode_0600(tmp_path):
     assert not path.exists()
     key = box.key()
     assert len(key) == SECRET_KEY_BYTES
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    _assert_private(path)
     assert box.key() == key
     assert [p.name for p in path.parent.iterdir()] == ["secret.key"]
 
@@ -30,7 +39,7 @@ def test_a_loose_mode_is_tightened_and_a_damaged_key_is_refused(tmp_path):
     path.chmod(0o644)
     with pytest.raises(EnterpriseError):
         EnterpriseSecretBox(path).key()
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    _assert_private(path)
 
 
 def test_seal_and_open_round_trip_with_fresh_nonces(tmp_path):

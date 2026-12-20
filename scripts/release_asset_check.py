@@ -54,6 +54,11 @@ def is_windows_asset(name: str) -> bool:
     return bool(_WINDOWS_ASSET.search(name))
 
 
+def _is_deb(name: str, arch: str) -> bool:
+    """Whether this is the desktop app's .deb of one architecture (``ragon_<version>_<arch>.deb``)."""
+    return name.startswith("ragon_") and name.endswith(f"_{arch}.deb")
+
+
 def _spellings(name: str, previous_version: str, version: str) -> set[str]:
     """The names a new release may carry for one previous asset name, one per spelling of the version.
 
@@ -67,6 +72,7 @@ def _spellings(name: str, previous_version: str, version: str) -> set[str]:
         # The names of an uploaded release: the host publishes the maker's ~ as a dot.
         names.add(name.replace(_deb_published(previous_version), _deb_published(version)))
         names.add(name.replace(previous_version, _deb_published(version)))
+        names.add(name.replace(previous_version, _deb(version)))
     return names
 
 
@@ -137,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-fewer", action="store_true")
     # A release built without the Windows client: the previous release's Windows assets are not expected.
     parser.add_argument("--without-windows", action="store_true")
+    # A desktop architecture this release builds no .deb for: the previous release's deb of it is not expected.
+    parser.add_argument("--without-deb", action="append", default=[], choices=["arm64", "amd64"])
     # Names the release must carry although the previous one did not (a new platform's asset).
     parser.add_argument("--require", action="append", default=[])
     args = parser.parse_args(argv)
@@ -147,6 +155,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(
             f"Without Windows: {len(skipped)} Windows assets of the previous release not expected.\n"
         )
+    for arch in args.without_deb:
+        skipped = [n for n in previous if _is_deb(n.strip(), arch)]
+        previous = [n for n in previous if not _is_deb(n.strip(), arch)]
+        sys.stdout.write(f"Without a {arch} deb: {len(skipped)} of the previous release not expected.\n")
     found = [p for p in args.files.rglob("*") if p.is_file()]
     names = [p.name for p in found]
     names += [Path(e).name for e in args.extra]
@@ -161,7 +173,11 @@ def main(argv: list[str] | None = None) -> int:
     missing = missing_assets(
         [n.strip() for n in previous], names, args.previous_version, args.version
     )
-    missing = sorted(set(missing) | {r for r in args.require if r not in names})
+    # A required name may spell the version any way the release does (a pre-release's deb has a dot).
+    missing = sorted(
+        set(missing)
+        | {r for r in args.require if not _spellings(r, args.version, args.version) & set(names)}
+    )
     if args.without_windows:
         windows = sorted(n for n in names if is_windows_asset(n))
         if windows:

@@ -72,8 +72,9 @@ const scenarios = {
     await page.fill("#username", cfg.ann.name);
     await page.fill("#password", "wrong-" + cfg.ann.password);
     await page.click("#signin button[type=submit], #signin input[type=submit]");
-    await page.waitForFunction(() => document.getElementById("status").textContent.length > 0);
-    check("54 a wrong password is refused on the Account page", await hidden(page, "signed-in") && !(await stored(page, "ragon.account.token")), await message(page));
+    await page.waitForSelector("#status.error");
+    check("54 a wrong password is refused on the Account page", seen.some(r => r.path === "/api/admin/v1/account/token" && r.status === 400) &&
+      await hidden(page, "signed-in") && !(await stored(page, "ragon.account.token")), await message(page));
     await page.fill("#username", cfg.ann.name);
     await page.fill("#password", cfg.ann.password);
     await page.click("#signin button[type=submit], #signin input[type=submit]");
@@ -202,13 +203,14 @@ const scenarios = {
     await page.click("#do-approve");
     await page.waitForFunction(() => /Approved/.test(document.getElementById("message").textContent));
     const granted = await poll(approve);
-    check("56 Approve (check, then allow) gives the waiting client a session", granted.status === 200 && granted.body.access_token, granted.status + JSON.stringify(granted.body).slice(0, 100));
+    const tokenPresent = Boolean(granted.body.access_token);
+    check("56 Approve (check, then allow) gives the waiting client a session", granted.status === 200 && tokenPresent, `status=${granted.status} token_present=${tokenPresent}`);
     const deny = await waiting();
     await page.fill("#user-code", deny.user_code);
     await page.click("#do-deny");
     await page.waitForFunction(() => document.getElementById("message").textContent.length > 0 && document.getElementById("message").className === "ok");
     const denied = await poll(deny);
-    check("56 Deny refuses the waiting client", denied.status >= 400 && denied.body.error === "access_denied", JSON.stringify(denied.body).slice(0, 100));
+    check("56 Deny refuses the waiting client", denied.status >= 400 && denied.body.error === "access_denied", `status=${denied.status} token_present=${Boolean(denied.body.access_token)}`);
     await page.fill("#user-code", "ZZZZ-ZZZZ");
     await page.click("#do-approve");
     await page.waitForFunction(() => document.getElementById("message").className === "bad");

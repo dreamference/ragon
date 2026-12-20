@@ -1,10 +1,10 @@
 """desk_limits: win32 address-limit skip and handle_termination off the main thread."""
 
 import importlib.util
-import resource
 import signal
 import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -23,13 +23,15 @@ def limits():
 @pytest.mark.parametrize("platform", ["darwin", "win32"])
 def test_address_limit_is_skipped_on_darwin_and_windows(limits, monkeypatch, platform):
     calls = []
+    stub = types.SimpleNamespace(setrlimit=lambda *a: calls.append(a))
+    monkeypatch.setitem(sys.modules, "resource", stub)
     monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(resource, "setrlimit", lambda *a: calls.append(a))
     limits.apply_address_limit(1 << 30)
     assert calls == []
 
 
 def test_address_limit_applies_on_linux(limits, monkeypatch):
+    resource = pytest.importorskip("resource")
     calls = []
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(resource, "getrlimit", lambda _r: (resource.RLIM_INFINITY,) * 2)

@@ -1,9 +1,9 @@
 """`ragon-admin node user rekey-bridges`: bridges bound by 0.9.9.2 get tracked keys (AUTH §14.1)."""
 
 import argparse
-import fcntl
 import json
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -11,6 +11,7 @@ import pytest
 
 from dreamference.accounts import AccountsAdmin, AccountsBindings, AccountsStore
 from dreamference.accounts.accounts_rekey import AccountsRekey
+from dreamference.config.file_lock import FileLock
 from tests.test_accounts_bindings import _CreationBaseAccounts
 
 NUMBER = "+15550100"
@@ -20,7 +21,7 @@ def _legacy_node(tmp_path, kind="signal", identity=NUMBER):
     """A database as 0.9.9.2 left it, with one bound user; returns (store, user, old key)."""
     path = tmp_path / "accounts.db"
     pre = _CreationBaseAccounts(path)
-    user = pre.store.create_user("test-owner", "")
+    user = pre.store.create_user("test-owner", "a-long-test-pass-1")
     old = pre.bind(user, kind, identity)["key"]
     pre.close()
     return AccountsStore(path, primary_name="box", audit_sink=lambda _l: None), user, old
@@ -138,7 +139,7 @@ def test_a_personal_key_of_the_same_name_is_not_revoked(tmp_path):
 
 def test_a_tracked_binding_is_left_alone(tmp_path):
     store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=lambda _l: None)
-    user = store.create_user("test-owner", "")
+    user = store.create_user("test-owner", "a-long-test-pass-1")
     AccountsBindings(store).bind(user, "signal", NUMBER)
     host = _Host()
     assert AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all() == []
@@ -168,7 +169,8 @@ def test_a_telegram_binding_gets_its_key_in_bindings_json(tmp_path):
         store.verify_key(entry["key"])["user_id"] == user["user_id"]
         and store.verify_key(old) is None
     )
-    assert oct(file.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":  # Windows has no POSIX mode bits (reports 0o666)
+        assert oct(file.stat().st_mode & 0o777) == "0o600"
 
 
 def test_a_telegram_binding_without_a_readable_file_keeps_its_key(tmp_path):
@@ -286,7 +288,7 @@ def test_the_chat_file_is_changed_only_under_the_adapters_lock(tmp_path):
     file.write_text(json.dumps({"bindings": {"telegram:42": entry}}))
     result: list[list[str]] = []
     with Path(chat / "bindings.lock").open("w", encoding="utf-8") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)  # an adapter is saving
+        FileLock.lock(held)  # an adapter is saving
         worker = threading.Thread(
             target=lambda: result.append(AccountsRekey(store, chat_dir=chat).rekey_all())
         )

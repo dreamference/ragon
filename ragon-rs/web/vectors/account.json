@@ -145,6 +145,36 @@
       "name": "a password that is a list is refused",
       "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": ["pw"]},
       "accept": false
+    },
+    {
+      "name": "pairing a device is not an account message: the page has one way in, a name and a password",
+      "message": {"type": "account/pair", "code": "ABCD1234"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in in the pair mode is refused: the mode list has no pairing",
+      "message": {"type": "account/signIn", "mode": "pair", "username": "ada", "password": "pw"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in carrying a pairing code is refused",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": "pw", "pairingCode": "ABCD1234"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in carrying a token instead of a password is refused",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "token": "sentinel-token"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in with a password and a token is refused: a token is no way in",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": "pw", "token": "sentinel-token"},
+      "accept": false
+    },
+    {
+      "name": "a device session without an account is refused",
+      "message": {"type": "account/deviceSession"},
+      "accept": false
     }
   ]
 }
