@@ -394,6 +394,17 @@ mod tests {
         assert!(parse("x", "kind: answer\n\nRule.\n").is_err(), "no version");
     }
 
+    /// rel11-ask-row-02: "Why did the second node go offline?" is answered from that node's own state and problems facts, cited.
+    #[test]
+    fn the_answer_page_explains_an_offline_node_from_its_cited_facts() {
+        let page = pages().iter().find(|page| page.name == "answer").unwrap();
+        assert!(page.body.contains("name only FLEET nodes"));
+        let shown = examples(page).into_iter().find(|(question, _)| question.contains("Why did the second node go offline")).expect("the example");
+        let reply: serde_json::Value = serde_json::from_str(shown.1).unwrap();
+        let cite: Vec<&str> = reply["cite"].as_array().unwrap().iter().filter_map(|id| id.as_str()).collect();
+        assert_eq!(cite, ["fact.dashboard.state@node-2", "fact.dashboard.problems@node-2"]);
+    }
+
     #[test]
     fn the_label_names_each_page_read_with_its_version() {
         let label = label(Pick::Propose { action: "node.group.remove" });
