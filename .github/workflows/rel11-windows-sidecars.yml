@@ -81,3 +81,24 @@ jobs:
             "::endgroup::"
           }
           if ($failed) { throw "cargo test failed in: $($failed -join ', ')" }
+      # The voice sidecar (audit row 152): built from sidecars/voice and run for real, then the SC11
+      # speech cases (check.wav, check.webm, the multipart upload) go to the live process. The
+      # runner account's environment names the pinned model file and a vcpkg checkout; a missing
+      # one fails the job, it is never skipped.
+      - name: Voice sidecar, built and run
+        shell: powershell
+        run: |
+          foreach ($name in 'RAGON_VOICE_MODEL_FILE', 'RAGON_VCPKG_ROOT') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) { throw "$name is not set on the runner" }
+          }
+          $work = Join-Path $env:RUNNER_TEMP "voice-$env:GITHUB_RUN_ID"
+          & sidecars/voice/build.ps1 -ModelFile $env:RAGON_VOICE_MODEL_FILE -Stage "$work\stage" -VcpkgRoot $env:RAGON_VCPKG_ROOT -Build "$work\build"
+          if ($LASTEXITCODE -ne 0) { throw "voice build failed" }
+          $proc = Start-Process "$work\stage\bin\voice\ragon-voice.exe" -ArgumentList '--port', '8100', '--model', "$work\stage\models\ggml-small.bin", '--device', 'cpu' -PassThru -NoNewWindow
+          try {
+            Start-Sleep -Seconds 20
+            python tests/speech_conformance.py --sidecar http://127.0.0.1:8100
+            if ($LASTEXITCODE -ne 0) { throw "speech_conformance failed with exit $LASTEXITCODE" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
