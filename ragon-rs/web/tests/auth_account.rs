@@ -103,18 +103,32 @@ async fn stand_in_answering(status: &'static str, extra: &'static str, body: &'s
 }
 
 #[tokio::test]
-async fn the_account_page_and_its_script_need_the_device_sign_in_and_are_served_with_their_types() {
+async fn the_account_page_and_its_script_need_the_device_sign_in_and_carry_every_section() {
     let scratch = scratch("page");
     let server = Arc::new(Server::new(config(&scratch.0, None)).unwrap());
     let anonymous = Request::builder().uri("/account").header(header::HOST, HOST).body(Body::empty()).unwrap();
     assert_eq!(call(&server, anonymous).await.0, StatusCode::UNAUTHORIZED);
     let cookie = cookie(&server).await;
-    let (status, headers, _) = call(&server, get("/account", &cookie)).await;
+    let (status, headers, body) = call(&server, get("/account", &cookie)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
-    let (status, headers, _) = call(&server, get("/account.js", &cookie)).await;
+    for needed in ["id=\"identity-rows\"", "id=\"sessions\"", "id=\"revoke-all\"", "id=\"keys\"", "id=\"bindings\"", "id=\"pair-phone\"", "id=\"usage\"", "id=\"users\"", "id=\"snippet-config\""] {
+        assert!(body.contains(needed), "missing {needed}");
+    }
+    assert!(body.contains(r#"<a href="/" data-admin-control="account-open-admin">"#), "people management links to the app home");
+    assert!(!body.contains("<script>"), "scripts are external: the page's policy allows 'self' only");
+    let (status, headers, script) = call(&server, get("/account.js", &cookie)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
+    for path in ["/account/sessions", "/account/keys", "/account/bindings", "/account/usage", "/accounts"] {
+        assert!(script.contains(path), "the script never calls {path}");
+    }
+    for action in [":reset", ":promote", ":demote"] {
+        assert!(!script.contains(action), "the Account script still offers {action}");
+    }
+    assert!(!script.contains("/ragon/v1/") && !script.contains("/oauth/"), "account.js calls only /api/admin/v1/*");
+    assert!(!script.contains("optional(V1 + \"/account/keys\""), "a 404 on the keys must show");
+    assert!(!script.contains("innerHTML"));
 }
 
 #[tokio::test]
