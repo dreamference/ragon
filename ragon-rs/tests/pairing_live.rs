@@ -3,9 +3,9 @@
 //! A drift of a JSON key, a status code or a `chat_kind` name between the launcher, the chat
 //! crate and `AccountsOauth` fails here.
 //!
-//! The service's Python package comes from a source checkout: `RAGON_SOURCE_CHECKOUT` (the
-//! directory holding `dreamference/`), else the crate's grandparent when it holds the package.
-//! The Python is `RAGON_TEST_PYTHON` or `python3`. The pinned-TLS path is not covered here: the
+//! The service's Python package comes from `RAGON_SOURCE_CHECKOUT` (the directory holding
+//! `dreamference/`) when set, else from the Python's own site-packages (`pip install -e .`).
+//! The Python is `RAGON_TEST_PYTHON` or `python3`; it needs the package's dependencies. The pinned-TLS path is not covered here: the
 //! Python service speaks plain HTTP only.
 use std::io::BufRead;
 use std::io::BufReader;
@@ -37,35 +37,38 @@ impl Drop for Host {
     }
 }
 
-fn source_checkout() -> PathBuf {
-    if let Some(dir) = std::env::var_os("RAGON_SOURCE_CHECKOUT") {
-        return PathBuf::from(dir);
-    }
-    let guess = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    assert!(
-        guess.join("dreamference/accounts").is_dir(),
-        "set RAGON_SOURCE_CHECKOUT to the source checkout holding dreamference/accounts"
-    );
-    guess
-}
-
 fn start(state: &Path) -> Host {
     let python = std::env::var("RAGON_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/accounts_host.py");
-    let mut child = Command::new(python)
-        .arg(fixture)
-        .arg(state)
-        .env("PYTHONPATH", source_checkout())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn python accounts host");
+    let mut command = Command::new(&python);
+    command.arg(fixture).arg(state).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(dir) = std::env::var_os("RAGON_SOURCE_CHECKOUT") {
+        command.env("PYTHONPATH", dir);
+    }
+    let mut child = command.spawn().unwrap_or_else(|e| panic!("cannot run {python}: {e}"));
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    if line.trim().is_empty() {
+        let _ = child.kill();
+        let output = child.wait_with_output().unwrap();
+        panic!(
+            "the accounts host did not start with {python} (set RAGON_TEST_PYTHON to a Python with the dreamference package and its dependencies, and RAGON_SOURCE_CHECKOUT if it is not installed): {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     let hello: Value = serde_json::from_str(line.trim()).unwrap_or_else(|_| panic!("accounts host said {line:?}"));
     Host {
         child,
         gate: format!("http://{}:{}", Ipv4Addr::LOCALHOST, hello["port"]),
         service_key: hello["service_key"].as_str().unwrap().into(),
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -107,8 +110,12 @@ fn session_ids(out: &str) -> Vec<(u64, bool)> {
 
 #[tokio::test]
 async fn login_pair_every_kind_and_sessions_work_against_the_real_accounts_service() {
+    // The environment's key would override the service-key file the bridge reads.
+    // SAFETY: this binary has one test, so nothing else reads the environment meanwhile.
+    unsafe { std::env::remove_var("RAGON_API_KEY") };
     let tmp = std::env::temp_dir().join(format!("ragon-pairing-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
+    let _cleanup = TempDir(tmp.clone());
     let host = start(&tmp.join("state"));
     let (home, other, profile) = (tmp.join("apps/codex"), tmp.join("apps/other"), tmp.join("profile"));
     for dir in [&home, &other, &profile.join(".config/dreamference")] {
@@ -167,5 +174,4 @@ async fn login_pair_every_kind_and_sessions_work_against_the_real_accounts_servi
     assert!(session_ids(&after).iter().any(|(_, current)| *current), "{after}");
     let (code, out) = run("sessions", &[], &host, &other, "").await;
     assert_ne!(code, 0, "the revoked session still lists: {out}");
-    let _ = std::fs::remove_dir_all(&tmp);
 }
