@@ -26,7 +26,12 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
 
 
 def run(script: Path, flavour: str) -> dict:
-    out = subprocess.run(["node", str(DRIVER), str(script), flavour], capture_output=True, text=True, timeout=60)
+    out = subprocess.run(
+        [str(Path(shutil.which("node")).resolve()), str(DRIVER), str(script), flavour],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])
 
@@ -36,7 +41,9 @@ def test_a_home_shows_the_code_and_link_then_polls_the_home_route_until_signed_i
     assert seen["calls"][:2] == ["GET /auth/enterprise/mode", "POST /auth/enterprise/home/start"]
     assert "ABCD-1234" in seen["after"]["code"] and not seen["after"]["boxHidden"]
     assert seen["after"]["open"] == "https://main.example/device?user_code=ABCD-1234"
-    assert seen["calls"].count("POST /auth/enterprise/home/session") == 2  # pending, then the session
+    assert (
+        seen["calls"].count("POST /auth/enterprise/home/session") == 2
+    )  # pending, then the session
     assert "POST /auth/enterprise/session" not in seen["calls"]  # the primary-only handoff
     assert seen["signedIn"] and seen["boxHiddenEnd"]
 
@@ -46,7 +53,9 @@ def test_the_same_page_fails_against_the_fault_of_polling_the_primary_only_route
     faulty = tmp_path / "login.js"
     faulty.write_text(LOGIN.read_text().replace(HOME_POLL, PRIMARY_POLL))
     seen = run(faulty, "home")
-    assert not seen["signedIn"]  # a home never holds the primary session: the code is shown and sign-in never finishes
+    assert not seen[
+        "signedIn"
+    ]  # a home never holds the primary session: the code is shown and sign-in never finishes
     assert "POST /auth/enterprise/home/session" not in seen["calls"]
 
 
