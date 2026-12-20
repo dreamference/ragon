@@ -769,3 +769,5 @@
 /desktop/electron/e2e/real-node.e2e.ts       @dreamference/desktop
 /desktop/electron/e2e/os-menu.e2e.ts          @dreamference/desktop
 /desktop/electron/e2e/real/gate.py           @dreamference/desktop
+/desktop/electron/e2e/real/build-web.sh      @dreamference/desktop
+/ragon-rs/web/examples/serve.rs              @dreamference/web
