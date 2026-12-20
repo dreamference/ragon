@@ -9,11 +9,11 @@
 //! panicking, `should_panic` turns it red, and the attribute is removed in the same change.
 //!
 //! The contract the tests assume, to be confirmed by the implementer in the PR:
-//! - `GET /signin` answers the page; it holds a `name="password"` field only when the server finds
-//!   the connection's address private (loopback, home network, the remote overlay), never from a
-//!   forwarding header;
-//! - `POST /api/auth/login` (JSON `username`, `password`) from a public address is refused (403) and
-//!   never reaches the accounts service; from a private one it answers 200 and sets the session cookie;
+//! - `GET /signin` answers the page with a `name="password"` field from EVERY address, public ones
+//!   included (owner ruling B1: password sign-in is allowed wherever the page is reachable; the
+//!   throttle and the 15-minute lock are the protection);
+//! - `POST /api/auth/login` (JSON `username`, `password`) answers 200 and sets the session cookie;
+//!   the accounts service is told the connection's own address, never one a header names;
 //! - the pairing routes (`/pair`, `/devices/pair`, `/login?code=`) no longer let anyone in.
 
 use std::net::{IpAddr, SocketAddr};
@@ -50,13 +50,13 @@ impl Drop for Scratch {
 
 /// An accounts service that knows `ann` (admin, token `at-ann`) and `bea` (user, token `at-bea`);
 /// the password of both is the one the test passes in. It counts the password grants it was asked.
-async fn accounts(password: String, asked: Arc<AtomicUsize>) -> String {
+async fn accounts(password: String, asked: Arc<AtomicUsize>, peer: Arc<std::sync::Mutex<String>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
-            let (password, asked) = (password.clone(), asked.clone());
+            let (password, asked, peer) = (password.clone(), asked.clone(), peer.clone());
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -78,6 +78,9 @@ async fn accounts(password: String, asked: Arc<AtomicUsize>) -> String {
                 let first = text.lines().next().unwrap_or_default().to_string();
                 let (status, answer) = if first.starts_with("POST /oauth/token") {
                     asked.fetch_add(1, Ordering::SeqCst);
+                    if let Some(line) = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("x-ragon-peer: ").map(str::to_string)) {
+                        *peer.lock().unwrap() = line.trim().to_string();
+                    }
                     if text.contains("grant_type=password") && text.contains(&format!("password={password}")) {
                         let token = if text.contains("username=bea") { "at-bea" } else { "at-ann" };
                         (200, json!({ "access_token": token, "refresh_token": "rt-1" }))
@@ -104,6 +107,7 @@ struct Node {
     server: Arc<Server>,
     password: String,
     asked: Arc<AtomicUsize>,
+    peer: Arc<std::sync::Mutex<String>>,
     _dir: Scratch,
 }
 
@@ -113,8 +117,9 @@ async fn node(tag: &str) -> Node {
     std::fs::create_dir_all(&dir).unwrap();
     let password = format!("{PASSWORD_MARK}{}-{}", std::process::id(), tag);
     let asked = Arc::new(AtomicUsize::new(0));
-    let config = Config { accounts_addr: accounts(password.clone(), asked.clone()).await, ..Config::for_test(&dir, dir.join("home"), 3100) };
-    Node { server: Server::new(config).unwrap(), password, asked, _dir: Scratch(dir) }
+    let peer = Arc::new(std::sync::Mutex::new(String::new()));
+    let config = Config { accounts_addr: accounts(password.clone(), asked.clone(), peer.clone()).await, ..Config::for_test(&dir, dir.join("home"), 3100) };
+    Node { server: Server::new(config).unwrap(), password, asked, peer, _dir: Scratch(dir) }
 }
 
 /// The request as the listener hands it over: `peer` is the connection's address.
@@ -172,44 +177,34 @@ async fn the_sign_in_page_offers_a_password_to_a_private_address() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "WSI-5")]
-async fn the_sign_in_page_from_a_public_address_offers_nothing() {
+async fn the_sign_in_page_offers_a_password_from_a_public_address_too() {
     let node = node("page-public").await;
     for peer in PUBLIC {
         let page = call(&node, from(peer, get("/signin"))).await;
-        assert!(!offers_password(&page.body), "WSI-5 {peer}: a form from a public address");
-        assert!(!page.body.to_lowercase().contains("pair this device"), "{peer}");
+        assert!(offers_password(&page.body), "{peer}: no password field (ruling B1: allowed everywhere)");
     }
 }
 
 #[tokio::test]
-#[should_panic(expected = "WSI-5")]
-async fn a_forged_forwarding_header_does_not_make_a_public_address_private() {
-    let node = node("page-forged").await;
-    for header_name in ["x-forwarded-for", "x-real-ip", "forwarded"] {
-        let mut request = get("/signin");
-        let value = if header_name == "forwarded" { "for=127.0.0.1" } else { "127.0.0.1" };
-        request.headers_mut().insert(header_name, value.parse().unwrap());
-        let page = call(&node, from("8.8.8.8", request)).await;
-        assert!(!offers_password(&page.body), "WSI-5 {header_name} changed the decision");
+async fn the_accounts_service_is_told_the_connections_address_and_never_one_a_header_names() {
+    let node = node("peer").await;
+    for (peer, forged) in [("8.8.8.8", "127.0.0.1"), ("8.8.8.8", "192.168.1.20"), ("192.168.1.20", "203.0.113.9"), ("100.88.1.2", "8.8.8.8")] {
+        for header_name in ["x-forwarded-for", "x-real-ip"] {
+            let mut request = login("ann", "wrong-for-the-peer-test");
+            request.headers_mut().insert(header_name, forged.parse().unwrap());
+            call(&node, from(peer, request)).await;
+            let told = node.peer.lock().unwrap().clone();
+            assert_eq!(told, peer, "{header_name}: {forged} from {peer} changed the address the throttle counts by");
+        }
     }
-    // And the other way: a private connection that says it comes from far away keeps its form.
-    let mut request = get("/signin");
-    request.headers_mut().insert("x-forwarded-for", "8.8.8.8".parse().unwrap());
-    let page = call(&node, from("192.168.1.20", request)).await;
-    assert!(offers_password(&page.body), "WSI-5 a forged header took the form away from a home-network client");
 }
 
 #[tokio::test]
-#[should_panic(expected = "WSI-5")]
-async fn a_password_sign_in_from_a_public_address_is_refused_and_never_asks_the_accounts_service() {
+async fn a_password_sign_in_from_a_public_address_reaches_the_accounts_service() {
     let node = node("post-public").await;
-    for peer in PUBLIC {
-        let answer = call(&node, from(peer, login("ann", &node.password))).await;
-        assert_eq!(answer.status, StatusCode::FORBIDDEN, "WSI-5 {peer}: {}", answer.body);
-        assert!(answer.cookies.is_empty(), "WSI-5 {peer}: a session was set");
-    }
-    assert_eq!(node.asked.load(Ordering::SeqCst), 0, "WSI-5 the accounts service was asked from a public address");
+    let answer = call(&node, from("8.8.8.8", login("ann", &node.password))).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(node.asked.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
