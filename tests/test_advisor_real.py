@@ -366,7 +366,8 @@ def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
 def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Path) -> None:
     import threading
 
-    from dreamference.advisor.http_server import AdvisorHttpServer, StageGenerator
+    from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+    from dreamference.advisor.stage_generator import StageGenerator
 
     ran = {}
 
