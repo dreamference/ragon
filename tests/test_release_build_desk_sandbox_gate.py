@@ -23,3 +23,9 @@ def test_sandbox_shell_fails_instead_of_skipping_under_the_gate() -> None:
     source = (WORKFLOW.parent.parent.parent / "ragon-rs" / "desk" / "tests" / "sandbox_shell.rs").read_text()
     assert "assert!(ragon.is_some() || !gate" in source
     assert "RAGON_RELEASE_GATE=1 but no python3" in source
+
+
+def test_the_step_installs_bubblewrap_and_allows_user_namespaces() -> None:
+    step = _step()
+    assert "apt-get install -y --no-install-recommends bubblewrap" in step
+    assert "apparmor_restrict_unprivileged_userns=0" in step

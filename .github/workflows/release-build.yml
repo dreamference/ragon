@@ -518,6 +518,9 @@ jobs:
       # gate turns a missing binary or python3 into a failure.
       - name: Desk sandbox PATH against the built ragon
         run: |
+          # bubblewrap is the sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           export RAGON_SANDBOX_TEST="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_SANDBOX_TEST"
           RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
