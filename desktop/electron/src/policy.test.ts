@@ -23,6 +23,7 @@ interface Case {
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
   bridge?: boolean;
+  profile?: "answers";
   automations?: "on" | "off";
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
@@ -68,11 +69,15 @@ describe("the policy", () => {
     let repoThreads = new Map<string, string>();
     let repoFullAccess = new Set<string>();
     let bridge = false;
+    let answersOnly = false;
     let automationsOn = true;
     let workspace: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
     const stub: PromptSource = {
       composed: (name) => `PROMPT:${name}`,
-      newScratchFolder: () => `SCRATCH/${++made}`,
+      newScratchFolder: (prefix) => {
+        expect(prefix).toBe(answersOnly ? POLICY.answersOnly.folder : undefined);
+        return `SCRATCH/${++made}`;
+      },
       scratchFolderOf: (thread) => (thread.startsWith("ask-") || thread.startsWith("chat-") || thread.startsWith("answers-") ? `ASK/${thread}` : null),
       airgappedOn: () => on,
       repoCheckout: (cwd) => repoCheckouts.get(cwd) ?? null,
@@ -240,6 +245,12 @@ describe("the policy", () => {
 
 describe("the answers-only profile (answersOnly, GR-9)", () => {
   const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
+  it.each(["ASK/answers-1", String.raw`C:\Ask\answers-1`])("recognizes an owned answers-only folder at %s", (folder) => {
+    const prompts = { ...PLAIN, isAnswersOnly: () => true, ownsAnswersThread: () => true, scratchFolderOf: () => folder };
+    const message = { id: 1, method: "thread/name/set", params: { threadId: "thread-1", name: "question" } };
+    expect(vetOutgoing(message, new Set(), prompts)).toEqual(message);
+  });
+
   it("is required, and narrower than a phone bridge", () => {
     expect(() => parsePolicy({ ...file, answersOnly: undefined })).toThrow(/answersOnly/);
     for (const tool of ["shell_tool", "unified_exec", "js_repl", "code_mode", "view_image", "apply_patch_freeform", "plugins", "memories", "apps"]) {

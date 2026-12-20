@@ -47,9 +47,10 @@ export function canonicalRoot(root: string): string {
 }
 
 /** Creates a new, empty folder for one Ask thread. */
-export function newFolder(root: string): string {
+export function newFolder(root: string, prefix = "q"): string {
+  if (!/^[a-z]+$/.test(prefix)) throw new Error("invalid scratch folder prefix");
   privateDir(root);
-  const folder = path.join(root, `q-${randomBytes(8).toString("hex")}`);
+  const folder = path.join(root, `${prefix}-${randomBytes(8).toString("hex")}`);
   fs.mkdirSync(folder, { mode: 0o700 });
   if (process.platform !== "win32") fs.chmodSync(folder, 0o700);
   return fs.realpathSync(folder);
@@ -126,9 +127,9 @@ export class MessagePrompts implements PromptSource {
     throw new Error(`the prompt ${name} could not be composed`);
   }
 
-  newScratchFolder(): string {
+  newScratchFolder(prefix?: string): string {
     try {
-      this.created = newFolder(this.root);
+      this.created = newFolder(this.root, prefix);
     } catch (error) {
       throw new Error(`could not create an Ask folder: ${error instanceof Error ? error.message : String(error)}`);
     }

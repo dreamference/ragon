@@ -70,6 +70,15 @@ const until = async (check: () => boolean, ms = 5000) => {
 };
 
 describe("Ask folders", () => {
+  it("finds the answers-only folder by its prefix on subsequent turns", () => {
+    const root = scratch("answers");
+    const prompts = new MessagePrompts(root, null);
+    const folder = prompts.newScratchFolder("answers");
+    expect(path.basename(folder)).toMatch(/^answers-[0-9a-f]{16}$/);
+    linkThread(root, "thread-1", folder);
+    expect(prompts.scratchFolderOf("thread-1")).toBe(folder);
+  });
+
   it("are private, named after their thread once it exists, and never outside the root", () => {
     const home = scratch("folders");
     const root = path.join(home, "ask");

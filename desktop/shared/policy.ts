@@ -25,7 +25,7 @@ export interface PromptSource {
   /** The system prompt a session under `name` receives, exactly as `ragon prompt show <name> --composed` prints it. */
   composed(name: string): string;
   /** Creates a new, empty scratch folder for one Ask thread and returns its path. */
-  newScratchFolder(): string;
+  newScratchFolder(prefix?: string): string;
   /** The scratch folder of an existing Ask thread, or null for any other thread. */
   scratchFolderOf(threadId: string): string | null;
   /**
@@ -896,7 +896,9 @@ function vetImportParams(policy: Policy, original: JsonObject, airgappedOn: bool
 function isAnswersThread(threadId: unknown, prompts: PromptSource, policy: Policy): threadId is string {
   if (typeof threadId !== "string" || prompts.ownsAnswersThread?.(threadId) !== true) return false;
   const folder = prompts.scratchFolderOf(threadId);
-  return folder !== null && (folder.split("/").pop() ?? "").startsWith(`${policy.answersOnly.folder}-`);
+  if (folder === null) return false;
+  const separator = /^(?:[a-z]:\\|\\\\)/i.test(folder) ? "\\" : "/";
+  return (folder.split(separator).pop() ?? "").startsWith(`${policy.answersOnly.folder}-`);
 }
 
 /**
