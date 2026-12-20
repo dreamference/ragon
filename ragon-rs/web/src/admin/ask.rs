@@ -77,7 +77,8 @@ pub struct Control {
 #[derive(Clone, Debug)]
 struct Doc {
     id: String,
-    page: Option<String>,
+    control_page: Option<String>,
+    proposal_pages: Vec<String>,
     text: String,
     summary: String,
 }
@@ -130,14 +131,17 @@ impl Reference {
                 ("primary", None) => format!("{summary} (runs on the primary)"),
                 _ => summary,
             };
-            docs.push(Doc { id: id.clone(), page: None, text: format!("{id} {cli} {} {}", text_of(&action, "help"), fields.join(" ")).to_lowercase(), summary });
+            let proposable = action.get("proposable").and_then(Value::as_bool) == Some(true);
+            let proposal_pages = action["pages"].as_array().filter(|_| proposable).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            docs.push(Doc { id: id.clone(), control_page: None, proposal_pages, text: format!("{id} {cli} {} {}", text_of(&action, "help"), fields.join(" ")).to_lowercase(), summary });
             actions.insert(id, action);
         }
         for control in &controls {
             let help = control.action.as_ref().and_then(|action| actions.get(action)).map(|action| text_of(action, "help")).unwrap_or_default();
             docs.push(Doc {
                 id: control.id.clone(),
-                page: Some(control.page.clone()),
+                control_page: Some(control.page.clone()),
+                proposal_pages: Vec::new(),
                 text: format!("{} {} {}", control.page, control.id.replace(['.', '-'], " "), help).to_lowercase(),
                 summary: format!("control {} on page {} ({})", control.id, control.page, control.kind),
             });
@@ -148,7 +152,8 @@ impl Reference {
             let reason = text_of(&command, "noPage");
             docs.push(Doc {
                 id: path.clone(),
-                page: None,
+                control_page: None,
+                proposal_pages: Vec::new(),
                 text: format!("{path} {} {}", text_of(&command, "help"), options.join(" ")).to_lowercase(),
                 summary: format!("command `ragon-admin {path}`: {}{}", text_of(&command, "help"), if reason.is_empty() { String::new() } else { format!(" (no page: {reason})") }),
             });
@@ -170,7 +175,16 @@ impl Reference {
 
     /// Appends the best entries for `query` (`search`) as "- <summary>" lines while `out` stays within `max` bytes.
     pub(crate) fn excerpt_into(&self, out: &mut String, query: &str, page: Option<&str>, control: Option<&str>, max: usize) {
-        for doc in self.search(query, page, control) {
+        Self::append_docs(out, self.search(query, page, control, false), max);
+    }
+
+    /// The unpicked prompt needs all available proposals before the CLI entries consume its budget.
+    fn page_excerpt_into(&self, out: &mut String, query: &str, page: &str, control: Option<&str>, max: usize) {
+        Self::append_docs(out, self.search(query, Some(page), control, true), max);
+    }
+
+    fn append_docs(out: &mut String, docs: Vec<&Doc>, max: usize) {
+        for doc in docs {
             if out.len() + doc.summary.len() + 3 > max {
                 break;
             }
@@ -182,7 +196,7 @@ impl Reference {
 
     /// The reference line of one action ("action <id>: <help> [risk ...; inputs ...]").
     pub(crate) fn action_line(&self, id: &str) -> Option<&str> {
-        self.docs.iter().find(|doc| doc.page.is_none() && doc.id == id && doc.summary.starts_with("action ")).map(|doc| doc.summary.as_str())
+        self.docs.iter().find(|doc| doc.id == id && doc.summary.starts_with("action ")).map(|doc| doc.summary.as_str())
     }
 
     /// The Admin page that registers an action's own control (`codex.start` is on sidecars, whatever its
@@ -204,16 +218,17 @@ impl Reference {
     /// control of the current page: the box can point at any of them even when the words share none with
     /// its id ("outstanding invitations" for `node.user.invites`, "failed actions" for
     /// `audit.search.result`).
-    fn search(&self, query: &str, page: Option<&str>, control: Option<&str>) -> Vec<&Doc> {
+    fn search(&self, query: &str, page: Option<&str>, control: Option<&str>, include_page_proposals: bool) -> Vec<&Doc> {
         let words = words(query);
-        let mut scored: Vec<(usize, usize, &Doc)> = self
+        let mut scored: Vec<_> = self
             .docs
             .iter()
             .enumerate()
             .filter_map(|(order, doc)| {
                 let hits = words.iter().filter(|word| doc.text.contains(word.as_str())).count();
-                let here = usize::from(doc.page.is_some() && doc.page.as_deref() == page) + 3 * usize::from(control.is_some_and(|id| doc.id == id));
-                (hits > 0 || here > 0).then_some((hits * 4 + here, order, doc))
+                let here = usize::from(doc.control_page.is_some() && doc.control_page.as_deref() == page) + 3 * usize::from(control.is_some_and(|id| doc.id == id));
+                let page_proposal = include_page_proposals && doc.proposal_pages.iter().any(|id| Some(id.as_str()) == page);
+                (page_proposal || hits > 0 || here > 0).then_some(((page_proposal, hits * 4 + here), order, doc))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -1035,9 +1050,12 @@ A request whose object is only \"it\" (\"Enable it here.\"), with nothing earlie
 propose nothing and \"ask\" what it means. \
 Use \"go\" when the administrator wants to find or open something. Use \"propose\" only when they ask you to do \
 something, only for an action marked proposable, with only inputs you are sure of and never a pageOnly input. \
-A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. \"This account\", \"this group\" \
+A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. In FLEET, (primary) marks the local node. A non-primary TARGET NODE is a paired node. \
+For \"Wipe this node.\" or \"Remove this node.\" on that paired node, propose node.remove on the primary, using the paired node's FLEET name \
+as name and wipe true for a wipe or false for removal alone. The review card handles the typed name and step-up. \"This account\", \"this group\" \
 or \"this invitation\" is the SELECTED ROW of that kind; with none, ask which. When something needed is missing, \
 or two nodes or objects fit, leave \"propose\" null and \"ask\" which. \
+Once all required inputs are known, including from earlier turns, propose the action for review without asking for confirmation in chat. \
 An input marked optional is left out unless the administrator gave it: never ask for one. \
 An input whose allowed values the words name is given by the words (\"a user invite\" is role user, \"an admin invite\" role admin, \"a day\" is 24h): \
 never ask for it, and never ask for an input the action does not list (an invite takes no email address). \
@@ -1052,7 +1070,8 @@ Set \"dismiss\" true only when the administrator asks to drop, cancel or forget 
 pub fn messages(reference: &Reference, question: &Question, history: &[(String, String)]) -> Vec<Value> {
     let mut context = page_context(question);
     context.push_str("REFERENCE:\n");
-    reference.excerpt_into(&mut context, &question.words, Some(&question.page), question.control.as_deref(), EXCERPT_MAX);
+    let query = history.iter().map(|(asked, _)| asked.as_str()).chain(std::iter::once(question.words.as_str())).collect::<Vec<_>>().join(" ");
+    reference.page_excerpt_into(&mut context, &query, &question.page, question.control.as_deref(), EXCERPT_MAX);
     pending_parameters_into(&mut context, question);
     with_history(format!("{INSTRUCTIONS}\n\n{context}"), question, history)
 }
@@ -1992,6 +2011,48 @@ mod tests {
     }
 
     #[test]
+    fn page_actions_survive_a_tight_excerpt_on_each_registered_page() {
+        let reference = Reference::parse(&json!({
+            "pages": [{"id":"accounts"}, {"id":"nodes"}], "controls": [],
+            "actions": [{"id":"invite", "pages":["accounts","nodes"], "proposable":true}],
+            "cli": [{"path":"admin", "help":"admin invite"}]
+        }).to_string()).unwrap();
+        let line = format!("- {}\n", reference.action_line("invite").unwrap());
+        for page in ["accounts", "nodes"] {
+            let mut excerpt = String::new();
+            reference.page_excerpt_into(&mut excerpt, "admin", page, None, line.len());
+            assert_eq!(excerpt, line);
+        }
+    }
+
+    #[test]
+    fn follow_up_retrieval_uses_the_earlier_request_but_not_the_assistants_words() {
+        let reference = Reference::parse(&json!({
+            "pages": [], "controls": [], "cli": [],
+            "actions": [{"id":"node.remove"}, {"id":"unrelated"}]
+        }).to_string()).unwrap();
+        let q = question("dashboard", "bravo");
+        let history = [("Remove a node".into(), "unrelated".into())];
+        let prompt = messages(&reference, &q, &history);
+        let system = prompt[0]["content"].as_str().unwrap();
+        assert!(system.contains("- action node.remove:"));
+        assert!(!system.contains("- action unrelated:"));
+        assert!(system.contains("propose the action for review without asking for confirmation in chat"));
+    }
+
+    #[test]
+    fn paired_node_wipes_go_to_review_on_the_primary() {
+        let mut q = question("nodes", "Wipe this node.");
+        q.node = "node-2".into();
+        let prompt = messages(reference(), &q, &[]);
+        let system = prompt[0]["content"].as_str().unwrap();
+        for part in ["TARGET NODE: node-2", "(primary) marks the local node", "A non-primary TARGET NODE is a paired node",
+                     "propose node.remove on the primary", "the paired node's FLEET name", "typed name and step-up"] {
+            assert!(system.contains(part), "{part}");
+        }
+    }
+
+    #[test]
     fn an_action_s_summary_gives_each_input_the_shape_a_proposal_needs() {
         let reference = reference();
         let invite = reference.docs.iter().find(|doc| doc.id == "node.user.invite" && doc.summary.starts_with("action ")).expect("the invite action");
@@ -2012,10 +2073,10 @@ mod tests {
 
     #[test]
     fn the_search_finds_the_invite_expiry_and_the_cli() {
-        let hits = reference().search("where do I set the invite expiry", Some("accounts"), None);
+        let hits = reference().search("where do I set the invite expiry", Some("accounts"), None, false);
         let ids: Vec<&str> = hits.iter().take(20).map(|doc| doc.id.as_str()).collect();
         assert!(ids.contains(&"node.user.invite.expires"), "{ids:?}");
-        assert!(!reference().search("backup schedule time", None, None).is_empty());
+        assert!(!reference().search("backup schedule time", None, None, false).is_empty());
     }
 
     #[test]
@@ -2032,12 +2093,12 @@ mod tests {
             assert!(system.len() <= EXCERPT_MAX + INSTRUCTIONS.len() + 8, "{}", system.len());
         }
         // Matching entries still come first: the page's other controls only follow them.
-        let hits = reference.search("where do I set the invite expiry", Some("accounts"), None);
+        let hits = reference.search("where do I set the invite expiry", Some("accounts"), None, false);
         let expiry = hits.iter().position(|doc| doc.id == "node.user.invite.expires").unwrap();
         let unmatched = hits.iter().position(|doc| doc.id == "node.user.invites").unwrap();
         assert!(expiry < unmatched, "{expiry} {unmatched}");
         // Another page's controls do not come along unmatched.
-        assert!(reference.search("zzzz", Some("accounts"), None).iter().all(|doc| doc.page.as_deref() == Some("accounts")));
+        assert!(reference.search("zzzz", Some("accounts"), None, false).iter().all(|doc| doc.control_page.as_deref() == Some("accounts")));
     }
 
     #[test]
