@@ -394,6 +394,17 @@ mod tests {
         assert!(parse("x", "kind: answer\n\nRule.\n").is_err(), "no version");
     }
 
+    /// rel11-ask-row-26: "Show me where backups go." lands on the pick field, not the read-only fact.
+    #[test]
+    fn the_backups_page_points_where_backups_go_at_the_destination_field() {
+        let page = pages().iter().find(|page| page.name == "backups").unwrap();
+        assert!(page.body.contains("backup.destination.destination"));
+        let shown = examples(page).into_iter().find(|(question, _)| question.contains("Show me where backups go")).expect("the example");
+        let reply: serde_json::Value = serde_json::from_str(shown.1).unwrap();
+        assert_eq!(reply["go"], "backup.destination.destination");
+        assert_eq!(reply["goPage"], "backups");
+    }
+
     #[test]
     fn the_label_names_each_page_read_with_its_version() {
         let label = label(Pick::Propose { action: "node.group.remove" });
