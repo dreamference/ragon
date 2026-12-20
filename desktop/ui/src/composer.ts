@@ -278,6 +278,11 @@ export function effortChoices(model: Model | null): { efforts: string[]; preferr
   return { efforts: model.supportedReasoningEfforts.map((option) => option.reasoningEffort), preferred: model.defaultReasoningEffort };
 }
 
+/** True when the model allows a real choice of effort: some level other than "none" (an empty list, or only "none", means no reasoning levels, so nothing about effort is shown). */
+export function hasEffortLevels(model: Model | null): boolean {
+  return effortChoices(model).efforts.some((effort) => effort !== "none");
+}
+
 /** An effort's name as the chip shows it: "high" reads "High". */
 export function effortWord(effort: string): string {
   return effort.charAt(0).toUpperCase() + effort.slice(1);
@@ -288,7 +293,7 @@ export function effortWord(effort: string): string {
  * the model's own default), as "model · Medium".
  */
 export function modelChipLabel(model: Model | null, fallbackName: string | null, effort: string | null): string {
-  const used = effort ?? effortChoices(model).preferred;
+  const used = hasEffortLevels(model) ? effort ?? effortChoices(model).preferred : null;
   return `${model?.displayName || fallbackName || "model"}${used ? ` · ${effortWord(used)}` : ""}`;
 }
 
@@ -325,7 +330,7 @@ export function modelEntries(models: Model[]): ModelEntry[] {
 
 /** The effort sent with a turn: the chosen one if this model allows it, else none (the model's default). */
 export function effortFor(model: Model | null, chosen: string | null): string | null {
-  if (!chosen || !model) return null;
+  if (!chosen || !model || !hasEffortLevels(model)) return null;
   return model.supportedReasoningEfforts.some((option) => option.reasoningEffort === chosen) ? chosen : null;
 }
 
