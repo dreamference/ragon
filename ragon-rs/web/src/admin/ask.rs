@@ -403,6 +403,7 @@ struct Session {
     sent: VecDeque<Instant>,
     history: VecDeque<(String, String)>,
     review: Option<Review>,
+    reissued_from: Vec<String>,
     last: Option<Instant>,
 }
 
@@ -492,19 +493,21 @@ impl Conversations {
     pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
+        if review.is_some() {
+            held.reissued_from.clear();
+        }
         self.keep(held, question, answer, review);
     }
 
-    /// `remember` for an answer that offers the held review `from` again (`HELD_AGAIN`, a repeat after a
-    /// reload): checked and kept under one lock, only while the session still holds `from` for this
-    /// administrator. A discard, a cancelled ticket or a confirm that ended it while the model was answering
-    /// is never undone by the answer (x2-secrev-1473 round 5). False, and nothing kept, when it ended.
-    pub fn remember_reissue(&self, session: &str, user_id: &str, question: &str, answer: &str, review: Option<Review>, from: &str) -> bool {
+    /// Publishes a reissue only while its source is still held by this administrator and unexpired.
+    /// The clock is read with the conversation locked, at the same decision as publishing the successor.
+    pub fn remember_reissue(&self, session: &str, user_id: &str, question: &str, answer: &str, review: Option<Review>, from: &str, now: impl FnOnce() -> u64) -> bool {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return false };
-        if !held.review.as_ref().is_some_and(|current| current.id == from && current.user_id == user_id) {
+        if !held.review.as_ref().is_some_and(|current| current.id == from && current.user_id == user_id && now() < current.expires_at) {
             return false;
         }
+        held.reissued_from.push(from.to_string());
         self.keep(held, question, answer, review);
         true
     }
@@ -532,6 +535,7 @@ impl Conversations {
     pub fn drop_review(&self, session: &str) {
         if let Some(held) = self.lock().get_mut(session) {
             held.review = None;
+            held.reissued_from.clear();
         }
     }
 
@@ -553,10 +557,18 @@ impl Conversations {
     /// Ends the session's review `id` of this administrator (a discard, a cancelled ticket, a confirm).
     /// False when the session holds another review or none.
     pub fn drop_review_id(&self, session: &str, user_id: &str, id: &str) -> bool {
+        self.dismiss_review(session, user_id, id, false)
+    }
+
+    /// An explicit Discard also ends a reissued successor of this card. Cleanup is scoped to the card ID.
+    pub fn dismiss_review(&self, session: &str, user_id: &str, id: &str, include_reissues: bool) -> bool {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return false };
-        if held.review.as_ref().is_some_and(|review| review.id == id && review.user_id == user_id) {
+        if held.review.as_ref().is_some_and(|review| {
+            review.user_id == user_id && (review.id == id || (include_reissues && held.reissued_from.iter().any(|from| from == id)))
+        }) {
             held.review = None;
+            held.reissued_from.clear();
             return true;
         }
         false
@@ -577,6 +589,7 @@ impl Conversations {
         let spent = spend();
         if spent {
             held.review = None;
+            held.reissued_from.clear();
         }
         spent
     }
@@ -585,9 +598,9 @@ impl Conversations {
     /// before it expires, under the conversation lock: a review discarded or replaced after the card was
     /// checked issues nothing (x2-secrev-1473 round 5). False when it had ended. Lock order as `spend_review`:
     /// the caller holds the desk, `issue` uses its guard.
-    pub fn while_open(&self, session: &str, user_id: &str, id: &str, now: u64, issue: impl FnOnce()) -> bool {
+    pub fn while_open(&self, session: &str, user_id: &str, id: &str, now: impl FnOnce() -> u64, issue: impl FnOnce()) -> bool {
         let sessions = self.lock();
-        let open = sessions.get(session).and_then(|held| held.review.as_ref()).is_some_and(|review| review.id == id && review.user_id == user_id && now < review.expires_at);
+        let open = sessions.get(session).and_then(|held| held.review.as_ref()).is_some_and(|review| review.id == id && review.user_id == user_id && now() < review.expires_at);
         if open {
             issue();
         }
@@ -1038,31 +1051,128 @@ pub fn no_such_row() -> Reply {
     }
 }
 
-/// A proposal with only the values the administrator gave: an invitation's length the words do not name
-/// is taken out, so the box asks for it (the input is required) instead of the model's default standing on
-/// the card as if it had been said (x2-secrev-1473 round 5, input provenance).
+/// Check the provenance of invite expiry and benchmark safeguards before checking required inputs.
 fn backed_by_words(question: &Question, propose: &Value) -> Value {
     let mut propose = propose.clone();
-    if field(&propose, "action") == "node.user.invite" && !names_a_length(&question.words) {
-        if let Some(inputs) = propose.get_mut("inputs").and_then(Value::as_object_mut) {
-            inputs.remove("expires");
+    let action = field(&propose, "action").to_string();
+    let Some(inputs) = propose.get_mut("inputs").and_then(Value::as_object_mut) else { return propose };
+    if action == "node.user.invite"
+        && inputs.get("expires").and_then(Value::as_str).and_then(crate::policy::duration_seconds)
+            .is_none_or(|proposed| invite_length(&question.words) != Some(proposed))
+    {
+        inputs.remove("expires");
+    }
+    for (name, label) in benchmark_safeguards(&action) {
+        if inputs.get(*name).and_then(Value::as_bool).is_none_or(|proposed| named_safeguard(&question.words, label) != Some(proposed)) {
+            inputs.remove(*name);
         }
     }
     propose
 }
 
-/// Whether the words name a length of time: "a day", "two weeks", "day-long", "48h", "30d".
-fn names_a_length(words: &str) -> bool {
-    const UNITS: [&str; 12] = ["minute", "minutes", "hour", "hours", "day", "days", "week", "weeks", "month", "months", "fortnight", "year"];
-    words.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word| {
-        UNITS.contains(&word) || word.strip_suffix(['m', 'h', 'd', 'w']).is_some_and(|count| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
-    })
+fn benchmark_safeguards(action: &str) -> &'static [(&'static str, &'static str)] {
+    match action {
+        "swe-bench.setup" | "swe-bench.build-images" => &[("validate", "validation")],
+        "swe-bench.run" => &[("loopGuard", "loop guard"), ("testGuard", "test guard"), ("finishCheck", "finish check")],
+        _ => &[],
+    }
+}
+
+/// A safeguard needs its own explicit setting. Conflicting or unrecognised settings leave it unanswered.
+fn named_safeguard(words: &str, label: &str) -> Option<bool> {
+    let words = words.to_ascii_lowercase();
+    let mut setting = None;
+    for clause in words.split([',', ';', '.', '\n']).flat_map(|clause| clause.split(" and ")) {
+        let clause = clause.trim();
+        let clause = match clause.split_once(" with ") {
+            Some((request, settings)) if ["run", "start", "prepare", "set up", "build"].iter().any(|verb| request == *verb || request.strip_prefix(*verb).is_some_and(|rest| rest.starts_with(' ')))
+                && !request.split_whitespace().any(|word| matches!(word, "not" | "don't" | "without" | "except" | "note")) => settings,
+            _ => clause,
+        };
+        let clause = clause.strip_prefix("with ").unwrap_or(clause);
+        let value = match clause.strip_prefix(label).map(str::trim) {
+            Some("on" | "enabled" | "=true") => true,
+            Some("off" | "disabled" | "=false") => false,
+            _ => {
+                let Some(verb) = clause.strip_suffix(label) else { continue };
+                match verb.trim_end() {
+                    "enable" | "enable the" => true,
+                    "disable" | "disable the" => false,
+                    _ => continue,
+                }
+            }
+        };
+        if setting.is_some_and(|earlier| earlier != value) {
+            return None;
+        }
+        setting = Some(value);
+    }
+    setting
+}
+
+/// Accept a duration in the invite request itself. A duration in another clause or in a note is ambiguous.
+fn invite_length(words: &str) -> Option<u64> {
+    static INVITE_LENGTH: OnceLock<regex::Regex> = OnceLock::new();
+    let length = INVITE_LENGTH.get_or_init(|| {
+        let quantifier = r"(?:[0-9]{1,6}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|thirty)";
+        let unit = r"(?:seconds?|minutes?|hours?|days?|weeks?|months?|[smhdw])";
+        let duration = format!(r"{quantifier}\s*[- ]?{unit}");
+        let people = r"(?:(?:regular|ordinary|standard|normal|new)\s+)*(?:user|person|admin|someone)";
+        let invite = r"(?:(?:regular|ordinary|standard|normal|new|user|admin)\s+)*(?:invite|invitation)";
+        regex::Regex::new(&format!(
+            r"(?ix) ^
+                (?:please\s+)?
+                (?:
+                    (?:
+                        (?:make|create|send|generate)\s+(?:an?\s+)?{invite}(?:\s+for\s+(?:an?\s+)?{people})? |
+                        invite\s+(?:an?\s+)?{people}
+                    )
+                    \s+(?:(?:that\s+)?(?:lasts|expires\s+in|stays\s+(?:open|valid)\s+for)|(?:(?:good|valid)\s+)?for)\s+
+                    (?P<after>{duration})
+                    (?:,\s*(?:an?\s+)?{people})? |
+                    (?:make|create|send|generate)\s+(?:an?\s+)?
+                    (?P<before>(?:{duration}-long|{quantifier}-(?:second|minute|hour|day|week|month)|day-long|week-long|month-long))
+                    \s+{invite}(?:\s+for\s+this\s+group)?
+                )
+                [.!]?\s*$"
+        )).expect("invite length pattern")
+    });
+    let captures = length.captures(words.trim())?;
+    let duration = captures.name("after").or_else(|| captures.name("before"))?.as_str().to_ascii_lowercase();
+    let duration = duration.strip_suffix("-long").unwrap_or(&duration);
+    let at = duration.find(|c: char| c.is_ascii_whitespace() || c == '-')
+        .or_else(|| duration.find(|c: char| c.is_ascii_alphabetic()).filter(|at| *at > 0));
+    let (count, unit) = at.map_or(("one", duration), |at| duration.split_at(at));
+    let count: u64 = match count {
+        "a" | "an" | "one" => 1,
+        "two" => 2,
+        "three" => 3,
+        "four" => 4,
+        "five" => 5,
+        "six" => 6,
+        "seven" => 7,
+        "eight" => 8,
+        "nine" => 9,
+        "ten" => 10,
+        "thirty" => 30,
+        number => number.parse().ok()?,
+    };
+    let seconds = match unit.trim_start_matches([' ', '-', '\t']).trim_end_matches("s") {
+        "" | "second" => 1,
+        "m" | "minute" => 60,
+        "h" | "hour" => 3_600,
+        "d" | "day" => 86_400,
+        "w" | "week" => 604_800,
+        "month" => 2_592_000,
+        _ => return None,
+    };
+    Some(count * seconds)
 }
 
 /// The answer to a question whose held review ended (a discard, a cancelled ticket, a confirm) while the
 /// model was offering it again: no card, nothing pending, nothing kept (x2-secrev-1473 round 5).
 pub fn review_ended() -> Reply {
-    let text = "That request was cancelled or confirmed while this answer was written: nothing is waiting for confirmation. Ask again to start over.";
+    let text = "That review ended while this answer was written: nothing is waiting for confirmation. Ask again to start over.";
     Reply { status: 200, body: json!({ "summary": text, "referenceIds": [], "review": null, "citations": [] }), retry_after: None, proposal: None, reissued_from: None }
 }
 
@@ -1823,9 +1933,27 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let mut missing: Vec<String> = Vec::new();
     if let Some(propose) = object.get("propose").filter(|value| value.is_object()) {
         let backed = backed_by_words(question, propose);
+        let model_refuses = object.get("refuse") == Some(&Value::Bool(true));
+        let ungrounded = &backed != propose;
+        if ungrounded && !model_refuses {
+            answer.clear();
+        }
         let propose = &backed;
         match (fleet_node(question, field(propose, "node")), proposed(reference, catalogue, propose)) {
-            (_, Err(fields)) => missing = fields,
+            (_, Err(fields)) => {
+                if !model_refuses && field(propose, "action") == "node.user.invite" && fields.iter().any(|name| name == "expires") && (ungrounded || clarify.is_empty()) {
+                    answer.clear();
+                    clarify = "How long should the invitation stay open? State the invite and its duration together, for example: Create a user invite for one hour.".to_string();
+                }
+                let guards: Vec<&str> = benchmark_safeguards(field(propose, "action")).iter()
+                    .filter_map(|(name, label)| fields.iter().any(|field| field == name).then_some(*label))
+                    .collect();
+                if !model_refuses && !guards.is_empty() {
+                    answer.clear();
+                    clarify = format!("Which safeguards should be on or off? State a setting for each: {}.", guards.join(", "));
+                }
+                missing = fields;
+            }
             (None, Ok(_)) => {
                 if clarify.is_empty() {
                     clarify = WHICH_NODE.to_string();
@@ -1998,7 +2126,11 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     if !missing.is_empty() {
         body["needs"] = json!(missing);
     }
-    let reissued_from = if reissue && proposal.is_some() { question.pending.as_ref().map(|held| held.id.clone()) } else { None };
+    let reissued_from = question.pending.as_ref().zip(proposal.as_ref()).and_then(|(held, proposed)| {
+        let repeated = normal_words(&held.words) == normal_words(&question.words)
+            && held.context.holds(question) && held.node == proposed.node && held.action == proposed.action && held.inputs == proposed.inputs;
+        (reissue || repeated).then(|| held.id.clone())
+    });
     Reply { status: 200, body, retry_after: None, proposal, reissued_from }
 }
 
@@ -2489,8 +2621,8 @@ mod tests {
         }
         // Every example duration the summary gives is one the catalogue takes.
         let catalogue = catalogue();
-        let q = question("accounts", "Make a regular invite good for a day.");
         for expires in ["30m", "24h", "7d"] {
+            let q = question("accounts", &format!("Make a regular invite good for {expires}."));
             let raw = format!(r#"{{"answer":"Review it.","propose":{{"action":"node.user.invite","inputs":{{"role":"user","expires":"{expires}"}}}}}}"#);
             assert!(checked(reference, &catalogue, &q, &raw).proposal.is_some(), "{expires}");
         }
@@ -3272,14 +3404,42 @@ mod tests {
         let reference = reference();
         let catalogue = catalogue();
         let raw = r#"{"answer":"Review.","propose":{"action":"node.user.invite","inputs":{"role":"user","expires":"24h"}}}"#;
-        for words in ["Invite a new starter.", "Send an invitation to a regular user today."] {
+        for words in [
+            "Invite a new starter.",
+            "Send an invitation to a regular user today.",
+            "Invite a user for 48h.",
+            "Invite a user for two weeks.",
+            "Invite a user after a day.",
+            "Invite a user. The build expires in a day.",
+            "Make a regular invite with the note: expires in a day.",
+        ] {
             let out = checked(reference, &catalogue, &question("accounts", words), raw);
             assert!(out.proposal.is_none(), "{words}");
             assert_eq!(out.body["needs"], json!(["expires"]), "{words}");
         }
-        for words in ["Make a regular invite good for a day.", "Make a day-long user invite.", "Invite a user for 48h.", "Invite a user for two weeks."] {
+        for words in ["Make a regular invite good for a day.", "Make a day-long user invite.", "Invite a user for 24 hours.", "Make a one-day user invite."] {
             let out = checked(reference, &catalogue, &question("accounts", words), raw);
             assert_eq!(out.proposal.map(|proposed| proposed.inputs["expires"].clone()), Some(json!("24h")), "{words}");
+        }
+    }
+
+    #[test]
+    fn benchmark_safeguards_must_match_an_explicit_setting() {
+        let raw = r#"{"answer":"Review.","propose":{"action":"swe-bench.run","inputs":{"loopGuard":true,"testGuard":false,"finishCheck":true}}}"#;
+        for (words, expected) in [
+            ("Run with loop guard on, test guard off, finish check on.", None),
+            ("Run with loop guard on, test guard on, finish check on.", Some("testGuard")),
+            ("Run with loop guard on, test guard off, finish check on and finish check off.", Some("finishCheck")),
+            ("Run with loop guard on, test guard off, don't enable finish check.", Some("finishCheck")),
+            ("Run with loop guard on, test guard off, not with finish check on.", Some("finishCheck")),
+        ] {
+            let out = checked(reference(), &catalogue(), &question("benchmark", words), raw);
+            if let Some(name) = expected {
+                assert!(out.proposal.is_none(), "{words}: {}", out.body);
+                assert_eq!(out.body["needs"], json!([name]), "{words}");
+            } else {
+                assert!(out.proposal.is_some(), "{words}: {}", out.body);
+            }
         }
     }
 
@@ -3342,7 +3502,14 @@ mod tests {
                 assert!(!off_when_left_out(action).contains(guard), "{action} {guard}");
             }
             let given: String = guards.iter().map(|guard| format!(r#""{guard}":true"#)).collect::<Vec<_>>().join(",");
-            let on = checked(reference, &catalogue, &bench, &format!(r#"{{"answer":"x","propose":{{"action":"{action}","node":"node-1","inputs":{{{given}}}}}}}"#));
+            let raw = format!(r#"{{"answer":"x","propose":{{"action":"{action}","node":"node-1","inputs":{{{given}}}}}}}"#);
+            let defaulted = checked(reference, &catalogue, &bench, &raw);
+            assert!(defaulted.proposal.is_none(), "{action}: no model-supplied safeguard");
+            for guard in guards {
+                assert!(defaulted.body["needs"].as_array().is_some_and(|needs| needs.contains(&json!(guard))), "{action} needs {guard}");
+            }
+            let setting = if action == "swe-bench.run" { "Run the benchmark with loop guard on, test guard on, finish check on." } else { "Prepare the benchmark with validation on." };
+            let on = checked(reference, &catalogue, &question("benchmark", setting), &raw);
             let inputs = on.proposal.map(|proposed| proposed.inputs).unwrap_or_default();
             for guard in guards {
                 assert_eq!(inputs.get(*guard), Some(&json!(true)), "{action} {guard} given on: {}", on.body);
@@ -3600,13 +3767,15 @@ mod tests {
         sessions.remember("s1", "Turn on the forge", "Review it.", Some(review("r1")));
         // The answer read r1 as pending; the card was discarded before it came back.
         assert!(sessions.drop_review_id("s1", "ana", "r1"));
-        assert!(!sessions.remember_reissue("s1", "ana", "Turn on the forge", "Held.", Some(review("r2")), "r1"));
+        assert!(!sessions.remember_reissue("s1", "ana", "Turn on the forge", "Held.", Some(review("r2")), "r1", || 999));
         assert_eq!(sessions.open_review("s1", "ana", 999), None, "the discarded review is not restored under a new id");
         assert_eq!(sessions.history("s1").len(), 1, "nothing of the lost answer is kept");
         // Still held: the reissue replaces it.
         sessions.remember("s1", "Turn on the forge", "Review it.", Some(review("r1")));
-        assert!(!sessions.remember_reissue("s1", "bo", "Turn on the forge", "Held.", Some(review("r2")), "r1"), "another administrator's");
-        assert!(sessions.remember_reissue("s1", "ana", "Turn on the forge", "Held.", Some(review("r2")), "r1"));
+        assert!(!sessions.remember_reissue("s1", "ana", "Turn on the forge", "Held.", Some(review("r2")), "r1", || 1_000), "expired at publication");
+        assert!(sessions.holds_review("s1", "ana", "r1"), "expiry alone leaves a ticket bound to its source");
+        assert!(!sessions.remember_reissue("s1", "bo", "Turn on the forge", "Held.", Some(review("r2")), "r1", || 999), "another administrator's");
+        assert!(sessions.remember_reissue("s1", "ana", "Turn on the forge", "Held.", Some(review("r2")), "r1", || 999));
         assert_eq!(sessions.open_review("s1", "ana", 999).map(|held| held.id), Some("r2".into()));
         // Spend: runs only while the review is held, and ends it in the same step.
         let mut spends = 0;
@@ -3621,11 +3790,11 @@ mod tests {
         // Issue: only while the review is held, unexpired, for this administrator.
         sessions.remember("s1", "Turn on the forge", "Review it.", Some(review("r3")));
         let mut issued = 0;
-        assert!(sessions.while_open("s1", "ana", "r3", 999, || issued += 1));
-        assert!(!sessions.while_open("s1", "ana", "r3", 1_000, || issued += 1), "expired");
-        assert!(!sessions.while_open("s1", "bo", "r3", 999, || issued += 1));
+        assert!(sessions.while_open("s1", "ana", "r3", || 999, || issued += 1));
+        assert!(!sessions.while_open("s1", "ana", "r3", || 1_000, || issued += 1), "expired");
+        assert!(!sessions.while_open("s1", "bo", "r3", || 999, || issued += 1));
         assert!(sessions.drop_review_id("s1", "ana", "r3"));
-        assert!(!sessions.while_open("s1", "ana", "r3", 999, || issued += 1), "discarded after the card was checked");
+        assert!(!sessions.while_open("s1", "ana", "r3", || 999, || issued += 1), "discarded after the card was checked");
         assert_eq!(issued, 1);
     }
 
