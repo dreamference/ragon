@@ -1418,7 +1418,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         # A node updated from 0.9.9.2: the bridges bound there hold keys the accounts service
         # (0.9.10.1 and later) refuses; each gets a new one (nothing to do on any other node).
         if ! admin node user rekey-bridges; then
-            say "⚠️  Some chat bridges kept a binding key the accounts service refuses. Run \`ragon-admin node user rekey-bridges\` to retry."
+            say "⚠️  Some chat bridges are not finished (see the ❌ lines above). One that kept a binding key the accounts service refuses is retried by \`ragon-admin node user rekey-bridges\`; one whose unit did not start again needs the \`sudo systemctl start\` its line names."
         fi
     fi
 
@@ -1714,7 +1714,17 @@ fi
 
 case ":$PATH:" in
     *":$LINK_DIR:"*) ;;
-    *) say ""; say "⚠️  $LINK_DIR is not on your PATH. Add it:  export PATH=\"$LINK_DIR:\$PATH\"" ;;
+    *)
+        # The profile the user's login shell reads: zsh is the Mac's default.
+        case "${SHELL:-}" in
+            */bash) if [ "$os" = "apple-darwin" ]; then PROFILE="~/.bash_profile"; else PROFILE="~/.bashrc"; fi ;;
+            */zsh) PROFILE="~/.zprofile" ;;
+            *) if [ "$os" = "apple-darwin" ]; then PROFILE="~/.zprofile"; else PROFILE="~/.profile"; fi ;;
+        esac
+        say ""
+        say "⚠️  $LINK_DIR is not on your PATH. Add it for new terminals, then open a new one:"
+        say "     echo 'export PATH=\"$LINK_DIR:\$PATH\"' >> $PROFILE"
+        ;;
 esac
 
 FAILED=0
@@ -1746,6 +1756,6 @@ if [ "$ROLE" = "node" ]; then
         say "🎉 Done. \`ragon\` is the terminal agent."
     fi
 else
-    say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo, then run \`ragon\`."
+    say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon node use <address>\`; then run \`ragon\`."
 fi
 exit "$FAILED"

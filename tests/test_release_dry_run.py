@@ -23,6 +23,7 @@ BUILD_JOBS: Final = {
     "desk-bundles",
     "ragon",
     "windows",
+    "wsl-distribution",
     "ragon-clients",
     "mac-engine",
     "desktop-mac",
@@ -190,24 +191,77 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
 
 
 def test_the_release_build_tests_every_ragon_rs_package() -> None:
-    """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails."""
+    """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails.
+
+    The export's codex-rs workspace holds the launcher and every crate reachable from it by path
+    dependency, minus the ones the export excludes (those declare their own `[workspace]`). A `-p`
+    naming anything else makes Cargo abort package selection; such a crate is tested by manifest.
+    """
     import tomllib
 
-    manifests = [
-        ROOT / "ragon-rs" / "Cargo.toml",
-        *sorted((ROOT / "ragon-rs").glob("*/Cargo.toml")),
-    ]
-    packages = {tomllib.loads(path.read_text())["package"]["name"] for path in manifests}
-    step = next(
-        step
+    root = ROOT / "ragon-rs"
+    manifests = {
+        path.parent: tomllib.loads(path.read_text())
+        for path in [root / "Cargo.toml", *root.glob("*/Cargo.toml")]
+    }
+    names = {d: m["package"]["name"] for d, m in manifests.items()}
+
+    def path_deps(directory: Path) -> list[Path]:
+        manifest = manifests[directory]
+        tables = [manifest, *manifest.get("target", {}).values()]
+        specs = [
+            spec
+            for table in tables
+            for kind in ("dependencies", "dev-dependencies", "build-dependencies")
+            for spec in table.get(kind, {}).values()
+        ]
+        paths = [
+            (directory / spec["path"]).resolve()
+            for spec in specs
+            if isinstance(spec, dict) and "path" in spec
+        ]
+        return [path for path in paths if path in manifests]
+
+    reachable, queue = set(), [root.resolve()]
+    while queue:
+        directory = queue.pop()
+        if directory not in reachable:
+            reachable.add(directory)
+            queue.extend(path_deps(directory))
+    standalone = {d for d, m in manifests.items() if "workspace" in m}
+    members = {names[d] for d in reachable - standalone}
+    leaves = {names[d] for d in set(manifests) - reachable - standalone}
+    exported = {names[d] for d in standalone}
+    # The export excludes exactly the standalone crates from its workspace.
+    builder = (ROOT / "dreamference/runner/codex_branded_builder.py").read_text()
+    excluded = set(
+        re.findall(r'"ragon/([\w-]+)"', builder.split("exclude = [", 1)[1].split("]", 1)[0])
+    )
+    assert excluded <= {d.name for d in standalone}
+
+    steps = {
+        step["name"]: step["run"]
         for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["ragon"][
             "steps"
         ]
-        if step.get("name") == "Test every ragon-rs crate"
+        if "name" in step and "run" in step
+    }
+    selected = set(re.findall(r"-p (\S+)", steps["Test every ragon-rs crate"]))
+    assert selected == members, (
+        selected ^ members,
+        "-p must name exactly the exported workspace's members",
     )
-    selected = set(re.findall(r"-p (\S+)", step["run"]))
-    assert packages - selected == set(), "ragon-rs packages missing from the release's cargo test"
-    assert selected - packages == set(), "the release's cargo test names packages that do not exist"
+
+    def looped(step: str) -> set[str]:
+        loop = re.search(r"for crate in ([^;]+); do", steps[step])
+        assert loop and "--manifest-path" in steps[step]
+        return {"ragon-" + c for c in loop.group(1).split()}
+
+    assert looped("Test the standalone ragon-rs crates in the export") == exported
+    leaf_step = steps["Test the leaf ragon-rs crates"]
+    assert set(re.findall(r"-p (\S+)", leaf_step)) == leaves
+    listed = set(re.findall(r'"ragon/([\w-]+)"', leaf_step))
+    assert listed == {d.name for d in manifests if names[d] in leaves}
 
 
 def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
@@ -227,13 +281,60 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert run.index("RAGON_E2E_CHROME") < run.index("npm run e2e")
     exempt = re.search(r"grep -vE '([^']+)'", run)
     assert exempt is not None
-    assert set(exempt.group(1).split("|")) == {"gate-signin", "node-pieces", "node-chat"}
+    fixture_specs = {"gate-signin", "node-pieces", "node-chat", "admin-entry", "web-signin"}
+    assert set(exempt.group(1).split("|")) == fixture_specs
+    e2e = ROOT / "desktop" / "electron" / "e2e"
+    admin = (e2e / "admin-entry.e2e.ts").read_text()
+    fixture = re.search(r"const (\w+) = process\.env\.RAGON_GATE_ADMIN_CASE;", admin)
+    assert fixture and f"test.skip(!{fixture[1]}," in admin
     # Every spec that skips on an env var is either fed here or exempt above.
     skipping = {
         path.stem.removesuffix(".e2e")
-        for path in (ROOT / "desktop" / "electron" / "e2e").glob("*.e2e.ts")
+        for path in e2e.glob("*.e2e.ts")
         if re.search(
             r"test\.skip\([^)]*(RAGON_GATE_E7_DIR|RAGON_E2E_NODE|\bout\b|dir\b)", path.read_text()
         )
     }
-    assert skipping - {"gate-signin", "node-pieces", "node-chat", "look", "theme"} == set()
+    assert skipping - (fixture_specs | {"look", "theme"}) == set()
+
+
+def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
+    steps = workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+    step = next(
+        s
+        for s in steps
+        if s.get("working-directory") == "desktop/electron" and "npm test" in s["run"]
+    )
+    assert (
+        step["env"]["RAGON_REAL_BIN"] == "${{ github.workspace }}/desktop/electron/resources/ragon"
+    )
+    lines = step["run"].splitlines()
+    assert lines.index('test -x "$RAGON_REAL_BIN"') < lines.index("npm test")
+
+
+def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
+    """Audit row 46: the Electron specs and the Admin/Ask suites run in CI, headed, and fail on a skip."""
+    steps = {s.get("name"): s for s in workflow("release-build.yml")["jobs"]["desktop"]["steps"]}
+    desktop = workflow("release-build.yml")["jobs"]["desktop"]
+    # A disabled step or job runs nothing and reports green: none of the e2e steps may carry an `if`.
+    assert "if" not in desktop or "false" not in str(desktop["if"]).lower()
+    for name in ("Electron e2e specs", "Admin and Ask browser suites"):
+        assert "if" not in steps[name], name
+        assert steps[name].get("continue-on-error") in (None, False), name
+    electron = steps["Electron e2e specs"]["run"]
+    assert "xvfb-run -a npm run e2e" in electron
+    assert "|| true" not in electron
+    guard = next(line for line in electron.splitlines() if "grep -E '^ +- +[0-9]+ '" in line)
+    assert guard.rstrip().endswith("exit 1; fi")
+    admin = steps["Admin and Ask browser suites"]["run"]
+    on_disk = {
+        p.relative_to(ROOT / "desktop" / "ui").as_posix()
+        for p in (ROOT / "desktop" / "ui" / "src" / "admin").rglob("*.e2e.mjs")
+    }
+    assert on_disk
+    for spec in on_disk:
+        assert spec in admin, spec
+    assert "node --test" in admin and "CHROMIUM_EXECUTABLE" in admin
+    qa = (WORKFLOWS / "windows-qa.yml").read_text()
+    assert "npm run e2e" in qa
+    assert "if ($env:E2E_SKIP_OK -ne 'true') { throw $note }" in qa

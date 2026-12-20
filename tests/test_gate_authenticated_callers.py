@@ -59,6 +59,7 @@ def gate(tmp_path, monkeypatch):
     ModelGateTls.create_ca(tls)
     ModelGateTls.create_server_certificate(tls, ["localhost"])
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows resolves `~` from this, not HOME
     monkeypatch.setenv("RAGON_API_KEY", KEY)
     _Gate.seen, _Gate.refused = [], 0
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Gate)
@@ -105,6 +106,7 @@ def test_the_sidecar_hands_the_ranker_the_key_and_the_ca(tmp_path, monkeypatch):
     from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows resolves `~` from this, not HOME
     assert "RAGON_VISION_KEY" in ImageSearchSidecar.run_command("https://h:8000/v1", "m", False)
     ca = tmp_path / ".local/share/dreamference/tls/ca.pem"
     ca.parent.mkdir(parents=True)

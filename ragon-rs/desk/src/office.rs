@@ -120,6 +120,46 @@ mod tests {
     }
 
     #[test]
+    fn detect_prefers_the_desk_copy_then_the_host_and_skips_directories() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = root.join("host-soffice");
+        assert_eq!(detect(root, &[host.clone()]), None);
+        std::fs::write(&host, b"").unwrap();
+        assert_eq!(detect(root, &[root.join("nope"), host.clone()]), Some(host.clone()));
+        std::fs::create_dir_all(root.join("office/soffice")).unwrap();
+        assert_eq!(detect(root, &[host.clone()]), Some(host.clone()), "a directory is no program");
+        std::fs::write(root.join("office/LibreOffice.AppImage"), b"").unwrap();
+        assert_eq!(detect(root, &[host.clone()]), Some(root.join("office/LibreOffice.AppImage")));
+        std::fs::write(root.join("office/soffice.exe"), b"").unwrap();
+        assert_eq!(detect(root, &[host]), Some(root.join("office/soffice.exe")));
+    }
+
+    #[test]
+    fn an_installer_is_a_file_named_libreoffice_in_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = dir.path().join("LibreOffice_24.2_Win_x86-64.msi");
+        let other = dir.path().join("ragon-desk-x86_64.tar.zst");
+        let folder = dir.path().join("libreoffice-dir");
+        std::fs::write(&named, b"").unwrap();
+        std::fs::write(&other, b"").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        assert!(looks_like_installer(&named));
+        assert!(!looks_like_installer(&other));
+        assert!(!looks_like_installer(&folder), "a folder is not an installer");
+        assert!(!looks_like_installer(&dir.path().join("libreoffice-missing.msi")));
+    }
+
+    #[test]
+    fn host_candidates_are_the_usual_paths_only_and_never_a_path_search() {
+        let paths = host_candidates();
+        for usual in ["/usr/bin/soffice", "/Applications/LibreOffice.app/Contents/MacOS/soffice"] {
+            assert!(paths.contains(&PathBuf::from(usual)), "{usual}");
+        }
+        assert!(paths.iter().all(|path| path.to_string_lossy().to_ascii_lowercase().contains("soffice") || path.to_string_lossy().to_ascii_lowercase().contains("libreoffice")));
+    }
+
+    #[test]
     fn an_installed_office_suite_needs_no_download() {
         let home = tempfile::tempdir().unwrap();
         let host = home.path().join("host-soffice");

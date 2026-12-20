@@ -62,6 +62,26 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Env-gated suites, switched on
         run: python3 scripts/release_check_suites.py
+      - name: Check packaged Admin entry on the disposable primaries
+        working-directory: desktop/electron
+        env:
+          RAGON_GATE_VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          : "${RAGON_GATE_APP:?candidate packaged app}" "${RAGON_GATE_ADMIN_DIR:?test admin credential directory}"
+          : "${RAGON_GATE_NODE:?accounts-enabled test gate}" "${RAGON_GATE_NODE_ID:?expected primary id}"
+          : "${RAGON_GATE_WEB:?trusted HTTPS origin for device approval}"
+          : "${RAGON_GATE_LOCAL_NODE:?accounts-off gate on this machine}" "${RAGON_GATE_LOCAL_ID:?local primary id}"
+          : "${RAGON_GATE_LOCAL_HOME:?disposable local web server home}"
+          export RAGON_E2E_RAGON="$RUNNER_TEMP/candidate/ragon"
+          npm ci
+          npx playwright install chromium
+          for entry in restart cli company local; do
+            if [ "$entry" = local ]; then
+              export RAGON_GATE_NODE="$RAGON_GATE_LOCAL_NODE" RAGON_GATE_NODE_ID="$RAGON_GATE_LOCAL_ID"
+            fi
+            RAGON_GATE_ADMIN_CASE="$entry" xvfb-run -a npx playwright test -c e2e/playwright.config.ts admin-entry
+          done
   # A repository without the runner variable must not read as a pass: the gate says so and fails.
   not-armed:
     if: ${{ vars.RELEASE_CHECK_NODE_RUNNER == '' }}

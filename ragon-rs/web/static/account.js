@@ -80,7 +80,8 @@
     return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
   }
 
-  function api(method, path, body, extraHeaders) {
+  async function api(method, path, body, extraHeaders) {
+    if (window.ragonDeviceSession) await window.ragonDeviceSession.access();
     var headers = authHeaders();
     if (extraHeaders) {
       Object.keys(extraHeaders).forEach(function (k) { headers[k] = extraHeaders[k]; });
@@ -118,7 +119,8 @@
     });
   }
 
-  function probeMe() {
+  async function probeMe() {
+    if (window.ragonDeviceSession) await window.ragonDeviceSession.access();
     // No stored token means signed out: do not ask the server (a 401 would be logged as a failed request).
     if (!localStorage.getItem(TOKEN)) return Promise.resolve({ signedIn: false, profile: null });
     return fetch(V1 + "/account", { method: "GET", headers: authHeaders() }).then(function (r) {
@@ -407,6 +409,14 @@
   });
 
   $("signout").addEventListener("click", function () {
+    if (window.ragonDeviceSession && window.ragonDeviceSession.active()) {
+      fetch(V1 + "/access/session", { method: "DELETE", headers: authHeaders() }).then(function (response) {
+        if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
+        window.ragonDeviceSession.clear();
+        location.replace("/");
+      }).catch(function (error) { say(error.message, true); });
+      return;
+    }
     var refresh_token = localStorage.getItem(REFRESH);
     var done = function () {
       localStorage.removeItem(TOKEN);
