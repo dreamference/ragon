@@ -16,8 +16,8 @@ LISTINGS: Final[Path] = REPO / "docs" / "listings.json"
 
 # D3: the one definition sentence, identical everywhere (site, README, docs, …).
 DEFINITION: Final[str] = (
-    "Ragon is an OpenAI Codex fork that runs entirely on a desk-side "
-    "NVIDIA DGX Spark (or a compatible machine), with no cloud."
+    "An open-source Codex fork that runs entirely on your DGX Spark, "
+    "Apple silicon Mac or AMD Ryzen AI Max PC."
 )
 
 # aeo-12: page, front matter title and h1, from the table of §5.1.
