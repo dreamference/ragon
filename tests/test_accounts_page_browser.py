@@ -77,6 +77,16 @@ def stack(tmp_path):
     accounts_url = f"http://127.0.0.1:{service.server_address[1]}"
     home = tmp_path / "home"
     home.mkdir()
+    served = home / ".ragon" / "web"
+    served.mkdir(parents=True)
+
+    def serve(name):
+        # The node serves one account, read at each request; only that account's sign-in opens "/".
+        (served / "served-account.json").write_text(
+            json.dumps({"user_id": store.user_by_name(name)["user_id"], "username": name})
+        )
+
+    serve("alice")
     port = _free_port()
     env = dict(
         os.environ,
@@ -84,7 +94,15 @@ def stack(tmp_path):
         RAGON_ACCOUNTS_URL=accounts_url,
     )
     web = subprocess.Popen(
-        [RAGON, "web", "serve", "--port", str(port)],
+        [
+            RAGON,
+            "web",
+            "serve",
+            "--port",
+            str(port),
+            "--accounts-port",
+            str(service.server_address[1]),
+        ],
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -93,28 +111,17 @@ def stack(tmp_path):
     deadline = time.time() + 30
     while time.time() < deadline:
         try:
-            urllib.request.urlopen(base + "/login", timeout=2)
+            urllib.request.urlopen(base + "/signin", timeout=2)
             break
         except urllib.error.HTTPError:
             break
         except OSError:
             time.sleep(0.3)
-    login_url = (
-        subprocess.run(
-            [RAGON, "web", "open", "--print-url"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        .stdout.strip()
-        .splitlines()[0]
-    )
     yield {
+        "serve": serve,
         "store": store,
         "base": base,
         "accounts": accounts_url,
-        "login_url": login_url,
         "state": str(tmp_path / "state.json"),
     }
     web.terminate()
@@ -128,7 +135,6 @@ def drive(stack, action, **extra):
         os.environ,
         BASE=stack["base"],
         STATE=stack["state"],
-        LOGIN_URL=stack["login_url"],
         PASSWORD=PASSWORD,
         NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
         **extra,
@@ -159,18 +165,19 @@ def refresh_status(stack, token):
 
 
 def test_sign_out_revokes_this_browsers_session_and_only_that_one(stack):
+    # The browser signs in through the password form (a device session), so Sign out takes the page's
+    # device branch: DELETE /access/session, then ragonDeviceSession.clear() (account.js).
     store = stack["store"]
-    first = drive(stack, "signin")["stored"]
-    assert first["refresh"] and store.refresh_token_valid(first["refresh"])
+    signed_in = drive(stack, "signin")["stored"]
+    first = signed_in["refresh"]
+    assert first and signed_in["session"]
     other = store.issue_refresh_token(
         "alice", "ragon-web", "elsewhere"
     )  # a second signed-in session
-    after = drive(stack, "signout")["stored"]
-    assert after == {"token": None, "refresh": None}
-    assert not store.refresh_token_valid(
-        first["refresh"]
-    )  # revoked at the service, not only forgotten
-    assert refresh_status(stack, first["refresh"]) == 400  # the grant rejects the signed-out one
+    out = drive(stack, "signout")
+    assert out["signoutStatus"] == 200
+    assert out["stored"] == {"token": None, "refresh": None, "session": None}
+    assert refresh_status(stack, first) == 400  # the grant rejects the signed-out one
     assert refresh_status(stack, other) == 200  # and honours the other session
 
 
@@ -225,6 +232,7 @@ def test_self_delete_removes_that_account_and_not_the_other(stack):
     # The first account is the last admin and the service refuses to delete it, so the second account
     # signs in through the form and deletes itself; the admin must stay.
     store = stack["store"]
+    stack["serve"]("bystander")  # this node now serves the second account, so its sign-in opens "/"
     drive(stack, "signin", USER="bystander")
     drive(stack, "delete-account", USER="bystander")
     with pytest.raises(AccountsError):
