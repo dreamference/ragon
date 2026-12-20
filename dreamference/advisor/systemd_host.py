@@ -2,6 +2,8 @@
 
 import subprocess
 
+from dreamference.advisor.system import valid_target
+
 
 class SystemdHost:
     """The real host: systemctl."""
@@ -18,9 +20,11 @@ class SystemdHost:
         return done.stdout.strip()
 
     def set_default_target(self, target: str) -> None:
-        """Sets it through sudo systemctl."""
+        """Sets it through sudo systemctl; a name that is not a plain target is refused."""
+        if not valid_target(target):
+            raise ValueError(f"not a systemd target name: {target!r}")
         subprocess.run(
-            ["sudo", "-n", "systemctl", "set-default", target],
+            ["sudo", "-n", "systemctl", "set-default", "--", target],
             check=True,
             timeout=60,
         )

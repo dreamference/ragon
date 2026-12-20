@@ -6,6 +6,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.release_manifest import RELEASE_MANIFEST_DIGEST
 from dreamference.advisor import (
     AdvisorEngine,
     AdvisorEnv,
@@ -19,8 +20,16 @@ from dreamference.advisor import (
     SshLinkProbe,
     SystemdHost,
 )
+from dreamference.advisor.system import valid_peer
 from dreamference.cli.advisor_parser import AdvisorParser
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
+
+
+def _peer_name(value: str) -> str:
+    """Argparse type: a plain host name only."""
+    if not valid_peer(value):
+        raise argparse.ArgumentTypeError("peer must be a plain host name")
+    return value
 
 USAGE: Final[str] = (
     "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--keep-desktop],"
@@ -55,6 +64,7 @@ class AdvisorCommand:
             system=SystemdHost(),
             probe=SshLinkProbe(pair),
             keys=SshLinkKeys(pair),
+            trusted_manifest_digest=RELEASE_MANIFEST_DIGEST,
         )
 
     @staticmethod
@@ -63,7 +73,7 @@ class AdvisorCommand:
         sub = parser.add_subparsers(dest="sub", parser_class=AdvisorParser, required=True)
         setup = sub.add_parser("setup")
         setup.add_argument("--half", type=int, choices=(0, 1), required=True)
-        setup.add_argument("--peer", required=True)
+        setup.add_argument("--peer", required=True, type=_peer_name)
         setup.add_argument("--keep-desktop", action="store_true")
         sub.add_parser("status")
         remove = sub.add_parser("remove")

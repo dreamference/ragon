@@ -10,6 +10,10 @@ pub struct Setup {
     pub installed: bool,
     pub url: String,
     pub ca_file: String,
+    /// The setup recorded the peer it paired with AND left the pairing's key files beside the state
+    /// (`link.key`, `link.peers`, written only after the node pairing vouched for the peer and
+    /// deleted by remove). A state file edited by hand, or copied from elsewhere, lacks them (AD1 F1).
+    pub paired: bool,
 }
 
 /// The folder of `state.json`: `RAGON_ADVISOR_STATE_DIR`, else `~/.local/share/dreamference/advisor`
@@ -28,13 +32,14 @@ pub fn read(dir: &Path) -> Setup {
     let Ok(text) = std::fs::read_to_string(dir.join("state.json")) else { return Setup::default() };
     let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&text) else { return Setup::default() };
     let text_of = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-    Setup { installed: data.get("installed").and_then(Value::as_bool) == Some(true), url: text_of("url"), ca_file: text_of("ca_file") }
+    let provenance = !text_of("peer").is_empty() && ["link.key", "link.peers"].iter().all(|name| dir.join(name).is_file());
+    Setup { installed: data.get("installed").and_then(Value::as_bool) == Some(true), url: text_of("url"), ca_file: text_of("ca_file"), paired: provenance }
 }
 
 /// The variables the launcher exports for a session: none unless the advisor is set up and has an
-/// address. The node is the paired local one, so `RAGON_ADVISOR_PAIRED` is `1`.
+/// address and a pairing provenance (`Setup::paired`); `RAGON_ADVISOR_PAIRED` is `1` only then.
 pub fn exports(setup: &Setup) -> Vec<(&'static str, String)> {
-    if !setup.installed || setup.url.trim().is_empty() {
+    if !setup.installed || !setup.paired || setup.url.trim().is_empty() {
         return Vec::new();
     }
     let mut vars = vec![("RAGON_ADVISOR_URL", setup.url.clone()), ("RAGON_ADVISOR_PAIRED", "1".to_string())];

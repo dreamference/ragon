@@ -20,3 +20,4 @@ class AdvisorEnv:
     system: HostSystem
     probe: LinkProbe
     keys: LinkKeys
+    trusted_manifest_digest: str | None = None  # AD1 F6: the release's manifest digest; None = unchecked (tests only)

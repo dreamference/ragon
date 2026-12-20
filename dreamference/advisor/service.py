@@ -22,7 +22,7 @@ class AdvisorService:
         """Binds the seams and the output line."""
         self.env = env
         self.say = say
-        self.store = ModelStore(env.root)
+        self.store = ModelStore(env.root, env.trusted_manifest_digest)
 
     def setup(self, half: int, peer: str, keep_desktop: bool = False) -> int:
         """Measures the link, fetches this half, switches to text-only, loads the engine.

@@ -15,6 +15,11 @@ fn state(dir: &PathBuf, json: &str) {
     std::fs::write(dir.join("state.json"), json).unwrap();
 }
 
+fn paired(dir: &PathBuf) {
+    std::fs::write(dir.join("link.key"), "k").unwrap();
+    std::fs::write(dir.join("link.peers"), "p").unwrap();
+}
+
 const SET_UP: &str = r#"{"installed": true, "half": 0, "peer": "b", "link": "1 ms", "url": "https://10.0.0.2:8730", "ca_file": "/x/ca.pem"}"#;
 const REMOVED: &str = r#"{"installed": false, "half": null, "peer": "b", "link": "1 ms", "url": "", "ca_file": ""}"#;
 
@@ -22,6 +27,7 @@ const REMOVED: &str = r#"{"installed": false, "half": null, "peer": "b", "link":
 fn a_set_up_advisor_exports_the_url_the_ca_and_paired() {
     let d = dir("up");
     state(&d, SET_UP);
+    paired(&d);
     let vars = setup::exports(&setup::read(&d));
     assert_eq!(
         vars,
@@ -54,7 +60,8 @@ fn a_removed_advisor_exports_nothing_even_with_a_stale_address() {
 #[test]
 fn an_address_without_a_ca_exports_no_ca() {
     let d = dir("noca");
-    state(&d, r#"{"installed": true, "url": "http://127.0.0.1:8730", "ca_file": ""}"#);
+    state(&d, r#"{"installed": true, "peer": "b", "url": "http://127.0.0.1:8730", "ca_file": ""}"#);
+    paired(&d);
     let names: Vec<_> = setup::exports(&setup::read(&d)).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_PAIRED"]);
 }
@@ -70,4 +77,19 @@ fn off_comes_from_the_setup_state_not_from_the_url_being_unset() {
     let ledger = |_: &str, _: &std::path::Path| String::new();
     assert!(run_hook(Event::Stop, input, &env, &ledger).is_none());
     assert!(!d.join("advisor/calls.jsonl").exists(), "nothing is recorded: no consult was made");
+}
+
+#[test]
+fn an_address_without_a_pairing_provenance_exports_nothing() {
+    // AD1 F1: installed and a URL alone (a hand-written or copied state, or an environment-selected
+    // folder) do not make the endpoint paired.
+    let d = dir("noprov");
+    state(&d, SET_UP);
+    assert!(setup::exports(&setup::read(&d)).is_empty(), "no link files beside the state");
+    std::fs::write(d.join("link.key"), "k").unwrap();
+    assert!(setup::exports(&setup::read(&d)).is_empty(), "the peer's key file is missing");
+    paired(&d);
+    assert_eq!(setup::exports(&setup::read(&d)).len(), 3);
+    state(&d, r#"{"installed": true, "url": "https://10.0.0.2:8730", "ca_file": "/x/ca.pem"}"#);
+    assert!(setup::exports(&setup::read(&d)).is_empty(), "no peer recorded");
 }

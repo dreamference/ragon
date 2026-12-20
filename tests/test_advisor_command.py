@@ -356,6 +356,9 @@ def _launcher_exports(root: Path) -> dict[str, str]:
         return {}
     if data.get("installed") is not True or not str(data.get("url", "")).strip():
         return {}
+    # AD1 F1: only with a recorded peer and the pairing's key files beside the state.
+    if not data.get("peer") or not all((root / n).is_file() for n in ("link.key", "link.peers")):
+        return {}
     out = {"RAGON_ADVISOR_URL": data["url"], "RAGON_ADVISOR_PAIRED": "1"}
     if str(data.get("ca_file", "")).strip():
         out["RAGON_ADVISOR_CA"] = data["ca_file"]
@@ -418,3 +421,94 @@ def test_remove_clears_the_address_so_nothing_is_exported(tmp_path: Path) -> Non
     state = AdvisorState.read(env.root)
     assert (state.installed, state.url, state.ca_file) == (False, "", "")
     assert _launcher_exports(env.root) == {}
+
+
+def test_a_tampered_state_file_never_reaches_systemctl(tmp_path):
+    """F5: previous_target and peer from persisted JSON are validated before any host command."""
+    from dreamference.advisor.state import AdvisorState
+    from dreamference.advisor.system import valid_peer, valid_target
+
+    (tmp_path / "state.json").write_text(
+        '{"installed": true, "half": 7, "peer": "a b; rm", "previous_target": "--root=/x"}',
+        encoding="utf-8",
+    )
+    state = AdvisorState.read(tmp_path)
+    assert state.previous_target is None
+    assert state.peer == ""
+    assert state.half is None
+    (tmp_path / "state.json").write_text("[1]", encoding="utf-8")
+    assert AdvisorState.read(tmp_path) == AdvisorState()
+    assert valid_target("graphical.target") and not valid_target("-x.target")
+    assert valid_peer("puffin-2.lan") and not valid_peer("-x") and not valid_peer("a b")
+
+
+def test_the_systemd_host_refuses_a_name_that_is_not_a_target(monkeypatch):
+    from dreamference.advisor.systemd_host import SystemdHost
+
+    called = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: called.append(a))
+    with pytest.raises(ValueError):
+        SystemdHost().set_default_target("--force")
+    SystemdHost().set_default_target("graphical.target")
+    assert called and called[0][0][-2:] == ["--", "graphical.target"]
+
+
+def test_a_manifest_that_is_not_the_trusted_one_is_refused_and_the_temp_file_is_private(tmp_path):
+    """F6: the trusted digest comes from outside the source; the part file is exclusive and 0600."""
+    from dreamference.advisor.manifest_entry import ManifestEntry
+    from dreamference.advisor.model_hash_error import ModelHashError
+    from dreamference.advisor.store import ModelStore
+
+    data = b"weights"
+    entry = ManifestEntry("w.bin", hashlib.sha256(data).hexdigest())
+
+    class Source:
+        def manifest(self):
+            return [entry]
+
+        def open(self, name):
+            assert next((tmp_path / "model").glob(".w.bin.*.part")).stat().st_mode & 0o077 == 0
+            yield data
+
+    with pytest.raises(ModelHashError):
+        ModelStore(tmp_path / "bad", trusted_manifest_digest="0" * 64).fetch(Source(), 0)
+    good = ModelStore.manifest_digest([entry])
+    assert ModelStore(tmp_path, trusted_manifest_digest=good).fetch(Source(), 0) == ["w.bin"]
+
+
+def test_the_live_environment_carries_the_release_manifest_digest() -> None:
+    """AD1 F6: default_env hands the compiled-in digest to the service's ModelStore."""
+    import re
+
+    from dreamference.advisor import AdvisorService
+    from dreamference.advisor.release_manifest import RELEASE_MANIFEST_DIGEST
+
+    env = AdvisorCommand.default_env()
+    assert re.fullmatch(r"[0-9a-f]{64}", RELEASE_MANIFEST_DIGEST)
+    assert env.trusted_manifest_digest == RELEASE_MANIFEST_DIGEST
+    assert AdvisorService(env).store.trusted_manifest_digest == RELEASE_MANIFEST_DIGEST
+
+
+def test_setup_refuses_a_source_whose_manifest_is_not_the_trusted_one(tmp_path: Path) -> None:
+    """AD1 F6: through setup, a missing or mismatched digest refuses before anything is kept or switched."""
+    from dreamference.advisor import AdvisorService
+    from dreamference.advisor.store import ModelStore
+
+    said: list[str] = []
+    for digest in ("0" * 64, ""):
+        env = AdvisorEnv(
+            root=tmp_path / f"adv{len(digest)}",
+            engine=_EndpointEngine(),
+            source=FakeSource(),
+            system=FakeSystem(),
+            probe=FakeProbe(),
+            keys=FakeKeys(tmp_path),
+            trusted_manifest_digest=digest,
+        )
+        assert AdvisorService(env, say=said.append).setup(0, "b") == 1
+        assert not AdvisorState.read(env.root).installed
+        assert not (env.root / "model").exists() or not any((env.root / "model").iterdir())
+    assert any("not the trusted release manifest" in line for line in said)
+    good = ModelStore.manifest_digest(list(FakeSource().manifest()))
+    env.trusted_manifest_digest = good
+    assert AdvisorService(env, say=said.append).setup(0, "b") == 0

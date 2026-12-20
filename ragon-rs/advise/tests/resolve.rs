@@ -107,3 +107,38 @@ fn adv_n4_the_forced_use_warning_names_the_node_and_the_reason() {
     assert!(text.starts_with("Warning: adv-a is the advisor node"), "{text}");
     assert!(text.contains("page cache") && text.contains("queue rule"), "{text}");
 }
+
+// ---- AD1 F7: the executable path is one shell word ------------------------------------------------
+
+#[test]
+fn ad1_f7_a_binary_path_with_a_space_or_metacharacter_is_quoted_not_interpolated() {
+    assert_eq!(quote_path("/usr/local/bin/ragon"), "/usr/local/bin/ragon");
+    if !cfg!(windows) {
+        assert_eq!(quote_path("/opt/my tools/ragon"), "'/opt/my tools/ragon'");
+        assert_eq!(quote_path("/x/$(touch pwned)/ragon"), "'/x/$(touch pwned)/ragon'");
+        assert_eq!(quote_path("/x/it's/ragon"), "'/x/it'\\''s/ragon'");
+    }
+    let r = Some(Resolved { peer: peer("adv-a", true), source: Source::Paired });
+    let hooks = hook_registration(r.as_ref(), Level::Auto, "/opt/a b/ragon", 1230);
+    let command = hooks[0]["command"].as_str().unwrap();
+    assert!(command.ends_with(" advise --hook PostToolUse") && !command.starts_with("/opt/a b"), "{command}");
+}
+
+#[cfg(unix)]
+#[test]
+fn ad1_f7_the_registered_command_runs_the_binary_from_a_path_with_spaces_under_sh() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ragon advise f7 {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("ra gon");
+    std::fs::write(&bin, "#!/bin/sh\necho \"$@\" > \"$0.out\"\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let r = Some(Resolved { peer: peer("adv-a", true), source: Source::Paired });
+    let hooks = hook_registration(r.as_ref(), Level::Auto, bin.to_str().unwrap(), 1230);
+    let command = hooks[1]["command"].as_str().unwrap();
+    let status = std::process::Command::new("sh").arg("-c").arg(command).status().unwrap();
+    assert!(status.success(), "{command}");
+    assert_eq!(std::fs::read_to_string(dir.join("ra gon.out")).unwrap().trim(), "advise --hook Stop");
+    let _ = std::fs::remove_dir_all(&dir);
+}

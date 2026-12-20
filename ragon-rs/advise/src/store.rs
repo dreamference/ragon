@@ -7,6 +7,29 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Open options that create a file owner-only (mode 0600 on Unix).
+fn private_options(append: bool) -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).write(true).append(append);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+/// Sets an existing file or folder to `mode` (Unix; no-op elsewhere).
+fn make_private(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CommandState {
     pub rounds: u32,
@@ -89,14 +112,27 @@ impl Store {
     }
 
     pub fn save(&self, session: &str, state: &State) {
+        self.ensure_private_dir();
+        let path = self.root.join(format!("{}.state.json", safe(session)));
+        if let Ok(mut file) = private_options(false).truncate(true).open(&path) {
+            let _ = file.write_all(state.to_json().to_string().as_bytes());
+            make_private(&path, 0o600);
+        }
+    }
+
+    /// The advisor's folder holds command text, advice and rejected raw answers (spec 3.5): owner
+    /// only, whatever the ambient umask and whatever mode an existing folder or file already has (AD1 F4).
+    fn ensure_private_dir(&self) {
         let _ = fs::create_dir_all(&self.root);
-        let _ = fs::write(self.root.join(format!("{}.state.json", safe(session))), state.to_json().to_string());
+        make_private(&self.root, 0o700);
     }
 
     fn append(&self, name: &str, line: &str) {
-        let _ = fs::create_dir_all(&self.root);
-        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(self.root.join(name)) {
+        self.ensure_private_dir();
+        let path = self.root.join(name);
+        if let Ok(mut file) = private_options(true).open(&path) {
             let _ = writeln!(file, "{line}");
+            make_private(&path, 0o600);
         }
     }
 

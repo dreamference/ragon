@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from dreamference.advisor.system import valid_peer, valid_target
+
 
 @dataclass
 class AdvisorState:
@@ -34,7 +36,22 @@ class AdvisorState:
             data: dict[str, Any] = json.loads(cls._path(root).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return cls()
+        if not isinstance(data, dict):
+            return cls()
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        # Values are untrusted too: a bad one is dropped, never passed on to a host command.
+        target = known.get("previous_target")
+        if target is not None and not valid_target(target):
+            known["previous_target"] = None
+        peer = known.get("peer")
+        if peer and not valid_peer(peer):
+            known["peer"] = ""
+        if not isinstance(known.get("installed", False), bool):
+            known["installed"] = False
+        if known.get("half") not in (None, 0, 1) or isinstance(known.get("half"), bool):
+            known["half"] = None
+        if not isinstance(known.get("link", ""), str):
+            known["link"] = ""
         return cls(**known)
 
     def write(self, root: Path) -> None:

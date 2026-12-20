@@ -92,7 +92,7 @@ impl Env {
             codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
         });
         let mut env = Env::new(&home);
-        env.set_up = crate::setup::state_dir().is_some_and(|dir| crate::setup::read(&dir).installed);
+        env.set_up = crate::setup::state_dir().map(|dir| crate::setup::read(&dir)).is_some_and(|s| s.installed && s.paired);
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
         env.ca_file = var("RAGON_ADVISOR_CA").map(PathBuf::from);
@@ -288,7 +288,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
             }
             Some(Consult::Exhausted { key }) => {
                 state.commands.entry(key.clone()).or_default().told = true;
-                store.log(&session, "stuck", "exhausted", &format!("two rounds spent on `{key}`; the user is told"));
+                store.log(&session, "stuck", "exhausted", &format!("two rounds spent on command {}; the user is told", fnv(&key)));
                 store.save(&session, &state);
                 return Some(context_output(
                     "PostToolUse",
