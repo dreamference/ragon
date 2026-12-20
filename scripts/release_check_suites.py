@@ -175,6 +175,10 @@ def main(argv: list[str]) -> int:
         for s in SUITES:
             print(f"{s.name}: needs {' '.join(s.needs) or '-'}; sets {' '.join(s.sets) or '-'}")
         return 0
+    unknown = [n for n in args.only if n not in {s.name for s in SUITES}]
+    if unknown:
+        print(f"unknown suite name(s): {' '.join(unknown)}; known: {' '.join(s.name for s in SUITES)}", file=sys.stderr)
+        return 2
     chosen = [s for s in SUITES if not args.only or s.name in args.only]
     failed = 0
     for suite in chosen:

@@ -185,8 +185,15 @@ def test_main_runs_each_suite_and_its_exit_follows_the_verdicts(
     assert code == 1 and "FAIL (1 failed" in out
 
 
+def test_only_refuses_names_that_are_not_suites(capsys) -> None:
+    known = rcs.SUITES[0].name
+    assert rcs.main(["--only", known, "typo"]) == 2
+    err = capsys.readouterr()
+    assert "typo" in err.err and "RELEASE_CHECK_SUITE" not in err.out
+
+
 def test_main_fails_when_no_suite_is_chosen_and_the_entry_point_exits_with_it() -> None:
-    assert rcs.main(["--only", "no-such-suite"]) == 1
+    assert rcs.main(["--only", "no-such-suite"]) == 2
     done = subprocess.run(
         [
             sys.executable,
@@ -199,7 +206,7 @@ def test_main_fails_when_no_suite_is_chosen_and_the_entry_point_exits_with_it() 
         check=False,
         timeout=60,
     )
-    assert done.returncode == 1
+    assert done.returncode == 2
 
 
 def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
