@@ -59,7 +59,7 @@ fn refusal(code: i64, message: impl Into<String>) -> Refusal {
 pub async fn sign_in(codex_home: &Path, create: bool, username: &str, password: &str) -> Result<SignedIn, Refusal> {
     let Some(gate) = issuer() else { return Err(refusal(UNREACHABLE, "No accounts server is set.")) };
     let primary = connect(&gate, codex_home).await.map_err(|error| refusal(UNREACHABLE, format!("{error:#}")))?;
-    let done = if create { primary.create_account(username, password).await } else { primary.sign_in(username, password).await };
+    let done = if create { primary.create_account(username, password).await } else { primary.password_sign_in(username, password, true).await };
     match done {
         Err(error) => Err(refusal(UNREACHABLE, format!("{error:#}"))),
         Ok(Err(text)) if text.contains(" answered ") => Err(refusal(UNREACHABLE, text)),
