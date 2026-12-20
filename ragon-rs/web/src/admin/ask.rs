@@ -495,6 +495,15 @@ impl Conversations {
             .cloned()
     }
 
+    /// The first review of a two-change request, when `action` on `node` is its second: that one is
+    /// confirmable only once the first has ended (x2-secrev-1468 finding 6).
+    pub fn first_before(&self, session: &str, user_id: &str, action: &str, node: &str, now: u64) -> Option<Review> {
+        let sessions = self.lock();
+        let held = sessions.get(session)?;
+        let (first, second) = (held.review.as_ref()?, held.next.as_ref()?);
+        (second.action == action && second.node == node && second.user_id == user_id && now < second.expires_at && now < first.expires_at && !(first.action == action && first.node == node)).then(|| first.clone())
+    }
+
     /// Ends one session's conversation and review (sign-out).
     pub fn end_session(&self, session: &str) {
         self.lock().remove(session);
@@ -1729,7 +1738,12 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                             let unique = !name.is_empty() && question.fleet.iter().filter(|node| node.name == name).count() == 1;
                             inputs[input] = json!(if unique { name } else { object });
                         }
-                        proposal = Some(Proposed { node: target.to_string(), action, inputs });
+                        // A credential-shaped value never leaves in a review (x2-secrev-1468 finding 3).
+                        if inputs.as_object().is_some_and(|given| given.values().any(|value| value.as_str().is_some_and(secret_shaped))) {
+                            clarify = "A value for this change looks like a credential, so it is not shown. Say which one you mean without it.".to_string();
+                        } else {
+                            proposal = Some(Proposed { node: target.to_string(), action, inputs });
+                        }
                     }
                     _ if clarify.is_empty() => clarify = WHICH_NODE.to_string(),
                     _ => {}
@@ -3499,6 +3513,20 @@ mod tests {
         sessions.remember("s1", "Remove this group, then wipe this node.", "Review it.", Some(first), Some(second));
         sessions.drop_review("s1");
         assert_eq!(sessions.review("s1", "ana", "r2", 999), None, "dropping the review drops the second too");
+    }
+
+    #[test]
+    fn the_second_review_names_its_first_until_that_is_gone() {
+        let sessions = Conversations::default();
+        drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
+        let review = |id: &str, action: &str| Review { id: id.into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: action.into(), inputs: json!({}), words: "w".into() };
+        let (first, second) = (review("r1", "node.group.remove"), review("r2", "node.remove"));
+        sessions.remember("s1", "w", "a", Some(first.clone()), Some(second));
+        assert_eq!(sessions.first_before("s1", "ana", "node.remove", "node-1", 999), Some(first), "the second waits for the first");
+        assert_eq!(sessions.first_before("s1", "ana", "node.group.remove", "node-1", 999), None, "the first waits for none");
+        assert_eq!(sessions.first_before("s1", "bo", "node.remove", "node-1", 999), None);
+        sessions.drop_review("s1");
+        assert_eq!(sessions.first_before("s1", "ana", "node.remove", "node-1", 999), None);
     }
 
     /// Conformance r7 row 58 (browser): "Yes, do it." with the invite review pending. The model wrote an answer

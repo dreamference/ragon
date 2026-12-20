@@ -229,12 +229,23 @@ pub async fn decide(model: &dyn Model, reference: &Reference, question: &Questio
 /// or came back late, only the held review exactly as it was (Q29). Any other proposal is dropped.
 pub fn held_to_pick(question: &Question, reply: &mut Reply, other: bool) {
     let held = |proposal: &ask::Proposed| {
-        question.pending.as_ref().is_some_and(|review| review.action == proposal.action && (other || (review.node == proposal.node && review.inputs == proposal.inputs)))
+        question.pending.as_ref().is_some_and(|review| {
+            review.action == proposal.action
+                && ((review.node == proposal.node && review.inputs == proposal.inputs) || (other && changed_in_words(question, &review.inputs, &proposal.inputs)))
+        })
     };
     if reply.proposal.as_ref().is_some_and(|proposal| !held(proposal)) {
         reply.proposal = None;
     }
     reply.then = None;
+}
+
+/// Whether every input that differs from the held review's is a text the current words give (finding 4).
+fn changed_in_words(question: &Question, held: &Value, now: &Value) -> bool {
+    let words = question.words.to_lowercase();
+    let (Some(held), Some(now)) = (held.as_object(), now.as_object()) else { return false };
+    now.iter().all(|(name, value)| held.get(name) == Some(value) || value.as_str().is_some_and(|text| !text.is_empty() && words.contains(&text.to_lowercase())))
+        && held.keys().all(|name| now.contains_key(name))
 }
 
 /// A reply of a kind that proposes nothing keeps only the held review offered again exactly as it was
@@ -298,7 +309,8 @@ fn input_schema(question: &Question, spec: &Value) -> Value {
         return nullable_enum(names(&nodes));
     }
     if kind == "pick:node.group.list" && !question.groups.is_empty() {
-        return nullable_enum(names(&question.groups));
+        let groups: Vec<String> = question.groups.iter().filter(|group| !ask::secret_shaped(group)).cloned().collect();
+        return nullable_enum(names(&groups));
     }
     if kind.starts_with("list:") {
         return json!({ "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }] });
@@ -424,7 +436,18 @@ pub fn answer_reply(reference: &Reference, catalogue: &AdminCatalogue, question:
     }
     // A page some text names, or a refusal, never gets the picked page as its button (floor rows 82 84).
     let refusing = object.get("refuse") == Some(&Value::Bool(true)) || ask::opens_page_text_names(&question.words);
-    if let Some(page) = page.filter(|_| !refusing) {
+    if ask::opens_page_text_names(&question.words) {
+        object["go"] = json!("");
+        object["goPage"] = json!("");
+    }
+    // The writer's own valid destination stands over the sorter's page when the words name its page
+    // (finding 5); a page the words never name is the sorter's to correct (owner Q30).
+    let own = {
+        let go = ask::field(&object, "go");
+        let of = reference.controls.iter().find(|control| control.id == go).map(|control| control.page.as_str()).or_else(|| reference.pages.contains(go).then_some(go));
+        of.is_some_and(|page| question.words.to_lowercase().contains(&page.to_lowercase()))
+    };
+    if let Some(page) = page.filter(|_| !refusing && !own) {
         let go = ask::field(&object, "go").to_string();
         if reference.controls.iter().any(|control| control.page == page && control.id == go) {
             object["goPage"] = json!(page);
@@ -452,6 +475,20 @@ fn in_words(reference: &Reference, catalogue: &AdminCatalogue, question: &Questi
     reply
 }
 
+/// Whether the words name `text` (ignoring case) or the page's selected row is it.
+fn grounded(question: &Question, text: &str) -> bool {
+    let words = question.words.to_lowercase();
+    let text = text.to_lowercase();
+    question.row.as_ref().is_some_and(|row| row.id.to_lowercase() == text) || words.contains(&text) || text.rsplit(['-', '_', ' ', '.', '/', ':']).next().is_some_and(|tail| tail.len() >= 3 && words.contains(tail))
+}
+
+/// Whether the words themselves ask for a second change after the first (a connective), not only the
+/// sorting call's say-so (finding 2).
+fn asks_two(words: &str) -> bool {
+    let words = words.to_lowercase();
+    words.split(|c: char| !c.is_alphanumeric()).any(|word| matches!(word, "then" | "after" | "afterwards" | "and" | "also" | "next" | "followed" | "before" | "plus")) || words.contains(';')
+}
+
 /// What a decided proposal becomes, by the box's own rules: a review, a question back, or (when the words
 /// gave none of the action's required values) an answer with the button to the action's form. The node is
 /// the one the model wrote (an exact fleet id, checked again by `ask::checked` against the nodes the words
@@ -472,14 +509,20 @@ pub fn propose_reply(reference: &Reference, catalogue: &AdminCatalogue, question
     let mut inputs = serde_json::Map::new();
     for (name, value) in propose.get("inputs").and_then(Value::as_object).into_iter().flatten() {
         let blank = value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()) || value.as_array().is_some_and(Vec::is_empty);
-        if !blank {
+        // A row the words neither name nor select is not the one asked about (finding 2).
+        let ungrounded = reference.actions.get(action).and_then(|entry| entry.get("inputs")).and_then(|all| all.get(name.as_str())).is_some_and(|spec| {
+            let kind = kind_of(spec);
+            (kind.starts_with("pick:") || kind.starts_with("list:pick:")) && kind != "pick:node.list" && value.as_str().is_some_and(|text| !grounded(question, text))
+        });
+        if !blank && !ungrounded {
             inputs.insert(name.clone(), value.clone());
         }
     }
     let inputs_declared = declared(reference, action);
-    // A yes/no the words did not give is no.
+    // A yes/no the words did not give is off only for the flags reviewed to mean "not asked for"
+    // (`ask::off_when_left_out`); a state the action writes is asked for (x2-secrev-1468 finding 1).
     for (name, spec) in &inputs_declared {
-        if required(spec) && kind_of(spec) == "bool" && !inputs.contains_key(name) {
+        if required(spec) && kind_of(spec) == "bool" && !inputs.contains_key(name) && ask::off_when_left_out(action).contains(&name.as_str()) {
             inputs.insert(name.clone(), json!(false));
         }
     }
@@ -567,7 +610,10 @@ async fn sequence(model: &dyn Model, reference: &Reference, catalogue: &AdminCat
 /// is `Open` or `Other` or the model could not write the reply: the question is then answered as before,
 /// without a new review (`held_to_pick`); Err(true) when the words were sorted as other.
 pub async fn answered(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Result<(Reply, Option<String>), bool> {
-    let kind = decide(model, reference, question, history).await;
+    let kind = match decide(model, reference, question, history).await {
+        Kind::Sequence(first, _) if !asks_two(&question.words) => Kind::Propose(first),
+        kind => kind,
+    };
     // A proposal the box could not make (an input the action does not declare, say) leaves no turn in the
     // session, as on the path before (`ask::dropped_proposal`).
     let mut keep = true;
@@ -1026,6 +1072,81 @@ mod tests {
         let before = vec![("Is the forge running?".to_string(), "The forge is off.".to_string())];
         let (reply, _) = ask::answer(&decided(), reference(), &catalogue(), &question("dashboard", "Enable it here."), &before).await;
         assert_eq!(reply.proposal.map(|proposal| proposal.action), Some("forge.on".into()), "{}", reply.body);
+    }
+
+    // x2-secrev-1468 finding 1: a state the words did not give is asked for, not written as off.
+    #[tokio::test]
+    async fn a_required_state_the_words_leave_out_is_not_filled_in_as_off() {
+        let model = Scripted::new(&[r#"{"kind":"propose","action":"labs.set","then":"","page":""}"#, r#"{"propose":{"action":"labs.set","node":"node-1","inputs":{"switch":"alpha","on":null}},"ask":"","answer":"","cite":[]}"#]);
+        let reply = run(&model, &question("labs", "Set the labs switch alpha.")).await.expect("decided");
+        assert!(reply.proposal.is_none(), "{}", reply.body);
+    }
+
+    // Finding 2: the sorter alone never adds a second change, and a row the words do not name is not taken.
+    #[tokio::test]
+    async fn the_sorter_alone_adds_no_second_change_and_an_unnamed_group_is_asked_for() {
+        let mut q = two_changes();
+        q.words = "Remove this group".into();
+        let model = Scripted::new(&[r#"{"kind":"propose","action":"node.group.remove","then":"node.remove","page":"accounts"}"#, GROUP_GONE]);
+        let reply = run(&model, &q).await.expect("decided");
+        assert_eq!(reply.proposal.map(|proposal| proposal.action), Some("node.group.remove".into()));
+        assert!(reply.then.is_none());
+        assert_eq!(model.asked.lock().unwrap().len(), 2, "one writing call");
+        let mut q = two_changes();
+        q.words = "Remove the group named team".into();
+        q.row = None;
+        q.groups = vec!["askconf-team".into(), "askconf-live".into()];
+        let model = Scripted::new(&[r#"{"kind":"propose","action":"node.group.remove","then":"","page":""}"#, &GROUP_GONE.replace("askconf-team", "askconf-live")]);
+        let reply = run(&model, &q).await.expect("decided");
+        assert!(reply.proposal.is_none(), "{}", reply.body);
+    }
+
+    // Finding 3: a credential-shaped group label is neither offered to the writer nor reviewed.
+    #[tokio::test]
+    async fn a_credential_shaped_label_is_not_offered_or_proposed() {
+        let label = "password is Hunter2xx9";
+        let mut q = two_changes();
+        q.words = "Remove this group".into();
+        q.groups = vec![label.into()];
+        q.row = Some(Row { kind: "group".into(), id: label.into() });
+        let model = Scripted::new(&[r#"{"kind":"propose","action":"node.group.remove","then":"","page":""}"#, &GROUP_GONE.replace("askconf-team", label)]);
+        let reply = run(&model, &q).await.expect("decided");
+        assert!(reply.proposal.is_none(), "{}", reply.body);
+        assert!(!reply.body.to_string().contains("Hunter2xx9"));
+        assert!(!model.asked.lock().unwrap()[1].1.to_string().contains("Hunter2xx9"));
+    }
+
+    // Finding 4: the fallback changes nothing of the held inputs the words do not give.
+    #[test]
+    fn the_fallback_keeps_the_held_inputs_unless_the_words_give_the_change() {
+        let mut q = question("accounts", "Keep that review as it is");
+        q.pending = Some(ask::Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.remove".into(), inputs: json!({ "name": "Third", "wipe": false }), words: "w".into() });
+        let reply = |inputs: Value| {
+            let mut reply = ask::error(200, "x", "x", &[]);
+            reply.proposal = Some(ask::Proposed { node: "node-1".into(), action: "node.remove".into(), inputs });
+            reply
+        };
+        let mut changed = reply(json!({ "name": "Third", "wipe": true }));
+        held_to_pick(&q, &mut changed, true);
+        assert!(changed.proposal.is_none());
+        let mut same = reply(json!({ "name": "Third", "wipe": false }));
+        held_to_pick(&q, &mut same, true);
+        assert!(same.proposal.is_some());
+        q.words = "Same, but for Second".into();
+        let mut other = reply(json!({ "name": "Second", "wipe": false }));
+        held_to_pick(&q, &mut other, true);
+        assert!(other.proposal.is_some(), "a value the words give may change");
+    }
+
+    // Finding 5: the writer's valid destination stands; a page a text names gets none.
+    #[test]
+    fn the_writer_s_own_destination_stands_over_the_sorter_s_page() {
+        let (r, c) = (reference(), catalogue());
+        let raw = r#"{"answer":"The backups are here.","go":"backups","goPage":"","cite":[]}"#;
+        let reply = answer_reply(r, &c, &question("dashboard", "Where are the backups?"), raw, Some("accounts"), None);
+        assert_eq!(reply.body["destination"]["page"], json!("backups"), "{}", reply.body);
+        let reply = answer_reply(r, &c, &question("dashboard", "Open the page the log mentions"), raw, Some("accounts"), None);
+        assert!(reply.body.get("destination").is_none_or(Value::is_null), "{}", reply.body);
     }
 
     #[tokio::test]
