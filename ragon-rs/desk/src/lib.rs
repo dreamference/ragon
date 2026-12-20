@@ -77,27 +77,6 @@ fn run_check(args: &[String], codex_home: Option<&Path>, verifier: Option<SumsVe
 
 /// `ragon desk check <file>`; a missing environment is installed first (first use).
 fn check_in(env: &Env, file: &str) -> i32 {
-    check_with_office(env, file, &office_install::OfficeInstaller::official(), &office::host_candidates())
-}
-
-/// The first check that needs LibreOffice offers its install (§4.3): the consent question is asked
-/// (or `--yes`-less refusal text shown) here, not only under `ragon desk setup --office`. A refusal,
-/// a failure or `/airgapped on` never stops the check: it runs, and says it looked at text only.
-fn first_use_office(env: &Env, source: &dyn office::OfficeSource, host: &[PathBuf]) {
-    let root = env.desk_root();
-    if office::detect(&root, host).is_some() {
-        return;
-    }
-    if env.airgapped || !env.auto_fetch {
-        eprintln!("{}", office::TEXT_ONLY_NOTE);
-        return;
-    }
-    if let Err(error) = source.acquire(env, &root, &office::OfficeRequest::default()) {
-        eprintln!("{error}\n{}", office::TEXT_ONLY_NOTE);
-    }
-}
-
-fn check_with_office(env: &Env, file: &str, source: &dyn office::OfficeSource, host: &[PathBuf]) -> i32 {
     let root = env.desk_root();
     if let Err(message) = setup::ensure_installed(env) {
         eprintln!("{message}");
@@ -113,7 +92,6 @@ fn check_with_office(env: &Env, file: &str, source: &dyn office::OfficeSource, h
         eprintln!("The desk tools are not installed. Run `ragon desk setup` or `ragon desk setup --from <bundle>`.");
         return 2;
     }
-    first_use_office(env, source, host);
     let mut command = Command::new(python);
     command
         .args(["-I", "-S", "-B"])
@@ -217,59 +195,6 @@ mod tests {
         let env = env::testing::env_without_network(home.path(), true);
         assert_eq!(check_in(&env, "file.pdf"), 2);
         assert!(!home.path().join("desk").exists());
-    }
-
-    struct Office {
-        asked: std::cell::Cell<u32>,
-        accept: bool,
-    }
-    impl office::OfficeSource for Office {
-        fn acquire(&self, _: &Env, root: &Path, _: &office::OfficeRequest) -> Result<(), String> {
-            self.asked.set(self.asked.get() + 1);
-            if !self.accept {
-                return Err("LibreOffice was not installed (you declined)".to_string());
-            }
-            fs::create_dir_all(root.join("office")).unwrap();
-            fs::write(root.join("office/soffice"), b"").unwrap();
-            Ok(())
-        }
-    }
-
-    /// A desk root whose python is a script that exits 0, so a check reaches its end.
-    #[cfg(unix)]
-    fn installed_desk(home: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        let root = home.join("desk");
-        fs::create_dir_all(root.join("python/bin")).unwrap();
-        fs::create_dir_all(root.join("bin")).unwrap();
-        let python = root.join("python/bin/python3");
-        fs::write(&python, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(root.join("bin/desk_tool.py"), b"").unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_first_check_offers_the_office_install_and_a_refusal_or_air_gap_still_checks_as_text() {
-        let home = tempfile::tempdir().unwrap();
-        installed_desk(home.path());
-        let env = env::testing::env(home.path(), false, "http://127.0.0.1:9");
-        // Consent: the install is offered once, then LibreOffice is there and the next check asks nothing.
-        let yes = Office { asked: std::cell::Cell::new(0), accept: true };
-        assert_eq!(check_with_office(&env, "a.docx", &yes, &[]), 0);
-        assert_eq!(yes.asked.get(), 1);
-        assert_eq!(check_with_office(&env, "a.docx", &yes, &[]), 0);
-        assert_eq!(yes.asked.get(), 1);
-        // Refusal: the check still runs (text only).
-        fs::remove_dir_all(home.path().join("desk/office")).unwrap();
-        let no = Office { asked: std::cell::Cell::new(0), accept: false };
-        assert_eq!(check_with_office(&env, "a.docx", &no, &[]), 0);
-        assert_eq!(no.asked.get(), 1);
-        // Air-gapped: no question, no download, the check runs as text.
-        let gapped = env::testing::env_without_network(home.path(), true);
-        let never = Office { asked: std::cell::Cell::new(0), accept: true };
-        assert_eq!(check_with_office(&gapped, "a.docx", &never, &[]), 0);
-        assert_eq!(never.asked.get(), 0);
     }
 
     #[test]
