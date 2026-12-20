@@ -172,7 +172,7 @@ fn query_inputs(uri: &Uri, specs: &Value) -> Option<Map<String, Value>> {
         let value = if kind == "bool" {
             Value::Bool(raw.parse().ok()?)
         } else if kind == "port" || kind.starts_with("int:") {
-            Value::from(raw.parse::<i64>().ok()?)
+            Value::from(crate::ascii_int(&raw)?)
         } else {
             Value::String(raw)
         };
@@ -669,5 +669,21 @@ mod accepted_tests {
         assert_eq!(response.headers()[header::LOCATION], "/api/admin/v1/nodes/node-1/operations/job-1");
         // Nothing to name: no header is better than one that leads nowhere.
         assert!(!accepted("node-1", json!({ "state": "queued" })).headers().contains_key(header::LOCATION));
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_port_in_a_query_is_refused() {
+        let specs = serde_json::json!({"port": "port"});
+        let ok: Uri = "/x?port=80".parse().unwrap();
+        assert!(query_inputs(&ok, &specs).is_some());
+        for bad in ["/x?port=%2B80", "/x?port=%D9%A1"] {
+            let uri: Uri = bad.parse().unwrap();
+            assert!(query_inputs(&uri, &specs).is_none(), "{bad}");
+        }
     }
 }

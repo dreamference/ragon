@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Cette modification a été abandonnée car la page ou le nœud a changé. Posez à nouveau la question pour en préparer une nouvelle.",
   "admin.ask.review.discarded": "Abandonné. Rien n'a changé.",
   "admin.ask.review.blocked": "Cette modification ne peut pas être préparée ici. Utilisez les commandes de la page.",
+  "admin.ask.review.noMatch": "Rien sur ce nœud ne correspond à ce que ce changement désigne. Dites lequel vous voulez, ou utilisez les commandes de la page.",
   "admin.ask.review.secretField": "Cette modification nécessite un secret ou un fichier. Saisissez-le sur la page.",
   "admin.ask.review.typeNode": "Tapez {node} pour confirmer.",
   "admin.ask.review.noChatConfirm": "Les mots du chat ne confirment jamais une modification. Utilisez Vérifier et confirmer.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "Totaux de la flotte depuis le nœud principal. Les dates sont en UTC.",
   "admin.usage.usageText.period": "Du {from} au {to} (UTC) · {by}",
   "admin.palette.palette.search": "Rechercher des commandes",
-  "admin.palette.palette.hint": "Haut et bas parcourent, Entrée sélectionne, Échap ferme."
+  "admin.palette.palette.hint": "Haut et bas parcourent, Entrée sélectionne, Échap ferme.",
+  "admin.shell.en.refusal.insecureOrigin": "Rien n'a été modifié : cette page a été ouverte en http simple, où le navigateur ne peut pas préparer la vérification du mot de passe. Ouvrez ce nœud à son adresse https, ou sur le nœud lui-même, puis réessayez."
 }

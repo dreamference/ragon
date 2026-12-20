@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import time
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -10,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
 from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
-from dreamference.accounts.accounts_key_set import DAY_S, ENVELOPE_FILE, NEXT_LEAD_S
+from dreamference.accounts.accounts_key_set import DAY_S, ENVELOPE_FILE, NEXT_LEAD_S, STATE_FILE
 from dreamference.accounts.accounts_key_set_error import KeySetError
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node.move_primary import FILES, MovePrimary
@@ -130,3 +131,15 @@ def test_a_move_relay_on_the_old_primary_writes_no_file(folder):
     before = sorted(item.name for item in folder.iterdir())
     AccountsEnvelopeJwt.open(folder, "", create=False).sign(dict(CLAIMS))
     assert sorted(item.name for item in folder.iterdir()) == before
+
+
+def test_the_envelope_signer_never_promotes_the_jwt_rollover(folder):
+    main = AccountsJwt(folder / KEY_FILE, "")
+    envelope = AccountsEnvelopeJwt.open(folder, "")
+    pinned = (folder / ENVELOPE_FILE).read_bytes()
+    main.keyset.rotate_now(acknowledge=True)
+    state = json.loads((folder / STATE_FILE).read_text())
+    state["next"]["sign_at"] = time.time() - 10  # the hour has passed
+    (folder / STATE_FILE).write_text(json.dumps(state))
+    envelope.sign({"exp": 4_000_000_000})  # the Admin process signs first
+    assert (folder / ENVELOPE_FILE).read_bytes() == pinned

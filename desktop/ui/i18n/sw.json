@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Mabadiliko haya yametupwa kwa sababu ukurasa au nodi imebadilika. Uliza tena ili kuandaa mapya.",
   "admin.ask.review.discarded": "Yametupwa. Hakuna kilichobadilika.",
   "admin.ask.review.blocked": "Mabadiliko haya hayawezi kuandaliwa hapa. Tumia vidhibiti vya ukurasa wenyewe.",
+  "admin.ask.review.noMatch": "Hakuna kitu kwenye nodi hii kinacholingana na kile ambacho badiliko hili linataja. Sema ni kipi unamaanisha, au tumia vidhibiti vya ukurasa wenyewe.",
   "admin.ask.review.secretField": "Mabadiliko haya yanahitaji siri au faili. Iweke kwenye ukurasa.",
   "admin.ask.review.typeNode": "Andika {node} ili kuthibitisha.",
   "admin.ask.review.noChatConfirm": "Maneno ya mazungumzo hayathibitishi mabadiliko kamwe. Tumia Kagua na uthibitishe.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "Jumla za kundi kutoka nodi kuu. Tarehe ziko kwa UTC.",
   "admin.usage.usageText.period": "{from} hadi {to} (UTC) · {by}",
   "admin.palette.palette.search": "Tafuta amri",
-  "admin.palette.palette.hint": "Juu na chini huchagua, Enter huteua, Escape hufunga."
+  "admin.palette.palette.hint": "Juu na chini huchagua, Enter huteua, Escape hufunga.",
+  "admin.shell.en.refusal.insecureOrigin": "Hakuna kilichobadilishwa: ukurasa huu ulifunguliwa kwa http ya kawaida, ambapo kivinjari hakiwezi kuandaa ukaguzi wa nenosiri. Fungua nodi hii kwenye anwani yake ya https, au kwenye nodi yenyewe, kisha ujaribu tena."
 }

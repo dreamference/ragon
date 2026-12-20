@@ -102,7 +102,19 @@ fn public_v6(a: Ipv6Addr) -> bool {
         return public_v4(v4);
     }
     let s = a.segments();
+    // Transition forms carry an IPv4 address in their bits: it must be public too.
+    let embedded = |hi: u16, lo: u16| public_v4(Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8));
+    if s[..6] == [0, 0, 0, 0, 0, 0] && !a.is_unspecified() && !a.is_loopback() && !embedded(s[6], s[7]) {
+        return false; // IPv4-compatible
+    }
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && !embedded(s[6], s[7]) {
+        return false; // NAT64
+    }
+    if s[0] == 0x2002 && !embedded(s[1], s[2]) {
+        return false; // 6to4
+    }
     !(a.is_loopback()
+        || (s[0] & 0xffc0) == 0xfec0 // site local
         || a.is_unspecified()
         || a.is_multicast()
         || (s[0] & 0xfe00) == 0xfc00 // unique local

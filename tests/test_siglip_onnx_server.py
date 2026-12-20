@@ -94,6 +94,11 @@ def test_http_errors_are_400_not_a_crash(server_url):
 def test_only_loopback_may_be_bound():
     with pytest.raises(EmbedderError):
         serve(StubSiglipBackend(), host="0.0.0.0", port=0)
+    ipv6 = serve(StubSiglipBackend(), host="::1", port=0)
+    try:
+        assert ipv6.server_address[0] == "::1"
+    finally:
+        ipv6.server_close()
 
 
 def test_preprocess_is_224_channels_first_scaled():

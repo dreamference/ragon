@@ -1083,4 +1083,31 @@ mod tests {
         assert_eq!(s.samples_between("g15_0", 0, now - 6 * 3600), 0);
         std::fs::remove_dir_all(dir).ok();
     }
+
+    #[test]
+    fn a_full_outbox_refuses_a_new_notice_and_stores_nothing_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let first = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "expired")],
+        };
+        store.enqueue_notice(100, &first).unwrap();
+        // A backlog of trailing spaces keeps the row valid JSON and fills the cap.
+        store
+            .conn()
+            .execute(
+                "UPDATE notice_outbox SET events = events || printf('%*s', ?1, '')",
+                [OUTBOX_CAP_BYTES],
+            )
+            .unwrap();
+        let second = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "renewed")],
+        };
+        let err = store.enqueue_notice(200, &second).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(store.count("notice_outbox"), 1, "the refused notice was rolled back");
+    }
 }

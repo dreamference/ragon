@@ -48,3 +48,35 @@ def test_unmodified_codex_lists_and_installs_from_the_mirror_without_a_vendor_ro
     assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-1500:]
     assert "T18 real-codex proof: PASS" in done.stdout
     assert "external route present: False" in done.stdout
+
+
+def test_the_proof_removes_its_scratch_folder_when_it_ends(tmp_path):
+    """The mirror the proof builds lives in a scratch folder; `exec` would skip the cleanup trap."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    fake_python = tools / "python3"
+    fake_python.write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = build ]; then\n'
+        '  while [ $# -gt 0 ]; do [ "$1" = --out ] && out="$2"; shift; done\n'
+        '  head -c 1000 /dev/zero > "$out/plugins-mirror.tar.zst"\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    fake_bwrap = tools / "bwrap"
+    fake_bwrap.write_text("#!/bin/sh\nexit 7\n")
+    codex = tools / "codex"
+    codex.write_text("#!/bin/sh\n")
+    for tool in (fake_python, fake_bwrap, codex):
+        tool.chmod(0o755)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    done = subprocess.run(
+        ["bash", str(SCRIPT), str(codex)],
+        env={"PATH": f"{tools}:/usr/bin:/bin", "PYTHON": str(fake_python), "TMPDIR": str(scratch)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 7, done.stderr
+    assert list(scratch.iterdir()) == []

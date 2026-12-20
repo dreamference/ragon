@@ -2029,4 +2029,14 @@ mod tests {
             assert!(validate_cloud_tasks_base_url(bad).is_err(), "{bad}");
         }
     }
+
+    #[test]
+    fn cloud_base_url_normalizing_trims_slashes_and_adds_backend_api_to_a_bare_origin() {
+        assert_eq!(normalize_cloud_tasks_base_url("https://node.internal:8000"), "https://node.internal:8000/backend-api");
+        assert_eq!(normalize_cloud_tasks_base_url("https://node.internal:8000///"), "https://node.internal:8000/backend-api");
+        assert_eq!(normalize_cloud_tasks_base_url("https://node.internal/api/"), "https://node.internal/api");
+        assert_eq!(normalize_cloud_tasks_base_url("https://node.internal/backend-api"), "https://node.internal/backend-api");
+        // No scheme separator: nothing to append to.
+        assert_eq!(normalize_cloud_tasks_base_url("node.internal/"), "node.internal");
+    }
 }

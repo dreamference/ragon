@@ -1,7 +1,7 @@
 //! Semantic Scholar Academic Graph API adapter (`https://api.semanticscholar.org/api-docs/graph`).
 
 use super::{
-    ExpectedEnvelope, MAX_OFFSET, PAGE_SIZE, classify_api_error_message, clean_doi,
+    ExpectedEnvelope, PAGE_SIZE, classify_api_error_message, clean_doi,
     collapse_whitespace, page_offset, send_checked, since_date_utc, valid_http_url,
 };
 use crate::{Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait};
@@ -47,7 +47,8 @@ pub(super) fn build_request(
         return Ok(None);
     }
     let offset = page_offset(q.pageno);
-    if offset >= MAX_OFFSET {
+    // The API refuses a window past offset + limit = 1000.
+    if offset + u64::from(PAGE_SIZE) > 1000 {
         return Ok(None);
     }
 
@@ -218,6 +219,20 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_past_the_apis_thousand_result_window_is_not_requested() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let q = |pageno| Query {
+            q: "x".into(),
+            categories: vec![Category::Science],
+            language: "auto".into(),
+            time_range: None,
+            pageno,
+        };
+        assert!(build_request(&q(100), &ctx, SystemTime::now()).unwrap().is_some());
+        assert!(build_request(&q(101), &ctx, SystemTime::now()).unwrap().is_none());
+    }
     use std::{collections::BTreeMap, time::Duration};
 
     const REFUSED_429: &[u8] =

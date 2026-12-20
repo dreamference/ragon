@@ -64,6 +64,17 @@ def test_every_script_parses(script: Path) -> None:
         assert os.access(script, os.X_OK)
 
 
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_no_bare_double_bracket_statement_under_set_e(script: Path) -> None:
+    # macOS /bin/bash is 3.2: a failing standalone `[[ ... ]]` does not trip `set -e` there.
+    bare = [
+        n
+        for n, line in enumerate(script.read_text().splitlines(), 1)
+        if re.match(r"\s*\[\[.*\]\]\s*$", line)
+    ]
+    assert not bare, f"{script.name}: bare [[ ]] on lines {bare}; use `if` or `|| exit`"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS forge common.sh requires POSIX bash")
 def test_the_pin_is_complete() -> None:
     run(["bash", "-c", f". {FORGE}/common.sh; refuse_unpinned"])
@@ -248,7 +259,7 @@ def test_sign_dry_run_signs_with_the_hardened_runtime_then_notarises(tmp_path: P
     assert "--verify" in lines[2]
     assert "entitlements" not in plan
     assert "shasum -a 256" in lines[3]
-    assert "ditto" in lines[4] and "notarize.sh" in lines[5]
+    assert "ditto" in lines[4] and "--keepParent" not in lines[4] and "notarize.sh" in lines[5]
     refused = run(
         [str(FORGE / "sign.sh"), str(tmp_path)], env={"MAC_SIGN_IDENTITY": ""}, check=False
     )
@@ -327,6 +338,30 @@ def test_the_installer_without_a_root_only_prints_and_refuses_bad_paths(tmp_path
         check=False,
     )
     assert evil.returncode == 2
+    dotdot = install(tmp_path, "--root", f"{tmp_path}/../escape", "--dry-run")
+    assert dotdot.returncode == 2
+    dotdot_bin = run(
+        [
+            str(FORGE / "install_daemons.sh"),
+            "--bin",
+            "/usr/local/../etc/forgejo",
+            "--data",
+            "/d",
+            "--backups",
+            "/b",
+            "--log",
+            "/l",
+        ],
+        check=False,
+    )
+    assert dotdot_bin.returncode == 2
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n")
+    folder = tmp_path / "Library" / "LaunchDaemons"
+    folder.mkdir(parents=True)
+    (folder / "ai.dreamference.ragon-forge.plist").symlink_to(victim)
+    sym = install(tmp_path, "--root", str(tmp_path), "--dry-run")
+    assert sym.returncode == 2 and victim.read_text() == "keep\n"
 
 
 # ---- the backup --------------------------------------------------------------------------------
@@ -691,3 +726,17 @@ def test_failed_signed_sum_verification_keeps_previous_manifest(
     assert (out / "forgejo.zip").read_bytes() == previous_zip
     assert (out / "forgejo.unsigned.sha256").read_bytes() == build_sum
     assert not list(out.glob(".forge-sign.*"))
+
+
+@needs_macos_forge_bash
+def test_the_backup_runs_with_only_itself_beside_the_binary(tmp_path: Path) -> None:
+    # The daemon runs backup.sh from the folder of the installed binary (docs/dev/macos-forge.md):
+    # the pin and common.sh are not installed there, so the script must not source them.
+    shutil.copy2(FORGE / "backup.sh", tmp_path / "backup.sh")
+    result = run(
+        [str(tmp_path / "backup.sh"), "forgejo", str(tmp_path / "d"), str(tmp_path / "b")],
+        env={"DRY_RUN": "1"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "publish" in result.stdout

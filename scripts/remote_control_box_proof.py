@@ -49,6 +49,7 @@ REPO = Path(__file__).resolve().parent.parent
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 PRIMARY_ID = "t15-box-primary"
 SOCKETS = "/tmp/codex-rc-*"
+LOG_LINES = 8
 ACCOUNTS = ("admin", "owner-a", "owner-b", "other")
 LEGS = {"codex": "owner-a", "ragon": "owner-b"}
 CHECKS = (
@@ -236,6 +237,17 @@ async def serve_gate(args: argparse.Namespace, work: Path, accounts_port: int, r
         raise SystemExit("the gate's certificate was not staged")
     state = work / "state"
     state.mkdir(exist_ok=True)
+    # A primary's node file, as setup writes it: `/ragon/v1/info` names the node and its accounts.
+    # The launcher pins the CA under that id and names this host to Codex as the pinned primary;
+    # without it, Codex accepts a remote-control URL only on loopback.
+    node = {
+        "node_id": PRIMARY_ID,
+        "name": args.name,
+        "primary_id": PRIMARY_ID,
+        "primary_name": args.name,
+        "accounts": True,
+    }
+    (state / "node.json").write_text(json.dumps(node))
     upstream_host, _, upstream_port = args.model_upstream.rpartition(":")
     gate = ModelGateService(
         (args.bind, args.port),
@@ -637,7 +649,7 @@ class Run:
             f"{args.codex_bin} remote-control",
             "codex-host.log",
         )
-        passed = self.controller("codex")
+        passed = self.controller("codex") or self.tail("codex-host.log", "relay-forward.log")
         self.stop_last(2)
         self.start(
             args.host,
@@ -646,9 +658,17 @@ class Run:
             f"SSL_CERT_FILE={work}/homes/trust.pem {self.ragon} remote-control",
             "ragon-host.log",
         )
-        passed &= self.controller("ragon")
+        passed &= self.controller("ragon") or self.tail("ragon-host.log")
         self.stop_last(1)
         return passed
+
+    def tail(self, *logs: str) -> bool:
+        """The last lines of a failed leg's host logs, so a run without --keep still says why."""
+        for log in logs:
+            text = self.box.ssh(self.args.host, f"tail -n {LOG_LINES} {self.work}/{log}", False)
+            for row in text.splitlines():
+                say(f"T15B-LOG {log}: {row[:200]}")
+        return False
 
     def controller(self, leg: str) -> bool:
         """One leg's checks, run on the primary; their lines are passed on."""

@@ -955,4 +955,85 @@ mod tests {
         assert_eq!(TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)), None);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn secret_paths_lists_the_data_dir_first_then_each_root_without_repeats() {
+        let dir = PathBuf::from("data");
+        let root = PathBuf::from("node");
+        let paths = TelegramConfig::secret_paths(&dir, &[root.clone(), root.clone()]);
+        assert_eq!(
+            paths,
+            vec![
+                dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+                root.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+                root.join(".config").join("dreamference").join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+            ]
+        );
+        // A root equal to the data dir adds nothing for its own secrets folder.
+        assert_eq!(TelegramConfig::secret_paths(&dir, std::slice::from_ref(&dir)).len(), 2);
+        assert_eq!(TelegramConfig::secret_paths(&dir, &[]), vec![TelegramConfig::secret_path(&dir)]);
+    }
+
+    #[test]
+    fn users_in_and_has_json_token_read_telegram_json_alone() {
+        let dir = scratch("users-in");
+        assert!(TelegramConfig::users_in(&dir).is_empty() && !TelegramConfig::has_json_token(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(TelegramConfig::path(&dir), r#"{"token":"  ","users":[7,"x",9]}"#).unwrap();
+        assert_eq!(TelegramConfig::users_in(&dir), vec![7, 9], "non-integer entries are skipped");
+        assert!(!TelegramConfig::has_json_token(&dir), "a blank token is no token");
+        std::fs::write(TelegramConfig::path(&dir), r#"{"token":"1:abc"}"#).unwrap();
+        assert!(TelegramConfig::has_json_token(&dir));
+        assert!(TelegramConfig::users_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_space() {
+        assert_eq!(clean_bot_token("  123:abc\n"), Some("123:abc".to_string()));
+        assert_eq!(clean_bot_token(""), None);
+        assert_eq!(clean_bot_token(" \n"), None);
+        assert_eq!(clean_bot_token("nocolon"), None);
+        assert_eq!(clean_bot_token("12 3:abc"), None);
+        assert_eq!(clean_bot_token("123:a\tbc"), None);
+    }
+
+    #[test]
+    fn wechat_state_update_merges_onto_the_file_and_skips_the_write_when_nothing_changed() {
+        let dir = scratch("wechat-state");
+        std::fs::create_dir_all(&dir).unwrap();
+        WechatState::update(&dir, |s| s.cursor = "c1".into());
+        WechatState::update(&dir, |s| s.paused_until = 42);
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c1", 42, false));
+        // A no-op change leaves the file alone (a deleted file stays deleted).
+        std::fs::remove_file(WechatState::path(&dir)).unwrap();
+        WechatState::update(&dir, |_| {});
+        assert!(!WechatState::path(&dir).exists());
+        // Only a literal true sets version_refused.
+        std::fs::write(WechatState::path(&dir), r#"{"version_refused":"true","paused_until":"x"}"#).unwrap();
+        let loose = WechatState::load(&dir);
+        assert!(!loose.version_refused && loose.paused_until == 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_token_needs_a_colon_and_no_whitespace() {
+        assert_eq!(clean_bot_token("  12:abc\n").as_deref(), Some("12:abc"));
+        for bad in ["", "   ", "nocolon", "12:ab cd"] {
+            assert!(clean_bot_token(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_whitespace() {
+        assert_eq!(clean_bot_token("123:abc\n").as_deref(), Some("123:abc"));
+        assert_eq!(clean_bot_token("  123:abc  ").as_deref(), Some("123:abc"));
+        assert_eq!(clean_bot_token(""), None);
+        assert_eq!(clean_bot_token(" \n"), None);
+        assert_eq!(clean_bot_token("nocolon"), None);
+        assert_eq!(clean_bot_token("123: abc"), None);
+        assert_eq!(clean_bot_token("123:a\tbc"), None);
+        assert_eq!(clean_bot_token("123:abc\n456:def"), None);
+    }
 }

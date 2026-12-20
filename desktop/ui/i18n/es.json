@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Este cambio se descartó porque cambió la página o el nodo. Pregunta de nuevo para preparar otro.",
   "admin.ask.review.discarded": "Descartado. No cambió nada.",
   "admin.ask.review.blocked": "Este cambio no se puede preparar aquí. Usa los controles de la propia página.",
+  "admin.ask.review.noMatch": "Nada en este nodo coincide con lo que nombra este cambio. Indica cuál quieres decir o usa los controles de la propia página.",
   "admin.ask.review.secretField": "Este cambio necesita un secreto o un archivo. Introdúcelo en la página.",
   "admin.ask.review.typeNode": "Escribe {node} para confirmar.",
   "admin.ask.review.noChatConfirm": "Las palabras del chat nunca confirman un cambio. Usa Revisar y confirmar.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "Totales de la flota desde el principal. Las fechas están en UTC.",
   "admin.usage.usageText.period": "{from} hasta {to} (UTC) · {by}",
   "admin.palette.palette.search": "Buscar comandos",
-  "admin.palette.palette.hint": "Arriba y abajo eligen, Intro selecciona, Escape cierra."
+  "admin.palette.palette.hint": "Arriba y abajo eligen, Intro selecciona, Escape cierra.",
+  "admin.shell.en.refusal.insecureOrigin": "No se cambió nada: esta página se abrió por http sin cifrar, donde el navegador no puede preparar la comprobación de la contraseña. Abre este nodo en su dirección https, o en el propio nodo, e inténtalo de nuevo."
 }

@@ -143,6 +143,13 @@ def test_a_node_with_no_account_tells_its_own_machine_it_may_make_the_first(node
     status, body = ask(node, "GET", "/ragon/v1/setup")
     assert status == 200
     assert body["setup"] is True and body["local"] is True
+    assert body["accounts"] is True
+
+
+def test_setup_local_is_loopback_only_and_says_accounts_stay_on_once_an_account_exists(node):
+    first_account(node)
+    body = ask(node, "GET", "/ragon/v1/setup")[1]
+    assert body["setup"] is False and body["accounts"] is True and body["local"] is True
 
 
 def test_the_first_account_is_made_by_the_first_run_form_path_at_either_address(node):
@@ -261,7 +268,7 @@ def test_the_readiness_wait_trusts_the_nodes_pinned_certificate_before_it_asks()
     """
     source = (ROOT / "ragon-rs" / "src" / "lib.rs").read_text(encoding="utf-8")
     body = source.split("pub async fn prepare_args", 1)[1]
-    wait = body.find("wait_for_model(&host)")
+    wait = body.find("wait_for_model_within(&host")
     assert wait > 0
     before = body[:wait]
     assert "trust_node_ca" in before or "trust_pinned_ca" in before or "auth::pin" in before, (

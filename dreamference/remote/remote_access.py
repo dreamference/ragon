@@ -181,6 +181,7 @@ class RemoteAccess:
         ssh_to: str | None = None,
         box_only: bool = False,
         ca_scope: str | None = None,
+        narrow_ca: bool = False,
     ) -> int:
         """Sets up remote access, or brings it up to date.
 
@@ -192,6 +193,8 @@ class RemoteAccess:
             box_only: Deploy the box and stop: nothing runs on the node.
             ca_scope: The domain a new CA may sign under; by default the parent of the box's name
                 (`remote.dreamference.ai` → `dreamference.ai`). Ignored once the CA exists.
+            narrow_ca: Remake a wide (pre-0.9.11) CA constrained to the control plane's and the
+                relay's names and reissue the certificates; every enrolled client must join again.
 
         Returns:
             int: The exit status.
@@ -200,6 +203,7 @@ class RemoteAccess:
         if run is None:
             return code
         run["yes"] = yes
+        run["narrow_ca"] = narrow_ca
         for line in cls.plan_lines(
             run["dns_name"], run["overlay_name"], run["ssh_to"], box_only, run["scope"]
         ):
@@ -243,8 +247,13 @@ class RemoteAccess:
                 "Give the box's public name, e.g. remote.example.org."
             )
             return None, 2
-        if not RemoteSettings.in_scope(dns_name, scope):
-            print(f"❌ {dns_name} is not under the CA scope {scope}.")
+        reason = RemoteSettings.unsafe_host_reason(dns_name) or (
+            None
+            if RemoteSettings.in_scope(dns_name, scope)
+            else f"is not under the CA scope {scope}"
+        )
+        if reason:
+            print(f"❌ {dns_name} {reason}. Nothing was set up.")
             return None, 2
         node_id = cls._node_id()
         if not node_id:
@@ -326,9 +335,17 @@ class RemoteAccess:
             bool: Whether all exist afterwards.
         """
         print("🔐 Certificates…")
-        if not RemoteCertificateAuthority.ensure(
-            list(dict.fromkeys([run["dns_name"], RemoteSettings.relay_name(run["dns_name"])]))
-        ):
+        names = list(dict.fromkeys([run["dns_name"], RemoteSettings.relay_name(run["dns_name"])]))
+        if RemoteCertificateAuthority.is_wide(names):
+            if run.get("narrow_ca"):
+                print(
+                    f"🔐 Remaking the CA for {', '.join(names)}; every enrolled client must join again."
+                )
+                if not RemoteCertificateAuthority.rotate(names):
+                    return False
+            else:
+                print(f"⚠️  {RemoteCertificateAuthority.wide_notice(run['dns_name'])}")
+        if not RemoteCertificateAuthority.ensure(names):
             return False
         run["control"] = RemoteCertificateAuthority.issue("control-plane", [run["dns_name"]])
         run["relay"] = RemoteCertificateAuthority.issue("relay", [run["dns_name"]])
@@ -764,6 +781,10 @@ class RemoteAccess:
             RemoteSettings.path("certs", "control-plane.crt")
         )
         public = RemoteSettings.public_certificate()
+        if RemoteCertificateAuthority.is_wide(
+            list(dict.fromkeys([dns_name, RemoteSettings.relay_name(dns_name)]))
+        ):
+            print(f"Node CA:    ⚠️ {RemoteCertificateAuthority.wide_notice(dns_name)}")
         if expiry is not None:
             days = int((expiry.timestamp() - time.time()) // 86400)
             print(
@@ -980,6 +1001,10 @@ class RemoteAccess:
             .lower()
             .rstrip(".")
         )
+        reason = RemoteSettings.unsafe_host_reason(relay_name)
+        if reason:
+            print(f"❌ {relay_name} {reason}. No client would join through it.")
+            return 2
         if not RemoteRelayCertificate.valid_name(relay_name, dns_name):
             print(f"❌ {relay_name!r} cannot be the relay's name: it must differ from {dns_name}.")
             return 2
@@ -1261,10 +1286,27 @@ class RemoteAccess:
             Optional[Dict[str, Any]]: The bundle, or None.
         """
         options = options or BundleOptions()
+        overlay_domain = record.get("overlay_domain", OVERLAY_DOMAIN)
+        for role, host in (
+            ("management", record["dns_name"]),
+            ("relay", RemoteSettings.relay_name(record["dns_name"])),
+        ):
+            reason = RemoteSettings.unsafe_host_reason(host, (overlay_domain,))
+            if reason:
+                print(
+                    f"❌ The {role} host {host} {reason}; no client would join, so no bundle was made."
+                )
+                return None
         tls = ModelGateTls.directory()
         # Older nodes may not have issued one or both certificates yet.
         gate_ca = tls / CA_CERT
         web_ca = tls / "web-ca.pem"
+        # The per-node Matrix CA (spec section 8): the phone installs it by hand for Element X, so the
+        # bundle carries it with its fingerprint to compare. Absent until the homeserver is on the overlay.
+        from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
+
+        matrix_ca = MatrixCertificateAuthority.ca_certificate()
+        matrix_text = matrix_ca.read_text() if matrix_ca.is_file() else ""
         extra = {} if options.minutes is None else {"minutes": options.minutes}
         key = RemoteControlPlane.setup_key(
             record["dns_name"], token, f"client {client}", ephemeral=options.ephemeral, **extra
@@ -1275,6 +1317,8 @@ class RemoteAccess:
             "version": 1,
             "gate_ca": gate_ca.read_text() if gate_ca.is_file() else "",
             "web_ca": web_ca.read_text() if web_ca.is_file() else "",
+            "matrix_ca": matrix_text,
+            "matrix_ca_fingerprint": RemotePublicCertificate.fingerprint(matrix_text) or "",
             "node": node_id,
             "name": socket.gethostname(),
             "ca": RemoteCertificateAuthority.ca_certificate().read_text()

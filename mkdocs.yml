@@ -133,9 +133,13 @@ nav:
       - Accounts: nodes/accounts.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md
       - Away from home: nodes/remote.md
+      - Sessions on other nodes: nodes/remote-sessions.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
       - Windows on AMD Ryzen AI Max: nodes/windows.md
+      - Sidecars on every node: nodes/sidecars.md
+      - Windows node sidecars: nodes/windows-sidecars.md
+      - macOS node sidecars: nodes/mac-sidecars.md
       - Linux on AMD Ryzen AI Max: nodes/amd-linux.md
       - Troubleshooting: nodes/troubleshooting.md
   - Reference:

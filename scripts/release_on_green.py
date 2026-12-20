@@ -223,6 +223,9 @@ class ReleaseOnGreen:
             "gh", "workflow", "run", RELEASE_WORKFLOW, "--repo", self.repo, "--ref", "main",
             "-f", f"version={version}", "-f", "prerelease=false", "-f", "draft=false",
             "-f", f"generated_notes={'false' if notes else 'true'}",
+            # release.yml defaults this to false; without it the x86-64 Linux and Mac clients are not
+            # built and release_asset_check.py fails the run after ~40 minutes.
+            "-f", "build_clients=true",
         ]  # fmt: skip
         if self.api("commits/main")["sha"] != head:
             raise SkipError("main moved while deciding; the next evaluation decides")

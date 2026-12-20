@@ -604,3 +604,47 @@ fn local_state_links_are_refused_and_fixed_temp_paths_are_untouched() {
     ragon_names::store::write_private(&dir.join("data.json"), b"new").unwrap();
     assert_eq!(std::fs::read(&outside).unwrap(), b"sentinel");
 }
+
+#[test]
+fn ipv6_forms_that_carry_a_private_ipv4_are_refused() {
+    for a in ["::a00:1", "::7f00:1", "64:ff9b::7f00:1", "64:ff9b::a00:1", "2002:7f00:1::", "2002:a00:1::", "2002:c0a8:101::", "fec0::1"] {
+        assert!(ragon_names::rules::check_address(a).is_err(), "{a}");
+    }
+    for a in ["64:ff9b::808:808", "2002:808:808::", "2606:4700::1111"] {
+        assert!(ragon_names::rules::check_address(a).is_ok(), "{a}");
+    }
+}
+
+#[test]
+fn a_pending_claim_another_key_won_is_dropped_so_another_name_can_be_claimed() {
+    struct Via<'a>(&'a Mutex<Service<MemoryZone>>, Cell<usize>);
+    impl Transport for Via<'_> {
+        fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
+            self.1.set(self.1.get() + 1);
+            if self.1.get() == 1 { return Err("lost response".into()); }
+            let req = Request { method: "POST".into(), path: path.into(), body: body.into(), peer: peer(1) };
+            let answer = self.0.lock().unwrap().handle(&req, NOW + 1);
+            Ok((answer.status, answer.body))
+        }
+    }
+    let service = Mutex::new(setup().0);
+    let dir = tmp("pending-lost");
+    let t = Via(&service, Cell::new(0));
+    let n = NodeNames { dir: dir.clone(), transport: &t, airgapped_on: false };
+    let show = |_: &str| Ok(());
+    assert!(n.claim_with("first", A1, NOW, show).is_err());
+    // Another node takes the name while the reply was lost.
+    let r = post(&mut service.lock().unwrap(), 9, "/v1/claim", claim_req(&key(9), "first", A2, NOW), NOW);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(n.claim_with("first", A1, NOW + 1, show).is_err());
+    n.claim_with("second", A1, NOW + 1, show).unwrap();
+    assert_eq!(n.held().unwrap().name, "second");
+}
+
+#[test]
+fn the_service_binary_refuses_a_non_loopback_listener_with_an_error() {
+    let data = tmp("listen");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-names-service"))
+        .args(["--listen", "0.0.0.0:0", "--zone", "names.test", "--data"]).arg(&data).output().unwrap();
+    assert!(!out.status.success(), "exit {:?}", out.status.code());
+}

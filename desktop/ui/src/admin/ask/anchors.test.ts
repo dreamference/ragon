@@ -115,4 +115,17 @@ describe("takeMeThere", () => {
     later.mock.calls[0][0]();
     expect(button.classList.contains(HIGHLIGHT_CLASS)).toBe(false);
   });
+  it("focuses the section itself when its first control is a destination of its own (r7 row 52)", async () => {
+    // The invite section of the Accounts page: its first control is the Role select, with its own id.
+    const { nav } = make('<section data-ask-page="accounts" data-ask-id="node.user.invite" aria-label="Create invite"><form>'
+      + '<select data-ask-page="accounts" data-ask-id="node.user.invite.role"><option>user</option></select></form></section>');
+    expect(await takeMeThere(nav, { node: "n", page: "accounts", control: "node.user.invite" }, vi.fn())).toBe(true);
+    expect(document.activeElement?.closest("[data-ask-id]")?.getAttribute("data-ask-id")).toBe("node.user.invite");
+    expect(document.querySelector("section")!.classList.contains(HIGHLIGHT_CLASS)).toBe(true);
+  });
+  it("still focuses a plain first control of a section that has no id of its own inside", async () => {
+    const { nav } = make('<section data-ask-page="accounts" data-ask-id="node.user.invite"><input name="x"></section>');
+    await takeMeThere(nav, { node: "n", page: "accounts", control: "node.user.invite" }, vi.fn());
+    expect(document.activeElement).toBe(document.querySelector("input"));
+  });
 });
