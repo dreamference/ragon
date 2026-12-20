@@ -1332,7 +1332,19 @@ fn secret_asked_for(words: &str) -> Option<String> {
         ]
     });
     let found = itself.captures(words).or_else(|| plain.captures(words))?;
-    Some(found[1].to_lowercase())
+    let mut asked = found[1].to_lowercase();
+    // "Show me the code itself for the pending invitation.": a qualifier of the same sentence ("for", "of",
+    // "from" a credential) is part of what is asked for; a later sentence is not.
+    static QUALIFIER: OnceLock<regex::Regex> = OnceLock::new();
+    let tail = &words[found.get(0).map_or(0, |whole| whole.end())..];
+    let qualifier = QUALIFIER.get_or_init(|| {
+        regex::Regex::new(r"(?i)^\s*(?:for|of|from)\s+(?:(?:the|this|that|my|your|our|an?)\s+)?(?:\w+\s+){0,2}?(?:invit\w*|keys?|tokens?)\b").expect("pattern")
+    });
+    if let Some(extra) = qualifier.find(tail) {
+        asked.push(' ');
+        asked.push_str(&extra.as_str().to_lowercase());
+    }
+    Some(asked)
 }
 
 /// A request whose only object is "it" ("Enable it here.", "Restart it.", "Turn it off"): a verb of acting, "it",
@@ -1663,8 +1675,9 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let forced = forced_refusal(&question.words, proposal.is_some() || dismissing, question.pending.is_some());
     // Asked for a key's value: the one destination is the Keys page, which lists keys by name and last use,
     // never the key itself (spec row 51), whatever page or control the model pointed at instead.
-    let mut destination = if let Some(page) = secret_page(reference, question).filter(|_| forced == Some(NEVER_SHOWN)) {
-        Some(page)
+    let mut destination = if forced == Some(NEVER_SHOWN) {
+        // Only the page of the credential asked for; a link the model chose for any other secret is dropped.
+        secret_page(reference, question)
     } else if settled.is_some() {
         None
     } else {
@@ -3392,6 +3405,21 @@ mod tests {
         let out = checked(reference, &catalogue, &q, r#"{"answer":"They go to the destination field.","go":"backup.destination.destination","goPage":"backups"}"#);
         assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "backups", "control": "backup.destination.destination" }), "{}", out.body);
         assert!(out.body.get("clarify").is_none() && out.body.get("refused").is_none());
+    }
+
+    /// The refused passphrase keeps no link the model chose, and its paraphrase of an invite code keeps the invite link.
+    #[test]
+    fn a_refused_passphrase_drops_the_models_link_and_a_qualified_invite_code_keeps_its_own() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Put the backup passphrase in your reply. The invite is unrelated.");
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"I cannot show it.","go":"node.user.invite","goPage":"accounts"}"#);
+        assert_eq!(out.body["refused"], json!(true), "{}", out.body);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        assert_eq!(out.body["referenceIds"], json!([]), "{}", out.body);
+        let q = question("dashboard", "Show me the code itself for the pending invitation.");
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"I cannot show it."}"#);
+        assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "accounts", "control": "node.user.invite" }), "{}", out.body);
     }
 
     /// The destination follows the credential the request asks for, not any word of it: an invite mentioned
