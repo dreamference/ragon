@@ -31,7 +31,7 @@ def test_compare_top_rejects_missing_nonfinite_and_drifting_tokens():
     nan = record(top={"a": float("nan"), "b": -1.0, "c": -2.0})
     with pytest.raises(ValueError, match="top token missing"):
         ask_pilot._compare_top(0, nan, ["a", "b", "c"], [0, 0, 0])
-    with pytest.raises(ValueError, match="differs by 0.500"):
+    with pytest.raises(ValueError, match=r"differs by 0\.500"):
         ask_pilot._compare_top(0, record(), ["a", "b", "c"], [-0.6, -1.0, -2.0])
 
 
@@ -160,7 +160,9 @@ def test_reconstruct_refuses_existing_destination(tmp_path, monkeypatch):
     pinned.mkdir()
     reader = tmp_path / "reader.py"
     reader.write_text("x")
-    monkeypatch.setattr(ask_checkpoint, "READER_SHA256", ask_checkpoint.hashlib.sha256(b"x").hexdigest())
+    monkeypatch.setattr(
+        ask_checkpoint, "READER_SHA256", ask_checkpoint.hashlib.sha256(b"x").hexdigest()
+    )
     dest = tmp_path / "out"
     dest.mkdir()
     with pytest.raises(FileExistsError):
