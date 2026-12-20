@@ -1024,4 +1024,16 @@ mod tests {
             assert!(clean_bot_token(bad).is_none(), "{bad:?}");
         }
     }
+
+    #[test]
+    fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_whitespace() {
+        assert_eq!(clean_bot_token("123:abc\n").as_deref(), Some("123:abc"));
+        assert_eq!(clean_bot_token("  123:abc  ").as_deref(), Some("123:abc"));
+        assert_eq!(clean_bot_token(""), None);
+        assert_eq!(clean_bot_token(" \n"), None);
+        assert_eq!(clean_bot_token("nocolon"), None);
+        assert_eq!(clean_bot_token("123: abc"), None);
+        assert_eq!(clean_bot_token("123:a\tbc"), None);
+        assert_eq!(clean_bot_token("123:abc\n456:def"), None);
+    }
 }
