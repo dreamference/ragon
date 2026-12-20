@@ -62,6 +62,9 @@ jobs:
           Get-CimInstance Win32_VideoController | ForEach-Object { "GPU: $($_.Name), driver $($_.DriverVersion)" }
           rustc --version
           cargo --version
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
       - name: Sidecar crates
         shell: powershell
         env:
@@ -72,6 +75,17 @@ jobs:
           # workspace root: cargo walking up from a sidecar crate or from a path dependency such as
           # ../airgapped stops there. Moved aside in this checkout only, each crate is its own root.
           if (Test-Path ragon-rs/Cargo.toml) { Move-Item ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher -Force }
+          # In the standalone checkout the log crate supplies its own workspace defaults.
+          @'
+          [workspace]
+          [workspace.dependencies]
+          flate2 = "1.1.8"
+          hmac = "0.12.1"
+          regex = "1.12.3"
+          serde_json = "1"
+          sha2 = "0.10"
+          tempfile = "3.23.0"
+          '@ | Add-Content -Encoding ascii ragon-rs/log/Cargo.toml
           $failed = @()
           foreach ($crate in $env:SIDECAR_CRATES -split ' ') {
             if (-not (Test-Path "$crate/Cargo.toml")) { "skip $crate (not on this branch)"; continue }
@@ -80,4 +94,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed += $crate }
             "::endgroup::"
           }
+          $env:RAGON_REQUIRE_NODE = '1'
+          cargo test --release --manifest-path ragon-rs/web/Cargo.toml --test server a_mini_app_page_pairs_and_launches_over_real_http
+          if ($LASTEXITCODE -ne 0) { $failed += 'web Mini App' }
           if ($failed) { throw "cargo test failed in: $($failed -join ', ')" }
