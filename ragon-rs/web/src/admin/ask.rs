@@ -1817,16 +1817,7 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     let action = field(propose, "action");
     let entry = reference.actions.get(action).filter(|entry| entry.get("proposable").and_then(Value::as_bool) == Some(true)).ok_or_else(Vec::new)?;
     let declared = entry.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let mut inputs = propose.get("inputs").cloned().unwrap_or_else(|| json!({}));
-    // A switch nobody asked for is off: a required true-or-false input the model left out is false, the
-    // safe side of every such switch (wipe, force, acknowledge), and never a missing value to ask for.
-    if let Some(given) = inputs.as_object_mut() {
-        for (name, spec) in &declared {
-            if spec.get("kind").and_then(Value::as_str) == Some("bool") && spec.get("optional").and_then(Value::as_bool) != Some(true) && spec.get("pageOnly").and_then(Value::as_bool) != Some(true) {
-                given.entry(name.clone()).or_insert(json!(false));
-            }
-        }
-    }
+    let inputs = propose.get("inputs").cloned().unwrap_or_else(|| json!({}));
     let given = inputs.as_object().ok_or_else(Vec::new)?;
     for (name, _) in given {
         let spec = declared.get(name).ok_or_else(Vec::new)?;
