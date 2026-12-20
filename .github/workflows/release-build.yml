@@ -342,6 +342,11 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends xvfb
           npx playwright install --with-deps chromium
+          # The look and theme specs skip without RAGON_LOOK_DIR (they save pictures there): give them one.
+          export RAGON_LOOK_DIR="$RUNNER_TEMP/look"
+          mkdir -p "$RAGON_LOOK_DIR"
+          # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
+          export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           xvfb-run -a npm run e2e 2>&1 | tee e2e.log
           # A skipped spec guards nothing. Only the three fixture-bound specs may skip here: they need
           # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
