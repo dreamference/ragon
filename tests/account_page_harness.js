@@ -17,21 +17,31 @@ process.stdin.on("end", async () => {
   const byId = (id) => (els[id] ||= Object.assign(make(), { id }));
   byId("ragon-i18n").textContent = "{}";
   byId("pair-kind").value = input.kind;
+  byId("new-password-row").hidden = true; // as account.html ships it
   const sent = [];
   const document = { getElementById: byId, createElement: make, documentElement: { lang: "en" } };
   const store = { "ragon.account.token": "t" };
   const localStorage = { getItem: (k) => store[k] || null, setItem() {}, removeItem() {} };
   const fetch = async (path, init) => {
     sent.push({ method: init.method, path, body: init.body ? JSON.parse(init.body) : null });
-    const body = input.answers[init.method + " " + path];
-    return { ok: body !== undefined, status: body !== undefined ? 200 : 404, text: async () => JSON.stringify(body ?? {}) };
+    let body = input.answers[init.method + " " + path];
+    // An array answers the same request once per entry, in order; {__status, __body} sets the status.
+    if (Array.isArray(body)) body = body.length > 1 ? body.shift() : body[0];
+    const status = body && body.__status ? body.__status : body !== undefined ? 200 : 404;
+    if (body && body.__status) body = body.__body;
+    return { ok: status < 400, status, json: async () => body ?? {}, text: async () => JSON.stringify(body ?? {}) };
   };
   const sandbox = { document, localStorage, fetch, console: { warn() {}, log() {} }, location: { reload() {} },
     window: {}, Promise, JSON, Date, Object, Array, Error, String, Number, Uint8Array, encodeURIComponent, setTimeout };
   sandbox.window = sandbox;
   vm.runInNewContext(input.js, sandbox);
   await new Promise((r) => setTimeout(r, 50));
+  for (const form of input.submits || []) {
+    byId("username").value = form.username; byId("password").value = form.password; byId("new-password").value = form.new_password || "";
+    byId("signin").listeners.submit({ preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 50));
+  }
   if (input.click) { byId(input.click).listeners.click(); await new Promise((r) => setTimeout(r, 50)); }
   const rows = (id) => byId(id).children.map((tr) => tr.children.map((td) => td.textContent));
-  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), sent, code: byId("pairing-code").textContent }));
+  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), sent, code: byId("pairing-code").textContent, newPasswordRowHidden: byId("new-password-row").hidden, status: byId("status").textContent }));
 });
