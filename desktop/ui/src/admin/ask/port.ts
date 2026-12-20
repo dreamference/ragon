@@ -96,9 +96,9 @@ export interface AskTicket {
 export interface AskActionPort {
   review(proposal: AskProposal, words: string): Promise<AskTicket | { refused: string }>;
   execute(request: Request, ticket: AskTicket, typed: string | undefined, proof?: string): Promise<Result | StepUpRequired>;
-  cancel?(ticket: AskTicket): Promise<void>;
+  cancel?(ticket: AskTicket, review?: string): Promise<void>;
   /** Ends the conversation's review of a card dismissed before it had a ticket: its id issues nothing later. */
-  discard?(review: string): Promise<void>;
+  discard?(review: string, intent?: boolean): Promise<void>;
 }
 
 export interface AskPorts { answer: AskAnswerPort; actions?: AskActionPort }
