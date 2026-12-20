@@ -23,6 +23,22 @@ function findRagon(): string | null {
   return null;
 }
 
+function hasRevokePage(version: string): boolean {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  return major > 0 || minor > 9 || (minor === 9 && patch >= 11);
+}
+
+it.each([
+  ["0.9.10", false],
+  ["0.9.11", true],
+  ["0.10.0", true],
+  ["1.0.0", true],
+] as const)("checks revoke page support for %s", (version, supported) => {
+  expect(hasRevokePage(`ragon ${version}`)).toBe(supported);
+});
+
 const RAGON = findRagon();
 if (!RAGON && process.env.RAGON_RELEASE_GATE === "1") {
   throw new Error("RAGON_RELEASE_GATE=1 but no ragon binary (RAGON_BIN or PATH)");
@@ -64,7 +80,9 @@ async function page(url: string, cookie: string): Promise<{ window: Window; scri
   window.document.documentElement.innerHTML = html;
   const src = /<script src="([^"]+)"/.exec(html)?.[1];
   if (!src) throw new Error(`${url} loads no script`);
-  const script = await (await fetch(base + src)).text();
+  const response = await fetch(base + src, { headers: { cookie } });
+  expect(response.status, src).toBe(200);
+  const script = await response.text();
   // The page's own fetch goes to the live server, as a browser on that origin would.
   (window as unknown as { fetch: unknown }).fetch = (target: string, init: RequestInit = {}) =>
     fetch(new URL(target, base), { ...init, headers: { ...(init.headers as Record<string, string>), origin: base, cookie } });
@@ -122,8 +140,7 @@ describe.skipIf(!RAGON)("ragon web /pair and /devices pages against a live serve
 
   it("/devices.js: the revoke form of the real page ends the real pairing", async (context) => {
     // The scripted owner page ships from 0.9.11; an older installed ragon serves the plain page.
-    const [, minor, patch] = /(\d+)\.(\d+)\.(\d+)/.exec(cli("--version"))?.slice(0, 4).map(Number) ?? [];
-    if (!(minor > 9 || (minor === 9 && patch >= 11)) && process.env.RAGON_RELEASE_GATE !== "1") context.skip();
+    if (!hasRevokePage(cli("--version")) && process.env.RAGON_RELEASE_GATE !== "1") context.skip();
     if (!cli("web", "devices").includes("live-page-phone")) {
       // Run alone: pair one device by the same page first.
       const first = await page("/pair", "");
