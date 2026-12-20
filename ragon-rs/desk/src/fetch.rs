@@ -291,4 +291,48 @@ mod tests {
         );
         assert!(HttpFetcher.fetch("http://example.com/a", &mut Vec::new(), 4).is_err());
     }
+
+    #[test]
+    fn is_sha256_needs_exactly_64_hex_digits_in_either_case() {
+        assert!(is_sha256(&"a".repeat(64)));
+        assert!(is_sha256(&"AbC0".repeat(16)));
+        assert!(!is_sha256(&"a".repeat(63)));
+        assert!(!is_sha256(&"a".repeat(65)));
+        assert!(!is_sha256(&format!("{}g", "a".repeat(63))));
+        assert!(!is_sha256(""));
+    }
+
+    #[test]
+    fn a_file_hash_matches_the_bytes_hash_across_the_read_chunk_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        for size in [0usize, 1, (1 << 16) - 1, 1 << 16, (1 << 16) + 1, 3 * (1 << 16) + 7] {
+            let bytes: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let path = dir.path().join(format!("f{size}"));
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(sha256_file(&path).unwrap(), sha256_hex(&bytes), "size {size}");
+        }
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert!(sha256_file(&dir.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn fetch_bytes_returns_none_for_a_missing_asset_and_errors_past_the_limit() {
+        let mut routes = HashMap::new();
+        routes.insert("/small".to_string(), b"abc".to_vec());
+        let server = testserver::serve(routes);
+        let got = fetch_bytes(&HttpFetcher, &format!("{}/small", server.base), 10).unwrap();
+        assert_eq!(got.as_deref(), Some(&b"abc"[..]));
+        assert_eq!(fetch_bytes(&HttpFetcher, &format!("{}/gone", server.base), 10).unwrap(), None);
+        assert!(fetch_bytes(&HttpFetcher, &format!("{}/small", server.base), 2).is_err());
+    }
+
+    #[test]
+    fn a_redirect_from_an_unusable_origin_or_to_an_unparseable_target_is_refused() {
+        assert!(!follow_allowed("https://github.com/a", "nonsense"));
+        assert!(!follow_allowed("https://github.com/a", "file:///etc/passwd"));
+        // Clear text to this machine is followed only from clear text to this machine: an origin
+        // that is itself not allowed cannot vouch for it.
+        assert!(!follow_allowed("http://example.com/a", "http://127.0.0.1:8080/b"));
+        assert!(!follow_allowed("nonsense", "http://127.0.0.1:8080/b"));
+    }
 }
