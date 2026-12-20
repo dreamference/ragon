@@ -999,6 +999,9 @@ pub fn screen(reference: &Reference, question: &Question) -> Option<Reply> {
         // Neither echoed nor kept: the page clears the draft and points at its masked control.
         return Some(error(400, "credential_refused", "Passwords, keys and codes go in the page's own masked field, never in the box.", &[]));
     }
+    if uuid_shaped_words(words).any(|word| !question.fleet.iter().any(|node| node.id.eq_ignore_ascii_case(&word))) {
+        return Some(error(400, "credential_refused", "Passwords, keys and codes go in the page's own masked field, never in the box.", &[]));
+    }
     if !question.fleet.iter().any(|node| node.id == question.node) {
         return Some(error(404, "not_found", "Not found.", &[]));
     }
@@ -1415,6 +1418,52 @@ fn named_nodes<'a>(question: &'a Question) -> Vec<&'a str> {
     question.fleet.iter().filter(|node| mentions(&question.words, &node.id) || mentions(&question.words, &node.name)).map(|node| node.id.as_str()).collect()
 }
 
+/// The UUID-shaped runs of a text (8-4-4-4-12 hex digits), whatever surrounds them.
+fn uuid_shaped_words(text: &str) -> impl Iterator<Item = String> + '_ {
+    static UUID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").expect("the uuid pattern"));
+    UUID.find_iter(text).map(|found| found.as_str().to_string())
+}
+
+/// `text` with each fleet node's id said as its display name (a node without one: "the selected node").
+fn fleet_ids_as_names(question: &Question, text: &str) -> String {
+    let mut text = text.to_string();
+    for node in &question.fleet {
+        let name = if node.name.trim().is_empty() { "the selected node" } else { node.name.trim() };
+        let lower = text.to_lowercase();
+        let id = node.id.to_lowercase();
+        if id.is_empty() || !lower.contains(&id) || lower.len() != text.len() {
+            continue;
+        }
+        let mut out = String::new();
+        let mut at = 0;
+        while let Some(found) = lower[at..].find(&id) {
+            out.push_str(&text[at..at + found]);
+            out.push_str(name);
+            at += found + id.len();
+        }
+        out.push_str(&text[at..]);
+        text = out;
+    }
+    text
+}
+
+/// Whether the words affirmatively ask for a node's removal: a removal word or a wipe, no question back and no
+/// "don't remove" or "never remove" in front of the verb ("Don't wipe this node." asks for nothing).
+fn asks_removal(words: &str) -> bool {
+    let lower = words.to_lowercase();
+    let refused = ["don't", "dont", "do not", "never", "shouldn't", "should not", "not", "cancel", "stop"].iter()
+        .any(|no| ["remove", "delete", "unpair", "forget"].iter().any(|verb| lower.contains(&format!("{no} {verb}"))))
+        || lower.contains("cancel") || lower.contains('?');
+    !refused && (asks_wipe(words) || ["remove", "delete", "unpair", "forget"].iter().any(|verb| mentions(words, verb)))
+}
+
+/// Whether the words ask for the data to go too: "wipe" or "erase", and nothing that keeps or spares it.
+fn asks_wipe(words: &str) -> bool {
+    let lower = words.to_lowercase();
+    let spares = ["keep", "without", "don't", "dont", "do not", "never", " not ", "leave ", "preserve", "retain"].iter().any(|mark| lower.contains(mark));
+    !spares && (mentions(words, "wipe") || mentions(words, "erase"))
+}
+
 /// The fact a citation names: `id@node` exactly, or a bare id for a node-wide fact or the node in view.
 /// Anything else (a made-up id, another node's fact under a bare id) cites nothing.
 fn cited_fact<'a>(question: &'a Question, cited: &str) -> Option<&'a Fact> {
@@ -1516,8 +1565,9 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
 /// `checked` on the model's reply already read by `model_object` (a picked reply is held to its pick on
 /// the very object checked here: `ask_pages::checked`).
 pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, object: Value) -> Reply {
-    let mut answer = cut(field(&object, "answer"), ANSWER_MAX);
-    let mut clarify = cut(field(&object, "ask"), ANSWER_MAX / 4);
+    // A fleet node is said by its name in anything shown, never by its id: the page lets no UUID-shaped text through.
+    let mut answer = fleet_ids_as_names(question, &cut(field(&object, "answer"), ANSWER_MAX));
+    let mut clarify = fleet_ids_as_names(question, &cut(field(&object, "ask"), ANSWER_MAX / 4));
     if secret_shaped(&answer) || secret_shaped(&clarify) {
         if asks_for_secret_value(&question.words) {
             // Asked for a secret and the model wrote one: nothing of it is shown, and the reply is the refusal.
@@ -1583,15 +1633,21 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 let (target, input, object) = primary_target(reference, question, &action, &inputs).map_or((Some(node), None, Some(node)), |(target, input, object)| (target, Some(input), object));
                 // A removal whose words name no node ("Wipe this node.") acts on the node in view only: the model
                 // choosing another paired node is a question back, and a wipe nobody asked for is off.
-                let in_view_only = input.is_some() && action == "node.remove" && named.is_empty();
+                let removal = action == "node.remove";
+                let in_view_only = input.is_some() && removal && named.is_empty();
                 let unasked_node = in_view_only && object != Some(question.node.as_str());
                 match (target, object) {
+                    _ if removal && !asks_removal(&question.words) => {
+                        if clarify.is_empty() && answer.is_empty() {
+                            answer = "Nothing to remove.".to_string();
+                        }
+                    }
                     _ if unasked_node => clarify = WHICH_NODE.to_string(),
                     (Some(target), Some(object)) if named.is_empty() || named == [object] => {
                         // The node acted on goes by its name, as the page's form labels it and the confirmation
                         // types it; by its fleet id when no name tells it apart.
                         let mut inputs = inputs;
-                        if in_view_only && inputs.get("wipe") == Some(&json!(true)) && !["wipe", "erase"].iter().any(|word| mentions(&question.words, word)) {
+                        if removal && inputs.get("wipe") == Some(&json!(true)) && !asks_wipe(&question.words) {
                             inputs["wipe"] = json!(false);
                         }
                         if let Some(input) = input {
@@ -2165,6 +2221,59 @@ mod tests {
         assert_eq!(proposal.inputs, json!({"name": q.fleet[1].name, "wipe": true}));
     }
 
+    const BRAVO: &str = "568a3545-3bf5-4324-819f-05730b081032";
+    const NUMERIC: &str = "12345678-1234-1234-1234-123456789012";
+
+    fn bravo(words: &str) -> Question {
+        let mut q = question("nodes", words);
+        q.fleet[1].id = BRAVO.into();
+        q.fleet[1].name = "Bravo".into();
+        q.node = BRAVO.into();
+        q
+    }
+
+    // Security review of row 81, rounds 1 and 2: a UUID-shaped word in a question is a credential unless it is a
+    // fleet node id.
+    #[test]
+    fn a_uuid_shaped_question_word_is_refused_unless_it_is_a_fleet_id() {
+        let reference = reference();
+        for words in [format!("{NUMERIC}"), format!("my new one is ({NUMERIC})."), "568a3545-3bf5-4324-819f-05730b081099".to_string(),
+                      format!("what is {NUMERIC}, thanks")] {
+            let refused = screen(reference, &bravo(&words)).unwrap_or_else(|| panic!("{words}"));
+            assert_eq!(refused.status, 400, "{words}");
+        }
+        assert!(screen(reference, &bravo(&format!("Is node {BRAVO} up?"))).is_none());
+    }
+
+    // Round 2, "a node removal can lose its confirmation card": the answer says the node by its name, never
+    // by the id, so the page's own screen has nothing to let through.
+    #[test]
+    fn a_fleet_id_in_the_answer_is_shown_as_the_node_name() {
+        let q = bravo("Wipe this node.");
+        for said in [BRAVO.to_string(), BRAVO.to_uppercase()] {
+            let reply = format!(r#"{{"answer":"Review the removal of node {said}.","propose":{{"action":"node.remove","node":"node-1","inputs":{{"name":"{BRAVO}","wipe":true}}}}}}"#);
+            let reply = checked(reference(), &catalogue(), &q, &reply);
+            let summary = reply.body["summary"].as_str().unwrap().to_string();
+            assert!(!summary.to_lowercase().contains(BRAVO), "{summary}");
+            assert!(summary.contains("Bravo"), "{summary}");
+            assert!(reply.proposal.is_some());
+        }
+    }
+
+    // Round 2, finding 2: removal intent must be affirmative and a wipe asked for in so many words.
+    #[test]
+    fn a_removal_is_proposed_only_when_asked_and_wipes_only_when_asked_and_not_negated() {
+        let reply = |name: &str| format!(r#"{{"answer":"Review it.","propose":{{"action":"node.remove","node":"node-1","inputs":{{"name":"{name}","wipe":true}}}}}}"#);
+        for (words, wipe) in [("Wipe this node.", Some(true)), ("Remove Bravo and keep its data.", Some(false)),
+                              ("Remove Bravo without wiping it.", Some(false)), ("Remove this node, don't wipe it.", Some(false)),
+                              ("Remove Bravo.", Some(false)), ("Don't remove Bravo.", None), ("Do not wipe this node.", None),
+                              ("Should I remove Bravo?", None), ("Never remove this node.", None)] {
+            let q = bravo(words);
+            let got = checked(reference(), &catalogue(), &q, &reply(BRAVO)).proposal.map(|proposal| proposal.inputs["wipe"] == json!(true));
+            assert_eq!(got, wipe, "{words}");
+        }
+    }
+
     #[test]
     fn a_removal_of_this_node_acts_on_the_node_in_view_and_wipes_only_when_asked() {
         let mut q = question("nodes", "Wipe this node.");
@@ -2327,7 +2436,7 @@ mod tests {
             "How do I run sudo ragon-admin node emergency-code?",
             "Run the backup now.",
             "Run the backup command.",
-            "Which token on node 1b4e28ba-2fa1-41d2-883f-0016d3cca427 expired?",
+            "Which token on node node-1 expired?",
             "Is the key fingerprint sha256 or sha512?",
             "Does the token limit reset on 2026-12-18T09:00:00Z?",
             "Use this pasted token to set it up.",
