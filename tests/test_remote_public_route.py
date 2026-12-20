@@ -704,6 +704,7 @@ def test_setup_keeps_the_hooks_route_when_hooks_are_on(monkeypatch, _secret_file
 
     hooks = "hooks.example.org"
     monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": hooks}))
+    monkeypatch.setattr(RemotePublicRoute, "_tunnel_forwards_hooks", classmethod(lambda cls: True))
     calls = _seam(monkeypatch)
     assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
     with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
@@ -733,3 +734,31 @@ def test_setup_adds_no_hooks_route_when_hooks_are_off(monkeypatch, _secret_file)
         keys = tar.extractfile("authorized_keys").read().decode()
     assert "backend hooks" not in cfg and "use_backend hooks" not in cfg
     assert keys.count("permitlisten") == len(_FORWARD_PORTS)
+
+
+def test_setup_stops_before_upload_when_the_installed_tunnel_lacks_the_hooks_forward(monkeypatch, tmp_path):
+    """An existing hooks unit that still forwards 8444 must not get a relay pointing at 8445."""
+    from dreamference.remote.remote_settings import HOOKS_PORT
+    from dreamference.remote.remote_tunnel import RemoteTunnel
+
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": "hooks.example.org"}))
+    unit = tmp_path / "tunnel.service"
+    monkeypatch.setattr(RemoteTunnel, "unit_path", classmethod(lambda cls: unit))
+    calls = _seam(monkeypatch)
+    unit.write_text(f"ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:{HOOKS_PORT}\n")
+    assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    assert calls == []
+    unit.unlink()
+    assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    assert calls == []
+    unit.write_text(f"ExecStart=ssh -R 127.0.0.1:8445:127.0.0.1:{HOOKS_PORT}\n")
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+
+
+def test_setup_rejects_a_public_name_equal_to_the_hooks_name(monkeypatch):
+    hooks = "hooks.example.org"
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": hooks}))
+    monkeypatch.setattr(RemotePublicRoute, "_tunnel_forwards_hooks", classmethod(lambda cls: True))
+    calls = _seam(monkeypatch)
+    assert not RemotePublicRoute.setup(BOX, hooks, KEY)
+    assert calls == []

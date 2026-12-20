@@ -47,6 +47,7 @@ from dreamference.remote.remote_settings import (
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
     BOX_TUNNEL_USER,
+    HOOKS_PORT,
     RemoteSettings,
 )
 
@@ -517,6 +518,18 @@ echo {PUBLIC_REMOVED_MARK}
     # -- the two operations -----------------------------------------------------------------------
 
     @classmethod
+    def _tunnel_forwards_hooks(cls) -> bool:
+        """True when the installed tunnel unit forwards the hooks listener on the hooks tunnel port."""
+        from dreamference.remote.remote_tunnel import RemoteTunnel
+
+        unit = RemoteTunnel.unit_path()
+        try:
+            text = unit.read_text()
+        except OSError:
+            return False
+        return f"{BOX_HOOKS_TUNNEL_PORT}:127.0.0.1:{HOOKS_PORT}" in text
+
+    @classmethod
     def setup(
         cls,
         control_name: str,
@@ -541,10 +554,20 @@ echo {PUBLIC_REMOVED_MARK}
         try:
             secret = cls.new_route_secret()
             hooks_name = (RemoteSettings.read() or {}).get("hooks_name") or None
+            if hooks_name and cls.server_name(public_name) == cls.server_name(hooks_name):
+                raise PublicRouteError(
+                    "the public name must differ from the hooks name: the public name would take over the hooks route"
+                )
             config = cls.haproxy_config(control_name, public_name, box_log, secret, hooks_name)
             line = cls.authorized_line(tunnel_public_key, hooks=hooks_name is not None)
         except PublicRouteError as error:
             LOG.error(f"❌ Not setting up the public route: {error}")
+            return False
+        if hooks_name and not cls._tunnel_forwards_hooks():
+            LOG.error(
+                "❌ Not setting up the public route: the installed tunnel does not forward the hooks port "
+                f"{BOX_HOOKS_TUNNEL_PORT}. Run `ragon-admin remote hooks on` again to migrate it, then retry."
+            )
             return False
         from dreamference.remote.remote_access import RemoteAccess
 
