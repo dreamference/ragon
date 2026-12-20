@@ -1404,16 +1404,16 @@ fn citation_of(fact: &Fact) -> Value {
     citation
 }
 
-/// The fact that shows a proposed change already made on the node it would run on: the forge turned on while
-/// it is on and running, or off while it is off and not running. Turning on a forge that is on but not
-/// running still starts it, so that stays a proposal.
-fn already_in_place<'a>(question: &'a Question, proposed: &Proposed) -> Option<&'a Fact> {
-    let made = match proposed.action.as_str() {
+/// The fact that shows the change `action` would make already made on `node`: the forge turned on while it
+/// is on and running, or off while it is off and not running. Turning on a forge that is on but not running
+/// still starts it, so that stays a change to make.
+fn already_in_place<'a>(question: &'a Question, action: &str, node: &str) -> Option<&'a Fact> {
+    let made = match action {
         "forge.on" => "the forge is on, running",
         "forge.off" => "the forge is off, not running",
         _ => return None,
     };
-    question.facts.iter().find(|fact| fact.id == "fact.forge.service-state" && fact.node.as_deref() == Some(proposed.node.as_str()) && fact.value == made)
+    question.facts.iter().find(|fact| fact.id == "fact.forge.service-state" && fact.node.as_deref() == Some(node) && fact.value == made)
 }
 
 /// Checks what the model wrote against the reference, the node's facts, the fleet and the catalogue;
@@ -1523,7 +1523,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     // "Forge already running: report Service state, zero submissions"). With "Turn on the forge here." earlier
     // in the session, the model repeated that turn's "the forge is currently off" and proposed it again
     // (Ask conformance r8 row 45). The reply is the box's own sentence, the fact cited, nowhere to go.
-    let settled = proposal.as_ref().and_then(|proposed| already_in_place(question, proposed));
+    let settled = proposal.as_ref().and_then(|proposed| already_in_place(question, &proposed.action, &proposed.node));
     if let Some(fact) = settled {
         proposal = None;
         answer = format!("Nothing to change: {}, as last read on this node.", fact.value);
@@ -1571,6 +1571,22 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
                         citations.push(citation);
                     }
                 }
+            }
+        }
+    }
+    // Pointing at the control of a change the facts show already made is no navigation either: "Turn on the
+    // forge again." answered "already on and running" with `go` on Forge → Turn on Forge (Ask conformance r8
+    // arm A row 45). Nothing is left to do there; the fact is cited. Words that ask for a place keep it.
+    if !refusing && proposal.is_none() && clarify.is_empty() && missing.is_empty() && !asks_for_a_place(&question.words) {
+        let done = destination.as_ref().and_then(|(node, page, control)| {
+            let action = reference.controls.iter().find(|known| known.page == *page && known.id == *control && known.kind == "action")?.action.as_deref()?;
+            already_in_place(question, action, node)
+        });
+        if let Some(fact) = done {
+            destination = None;
+            let citation = citation_of(fact);
+            if !citations.contains(&citation) {
+                citations.push(citation);
             }
         }
     }
@@ -2500,6 +2516,17 @@ mod tests {
         assert!(out.body.get("refused").is_none() && out.body.get("clarify").is_none(), "{}", out.body);
         assert_eq!(out.body["citations"][0]["id"], "fact.forge.service-state", "{}", out.body);
         assert_eq!(out.body["summary"], "Nothing to change: the forge is on, running, as last read on this node.");
+        // Answered "already on" with `go` on the Turn on Forge button (r8 arm A row 45): no navigation, the fact cited.
+        let pointed = r#"{"answer":"The forge is already on and running on this node.","cite":["fact.forge.service-state@node-1"],"go":"forge.on","goPage":"forge"}"#;
+        let out = checked(reference, &catalogue, &q, pointed);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        assert_eq!(out.body["citations"][0]["id"], "fact.forge.service-state", "{}", out.body);
+        assert_eq!(out.body["summary"], "The forge is already on and running on this node.");
+        // Asked where the button is, it is pointed at.
+        let mut asked = question("forge", "Where do I turn on the forge?");
+        asked.facts = q.facts.clone();
+        let out = checked(reference, &catalogue, &asked, pointed);
+        assert_eq!(out.body["destination"]["control"], "forge.on", "{}", out.body);
         // On but not running, or off: turning it on is still proposed.
         for value in ["the forge is on, not running", "the forge is off, not running"] {
             q.facts = state(value);
