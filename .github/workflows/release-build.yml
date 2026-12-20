@@ -312,6 +312,8 @@ jobs:
       # out/Ragon-linux-<arch>/ and flips the fuses, `make` wraps it in the .deb (and a zip).
       - name: Build the app
         working-directory: desktop/electron
+        env:
+          RAGON_REAL_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
         run: |
           npm ci
           # Electron 42's package has no install step: the binary is fetched the first time anything
@@ -319,6 +321,7 @@ jobs:
           # here, with one retry, before any test; a no-op when it is already there.
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
           npm run typecheck
+          test -x "$RAGON_REAL_BIN"
           npm test
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
