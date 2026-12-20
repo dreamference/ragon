@@ -2186,44 +2186,47 @@ fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
 /// for the other node needs its name in the following turn (row 69).
 fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<Reply> {
     const WHICH_OTHER: &str = "Which other node do you want to wipe? Give its name.";
-    if question.words.contains('?') {
-        return None;
-    }
-    let words = normal_words(&question.words);
+    const PICK_OTHER: &str = "Which other node from the Nodes list do you want to wipe? Repeat the wipe request with its name.";
     let on_nodes = question.page == "nodes";
-    if on_nodes && words == "wipe the other node" {
-        return Some(checked(reference, catalogue, question, &json!({ "ask": WHICH_OTHER }).to_string()));
-    }
-    let mut follow_up;
-    let question = if on_nodes && matches!(words.as_str(), "wipe this node" | "remove this node") {
-        question
-    } else if history.last().is_some_and(|(previous, reply)| {
+    let clarifying = history.last().is_some_and(|(previous, reply)| {
         !previous.contains('?') && normal_words(previous) == "wipe the other node" && field(&model_object(reply), "ask") == WHICH_OTHER
-    }) {
-        let previous_node = question.last_nodes_view.as_deref()?;
-        // Give words about an open review to the normal agreement and dismissal handling.
-        if question.pending.is_some() {
-            return None;
+    });
+    let clarify = |prompt| checked(reference, catalogue, question, &json!({ "ask": prompt }).to_string());
+    let mut named = question.fleet.iter().filter(|node| !node.name.is_empty() && node.name.eq_ignore_ascii_case(question.words.trim()));
+    let mut follow_up;
+    let (question, member, wipe) = if clarifying && confirms_by_words(&question.words) {
+        // An ended card can still be visible after its review is gone from the session.
+        let mut reply = clarify(PICK_OTHER);
+        if reply.body["refused"] == true {
+            reply.body["summary"] = json!(format!("{NEVER_CONFIRMED}\n{PICK_OTHER}"));
         }
-        let mut named = question.fleet.iter().filter(|node| !node.name.is_empty() && node.name.eq_ignore_ascii_case(question.words.trim()));
-        let member = named.next()?;
-        if !on_nodes || previous_node != question.node {
-            let raw = json!({ "ask": "The Nodes view changed. Which node do you want to wipe? Repeat the wipe request with the node's name." });
-            return Some(checked(reference, catalogue, question, &raw.to_string()));
+        return Some(reply);
+    } else if clarifying && let Some(member) = named.next() {
+        if !on_nodes || question.last_nodes_view.as_deref() != Some(question.node.as_str()) {
+            return Some(clarify("The Nodes view changed. Which node do you want to wipe? Repeat the wipe request with the node's name."));
         }
         if member.primary || member.id == question.node || named.next().is_some() {
-            return None;
+            return Some(clarify(PICK_OTHER));
         }
+        // Only the resolved fleet id enters the request checker.
         follow_up = question.clone();
         follow_up.words = format!("Wipe node {}", member.id);
-        &follow_up
+        (&follow_up, member, true)
     } else {
-        return None;
+        if !on_nodes || question.words.contains('?') {
+            return None;
+        }
+        match normal_words(&question.words).as_str() {
+            "wipe the other node" => return Some(clarify(WHICH_OTHER)),
+            "wipe this node" | "remove this node" => {}
+            _ => return None,
+        }
+        let (member, wipe) = removal_request(question)?;
+        if member.primary {
+            return None;
+        }
+        (question, member, wipe)
     };
-    let (member, wipe) = removal_request(question)?;
-    if member.primary {
-        return None;
-    }
     let raw = json!({ "propose": { "action": "node.remove", "node": question.node, "inputs": { "name": member.id, "wipe": wipe } } });
     Some(checked(reference, catalogue, question, &raw.to_string()))
 }
@@ -2435,6 +2438,40 @@ mod tests {
             let out = out.map_err(|error| if matches!(error, ModelError::Busy) { ModelError::Busy } else { ModelError::Down });
             Box::pin(async move { out })
         }
+    }
+
+    #[test]
+    fn other_node_clarification_asks_again_on_agreement_after_review_ends() {
+        let mut q = question("nodes", "Yes");
+        q.fleet[1].name = "Yes".into();
+        q.last_nodes_view = Some(q.node.clone());
+        // After the review ends, lookup provides no pending review.
+        let history = [("Wipe the other node.".into(), json!({ "ask": "Which other node do you want to wipe? Give its name." }).to_string())];
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &history).expect("a clarification reply");
+        assert!(reply.proposal.is_none(), "agreement must ask for clarification");
+        assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains("Nodes list")), "{}", reply.body);
+    }
+
+    #[tokio::test]
+    async fn other_node_clarification_resolves_a_command_shaped_label_without_the_model() {
+        struct NoModel;
+
+        impl Model for NoModel {
+            fn complete<'a>(&'a self, _messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
+                panic!("a fleet label must stay in the clarification path");
+            }
+        }
+
+        let label = "Turn off the forge";
+        let mut q = question("nodes", label);
+        q.fleet[1].name = label.into();
+        q.last_nodes_view = Some(q.node.clone());
+        q.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "u1".into(), node: q.node.clone(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge.".into() });
+        let history = [("Wipe the other node.".into(), json!({ "ask": "Which other node do you want to wipe? Give its name." }).to_string())];
+        let (reply, _) = answer(&NoModel, reference(), &catalogue(), &q, &history).await;
+        let proposal = reply.proposal.expect("the original wipe request should have a target");
+        assert_eq!(proposal.action, "node.remove");
+        assert_eq!(proposal.inputs, json!({ "name": label, "wipe": true }));
     }
 
     #[test]
