@@ -699,6 +699,12 @@ async fn update_release() -> anyhow::Result<()> {
     // Or one on the release that lacks the release's sidecars (left so by the updater from before
     // them): it is updated to its own tag, which adds the signed archive.
     let node = crate::node_update::installed().filter(|node| node_due(node, tag));
+    // A Mac node (the installer's /usr/local/lib/ragon) is moved with the release too.
+    let mac = crate::node_update_mac::installed().filter(|mac| crate::node_update_mac::older(mac, tag));
+    // Its tree is root-owned: stop before the download when this is not a root shell or a job runs.
+    if let Some(mac) = &mac {
+        crate::node_update_mac::preflight(mac, &crate::node_update_mac::CommandHost { node: mac, wait_s: 0 })?;
+    }
 
     let runner_missing = runner_missing_beside(install_dir);
     let cli_missing = automations_cli_missing_beside(install_dir);
@@ -711,7 +717,7 @@ async fn update_release() -> anyhow::Result<()> {
         &version_decision,
         sibling_missing,
         app.is_some(),
-        node.is_some(),
+        node.is_some() || mac.is_some(),
     ) {
         say_current(&version_decision, latest);
         return Ok(());
@@ -721,7 +727,7 @@ async fn update_release() -> anyhow::Result<()> {
         Decision::UpToDate | Decision::NewerThanRelease => {
             // A node on the release without its sidecars is announced after the signed sums,
             // which decide whether it is updated at all.
-            let older = node.as_ref().is_some_and(|node| node_older(node, tag));
+            let older = node.as_ref().is_some_and(|node| node_older(node, tag)) || mac.is_some();
             if older || app.is_some() {
                 println!("⬆️  ragon is current; updating {} to {latest}", if older { "the node" } else { "the desktop app" });
             }
@@ -772,7 +778,7 @@ async fn update_release() -> anyhow::Result<()> {
     // The node kept for the signed sums: on the release without sidecars, it is updated only when
     // the release has them.
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums));
-    if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), node.is_some()) {
+    if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), node.is_some() || mac.is_some()) {
         say_current(&version_decision, latest);
         return Ok(());
     }
@@ -811,15 +817,15 @@ async fn update_release() -> anyhow::Result<()> {
                 "⬆️  Ragon {latest} is missing {missing_command}; installing release {tag}"
             );
             binaries_due = true;
-        } else if app.is_none() && node.is_none() && !mirror_wanted {
+        } else if app.is_none() && node.is_none() && mac.is_none() && !mirror_wanted {
             println!("✅ Ragon {latest} is the latest release.");
             return Ok(());
-        } else if app.is_none() && node.is_none() {
+        } else if app.is_none() && node.is_none() && mac.is_none() {
             println!("⬆️  Ragon {latest} has no plugin mirror; adding the release's {PLUGIN_MIRROR_ASSET}");
         } else {
             println!(
                 "⬆️  ragon is current; updating {} to {latest}",
-                if node.is_some() { "the node" } else { "the desktop app" }
+                if node.is_some() || mac.is_some() { "the node" } else { "the desktop app" }
             );
         }
     }
@@ -859,7 +865,7 @@ async fn update_release() -> anyhow::Result<()> {
         }
     }
     // The release's binaries, downloaded and checked once, for the client and for the node.
-    let binaries = if binaries_due || node.is_some() {
+    let binaries = if binaries_due || node.is_some() || mac.is_some() {
         match fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, (ragon_asset, exe_name.clone()), host_asset).await {
             Ok(binaries) => binaries,
             Err(error) => {
@@ -871,18 +877,18 @@ async fn update_release() -> anyhow::Result<()> {
         Vec::new()
     };
     // The node stages the release's own ragon.exe, whatever the client's file is called.
-    let node_binaries: Vec<(String, Vec<u8>)> = match &node {
-        Some(_) => binaries
+    let node_binaries: Vec<(String, Vec<u8>)> = match (&node, &mac) {
+        (None, None) => Vec::new(),
+        _ => binaries
             .iter()
             .enumerate()
             .map(|(i, (name, bytes))| (if i == 0 { installed_name("ragon") } else { name.clone() }, bytes.clone()))
             .collect(),
-        None => Vec::new(),
     };
     // The release's plugin mirror, for the primary that serves it (V18, S26): fetched and checked
     // when the client or the node is updated, written beside the install folder before anything
     // is replaced, and moved into place once the binaries are in.
-    let plugin_mirror: Option<Vec<u8>> = if !binaries_due && node.is_none() && !mirror_wanted {
+    let plugin_mirror: Option<Vec<u8>> = if !binaries_due && node.is_none() && mac.is_none() && !mirror_wanted {
         None
     } else {
         const MIRROR_ASSET: &str = PLUGIN_MIRROR_ASSET;
@@ -934,7 +940,10 @@ async fn update_release() -> anyhow::Result<()> {
         place_plugin_mirror(staged_mirror);
         let node_result = match &node {
             Some(node) => crate::node_update::update(node, tag, &assets, &download, &all_sums, &node_binaries).await,
-            None => Ok(()),
+            None => match &mac {
+                Some(mac) => crate::node_update_mac::update(mac, tag, &assets, &download, &all_sums, &node_binaries).await,
+                None => Ok(()),
+            },
         };
         finish_app(staged_app, &work, tag)?;
         return node_result;
@@ -957,7 +966,10 @@ async fn update_release() -> anyhow::Result<()> {
     println!("✅ Ragon {latest} installed in {}", install_dir.display());
     let node_result = match &node {
         Some(node) => crate::node_update::update(node, tag, &assets, &download, &all_sums, &node_binaries).await,
-        None => Ok(()),
+        None => match &mac {
+            Some(mac) => crate::node_update_mac::update(mac, tag, &assets, &download, &all_sums, &node_binaries).await,
+            None => Ok(()),
+        },
     };
     finish_app(staged_app, &work, tag)?;
     node_result

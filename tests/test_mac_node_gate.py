@@ -601,3 +601,53 @@ def test_client_g3_pairs_with_the_ragon_cli_not_ragon_admin(tmp_path: Path) -> N
     assert "RAGON node pair gate-box" in _ran(tmp_path), proc.stdout + proc.stderr
     assert "command not found" not in proc.stderr and "ragon-admin" not in proc.stdout
     assert "node pair failed" in proc.stdout
+
+def _g18(tmp_path: Path, stand_in: str, *, moves: bool) -> tuple[str, str]:
+    """Run G18 with a stub `ragon update` that moves the engine link and pid, or leaves both."""
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    link = prefix / "engine"
+    link.symlink_to("engine-0.9.10")
+    update = tmp_path / "ragon_update"
+    flip = (
+        f'ln -sfn engine-0.9.11 "{link}"; echo new > "{tmp_path / "updated"}"' if moves else "true"
+    )
+    update.write_text(f"#!/bin/sh\n{flip}\nexit 0\n")
+    update.chmod(0o755)
+    pid_cmd = tmp_path / "engine_pid"
+    pid_cmd.write_text(
+        f'#!/bin/sh\nif [ -f "{tmp_path / "updated"}" ]; then echo 222; else echo 111; fi\n'
+    )
+    pid_cmd.chmod(0o755)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "G18.env").write_text("rolled_back=1\n")
+    env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
+    env.update(RAGON=str(update), ENGINE_PID_CMD=str(pid_cmd), ENGINE_LINK=str(link))
+    _, rows, _ = _gate(
+        tmp_path,
+        "--stage",
+        "preview",
+        "--engine-url",
+        stand_in,
+        "--evidence",
+        str(evidence),
+        env_extra=env,
+    )
+    return rows["G18"]
+
+
+def test_real_run_g18_passes_only_when_the_engine_link_and_the_daemon_moved(
+    tmp_path: Path, stand_in: str
+) -> None:
+    status, detail = _g18(tmp_path, stand_in, moves=True)
+    assert status == "pass", detail
+    assert "engine-0.9.10->engine-0.9.11" in detail and "pid=111->222" in detail
+
+
+def test_real_run_g18_fails_an_update_that_left_the_old_engine_serving(
+    tmp_path: Path, stand_in: str
+) -> None:
+    """The client-only update exits 0 and the untouched old engine still answers /v1/models."""
+    status, detail = _g18(tmp_path, stand_in, moves=False)
+    assert status == "fail" and "node was not updated" in detail, detail

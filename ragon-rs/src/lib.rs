@@ -121,6 +121,7 @@ pub mod sync;
 
 pub mod uninstall;
 pub mod node_update;
+pub mod node_update_mac;
 pub mod update;
 
 /// For the Codex patches that print a version (`update::shown_version`).
