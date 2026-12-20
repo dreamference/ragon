@@ -242,8 +242,11 @@ export interface AdminTransport {
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
   /** The Ask Ragon box: the primary resolves a proposal into a single-use review (ADMIN_UI §18.2). */
   askReview?(proposal: AskReviewRequest): Promise<AskReview | AskRefusal>;
-  /** The administrator dismissed a review: returns the server's acknowledgement and ticket state. */
-  askCancel?(ticket: string): Promise<AskCancelResult>;
+  /**
+   * The administrator dismissed a review: its ticket, or, for a card dismissed before it had one, the
+   * conversation's review id. Returns the server's acknowledgement and state.
+   */
+  askCancel?(which: string | { review: string }): Promise<AskCancelResult>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;

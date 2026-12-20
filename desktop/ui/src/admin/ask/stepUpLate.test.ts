@@ -75,3 +75,62 @@ describe("A step-up the node asks for after the confirmation", () => {
     expect(byId("ask-result")?.textContent).toContain("Done.");
   });
 });
+
+// x2-secrev-1473 round 4: a card dismissed or replaced before it had a ticket ends the conversation's review
+// on the primary, so its id issues nothing later; a card with a ticket cancels the ticket only.
+describe("A card ended before its ticket", () => {
+  const mount = (actions: AskActionPort, state: "open" | "discarded" | "stale", review?: { id: string; expiresAt: string }) => {
+    const transport = mockPrimary();
+    const primary = transport.nodes[0];
+    act(() => root!.render(h(AskReview, {
+      proposal: { action: "forge.on", node: primary.id, inputs: {}, ...(review && { review }) }, state, words: "Turn on the forge here.",
+      transport, session: admin, actions, t, onState: () => {}, openArea: () => {}, openJob: () => {},
+    })));
+  };
+  const start = () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  };
+  const review = { id: "rv-0123456789abcdef", expiresAt: "2026-12-20T09:00:00Z" };
+
+  it("ends the conversation's review when it is discarded or replaced", async () => {
+    for (const ended of ["discarded", "stale"] as const) {
+      start();
+      const discard = vi.fn<NonNullable<AskActionPort["discard"]>>().mockResolvedValue(undefined);
+      const actions: AskActionPort = { review: vi.fn(), execute: vi.fn(), cancel: vi.fn(), discard };
+      mount(actions, "open", review);
+      expect(discard).not.toHaveBeenCalled();
+      mount(actions, ended, review);
+      await settle();
+      expect(discard.mock.calls).toEqual([[review.id]]);
+      expect(actions.cancel).not.toHaveBeenCalled();
+      act(() => root?.unmount());
+      host?.remove();
+    }
+  });
+
+  it("cancels only the ticket once there is one, and an undo card names no review", async () => {
+    start();
+    const transport = mockPrimary();
+    const primary = transport.nodes[0];
+    const ticket: AskTicket = { ticket: "t-2", target: { id: primary.id, name: primary.name, scope: "node" }, risk: "risky", stepUp: false };
+    const discard = vi.fn<NonNullable<AskActionPort["discard"]>>().mockResolvedValue(undefined);
+    const cancel = vi.fn<NonNullable<AskActionPort["cancel"]>>().mockResolvedValue(undefined);
+    const actions: AskActionPort = { review: vi.fn().mockResolvedValue(ticket), execute: vi.fn(), cancel, discard };
+    mount(actions, "open", review);
+    act(() => byId("ask-review-open")!.click());
+    await settle();
+    mount(actions, "stale", review);
+    await settle();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(discard).not.toHaveBeenCalled();
+    act(() => root?.unmount());
+    host?.remove();
+    start();
+    mount(actions, "open");
+    mount(actions, "discarded");
+    await settle();
+    expect(discard).not.toHaveBeenCalled();
+  });
+});
