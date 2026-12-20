@@ -120,7 +120,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
     expect((sent[1].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey)
       .toBe((sent[0].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey);
     expect(done).toEqual({
-      outcome: { ok: true, summary: "removed", undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove" } },
+      outcome: { ok: true, summary: "removed", undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove", undo: TICKET } },
       once: { code: "fixture-once-value" },
     });
     expect(JSON.stringify("outcome" in done && done.outcome)).not.toContain("fixture-once-value");
@@ -172,7 +172,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
     expect(cancelCalls).toBe(0);
     expect(order1Outcomes).toEqual([{
       ok: true, summary: "User ana removed.",
-      undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove user" },
+      undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove user", undo: TICKET },
     }]);
 
     // Order 2a: Cancel is delayed and server already spent the ticket -> pending until acknowledged, reconciles bound job receipt, NEVER says cancelled.
@@ -387,7 +387,7 @@ describe("the production transport and AskActionPort adapter", () => {
       stepUp: true,
       confirm: { kind: "object", phrase: "ana" },
       pageInputs: ["passphrase"],
-      undo: { action: "node.user.restore", node: NODE, inputs: { name: "ana" } },
+      undo: { action: "node.user.restore", node: NODE, inputs: { name: "ana" }, undoOf: TICKET },
     });
     if ("refused" in ticket) throw new Error("expected ticket");
     expect(await port.execute({ node: NODE, action: "node.user.remove", inputs: { name: "ana" } }, ticket, " ana ")).toEqual({ stepUp: "required", risk: "danger" });

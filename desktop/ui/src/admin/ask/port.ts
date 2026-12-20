@@ -13,6 +13,8 @@ export interface AskProposal {
   action: string; node: string; inputs: Inputs;
   /** The answering path's review of this proposal (askAdmin `review.id`), passed to the action port as is. */
   review?: { id: string; expiresAt: string };
+  /** For the page-offered undo: the spent ticket of the box action it reverses (askReview `undo`). */
+  undoOf?: string;
 }
 
 /** One question and its reply, as the session keeps them (plain text only, secret-screened). */
