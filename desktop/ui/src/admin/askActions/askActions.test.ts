@@ -120,7 +120,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
     expect((sent[1].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey)
       .toBe((sent[0].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey);
     expect(done).toEqual({
-      outcome: { ok: true, summary: "removed", undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove" } },
+      outcome: { ok: true, summary: "removed", undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove", undo: TICKET } },
       once: { code: "fixture-once-value" },
     });
     expect(JSON.stringify("outcome" in done && done.outcome)).not.toContain("fixture-once-value");
@@ -172,7 +172,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
     expect(cancelCalls).toBe(0);
     expect(order1Outcomes).toEqual([{
       ok: true, summary: "User ana removed.",
-      undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove user" },
+      undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove user", undo: TICKET },
     }]);
 
     // Order 2a: Cancel is delayed and server already spent the ticket -> pending until acknowledged, reconciles bound job receipt, NEVER says cancelled.
@@ -284,6 +284,7 @@ describe("the production transport and AskActionPort adapter", () => {
         body: {
           actions: {
             "node.user.remove": { risk: "danger" },
+            "node.user.restore": { risk: "risky" },
             "chat.stop": { risk: "risky" },
             "dashboard.summary": { risk: "read" },
             "fleet.run": { risk: "read", inputs: { action: "action:fleet", inputs: "inputs", tag: "name?", nodes: "list:pick:node.list?" } },
@@ -387,7 +388,7 @@ describe("the production transport and AskActionPort adapter", () => {
       stepUp: true,
       confirm: { kind: "object", phrase: "ana" },
       pageInputs: ["passphrase"],
-      undo: { action: "node.user.restore", node: NODE, inputs: { name: "ana" } },
+      undo: { action: "node.user.restore", node: NODE, inputs: { name: "ana" }, undoOf: TICKET },
     });
     if ("refused" in ticket) throw new Error("expected ticket");
     expect(await port.execute({ node: NODE, action: "node.user.remove", inputs: { name: "ana" } }, ticket, " ana ")).toEqual({ stepUp: "required", risk: "danger" });
@@ -395,6 +396,13 @@ describe("the production transport and AskActionPort adapter", () => {
     await port.cancel(ticket);
     expect(seen.map(item => item.type)).toEqual(["admin/v1/askReview", "admin/v1/askReview", "admin/run", "admin/stepUp", "admin/run", "admin/v1/askCancel"]);
     expect(seen[4]).toMatchObject({ type: "admin/run", ask: TICKET, confirm: "ana", stepUp: "bound-step-token" });
+    // The undo names the spent ticket it reverses; a conversation's card names its review (x2-secrev-1473 round 3).
+    await port.review(ticket.undo!, "Undo that.");
+    await port.review({ node: NODE, action: "node.user.remove", inputs: { name: "ana" }, review: { id: "rv-1", expiresAt: "2026-12-20T08:00:00Z" } }, "Remove the user ana.");
+    expect(seen[6]).toMatchObject({ type: "admin/v1/askReview", action: "node.user.restore", inputs: { name: "ana" }, undo: TICKET });
+    expect(seen[6]).not.toHaveProperty("review");
+    expect(seen[7]).toMatchObject({ type: "admin/v1/askReview", action: "node.user.remove", review: "rv-1" });
+    expect(seen[7]).not.toHaveProperty("undo");
   });
 
   it("posts askReview and askCancel to the official v1 assistant REST routes in the browser", async () => {

@@ -95,7 +95,7 @@ export function validUploadFile(declaredKind: string, file: File): boolean {
 }
 
 /** A structured proposal from the box (matches `AskProposal` in `ask/port.ts`). */
-export interface AskActionProposal { action: string; node: string; inputs: Inputs }
+export interface AskActionProposal { action: string; node: string; inputs: Inputs; review?: { id: string; expiresAt: string }; undoOf?: string }
 
 /** The primary's single-use review ticket as the box UI consumes it (matches `AskTicket` in `ask/port.ts`). */
 export interface AskActionTicket {
@@ -134,6 +134,8 @@ export function createAskActionPort(transport: AdminTransport): AskActionPortAda
         action: proposal.action,
         inputs: proposal.inputs,
         words,
+        ...(proposal.review && { review: proposal.review.id }),
+        ...(proposal.undoOf && { undo: proposal.undoOf }),
       });
       if (!isAskReview(answer)) return answer;
       if (answer.risk === "read") return { refused: "read", error: en.failed };
@@ -145,7 +147,7 @@ export function createAskActionPort(transport: AdminTransport): AskActionPortAda
         stepUp: answer.stepUp,
         ...(answer.confirm && { confirm: answer.confirm }),
         ...(answer.pageInputs.length > 0 && { pageInputs: answer.pageInputs.map(input => input.field) }),
-        ...(answer.undo && { undo: { action: answer.undo.action, node: answer.node, inputs: answer.undo.inputs } }),
+        ...(answer.undo && { undo: { action: answer.undo.action, node: answer.node, inputs: answer.undo.inputs, undoOf: answer.ticket } }),
       };
     },
     async execute(request, ticket, typed, proof) {
@@ -570,7 +572,7 @@ export async function confirmAsked(
   forgetTicket(review.ticket);
   if (result.refused?.startsWith("ask_")) return { outcome: { ok: false, refused: result.refused, summary: result.summary } };
   const ok = result.ok !== false;
-  const undo = ok && review.undo ? { node: review.node, action: review.undo.action, inputs: review.undo.inputs, words: undoWords } : undefined;
+  const undo = ok && review.undo ? { node: review.node, action: review.undo.action, inputs: review.undo.inputs, words: undoWords, undo: review.ticket } : undefined;
   return {
     outcome: { ok, summary: result.summary, ...(result.job && { job: result.job }), ...(undo && { undo }) },
     ...(result.once && { once: result.once }),

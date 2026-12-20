@@ -1432,10 +1432,13 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
           : fallback;
       return { fileName, bytes };
     },
-    async askReview({ node, action, inputs, words }: AskReviewRequest): Promise<AskReview | AskRefusal> {
+    async askReview({ node, action, inputs, words, review, undo }: AskReviewRequest): Promise<AskReview | AskRefusal> {
       known(node);
       if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
-      const reply = await send({ type: "admin/v1/askReview", node, action, inputs: await encodeInputs(inputs, declaredInputsOf(action)), words });
+      const reply = await send({
+        type: "admin/v1/askReview", node, action, inputs: await encodeInputs(inputs, declaredInputsOf(action)), words,
+        ...(review !== undefined && { review }), ...(undo !== undefined && { undo }),
+      });
       if (reply.status === 200) return askReviewFrom(object(reply.body));
       const body = object(reply.body);
       if (typeof body.refused !== "string") throw new Error(en.failed);
