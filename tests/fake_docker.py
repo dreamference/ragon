@@ -1,0 +1,113 @@
+"""A stand-in `docker` executable with state: the one process boundary the sidecar tests fake.
+
+`FakeDocker.install(tmp_path, monkeypatch)` puts a `docker` script first on PATH. The script keeps
+containers and networks in a JSON file, answers `inspect`, `network`, `run`, `start`, `rm` and
+`exec` the way Docker does for them, and logs every argv, so a test runs the real sidecar classes
+and reads back the exact commands they issued.
+"""
+
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+
+# tests/conftest.py guards `subprocess.run` against a real docker command; the guard is bypassed
+# by the originals taken here at import, which is safe because PATH then holds only this stand-in.
+_REAL = {
+    name: getattr(subprocess, name)
+    for name in ("run", "call", "check_call", "check_output", "Popen")
+}
+
+_SCRIPT = """#!{python}
+import json, os, sys
+root = os.environ["FAKE_DOCKER_DIR"]
+state_path = os.path.join(root, "state.json")
+state = json.load(open(state_path)) if os.path.exists(state_path) else {{"containers": {{}}, "networks": []}}
+argv = sys.argv[1:]
+with open(os.path.join(root, "argv.log"), "a") as log:
+    log.write(json.dumps(argv) + "\\n")
+def save():
+    json.dump(state, open(state_path, "w"))
+def fail(message):
+    sys.stderr.write(message + "\\n")
+    sys.exit(1)
+if argv[:2] == ["network", "inspect"]:
+    sys.exit(0 if argv[2] in state["networks"] else 1)
+if argv[:2] == ["network", "create"]:
+    state["networks"].append(argv[2]); save(); sys.exit(0)
+if argv[0] == "inspect":
+    box = state["containers"].get(argv[1])
+    if box is None:
+        fail("Error: No such object: " + argv[1])
+    print(box["status"] if "State.Status" in argv[-1] else box["network"])
+    sys.exit(0)
+if argv[0] == "run":
+    name = argv[argv.index("--name") + 1]
+    network = argv[argv.index("--network") + 1] if "--network" in argv else "bridge"
+    if network != "bridge" and network not in state["networks"]:
+        fail("docker: network " + network + " not found")
+    if name in state["containers"]:
+        fail("docker: Conflict. The container name " + name + " is already in use")
+    if os.environ.get("FAKE_DOCKER_RUN_FAILS"):
+        fail("docker: " + os.environ["FAKE_DOCKER_RUN_FAILS"])
+    state["containers"][name] = {{"status": "running", "network": network}}
+    save(); print("0123456789ab"); sys.exit(0)
+if argv[0] == "start":
+    if argv[1] not in state["containers"]:
+        fail("Error: No such container: " + argv[1])
+    state["containers"][argv[1]]["status"] = "running"; save(); sys.exit(0)
+if argv[:2] == ["rm", "-f"]:
+    state["containers"].pop(argv[2], None); save(); sys.exit(0)
+if argv[0] == "exec":
+    sys.exit(0)
+fail("fake docker: unhandled " + repr(argv))
+"""
+
+
+class FakeDocker:
+    """The state directory of one installed fake `docker`."""
+
+    def __init__(self, root: pathlib.Path) -> None:
+        self.root = root
+
+    @classmethod
+    def install(cls, root: pathlib.Path, monkeypatch) -> "FakeDocker":
+        """Creates the script and puts it first on PATH.
+
+        Args:
+            root (pathlib.Path): An empty directory of the test's.
+            monkeypatch: The pytest fixture.
+
+        Returns:
+            FakeDocker: The handle.
+        """
+        bin_dir = root / "bin"
+        bin_dir.mkdir(parents=True)
+        script = bin_dir / "docker"
+        script.write_text(_SCRIPT.format(python=sys.executable))
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setenv("PATH", f"{bin_dir}:" + os.environ["PATH"])
+        monkeypatch.setenv("FAKE_DOCKER_DIR", str(root))
+        for name, original in _REAL.items():
+            monkeypatch.setattr(subprocess, name, original)
+        return cls(root)
+
+    def argv(self) -> list[list[str]]:
+        """Every docker command run so far.
+
+        Returns:
+            list[list[str]]: The argvs, in order.
+        """
+        path = self.root / "argv.log"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def containers(self) -> dict:
+        """The containers that exist now.
+
+        Returns:
+            dict: Name to `{status, network}`.
+        """
+        path = self.root / "state.json"
+        return json.loads(path.read_text())["containers"] if path.exists() else {}
