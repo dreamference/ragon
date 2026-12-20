@@ -46,7 +46,7 @@ jobs:
       - name: Builder
         run: |
           pip install --no-deps -e .
-          pip install rich requests toml pyyaml
+          pip install rich requests toml pyyaml argon2-cffi cryptography
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -72,6 +72,8 @@ jobs:
           open(os.environ["GITHUB_ENV"], "a").write("".join(f"{k}={v}\n" for k, v in env.items()))
           EOF2
       - name: Launcher and supervisor tests
+        env:
+          RAGON_TEST_PYTHONPATH: ${{ github.workspace }}
         run: |
           cd "$RAGON_EXPORT"
           cargo test --release -p ragon-launcher -p ragon-supervisor

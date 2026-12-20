@@ -10,7 +10,16 @@ use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 
+use std::time::Duration;
+
+use ragon_chat::agent::AgentHandle;
+use ragon_chat::bindings::Bindings;
 use ragon_chat::bindings::KINDS;
+use ragon_chat::hub::Hub;
+use ragon_chat::hub::HubConfig;
+use ragon_chat::hub::Inbound;
+use ragon_chat::hub::Outbound;
+use tokio::sync::mpsc;
 use ragon_chat::bindings::Primary;
 use ragon_chat::bindings::Refused;
 use ragon_chat::bindings::pair;
@@ -33,20 +42,19 @@ impl Drop for Server {
 }
 
 fn start(tag: &str) -> (Server, PathBuf, PathBuf) {
-    // The repository root, unless RAGON_TEST_PYTHONPATH names the checkout holding `dreamference`.
-    // Inside the repository the default root holds it; in the Codex export it does not, and then
-    // the installed one serves (a named root is checked by the script).
-    let named = std::env::var_os("RAGON_TEST_PYTHONPATH").map(PathBuf::from);
+    // The checkout holding `dreamference`: named by RAGON_TEST_PYTHONPATH (the workflows and the
+    // Codex export do), else this repository when the test runs inside it. No third way.
     let default_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root = named.clone().or_else(|| default_root.join("dreamference").is_dir().then_some(default_root));
+    let root = std::env::var_os("RAGON_TEST_PYTHONPATH").map_or(default_root, PathBuf::from);
+    assert!(root.join("dreamference").is_dir(), "set RAGON_TEST_PYTHONPATH to the checkout that holds `dreamference` (not {})", root.display());
     let home = std::env::temp_dir().join(format!("ragon-live-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
-    let python = std::env::var("RAGON_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
+    let python = std::env::var("RAGON_TEST_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python".into() } else { "python3".into() });
     let mut child = Command::new(python)
         .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/support/serve_accounts.py"))
         .arg(home.join("accounts"))
-        .arg(root.as_deref().map_or(String::new(), |r| r.display().to_string()))
-        .env("PYTHONPATH", root.unwrap_or_default())
+        .arg(&root)
+        .env("PYTHONPATH", &root)
         .stdout(Stdio::piped())
         .spawn()
         .expect("python3 must start the real accounts server");
@@ -112,4 +120,59 @@ async fn a_code_for_another_kind_or_a_wrong_code_is_invalid_not_unreachable() {
     assert!(matches!(pair(&dir, &home, "discord", &code, "9", "x").await, Err(Refused::Invalid)));
     assert!(matches!(pair(&dir, &home, "telegram", "ZZZZZZ", "9", "x").await, Err(Refused::Invalid)));
     assert!(pair(&dir, &home, "telegram", &code, "9", "telegram:9").await.is_ok(), "the right kind still redeems");
+}
+
+fn say(chat: &str, text: &str) -> Inbound {
+    Inbound::Text { chat: chat.to_string(), text: text.to_string() }
+}
+
+async fn next_notice(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> String {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("the hub answered") {
+            Some(Outbound::Notice { text, .. }) => return text,
+            Some(_) => {}
+            None => panic!("the hub closed"),
+        }
+    }
+}
+
+/// `/whoami`, `/sessions` and `/sessions revoke 1` typed into a hub whose binding `pair` just saved,
+/// against the real server: the numbering the user sees is the server's order, and revoking session
+/// 1 kills that binding's key there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chat_commands_show_and_revoke_the_sessions_the_server_holds() {
+    let (server, home, dir) = start("commands");
+    let mut keys = Vec::new();
+    for (kind, identity, chat) in [("telegram", "7", "telegram:7"), ("matrix", "@b:x", "matrix:!b:x")] {
+        let code = mint(&server, kind).await;
+        let (redeemed, _) = pair(&dir, &home, kind, &code, identity, chat).await.unwrap();
+        keys.push(redeemed.key);
+    }
+    let (owner, _owner_rx) = AgentHandle::channel();
+    let mut config = HubConfig::new(dir.clone());
+    config.draft_interval = Duration::from_millis(10);
+    let hub = Hub::new(config, owner, Box::new(|| false)).with_user_links(Box::new(|_| AgentHandle::channel().0));
+    let mut hub = hub;
+    let (tg_tx, mut telegram) = mpsc::unbounded_channel();
+    let (mx_tx, _matrix) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", tg_tx);
+    hub.add_adapter("matrix", mx_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    let (_events, events_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events_rx));
+
+    inbound.send(say("telegram:7", "/whoami")).unwrap();
+    assert_eq!(next_notice(&mut telegram).await, "Paired to ada on node-one");
+    inbound.send(say("telegram:7", "/sessions")).unwrap();
+    let listing = next_notice(&mut telegram).await;
+    // The server lists the newest first, and that is the number the user types.
+    assert!(listing.contains("1. matrix @b:x"), "{listing}");
+    assert!(listing.contains("2. telegram 7"), "{listing}");
+    inbound.send(say("telegram:7", "/sessions revoke 1")).unwrap();
+    assert_eq!(next_notice(&mut telegram).await, "Revoked the matrix session.");
+    let primary = Primary::load(&dir, &home).unwrap();
+    assert!(primary.sessions(&keys[1]).await.is_err(), "session 1's key still works on the server");
+    let left = primary.sessions(&keys[0]).await.unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(Bindings::load(&dir).get("matrix", "@b:x").is_none(), "the revoked chat is still bound here");
 }

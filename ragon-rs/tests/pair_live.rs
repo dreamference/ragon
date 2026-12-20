@@ -38,15 +38,18 @@ impl Drop for Server {
 }
 
 fn start(home: &PathBuf) -> Server {
-    let named = std::env::var_os("RAGON_TEST_PYTHONPATH").map(PathBuf::from);
+    // The checkout holding `dreamference`: named by RAGON_TEST_PYTHONPATH (the workflows and the
+    // Codex export do), else this repository when the test runs inside it. No third way: a test that
+    // cannot tell which server code it ran against fails.
     let default_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let root = named.or_else(|| default_root.join("dreamference").is_dir().then_some(default_root));
-    let python = std::env::var("RAGON_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
+    let root = std::env::var_os("RAGON_TEST_PYTHONPATH").map_or(default_root, PathBuf::from);
+    assert!(root.join("dreamference").is_dir(), "set RAGON_TEST_PYTHONPATH to the checkout that holds `dreamference` (not {})", root.display());
+    let python = std::env::var("RAGON_TEST_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python".into() } else { "python3".into() });
     let mut child = Command::new(python)
         .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("chat/tests/support/serve_accounts.py"))
         .arg(home.join("accounts"))
-        .arg(root.as_deref().map_or(String::new(), |r| r.display().to_string()))
-        .env("PYTHONPATH", root.unwrap_or_default())
+        .arg(&root)
+        .env("PYTHONPATH", &root)
         .stdout(Stdio::piped())
         .spawn()
         .expect("python3 must start the real accounts server");
@@ -92,4 +95,21 @@ async fn ragon_pair_mints_a_code_for_every_chat_kind_that_the_chat_crate_redeems
         let listed = primary.sessions(&redeemed.key).await.unwrap();
         assert!(listed.iter().any(|(_, k, i)| (k.as_str(), i.as_str()) == (kind, identity.as_str())), "{kind}: {listed:?}");
     }
+    // `ragon pair signal`: it has its own mint, asks the password again, redeems at once and leaves the
+    // binding in FILE; that key must be the account's live bridge key on the same server.
+    let file = root.join("signal-binding.json");
+    let mut input = Cursor::new(b"pw-ada-123\n".to_vec());
+    let mut out = Vec::new();
+    let outcome = {
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        let args: Vec<String> = ["signal", "--identity", "+15550100", "--out", file.to_str().unwrap()].map(String::from).to_vec();
+        commands::run_pair_for_platform(&args, &server.gate, &home, Some(&profile), &mut io, true).await.unwrap()
+    };
+    let shown = String::from_utf8(out).unwrap();
+    assert_eq!(outcome.code, 0, "signal: {shown}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("ragon pair signal writes its binding file")).unwrap();
+    assert_eq!((saved["username"].as_str(), saved["identity"].as_str()), (Some("ada"), Some("+15550100")));
+    let primary = Primary::load(&home.join("chat"), &profile).unwrap();
+    let listed = primary.sessions(saved["key"].as_str().expect("the binding file holds the key")).await.unwrap();
+    assert!(listed.iter().any(|(_, k, i)| (k.as_str(), i.as_str()) == ("signal", "+15550100")), "signal: {listed:?}");
 }

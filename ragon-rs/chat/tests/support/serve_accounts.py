@@ -3,7 +3,7 @@
 Usage: serve_accounts.py <state dir> [<root holding dreamference>]; with a root, the
 served `dreamference` must be the one under it (never an older installed copy). Creates the user `ada`, registers a node (the service key a
 bridge redeems with) and prints one JSON line `{"gate", "user_key", "service_key"}`, then serves
-until killed. Nothing here stands in for the answers: they come from `AccountsOauth.handle`.
+until killed. Every answer comes from `AccountsOauth.handle`, except `/ragon/v1/info`, which the node's gate serves.
 """
 
 import json
@@ -40,7 +40,13 @@ def main() -> None:
             size = int(self.headers.get("content-length") or 0)
             body = self.rfile.read(size) if size else b""
             headers = {name.lower(): value for name, value in self.headers.items()}
-            status, extra, payload = oauth.handle(self.command, self.path, headers, body)
+            if self.path == "/ragon/v1/info":
+                # The node's gate serves this (`ModelGate.node_info`), not AccountsOauth: the one
+                # stand-in here, so a launcher command can see a node with accounts.
+                info = {"node_id": NODE, "name": "box", "primary_id": NODE, "primary_name": "box"}
+                status, extra, payload = 200, {}, {**info, "issuer": AccountsService.issuer("box"), "accounts": True}
+            else:
+                status, extra, payload = oauth.handle(self.command, self.path, headers, body)
             data = json.dumps(payload).encode()
             self.send_response(status)
             for name, value in extra.items():

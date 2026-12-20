@@ -500,6 +500,8 @@ jobs:
       # export the build above left, with its profile, so nothing is compiled twice. Their
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
       - name: Test every ragon-rs crate
+        env:
+          RAGON_TEST_PYTHONPATH: ${{ github.workspace }}
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \

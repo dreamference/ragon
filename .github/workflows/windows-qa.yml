@@ -390,7 +390,7 @@ jobs:
       - name: Install the builder
         run: |
           pip install --no-deps -e .
-          pip install requests rich
+          pip install requests rich argon2-cffi cryptography
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -408,6 +408,8 @@ jobs:
         run: |
           python -c "import os; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B; src = os.path.join(C, 'src'); env = dict(B.fetch_rusty_v8(src), RAGON_EXPORT=os.path.join(src, 'codex-rs'), CARGO_TARGET_DIR=os.path.join(C, 'target'), CARGO_PROFILE_RELEASE_DEBUG='none', CARGO_PROFILE_RELEASE_STRIP='debuginfo'); open(os.environ['GITHUB_ENV'], 'a').write(''.join(f'{k}={v}\n' for k, v in env.items()))"
       - name: Launcher tests
+        env:
+          RAGON_TEST_PYTHONPATH: ${{ github.workspace }}
         shell: pwsh
         run: |
           Set-Location $env:RAGON_EXPORT
