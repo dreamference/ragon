@@ -259,7 +259,6 @@ async fn the_password_is_never_in_a_page_a_url_a_redirect_or_an_answer() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "WSI-1")]
 async fn no_pairing_route_lets_a_browser_in() {
     let node = node("nopair").await;
     for (method, path) in [("GET", "/pair"), ("POST", "/pair"), ("GET", "/pair.js"), ("POST", "/devices/pair"), ("GET", "/login?code=ABCD1234ABCD")] {
@@ -279,7 +278,6 @@ async fn no_pairing_route_lets_a_browser_in() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "WSI-1")]
 async fn the_machines_own_cookie_from_a_terminal_code_is_not_a_session() {
     // `ragon web open` only opens the page: a login code in the URL (the old hand-over) is not a way in.
     let node = node("nocode").await;
@@ -315,7 +313,6 @@ async fn a_user_role_token_does_not_reach_the_admin_api() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "WSI-1")]
 async fn the_sign_in_page_has_no_link_or_word_for_pairing() {
     let node = node("page-nopair").await;
     for peer in ["127.0.0.1", "192.168.1.20", "8.8.8.8"] {

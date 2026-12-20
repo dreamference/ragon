@@ -160,7 +160,9 @@ def test_a_wrong_password_and_an_unknown_name_get_the_same_plain_message(world):
     assert a[0] == b[0] == 400
 
     def said(body: str) -> tuple[str, str]:
-        error = json.loads(body)["error"]  # the request id differs per call: compare what a person reads
+        error = json.loads(body)[
+            "error"
+        ]  # the request id differs per call: compare what a person reads
         return error["code"], error["message"]
 
     # The credential refusal itself, not a validation error that any malformed request would get.
@@ -298,5 +300,3 @@ def test_an_account_with_an_empty_password_cannot_be_made():
         store.create_user("t-empty", "")
     with pytest.raises(Exception):  # noqa: B017
         store.set_password("t-empty", "")
-
-
