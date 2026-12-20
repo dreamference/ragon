@@ -338,3 +338,26 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     qa = (WORKFLOWS / "windows-qa.yml").read_text()
     assert "npm run e2e" in qa
     assert "if ($env:E2E_SKIP_OK -ne 'true') { throw $note }" in qa
+
+
+def test_the_desktop_job_runs_every_admin_e2e_mjs_suite() -> None:
+    """Admin .e2e.mjs suites match neither Vitest nor Playwright; only a `node --test` line runs them."""
+    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"][
+        "steps"
+    ]
+    ui = ROOT / "desktop" / "ui"
+    on_disk = {p.relative_to(ui).as_posix() for p in (ui / "src" / "admin").rglob("*.e2e.mjs")}
+    assert on_disk
+    commands = [
+        line.strip()
+        for s in steps
+        if s.get("working-directory") == "desktop/ui"
+        for line in s.get("run", "").splitlines()
+        if line.strip().startswith("node --test ")  # a commented-out line starts with '#'
+    ]
+    assert len(commands) == 1
+    command = re.sub(r"\s+#.*$", "", commands[0])
+    # The step runs in desktop/ui, so the arguments must be paths relative to it, as Node receives them.
+    args = command.split()[2:]
+    assert set(args) == on_disk and len(args) == len(on_disk)
+    assert all((ui / a).is_file() for a in args)
