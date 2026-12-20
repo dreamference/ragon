@@ -3077,9 +3077,23 @@ async fn rest_every_catalogue_operation_hides_an_absent_actor_and_requires_its_e
 #[tokio::test]
 async fn rest_account_review_refuses_an_unknown_selected_node_before_resolving_the_primary() {
     let env = env("rest-review-node", true, &[]).await;
+    // The conversation proposed it (a node that has since left the fleet); the card names that review.
+    let conversations = &env.server.admin.conversations;
+    drop(conversations.begin(&session_key(ANA), "u1", std::time::Instant::now()).unwrap());
+    let held = ragon_web_server::admin::ask::Review {
+        id: "rv-gone-node".into(),
+        expires_at: env.server.admin.clock.now() + 300,
+        user_id: "u1".into(),
+        node: uuid(795),
+        action: "node.user.invite".into(),
+        inputs: json!({ "role": "user", "expires": "1d" }),
+        words: "Invite a member for one day.".into(),
+        context: Default::default(),
+    };
+    conversations.remember(&session_key(ANA), "Invite a member for one day.", "Review it.", Some(held));
     let request = Spec::post("v1/assistant/reviews", json!({
         "node":uuid(795), "action":"node.user.invite", "inputs":{"role":"user","expires":"1d"},
-        "words":"Invite a member for one day."
+        "words":"Invite a member for one day.", "review": "rv-gone-node"
     }));
     let (status, body) = send(&env, &request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -3904,6 +3918,7 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
         action: "node.user.invite".into(),
         inputs: json!({ "role": "user", "expires": "24h" }),
         words: "Make a regular invite good for a day.".into(),
+        context: ragon_web_server::admin::ask::ReviewContext { node: N1.into(), page: "accounts".into(), ..Default::default() },
     };
     conversations.remember(&session_key(ANA), "Make a regular invite good for a day.", "Review it.", Some(review));
     for n in 0..90 {
@@ -3986,7 +4001,8 @@ async fn wiping_the_node_in_view_is_reviewed_on_the_primary_with_step_up_and_the
         let read = runs(&env);
         assert_eq!(read, only_status_reads(&env).len(), "a proposal runs nothing but the status reads");
         // The page hands the proposal to the primary's review: minted, on the primary, step-up, the node's name typed.
-        let request = Spec::post("v1/assistant/reviews", json!({ "node": review["node"], "action": review["action"], "inputs": review["inputs"], "words": words }));
+        // It names the conversation's review of that proposal (x2-secrev-1473 round 3).
+        let request = Spec::post("v1/assistant/reviews", json!({ "node": review["node"], "action": review["action"], "inputs": review["inputs"], "words": words, "review": review["id"] }));
         let (status, body) = send(&env, &request).await;
         assert_eq!(status, StatusCode::OK, "{named}: {body}");
         let card = json_of(&body);

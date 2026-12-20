@@ -433,7 +433,7 @@ mod tests {
         }
         // The same words while their review is held: `checked` offers the held review again; a pick that is
         // not a propose of that action offers nothing.
-        asked.pending = Some(Review { id: "r1".into(), expires_at: u64::MAX, user_id: "u1".into(), node: "node-1".into(), action: "node.group.remove".into(), inputs: serde_json::json!({ "group": "qa" }), words: asked.words.clone() });
+        asked.pending = Some(Review { id: "r1".into(), expires_at: u64::MAX, user_id: "u1".into(), node: "node-1".into(), action: "node.group.remove".into(), inputs: serde_json::json!({ "group": "qa" }), words: asked.words.clone(), context: crate::admin::ask::ReviewContext::of(&asked) });
         let held = r#"{"answer": ""}"#;
         assert!(crate::admin::ask::checked(reference, &catalogue, &asked, held).proposal.is_some(), "the unpicked check offers the held review again");
         assert!(super::checked(reference, &catalogue, &asked, Pick::Propose { action: "node.group.remove" }, held).proposal.is_some());
