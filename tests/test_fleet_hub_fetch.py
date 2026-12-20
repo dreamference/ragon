@@ -231,12 +231,18 @@ def test_the_lan_copy_authorises_an_ephemeral_key_pins_the_host_key_and_always_c
     # restricted and expiring on its own, so a removal that never arrives leaves no lasting key
     assert "restrict,expiry-time=" in authorise and "ssh-ed25519 AAAAkey" in authorise
     assert "date -d '+7 hours' +%Y%m%d%H%M" in authorise
+    # a BSD donor (macOS) has no `date -d`: the same expiry comes from `date -v`
+    assert "2>/dev/null || date -v+7H +%Y%m%d%H%M" in authorise
     copy = next(c for c in recipient.commands if "rsync" in c)
     assert "spark-1a2b.local ssh-ed25519 AAAAhost" in copy and "StrictHostKeyChecking=yes" in copy
     assert "owner@spark-1a2b.local:./" in copy
     # a link the donor sends that points outside the folder is not created here
     assert "--safe-links" in copy
-    assert any("sed -i" in c and "ragon-lan-copy-" in c for c in donor.commands)
+    # BSD sed needs a backup suffix; the leftover file is removed so no copy of the key list stays
+    assert any(
+        "sed -i.bak" in c and "ragon-lan-copy-" in c and "rm -f ~/.ssh/authorized_keys.bak" in c
+        for c in donor.commands
+    )
     assert any(c.startswith("rm -rf") for c in recipient.commands)
     # a failed copy still removes the key
     recipient_run_ok = recipient_run
