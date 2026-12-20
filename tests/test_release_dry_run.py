@@ -190,24 +190,77 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
 
 
 def test_the_release_build_tests_every_ragon_rs_package() -> None:
-    """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails."""
+    """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails.
+
+    The export's codex-rs workspace holds the launcher and every crate reachable from it by path
+    dependency, minus the ones the export excludes (those declare their own `[workspace]`). A `-p`
+    naming anything else makes Cargo abort package selection; such a crate is tested by manifest.
+    """
     import tomllib
 
-    manifests = [
-        ROOT / "ragon-rs" / "Cargo.toml",
-        *sorted((ROOT / "ragon-rs").glob("*/Cargo.toml")),
-    ]
-    packages = {tomllib.loads(path.read_text())["package"]["name"] for path in manifests}
-    step = next(
-        step
+    root = ROOT / "ragon-rs"
+    manifests = {
+        path.parent: tomllib.loads(path.read_text())
+        for path in [root / "Cargo.toml", *root.glob("*/Cargo.toml")]
+    }
+    names = {d: m["package"]["name"] for d, m in manifests.items()}
+
+    def path_deps(directory: Path) -> list[Path]:
+        manifest = manifests[directory]
+        tables = [manifest, *manifest.get("target", {}).values()]
+        specs = [
+            spec
+            for table in tables
+            for kind in ("dependencies", "dev-dependencies", "build-dependencies")
+            for spec in table.get(kind, {}).values()
+        ]
+        paths = [
+            (directory / spec["path"]).resolve()
+            for spec in specs
+            if isinstance(spec, dict) and "path" in spec
+        ]
+        return [path for path in paths if path in manifests]
+
+    reachable, queue = set(), [root.resolve()]
+    while queue:
+        directory = queue.pop()
+        if directory not in reachable:
+            reachable.add(directory)
+            queue.extend(path_deps(directory))
+    standalone = {d for d, m in manifests.items() if "workspace" in m}
+    members = {names[d] for d in reachable - standalone}
+    leaves = {names[d] for d in set(manifests) - reachable - standalone}
+    exported = {names[d] for d in standalone}
+    # The export excludes exactly the standalone crates from its workspace.
+    builder = (ROOT / "dreamference/runner/codex_branded_builder.py").read_text()
+    excluded = set(
+        re.findall(r'"ragon/([\w-]+)"', builder.split("exclude = [", 1)[1].split("]", 1)[0])
+    )
+    assert excluded <= {d.name for d in standalone}
+
+    steps = {
+        step["name"]: step["run"]
         for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["ragon"][
             "steps"
         ]
-        if step.get("name") == "Test every ragon-rs crate"
+        if "name" in step and "run" in step
+    }
+    selected = set(re.findall(r"-p (\S+)", steps["Test every ragon-rs crate"]))
+    assert selected == members, (
+        selected ^ members,
+        "-p must name exactly the exported workspace's members",
     )
-    selected = set(re.findall(r"-p (\S+)", step["run"]))
-    assert packages - selected == set(), "ragon-rs packages missing from the release's cargo test"
-    assert selected - packages == set(), "the release's cargo test names packages that do not exist"
+
+    def looped(step: str) -> set[str]:
+        loop = re.search(r"for crate in ([^;]+); do", steps[step])
+        assert loop and "--manifest-path" in steps[step]
+        return {"ragon-" + c for c in loop.group(1).split()}
+
+    assert looped("Test the standalone ragon-rs crates in the export") == exported
+    leaf_step = steps["Test the leaf ragon-rs crates"]
+    assert set(re.findall(r"-p (\S+)", leaf_step)) == leaves
+    listed = set(re.findall(r'"ragon/([\w-]+)"', leaf_step))
+    assert listed == {d.name for d in manifests if names[d] in leaves}
 
 
 def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
