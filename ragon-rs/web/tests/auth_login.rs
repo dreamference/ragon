@@ -147,7 +147,7 @@ async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
 }
 
 fn req(method: &str, uri: &str) -> axum::http::request::Builder {
-    Request::builder().method(method).uri(uri).header(header::HOST, HOST).header(header::ORIGIN, format!("http://{HOST}"))
+    Request::builder().extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)))).method(method).uri(uri).header(header::HOST, HOST).header(header::ORIGIN, format!("http://{HOST}"))
 }
 
 async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, String) {
@@ -974,4 +974,75 @@ async fn a_machines_own_browser_gets_a_fresh_session_of_the_account_the_server_h
     let (_, body) = call(&server, browser_session(Some(&cookie), None, Some(&format!("http://{HOST}")))).await;
     let set: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(set["access_token"], "at3", "a second call refreshes the session the first left");
+}
+
+#[tokio::test]
+async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
+    use axum::extract::Form;
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use std::collections::HashMap;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use ragon_web_server::auth;
+
+    let password = auth::random_hex(16);
+    let ticket = auth::random_hex(22)[..43].to_owned();
+    let access = auth::random_hex(24);
+    let refresh = auth::random_hex(24);
+    let live = Arc::new(AtomicBool::new(true));
+    let local_accounts = axum::Router::new()
+        .route("/oauth/token", post({
+            let password = password.clone();
+            let ticket = ticket.clone();
+            move |Form(fields): Form<HashMap<String, String>>| async move {
+                assert!(fields.get("password") == Some(&password));
+                assert_eq!(fields["browser_home"], "7");
+                json!({"access_token": access, "refresh_token": refresh, "browser_cookie": ticket}).to_string()
+            }
+        }))
+        .route("/oauth/browser/session", post({
+            let authorization = format!("Bearer {ticket}");
+            let live = live.clone();
+            move |headers: HeaderMap| async move {
+                if headers[header::AUTHORIZATION] == authorization && live.load(Ordering::SeqCst) {
+                    (StatusCode::OK, json!({"user_id":"7"})).to_string()
+                } else {
+                    (StatusCode::UNAUTHORIZED, Value::Null.to_string())
+                }
+            }
+        }));
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(socket, local_accounts).await.unwrap() });
+    let (_, scratch) = server_for("remembered").await;
+    let config = Config { accounts_addr: addr.to_string(), ..Config::for_test(&scratch.0, scratch.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    let app = server::router(server.clone());
+    let peer = |ip| axum::extract::ConnectInfo(SocketAddr::from((ip, 12345)));
+    let endpoint = "/api/admin/v1/access/logins";
+    let login = |ip| req("POST", endpoint).extension(peer(ip)).header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"username": "member", "password": password}).to_string())).unwrap();
+    let public = Ipv4Addr::new(203, 0, 113, 9);
+    assert_eq!(app.clone().oneshot(login(public)).await.unwrap().status(), StatusCode::FORBIDDEN);
+    for (ip, offered) in [(Ipv4Addr::LOCALHOST, true), (Ipv4Addr::new(192,168,1,2), true),
+                          (Ipv4Addr::new(100,64,1,2), true), (public, false)] {
+        let request = req("GET", "/").extension(peer(ip)).body(Body::empty()).unwrap();
+        let (_, html) = call(&server, request).await;
+        assert_eq!(html.contains("autocomplete=\"current-password\""), offered);
+        assert!(html.contains("ragon web open") && html.contains("ragon web pair"));
+    }
+    let response = app.clone().oneshot(login(Ipv4Addr::LOCALHOST)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let set = response.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Max-Age="));
+    let body = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains(&ticket));
+    let cookie = set.split(';').next().unwrap();
+    let read = |credential: &str| req("GET", "/healthz").header(header::COOKIE, credential).body(Body::empty()).unwrap();
+    assert_eq!(call(&server, read(cookie)).await.0, StatusCode::OK);
+    let (_, paired) = auth::add_device(&server.config.state_dir, "paired").unwrap();
+    live.store(false, Ordering::SeqCst);
+    assert_eq!(call(&server, read(cookie)).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::OK);
+    task.abort();
 }

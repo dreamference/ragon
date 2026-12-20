@@ -137,6 +137,10 @@
         }
         return { ok: false, session: null, body: r.body || {} };
       }
+      if (browserSignIn) {
+        localStorage.setItem("ragon.account.token", session.access_token);
+        localStorage.setItem("ragon.account.refresh", session.refresh_token);
+      }
       return { ok: true, session: session, body: r.body || {} };
     });
   }
@@ -177,7 +181,9 @@
     else if (id === "authorize") setHeading(UI.headingAuthorize);
     else if (id === "done") setHeading(UI.headingSignedIn);
   }
+  var browserSignIn = document.documentElement.dataset && document.documentElement.dataset.browserSignin === "1";
   function afterSignIn() {
+    if (browserSignIn) { location.replace("/"); return; }
     if (path === "/device") { show("device"); return; }
     if (path === "/oauth/authorize") { show("authorize"); return; }
     show("done");
@@ -437,6 +443,7 @@
 
   loadAuthorizeContext();
 
+  if (browserSignIn) { show("signin"); return; }
   company().then(function (s) {
     if (s === "pending") return;
     if (s) afterSignIn(); else show("signin");

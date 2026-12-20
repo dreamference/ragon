@@ -448,6 +448,9 @@ pub(super) async fn pre_admit(
 
     match op.id.as_str() {
         "signIn" => {
+            if !server.password_network(&head.extensions, &head.headers) {
+                return err(StatusCode::FORBIDDEN, "forbidden", "Password sign-in is unavailable on this connection.");
+            }
             let fields = match parse_json_only(
                 &head.headers,
                 &head.uri,
@@ -493,6 +496,10 @@ pub(super) async fn pre_admit(
             if let Some(new_password) = fields.get("new_password").and_then(Value::as_str) {
                 form.push(("new_password", new_password));
             }
+            let home = server.served_account();
+            if let Some(home) = &home && !create && !password.is_empty() {
+                form.push(("browser_home", home));
+            }
             let encoded = web_login::form_encode(&form);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
             match call_accounts(
@@ -506,7 +513,22 @@ pub(super) async fn pre_admit(
             )
             .await
             {
-                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
+                Ok((_, mut upstream)) => {
+                    let cookie = upstream.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+                    let mut response = no_store(answer(StatusCode::OK, credential_set(&upstream)));
+                    if let Some(cookie) = cookie.as_ref().and_then(Value::as_str)
+                        && cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    {
+                        let tls = head.extensions.get::<ConnectInfo<crate::tls::Peer>>().is_some_and(|p| p.0.tls);
+                        let front = server.public_host(header_str(&head.headers, header::HOST));
+                        let secure = if tls || front { "; Secure" } else { "" };
+                        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::BROWSER_DEVICE_COOKIE, server::DEVICE_COOKIE_MAX_AGE);
+                        if let Ok(value) = HeaderValue::from_str(&value) {
+                            response.headers_mut().insert(header::SET_COOKIE, value);
+                        }
+                    }
+                    response
+                }
                 Err(r) => r,
             }
         }
@@ -1229,6 +1251,9 @@ async fn account_surface(
             let mut presented: Option<String> = None;
             let encoded = match grant_type {
                 "password" => {
+                    if !server.password_network(&head.extensions, &head.headers) {
+                        return err(StatusCode::FORBIDDEN, "forbidden", "Password sign-in is unavailable on this connection.");
+                    }
                     let (Some(u), Some(p)) = (
                         fields.get("username").and_then(Value::as_str),
                         fields.get("password").and_then(Value::as_str),

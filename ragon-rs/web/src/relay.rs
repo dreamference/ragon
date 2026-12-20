@@ -171,12 +171,12 @@ fn event(channel: &str, payload: Value) -> Value {
 }
 
 pub async fn run_tab(socket: WebSocket, server: Arc<Server>) {
-    run_tab_with_bridge(socket, server, None, false, false).await;
+    run_tab_with_bridge(socket, server, None, None, false, false).await;
 }
 
 pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_name: Option<String>) {
     let bridge = device_name.as_deref().is_some_and(ask::is_bridge_device);
-    run_tab_with_bridge(socket, server, None, bridge, false).await;
+    run_tab_with_bridge(socket, server, None, None, bridge, false).await;
 }
 
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
@@ -186,6 +186,7 @@ pub async fn run_tab_with_bridge(
     socket: WebSocket,
     server: Arc<Server>,
     device_token: Option<String>,
+    browser_device: Option<String>,
     bridge: bool,
     watch: bool,
 ) {
@@ -233,6 +234,11 @@ pub async fn run_tab_with_bridge(
         };
         let Ok(call) = serde_json::from_str::<Value>(text.as_str()) else { continue };
         let id = call.get("call").cloned().unwrap_or(Value::Null);
+        if let Some(cookie) = &browser_device
+            && !tab.server.browser_device_alive(cookie).await
+        {
+            break;
+        }
         if let Some(token) = device_token.as_deref() {
             let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
                 let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));

@@ -71,8 +71,19 @@ pub fn locked_html(front: bool) -> String {
 }
 
 /// [`locked_html`] in the reader's language.
-pub fn locked_page(front: bool, headers: &HeaderMap) -> String {
-    localize(&locked_html(front), headers)
+pub fn locked_page(front: bool, password: bool, headers: &HeaderMap) -> String {
+    if !password {
+        return localize(&locked_html(front), headers);
+    }
+    let commands = LOCKED_HTML.split_once("</h1>").unwrap().1.split_once("</main>").unwrap().0;
+    let page = LOGIN_HTML.lines()
+        .filter(|line| !line.contains("id=\"do-create\"") && !line.contains("id=\"signin-lead\""))
+        .collect::<Vec<_>>().join("\n")
+        .replace("<html lang=\"en\">", "<html lang=\"en\" data-unpaired=\"1\" data-app-session=\"1\" data-browser-signin=\"1\">")
+        .replace("autocomplete=\"current-password\"", "autocomplete=\"current-password\" required")
+        .replace("</main>", &format!("{commands}</main>"));
+    let page = if front { with_bridge(&page) } else { page };
+    localize(&page, headers)
 }
 
 /// The sign-in, device-approval and application-consent page with task-specific title and heading.
