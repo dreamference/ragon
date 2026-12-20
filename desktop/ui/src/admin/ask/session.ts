@@ -40,8 +40,12 @@ const secretShapes: readonly RegExp[] = [
   /\bssh-(rsa|ed25519|dss) [A-Za-z0-9+/]{40,}/,
 ];
 
+const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// A fleet node id (a UUID) is how the box names a paired node ("propose node.remove ... using the paired node's
+// TARGET NODE id", row 81); the node's own screen splits it on "-" and lets it through, and so does this one.
+// Only the exact UUID shape is exempt: "token is <uuid>" is still a named credential.
 function highEntropyWord(word: string): boolean {
-  if (word.length < 24 || !/^[A-Za-z0-9+/=_-]+$/.test(word)) return false;
+  if (word.length < 24 || !/^[A-Za-z0-9+/=_-]+$/.test(word) || nodeId.test(word)) return false;
   const classes = [/[a-z]/, /[A-Z]/, /\d/].filter(shape => shape.test(word)).length;
   return classes >= 3 || (classes >= 2 && word.length >= 32 && /\d/.test(word));
 }
@@ -78,7 +82,6 @@ export function looksSecret(text: string): boolean {
 // the next line" (row 85). The node's askAdmin screen applies the same rule (ask_actions.rs
 // `pasted_credential`); this one keeps the words off the page's own turn list as well.
 const pastedNoun = /\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b/i;
-const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function pastedValue(word: string): boolean {
   const bare = word.replace(/^[.,;:!?)("'`<>[\]{}]+|[.,;:!?)("'`<>[\]{}]+$/g, "");
