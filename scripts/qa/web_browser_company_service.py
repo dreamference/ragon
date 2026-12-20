@@ -38,7 +38,10 @@ def main(argv: list[str]) -> int:
     clock = Live()
     secret = "browser-run-" + secrets.token_urlsafe(24)
     provider = FakeProvider(clock, secret)
-    oauth = AccountsService.build(AccountsStore(store_path, primary_name="box"))
+    store = AccountsStore(store_path, primary_name="box")
+    # The first account of a node is its admin, made locally; company sign-in refuses a node without one.
+    store.create_user("node-admin", "node-admin-password-" + secrets.token_urlsafe(8))
+    oauth = AccountsService.build(store)
     flow = oauth.enterprise
     flow.provider = EnterpriseProvider(provider, clock)
     flow.state.edit(issuer=ISSUER, client_id=CLIENT_ID, secret=secret, web_origin=origin)

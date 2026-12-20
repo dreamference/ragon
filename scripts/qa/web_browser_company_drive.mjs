@@ -37,6 +37,7 @@ async function browserAtProvider() {
     const asked = await fetch(`${cfg.idp}/authorize?url=${encodeURIComponent(route.request().url())}`).then(r => r.json());
     await route.fulfill({ status: 302, headers: { location: asked.location }, body: "" });
   });
+  scenarioPage = page;
   return { context, page };
 }
 
@@ -62,6 +63,7 @@ async function approveWaitingClient(page, who, label) {
   check(`71 ${label}: the waiting client got the session of the person who signed in with the company`, granted.status === 200 && me.username === who, `status=${granted.status} user=${me.username}`);
 }
 
+let scenarioPage = null;
 const scenarios = {
   // A company identity new to this node: the first-name screen, then back to the device form.
   async first() {
@@ -91,7 +93,7 @@ const scenarios = {
 let failed = false;
 try {
   for (const [name, run] of Object.entries(scenarios)) {
-    try { await run(); } catch (e) { failed = true; check(`scenario ${name} ran to its end`, false, e.message); }
+    try { await run(); } catch (e) { failed = true; process.stderr.write(`state ${scenarioPage?.url()} ${await scenarioPage?.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 300)).catch(() => "")}\n`); check(`scenario ${name} ran to its end`, false, e.message); }
   }
 } finally {
   await browser.close();
