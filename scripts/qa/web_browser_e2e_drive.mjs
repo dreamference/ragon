@@ -72,8 +72,9 @@ const scenarios = {
     await page.fill("#username", cfg.ann.name);
     await page.fill("#password", "wrong-" + cfg.ann.password);
     await page.click("#signin button[type=submit], #signin input[type=submit]");
-    await page.waitForFunction(() => document.getElementById("status").textContent.length > 0);
-    check("54 a wrong password is refused on the Account page", await hidden(page, "signed-in") && !(await stored(page, "ragon.account.token")), await message(page));
+    await page.waitForSelector("#status.error");
+    check("54 a wrong password is refused on the Account page", seen.some(r => r.path === "/api/admin/v1/account/token" && r.status === 400) &&
+      await hidden(page, "signed-in") && !(await stored(page, "ragon.account.token")), await message(page));
     await page.fill("#username", cfg.ann.name);
     await page.fill("#password", cfg.ann.password);
     await page.click("#signin button[type=submit], #signin input[type=submit]");
