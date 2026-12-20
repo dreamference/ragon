@@ -354,11 +354,7 @@ fn runs(env: &Env) -> usize {
 }
 
 async fn owner_cookie(env: &Env) -> String {
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let request = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, "127.0.0.1:3100").body(Body::empty()).unwrap();
-    let response = lan(env).oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
+    format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session())
 }
 
 #[tokio::test]
@@ -500,25 +496,17 @@ async fn a_non_admins_admin_request_gets_the_same_refusal_on_both_listeners() {
     assert_eq!(runs(&env), 0);
 }
 
-fn shown_code(page: &str) -> String {
-    let start = page.find("class=\"code\">").expect("the page shows a code") + "class=\"code\">".len();
-    page[start..].chars().take_while(|c| *c != '<').filter(char::is_ascii_digit).collect()
-}
-
 #[tokio::test]
-async fn pairing_a_new_device_works_from_a_signed_in_session_on_both_listeners() {
+async fn pairing_is_gone_on_both_listeners_even_for_a_signed_in_session() {
     let env = env("pair", &[NAME]).await;
     let owner = owner_cookie(&env).await;
-    // The Devices page's pair action shows an eight-digit code to a signed-in session, on both
-    // (the LAN's with this machine's cookie, the internet's with the public page's session).
+    // A password sign-in replaced the Devices page and its pair action: no route answers them.
     let pair = || Spec { form: Some(""), ..Spec::post("/devices/pair") };
     for side in [Side::Lan, Side::Public] {
         let (status, page, _) = send(&env, side, &pair().cookie(&owner)).await;
-        assert_eq!(status, StatusCode::OK, "{side:?}");
-        assert_eq!(shown_code(&page).len(), 8, "{side:?}");
+        assert_ne!(status, StatusCode::OK, "{side:?}");
+        assert!(!page.contains("class=\"code\""), "{side:?}");
         assert_eq!(send(&env, side, &pair()).await.0, StatusCode::UNAUTHORIZED, "{side:?}");
-    }
-    for side in [Side::Lan, Side::Public] {
         assert_eq!(send(&env, side, &Spec::get("/devices")).await.0, StatusCode::UNAUTHORIZED, "{side:?}");
     }
 }
@@ -539,7 +527,8 @@ async fn a_paired_devices_cookie_and_this_machines_session_open_nothing_on_the_p
         // The same cookies open the LAN page's routes (the LAN is unchanged) ...
         if path == "/healthz" {
             assert_eq!(send(&env, Side::Lan, &base.clone().cookie(&owner)).await.0, StatusCode::OK);
-            assert_eq!(send(&env, Side::Lan, &Spec { cookie: Some(device.clone()), ..base.clone() }).await.0, StatusCode::OK);
+            // A paired browser's cookie opens nothing, not even here.
+            assert_eq!(send(&env, Side::Lan, &Spec { cookie: Some(device.clone()), ..base.clone() }).await.0, StatusCode::UNAUTHORIZED);
         }
         // ... and on the public listener each of them, alone or together, gets 401 and no more.
         for cookie in [owner.clone(), device.clone(), format!("{owner}; {device}"), format!("{PUBLIC_COOKIE}x"), String::new()] {
@@ -551,8 +540,8 @@ async fn a_paired_devices_cookie_and_this_machines_session_open_nothing_on_the_p
         assert_eq!(send(&env, Side::Public, &login).await.0, StatusCode::UNAUTHORIZED);
     }
     // With the public session as well as a LAN cookie, only the public session counts: the LAN
-    // cookie is dropped before the routes see it, so `/devices` is judged on the session alone.
-    let both_kinds = Spec::get("/devices").public_only(&format!("{owner}; {PUBLIC_COOKIE}"));
+    // cookie is dropped before the routes see it, so a route is judged on the session alone.
+    let both_kinds = Spec::get("/api/airgapped").public_only(&format!("{owner}; {PUBLIC_COOKIE}"));
     assert_eq!(send(&env, Side::Public, &both_kinds).await.0, StatusCode::OK);
     // A fail-closed default: an application built with no sign-in answers 401 everywhere.
     let closed = public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone(), Arc::new(NoSignIn)).unwrap();

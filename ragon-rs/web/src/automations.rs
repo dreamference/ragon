@@ -1697,7 +1697,7 @@ fn resolve_allowed_endpoint_addrs(endpoint: &OwnerEndpoint) -> Result<Vec<Socket
     Ok(addrs)
 }
 
-fn is_allowed_node_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_allowed_node_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();

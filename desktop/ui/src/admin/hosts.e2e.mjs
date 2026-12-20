@@ -91,6 +91,9 @@ async function answerWeb(fixture, request) {
     const items = [...answer.body.items].sort().map(id => ({ id, label: id }));
     return { status: 200, body: { items, nextPageToken: null } };
   }
+  // The Jobs dialog polls one job after its test has finished; the fixture knows no such job, and an
+  // assertion thrown here would surface after the test ended (Node 22 fails the whole file for it).
+  if (request.method() === "GET" && /^\/nodes\/[^/]+\/operations(\/[^/]+)?$/.test(path)) return refused(404, "not_found");
   const { ADMIN_ROUTES } = await server.ssrLoadModule("/src/admin/generated/routes.ts");
   const node = decodeURIComponent(path.split("/")[2]);
   const [action, route] = Object.entries(ADMIN_ROUTES).find(([, found]) => found.binding === "catalogue"
@@ -148,6 +151,7 @@ for (const host of ["web", "electron"]) {
       }, host);
       await page.goto(`${origin}/?admin-preview`);
       const button = name => page.getByRole("button", { name, exact: true });
+      const link = name => page.getByRole("link", { name, exact: true });
       if (host === "web") await button("Mode").waitFor();
       else await page.getByRole("heading", { name: "Starting Ragon…" }).waitFor();
       assert.equal(await button("Admin").count(), 0);
@@ -166,8 +170,8 @@ for (const host of ["web", "electron"]) {
       const content = await page.locator(".admin-shell main").boundingBox();
       assert.ok(menu.x > content.x);
       await page.getByLabel("Target node").selectOption("member");
-      await button("Accounts").click();
-      await page.getByText("This node offers no actions in this area.").waitFor();
+      await link("Accounts").click();
+      await page.getByText("Account management requires an account-enabled primary.").waitFor();
       await page.getByLabel("Target node").selectOption("primary");
       await page.getByLabel("Account", { exact: true }).selectOption("sample-account");
       await button("Send reset link").click();
@@ -189,7 +193,7 @@ for (const host of ["web", "electron"]) {
       await page.setViewportSize({ width: 390, height: 800 });
       await page.getByRole("navigation", { name: "Areas" }).waitFor({ state: "detached" });
       await button("Areas").click();
-      await button("Server").click();
+      await link("Server").click();
       await page.getByLabel("Server port").fill("9000");
       await button("Stop server").locator("xpath=ancestor::section").getByText("Show command").click();
       await page.getByText("ragon-admin server stop --port 9000").waitFor();
@@ -202,12 +206,13 @@ for (const host of ["web", "electron"]) {
       await dialog.getByRole("button", { name: "Stop server on Primary" }).click();
       await dialog.getByText("Stopping the sample server.").waitFor();
       await button("Cancel job").click();
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await button("Areas").click();
-      await button("Jobs").click();
-      await button("Stop server · Cancelled").waitFor();
+      await link("Jobs").click();
+      await page.getByRole("row", { name: /Stop server\s+Primary\s+Cancelled/ }).waitFor();
       await page.getByLabel("Target node").selectOption("member");
       await button("Areas").click();
-      await button("Server").click();
+      await link("Server").click();
       await page.getByText("sample-member", { exact: true }).waitFor();
       for (const verb of ["Start", "Restart"]) {
         await button(`${verb} server`).click();
@@ -219,7 +224,7 @@ for (const host of ["web", "electron"]) {
       assert.equal(await page.getByText("The host safety check refused to load the model.").count(), 2);
       assert.equal(await dialog.count(), 0);
       await button("Areas").click();
-      await button("Jobs").click();
+      await link("Jobs").click();
       await page.getByText("No jobs for this node.").waitFor();
       await changeRole("user");
       await button("Admin").waitFor({ state: "detached" });
@@ -240,7 +245,7 @@ for (const host of ["web", "electron"]) {
       assert.equal(await button("Admin").count(), 0);
       await accountsOff(true);
       await button("Admin").click();
-      await button("Accounts").click();
+      await link("Accounts").click();
       await page.getByLabel("Account", { exact: true }).selectOption("sample-account");
       await button("Send reset link").click();
       const confirm = dialog.getByRole("button", { name: "Send reset link on Primary" });
@@ -422,7 +427,7 @@ for (const host of ["web", "electron"]) {
       assert.equal(await page.locator(".admin-preview").count(), 0);
 
       const menu = page.getByRole("navigation", { name: "Areas" });
-      await menu.getByRole("button", { name: "Energy", exact: true }).click();
+      await menu.getByRole("link", { name: "Energy", exact: true }).click();
       await page.getByRole("heading", { name: "Energy on Member" }).waitFor();
       const quietFrom = page.getByLabel("From (HH:MM)");
       await page.getByRole("button", { name: "Save quiet hours" }).click({ trial: true });
@@ -431,7 +436,7 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("button", { name: "Save quiet hours" }).click();
       await page.getByRole("status").filter({ hasText: "Quiet hours saved." }).waitFor();
 
-      await menu.getByRole("button", { name: "Labs", exact: true }).click();
+      await menu.getByRole("link", { name: "Labs", exact: true }).click();
       const toggle = page.getByRole("checkbox", { name: /sample_switch/ });
       await page.getByRole("heading", { name: "Labs on Member" }).waitFor();
       await toggle.waitFor();
@@ -446,7 +451,7 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("heading", { name: "Labs on Member" }).waitFor();
       await toggle.waitFor();
       assert.equal(await toggle.isChecked(), true);
-      await menu.getByRole("button", { name: "Server", exact: true }).click();
+      await menu.getByRole("link", { name: "Server", exact: true }).click();
       await page.getByRole("heading", { name: "Model Server", exact: true }).waitFor();
       await page.getByText("member-holder", { exact: true }).waitFor();
       await page.getByText("256 of 1,024 pages free", { exact: true }).waitFor();
@@ -461,9 +466,11 @@ for (const host of ["web", "electron"]) {
       assert.equal(await page.getByText("never-render-request-content").count(), 0);
 
       const button = name => page.getByRole("button", { name, exact: true });
+
+      const link = name => page.getByRole("link", { name, exact: true });
       const backupPicker = page.locator('select[name="backup"]');
       const destinationPicker = page.locator('select[name="destination"]');
-      await button("Backups").click();
+      await link("Backups").click();
       await page.getByRole("heading", { name: "Backups on Primary" }).waitFor();
       await page.getByText(/Every day · 02:30 UTC/).waitFor();
       await page.getByText(/Primary backup saved/).waitFor();
@@ -762,10 +769,11 @@ for (const host of ["web", "electron"]) {
       }, host);
       await page.goto(origin);
       const button = name => page.getByRole("button", { name, exact: true });
+      const link = name => page.getByRole("link", { name, exact: true });
       await button("Admin").click();
       const target = page.getByLabel("Target node");
       await target.selectOption(MEMBER);
-      await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Accounts", exact: true }).click();
+      await page.getByRole("navigation", { name: "Areas" }).getByRole("link", { name: "Accounts", exact: true }).click();
       await page.getByRole("heading", { name: "Accounts on Member" }).waitFor();
       await page.getByText("Accounts run on the primary node (Primary) whatever node is selected.").waitFor();
       await page.getByText("Fleet default limits: 8 sessions at once · 100000 tokens per UTC day.").waitFor();
@@ -787,7 +795,7 @@ for (const host of ["web", "electron"]) {
 
       // Selecting a person in the people table opens their details (bound-chat reset, limits, keys).
       await page.getByRole("button", { name: "Details for ana" }).click();
-      await page.getByText("workstation-[redacted]").waitFor();
+      await page.getByText("workstation-[redacted]").locator("visible=true").first().waitFor();
       await page.getByLabel("Bound chat").selectOption("0123456789abcdef");
       await button("Send reset link").click();
       // Signing every device out is confirmed first: the consequence names the person and every device.
@@ -1149,11 +1157,12 @@ for (const host of ["web", "electron"]) {
 
       await page.goto(`${origin}/`);
       const button = name => page.getByRole("button", { name, exact: true });
+      const link = name => page.getByRole("link", { name, exact: true });
       const dialog = page.getByRole("dialog");
       const target = page.getByLabel("Target node");
       await button("Admin").click();
       await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      await button("Forge").click();
+      await link("Forge").click();
 
       // Primary node shows record state, storage alarm, backup state, and clean primary link.
       await page.getByRole("heading", { name: "Forge on Primary" }).waitFor();
@@ -1186,7 +1195,7 @@ for (const host of ["web", "electron"]) {
       await dialog.getByText("This action needs your password again.").waitFor();
       await dialog.getByLabel("Your account password").fill("sample-forge-proof");
       await dialog.getByRole("button", { name: "Turn off Forge on Member" }).click();
-      await dialog.getByRole("heading", { name: "forge.off on Member" }).waitFor();
+      await dialog.getByRole("heading", { name: "Turn off Forge on Member" }).waitFor();
       await button("Close").click();
       await page.getByText("Off · Stopped").waitFor();
       await page.getByText("Forge admin pages are unavailable on this node.").waitFor();
@@ -1194,7 +1203,7 @@ for (const host of ["web", "electron"]) {
 
       // `forge.on` starts job and brings Member Forge back online.
       await button("Turn on Forge").click();
-      await dialog.getByRole("heading", { name: "forge.on on Member" }).waitFor();
+      await dialog.getByRole("heading", { name: "Turn on Forge on Member" }).waitFor();
       await button("Close").click();
       await page.getByText("On · Running").waitFor();
 
@@ -1421,6 +1430,7 @@ for (const host of ["web", "electron"]) {
 
       await page.goto(`${origin}/`);
       const button = name => page.getByRole("button", { name, exact: true });
+      const link = name => page.getByRole("link", { name, exact: true });
       const nav = page.getByRole("navigation", { name: "Areas" });
       const dialog = page.getByRole("dialog");
       const target = page.getByLabel("Target node");
@@ -1435,16 +1445,16 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
 
       // RQ-26.1: Developer area is off by default in navigation even when Primary has source.
-      assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
+      assert.equal(await nav.getByRole("link", { name: "Developer", exact: true }).count(), 0);
 
       // Settings on Primary offers the Developer switch (unchecked by default); enabling reveals Developer.
-      await nav.getByRole("button", { name: "Settings", exact: true }).click();
+      await nav.getByRole("link", { name: "Settings", exact: true }).click();
       await page.getByRole("heading", { name: "Settings on Primary" }).waitFor();
       const devSwitch = page.getByLabel("Enable Developer area");
       assert.equal(await devSwitch.isChecked(), false);
       await devSwitch.check();
       await page.getByText("Developer area is shown in the navigation menu.").waitFor();
-      await nav.getByRole("button", { name: "Developer", exact: true }).click();
+      await nav.getByRole("link", { name: "Developer", exact: true }).click();
 
       // RQ-26.2: Developer holds egress audit, builds from source, Codex tests, and SWE-bench; logs use Jobs.
       await page.getByRole("heading", { name: "Developer on Primary", exact: true }).waitFor();
@@ -1459,21 +1469,21 @@ for (const host of ["web", "electron"]) {
       // Run egress audit -> starts A19/A4 job and opens job drawer; Open Jobs page lists the job.
       await page.getByLabel("Surface").selectOption("web");
       await button("Run egress audit").click();
-      await dialog.getByRole("heading", { name: "audit.egress on Primary" }).waitFor();
+      await dialog.getByRole("heading", { name: "Run egress audit on Primary" }).waitFor();
       await button("Close").click();
       await button("Open Jobs page").click();
       await page.getByRole("heading", { name: "Jobs on Primary" }).waitFor();
-      await page.getByRole("button", { name: "audit.egress · Running" }).waitFor();
+      await page.getByRole("row", { name: /Run egress audit\s+Primary\s+Running/ }).waitFor();
 
       // Return to Developer: swe-bench.clean with images raises risk to danger and requires password step-up.
-      await nav.getByRole("button", { name: "Developer", exact: true }).click();
+      await nav.getByRole("link", { name: "Developer", exact: true }).click();
       await families();
       await unfold("admin-action", "Clean SWE-bench artefacts");
       await page.getByLabel("Also remove instance images").check();
       await button("Clean SWE-bench artefacts").click();
       await dialog.getByLabel("Your account password").fill("sample-dev-proof");
       await dialog.getByRole("button", { name: "Clean SWE-bench artefacts on Primary" }).click();
-      await dialog.getByRole("heading", { name: "swe-bench.clean on Primary" }).waitFor();
+      await dialog.getByRole("heading", { name: "Clean SWE-bench artefacts on Primary" }).waitFor();
       await button("Close").click();
 
       // Air-gapped Net gate refuses network-marked Developer action without creating a job.
@@ -1495,18 +1505,18 @@ for (const host of ["web", "electron"]) {
       // Switching to ineligible source-less Member hides Developer nav, steps off Developer view, and hides Settings switch.
       await target.selectOption(MEMBER);
       await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
+      assert.equal(await nav.getByRole("link", { name: "Developer", exact: true }).count(), 0);
       assert.equal(await page.getByRole("button", { name: "Build Ragon from source" }).count(), 0);
-      await nav.getByRole("button", { name: "Settings", exact: true }).click();
+      await nav.getByRole("link", { name: "Settings", exact: true }).click();
       await page.getByRole("heading", { name: "Settings on Member" }).waitFor();
-      await page.getByText("This node offers no actions in this area.").waitFor();
+      await page.getByText("This Admin view has no editable settings for this target.").waitFor();
       assert.equal(await page.getByLabel("Enable Developer area").count(), 0);
 
       // Unknown capability member also keeps Developer nav and Settings switch hidden.
       await target.selectOption(UNKNOWN_MEMBER);
       await page.getByRole("heading", { name: "Settings on UnknownMember" }).waitFor();
-      await page.getByText("This node offers no actions in this area.").waitFor();
-      assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
+      await page.getByText("This Admin view has no editable settings for this target.").waitFor();
+      assert.equal(await nav.getByRole("link", { name: "Developer", exact: true }).count(), 0);
       assert.equal(await page.getByLabel("Enable Developer area").count(), 0);
 
       // Forged direct backend request against source-less Member fails closed with 403 no_source and zero jobs.
@@ -1582,10 +1592,10 @@ for (const host of ["web", "electron"]) {
       const nav = page.getByRole("navigation", { name: "Areas" });
       await page.getByRole("button", { name: "Admin", exact: true }).click();
       await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
-      await nav.getByRole("button", { name: "Settings", exact: true }).click();
+      assert.equal(await nav.getByRole("link", { name: "Developer", exact: true }).count(), 0);
+      await nav.getByRole("link", { name: "Settings", exact: true }).click();
       await page.getByRole("heading", { name: "Settings on Primary" }).waitFor();
-      await page.getByText("This node offers no actions in this area.").waitFor();
+      await page.getByText("This Admin view has no editable settings for this target.").waitFor();
       assert.equal(await page.getByLabel("Enable Developer area").count(), 0);
     } finally {
       await page.close();
@@ -1908,13 +1918,14 @@ for (const host of ["web", "electron"]) {
 
       await page.goto(`${origin}/`);
       const button = name => page.getByRole("button", { name, exact: true });
+      const link = name => page.getByRole("link", { name, exact: true });
       const nav = page.getByRole("navigation", { name: "Areas" });
       const dialog = page.getByRole("dialog");
       const target = page.getByLabel("Target node");
 
       await button("Admin").click();
       await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      await nav.getByRole("button", { name: "Host", exact: true }).click();
+      await nav.getByRole("link", { name: "Host", exact: true }).click();
       await page.getByRole("heading", { name: "Host on Primary", exact: true }).waitFor();
 
       // RQ-22.1 & RQ-11.2: Problems appear on top with plain explanation and Fix button.
@@ -1927,7 +1938,7 @@ for (const host of ["web", "electron"]) {
       await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
       await dialog.getByLabel("Your account password").fill("sample-host-proof");
       await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
-      await dialog.getByRole("heading", { name: "host.setup on Primary" }).waitFor();
+      await dialog.getByRole("heading", { name: "Fix automated checks on Primary" }).waitFor();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       // F20: a passed check folds into "Passed checks (N)" with no action of its own.
       await page.locator("details.admin-host-passed > summary").click();
@@ -2282,13 +2293,14 @@ for (const host of ["web", "electron"]) {
 
       await page.goto(`${origin}/`);
       const button = name => page.getByRole("button", { name, exact: true });
+      const link = name => page.getByRole("link", { name, exact: true });
       const nav = page.getByRole("navigation", { name: "Areas" });
       const dialog = page.getByRole("dialog");
       const target = page.getByLabel("Target node");
 
       await button("Admin").click();
       await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      await nav.getByRole("button", { name: "Sidecars", exact: true }).click();
+      await nav.getByRole("link", { name: "Sidecars", exact: true }).click();
       await page.getByRole("heading", { name: "Sidecars on Primary", exact: true }).waitFor();
 
       // RQ-49.2 & §9: Air-gap switch, plain explanation, and last egress audit date/verdict render.
@@ -2332,7 +2344,7 @@ for (const host of ["web", "electron"]) {
       const voiceMore = page.locator("details.admin-sidecar-more", { has: page.locator(":scope > summary", { hasText: "Voice" }) }).first();
       if (!(await voiceMore.evaluate(element => element.open))) await voiceMore.locator(":scope > summary").click();
       await button("Start voice sidecar").click();
-      await dialog.getByRole("heading", { name: "voice.start on Primary" }).waitFor();
+      await dialog.getByRole("heading", { name: "Start voice sidecar on Primary" }).waitFor();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       assert.equal(fixture.jobs.length, 1);
 
@@ -2363,7 +2375,7 @@ for (const host of ["web", "electron"]) {
       await dialog.getByLabel("Your account password").fill("sample-airgap-proof");
       await dialog.getByRole("button", { name: "Turn off air-gap on Primary" }).click();
       await page.getByText("Air-gap switched off for this node.").waitFor();
-      assert.equal(await button("Start SearXNG").isDisabled(), false);
+      await button("Start SearXNG").and(page.locator(":enabled")).waitFor();
 
       // Switching to Member with DREAMFERENCE_RAGON_AIRGAPPED stricter-tier override refuses lowering to `off`.
       await target.selectOption(MEMBER);
@@ -2477,7 +2489,7 @@ function syntheticKeysAdmin() {
             renewable: false,
             revocable: false,
             evidence: "configured_listener_file",
-            expiresAt: "2026-12-18T12:00:00Z",
+            expiresAt: new Date(Date.now() + 10 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"),
             fingerprint: primaryFpLeaf,
             issuerFingerprint: primaryFpCa,
             servesWebListener: true,
@@ -2807,13 +2819,14 @@ for (const host of ["web", "electron"]) {
 
       await page.goto(`${origin}/`);
       const button = name => page.getByRole("button", { name, exact: true });
+      const link = name => page.getByRole("link", { name, exact: true });
       const nav = page.getByRole("navigation", { name: "Areas" });
       const dialog = page.getByRole("dialog");
       const target = page.getByLabel("Target node");
 
       await button("Admin").click();
       await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
-      await nav.getByRole("button", { name: "Keys and certificates", exact: true }).click();
+      await nav.getByRole("link", { name: "Keys and certificates", exact: true }).click();
       await page.getByRole("heading", { name: "Keys and certificates", exact: true }).waitFor();
 
       // RQ-56.1: Verified node UUID, service rows, fingerprints, expiry warnings (expired + soon), and disabled mutations.

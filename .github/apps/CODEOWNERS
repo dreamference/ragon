@@ -181,6 +181,7 @@
 /ragon-rs/src/update.rs                          @dreamference/release
 /ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
+/ragon-rs/src/mac_node_update.rs                  @dreamference/release
 /ragon-rs/src/release_signature.rs               @dreamference/release @dreamference/security
 /dreamference/release_signature.py              @dreamference/release @dreamference/security
 
@@ -218,8 +219,8 @@
 
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
-/ragon-rs/web/static/pair.js                     @dreamference/web
-/ragon-rs/web/static/devices.js                  @dreamference/web
+/ragon-rs/web/static/locked-form.html            @dreamference/web
+/ragon-rs/web/static/device-session.js           @dreamference/web
 /ragon-rs/names/                                 @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
@@ -227,6 +228,7 @@
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
+/ragon-rs/tests/advise_cli.rs                        @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
@@ -422,8 +424,12 @@
 /tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
 /tests/test_accounts_limiter.py               @dreamference/nodes @dreamference/security
+/tests/test_web_signin_throttle.py              @dreamference/nodes @dreamference/security
+/tests/test_web_signin_real.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_control_watch.py         @dreamference/nodes @dreamference/security
+/tests/test_accounts_browser_password.py        @dreamference/nodes @dreamference/security
 /tests/test_accounts_service_start.py          @dreamference/nodes
+/tests/test_accounts_gate_real.py             @dreamference/nodes @dreamference/security
 /tests/enterprise_certificates.py                  @dreamference/nodes @dreamference/security
 /tests/enterprise_fake_provider.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise.py                 @dreamference/nodes @dreamference/security
@@ -448,7 +454,9 @@
 /tests/test_account_invites.py                   @dreamference/nodes @dreamference/security
 /scripts/mac_node_gate.sh                       @dreamference/nodes
 /scripts/mac_node_gate_client.sh                @dreamference/nodes
+/scripts/node_gate_evidence.sh                  @dreamference/nodes
 /tests/test_mac_node_gate.py                    @dreamference/nodes
+/tests/node_gate_provenance.py                 @dreamference/nodes
 /scripts/amd_linux_node_gate.sh                 @dreamference/nodes @dreamference/quality
 /tests/test_amd_linux_node_gate.py              @dreamference/nodes @dreamference/quality
 /dreamference/cli/fleet_config.py                 @dreamference/nodes
@@ -467,6 +475,9 @@
 /tests/test_mac_engine_tarball.py               @dreamference/nodes
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security
+/scripts/web_signin_release_check.py          @dreamference/nodes @dreamference/security
+/tests/test_web_signin_release_check.py       @dreamference/nodes @dreamference/security
+/scripts/web_signin_browser_run.py            @dreamference/nodes @dreamference/security
 /scripts/placement_box_proof.py                  @dreamference/nodes
 /tests/test_placement_box_proof.py               @dreamference/nodes
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
@@ -593,9 +604,8 @@
 /ragon-rs/web/vectors/account.json               @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/admin.json                 @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/monitor-notices.json       @dreamference/security @dreamference/web
-/ragon-rs/web/vectors/pair.json                  @dreamference/security @dreamference/web
+/ragon-rs/web/vectors/browser-signin.json        @dreamference/security @dreamference/web
 /ragon-rs/web/vectors/admin-job-receipts.json    @dreamference/web @dreamference/nodes
-/ragon-rs/web/vectors/devices.json               @dreamference/security @dreamference/web
 /dreamference/admin/admin_actions.json           @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web
 /dreamference/admin/runner.py                      @dreamference/security @dreamference/web
@@ -762,6 +772,20 @@
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
 /tests/test_build_wsl_distribution.py          @dreamference/release
 /tests/test_install_wsl_ps1.py                @dreamference/release
+/tests/test_windows_qa_gates.py               @dreamference/release
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
 /tests/test_admin_enterprise_settings.py       @dreamference/nodes
 /tests/test_node_api_command_report.py         @dreamference/nodes
+/tests/account_page_harness.js               @dreamference/web
+/tests/test_account_page_seam.py              @dreamference/web
+/tests/test_accounts_device_home_units.py        @dreamference/quality
+/tests/test_accounts_bindings_lockout.py         @dreamference/quality
+/tests/test_move_primary_helpers.py            @dreamference/quality
+/scripts/release_check_suites.py              @dreamference/release
+/.github/workflows/release-check-suites.yml   @dreamference/release
+/tests/test_release_check_suites.py          @dreamference/release
+/scripts/node_gate_probes/G12.sh             @dreamference/nodes
+/tests/test_sync_cli_lifecycle.py               @dreamference/quality
+/desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
+/.github/workflows/tracker-reference.yml        @dreamference/release
+/tests/test_tracker_reference_workflow.py       @dreamference/release

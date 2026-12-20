@@ -59,9 +59,74 @@ def test_allow_fewer_prints_which_and_passes(check, tmp_path, capsys):
     assert "a-0.9.3.dmg" in capsys.readouterr().out
 
 
-def test_extra_files_count(check, tmp_path):
-    args = _setup(tmp_path, ["SHA256SUMS", "SHA256SUMS.sig"], [])
-    assert check.main([*args, "--extra", "SHA256SUMS", "x/SHA256SUMS.sig"]) == 0
+def _release(tmp_path: Path, files: dict[str, bytes]) -> tuple[list[str], Path]:
+    """A release on disk: ``files`` under art/, a SHA256SUMS written as the workflow does, its signature."""
+    import hashlib
+
+    args = _setup(tmp_path, [*files, "SHA256SUMS", "SHA256SUMS.sig"], [])
+    art = tmp_path / "art"
+    for name, data in files.items():
+        (art / name).write_bytes(data)
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in files.items()))
+    (tmp_path / "SHA256SUMS.sig").write_text("sig")
+    args[args.index("0.9.3")] = "0.9.2"  # same version: the names carry over unchanged
+    return [*args, "--extra", str(sums), str(tmp_path / "SHA256SUMS.sig")], sums
+
+
+def _run(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["python3", str(ROOT / "scripts" / "release_asset_check.py"), *args],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_a_complete_release_with_matching_sums_passes(tmp_path):
+    args, _ = _release(tmp_path, {"a-0.9.2.whl": b"wheel", "b-0.9.2.deb": b"deb"})
+    done = _run(args)
+    assert done.returncode == 0, done.stdout
+
+
+def test_extra_files_that_do_not_exist_fail(tmp_path):
+    args, _sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel"})
+    (tmp_path / "SHA256SUMS.sig").unlink()
+    done = _run(args)
+    assert done.returncode == 1
+    assert "SHA256SUMS.sig does not exist" in done.stdout
+
+
+def test_a_zero_byte_archive_fails(tmp_path):
+    args, _ = _release(tmp_path, {"a-0.9.2.whl": b"", "b-0.9.2.deb": b"deb"})
+    done = _run(args)
+    assert done.returncode == 1
+    assert "a-0.9.2.whl is empty" in done.stdout
+
+
+def test_a_file_missing_from_sha256sums_fails(tmp_path):
+    args, sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel", "b-0.9.2.deb": b"deb"})
+    sums.write_text(
+        "".join(line + "\n" for line in sums.read_text().splitlines() if "b-0.9.2.deb" not in line)
+    )
+    done = _run(args)
+    assert done.returncode == 1
+    assert "SHA256SUMS does not list b-0.9.2.deb" in done.stdout
+
+
+def test_a_file_whose_digest_differs_from_sha256sums_fails(tmp_path):
+    args, _ = _release(tmp_path, {"a-0.9.2.whl": b"wheel"})
+    (tmp_path / "art" / "a-0.9.2.whl").write_bytes(b"tampered")
+    done = _run(args)
+    assert done.returncode == 1
+    assert "different digest for a-0.9.2.whl" in done.stdout
+
+
+def test_a_sha256sums_line_without_a_file_fails(tmp_path):
+    args, sums = _release(tmp_path, {"a-0.9.2.whl": b"wheel"})
+    sums.write_text(sums.read_text() + "0" * 64 + "  ghost-0.9.2.whl\n")
+    done = _run(args)
+    assert done.returncode == 1
+    assert "lists ghost-0.9.2.whl" in done.stdout
 
 
 def test_extra_assets_in_the_new_release_are_fine(check):

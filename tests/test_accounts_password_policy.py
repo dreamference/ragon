@@ -5,6 +5,7 @@ import secrets
 
 import pytest
 from test_accounts_enterprise_links import Primary, run
+from test_accounts_store import empty_password_account
 
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
@@ -46,8 +47,10 @@ def test_each_rule_refuses_a_new_password_while_company_sign_in_is_on(tmp_path, 
 
 def test_off_keeps_todays_rules_and_the_empty_password(tmp_path):
     store, _state = make(tmp_path)
-    store.create_user("eve", "")
-    assert store.verify_password("eve", "") is not None
+    empty_password_account(store, "eve")
+    assert store.verify_password("eve", "") is None
+    signed = store.verify_password("eve", "", may_set=True)
+    assert signed is not None and signed["must_change"]
     store.set_password("eve", "x")
     store.set_password("eve", "password")
     assert store.verify_password("eve", "password") is not None
@@ -65,20 +68,19 @@ def test_the_bundled_list_is_offline_and_complete():
     assert {"password", "123456", "qwerty"} <= words
 
 
-def test_an_empty_password_stops_signing_in_only_while_on_and_sessions_continue(tmp_path):
+def test_an_empty_password_never_signs_in_with_the_policy_on_or_off(tmp_path):
     store, state = make(tmp_path)
     store.create_user("root", GOOD)
-    store.create_user("eve", "")
-    session = store.verify_password("eve", "")
-    assert session is not None
+    empty_password_account(store, "eve")
+    assert store.verify_password("eve", "") is None
     key_user = store.user_by_name("eve")
 
     state.set_state("mode", "optional")
     assert store.verify_password("eve", "") is None
-    assert store.verify_password("eve", "", keep_empty=True) is not None
-    assert store.user_by_name("eve") == key_user  # untouched; nothing was revoked
+    assert store.verify_password("eve", "", may_set=True)["must_change"]
+    assert store.user_by_name("eve")["username"] == key_user["username"]
     state.set_state("mode", "off")
-    assert store.verify_password("eve", "") is not None
+    assert store.verify_password("eve", "") is None
 
 
 def test_a_below_policy_password_keeps_working_and_is_flagged_and_a_change_clears_it(tmp_path):
@@ -155,7 +157,7 @@ def test_the_report_names_empty_and_below_policy_accounts_and_never_a_password(t
     store = primary.store
     state = primary.state
     state.set_state("mode", "off")
-    store.create_user("eve", "")
+    empty_password_account(store, "eve")
     store.create_user("ann", "tiny")
     store.create_user("bob", GOOD)
     store.create_user("svc", GOOD, service=True)
@@ -223,7 +225,7 @@ def test_the_second_step_refuses_an_admins_below_policy_password_and_flags_it(tm
     store, state = make(tmp_path)
     store.create_user("boss", "weak")
     state.set_state("mode", "optional")
-    assert store.verify_password("boss", "weak", keep_empty=True) is not None
+    assert store.verify_password("boss", "weak") is not None
     store.db.execute("DELETE FROM password_checks")
     store.db.execute("UPDATE users SET must_change = 0")
     store.db.commit()
@@ -237,7 +239,7 @@ def test_the_second_step_refuses_an_admins_below_policy_password_and_flags_it(tm
 def test_promotion_to_admin_needs_a_password_that_meets_the_policy(tmp_path):
     store, state = make(tmp_path)
     store.create_user("root", GOOD)
-    store.create_user("eve", "")
+    empty_password_account(store, "eve")
     store.create_user("ann", "tiny")
     store.create_user("bob", GOOD)
     state.set_state("mode", "optional")

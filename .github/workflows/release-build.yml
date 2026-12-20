@@ -143,8 +143,15 @@ jobs:
         run: pip install -e ".[dev]" pytest
       # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
+      # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
+      # (test_makensis_builds_the_installer), so a broken installer script fails the release's tests.
+      - name: Install NSIS
+        if: ${{ inputs.run_tests }}
+        run: sudo apt-get install -y --no-install-recommends nsis
       - name: Test
         if: ${{ inputs.run_tests }}
+        env:
+          RAGON_TEST_MAKENSIS: makensis
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:
@@ -328,6 +335,51 @@ jobs:
       - name: Desktop calls against the bundled ragon
         working-directory: desktop/electron
         run: RAGON_REAL_BIN="$PWD/resources/ragon" npx vitest run src/real-ragon.test.ts
+      # The Electron specs and the Admin browser suites (audit rows 46 and 47): a regression in the
+      # app's flows fails the release, not only a manual run. Linux needs a display: xvfb.
+      # The e2e specs launch the built main process, which needs the bootstrap bundle `npm run make`
+      # leaves behind; without it they fail or skip for the wrong reason.
+      - name: Guard the e2e inputs
+        working-directory: desktop/electron
+        run: |
+          test -f .vite/build/early-bootstrap.cjs || { echo "missing .vite/build/early-bootstrap.cjs"; exit 1; }
+      - name: Electron e2e specs
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb
+          npx playwright install --with-deps chromium
+          # The look and theme specs skip without RAGON_LOOK_DIR (they save pictures there): give them one.
+          export RAGON_LOOK_DIR="$RUNNER_TEMP/look"
+          mkdir -p "$RAGON_LOOK_DIR"
+          # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
+          export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          xvfb-run -a npm run e2e 2>&1 | tee e2e.log
+          # A skipped spec guards nothing. Only the fixture-bound specs may skip here: they need
+          # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
+          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'gate-signin|node-pieces|node-chat|admin-entry'; then echo "playwright skipped specs that must run"; exit 1; fi
+      # Audit row 47: the specs above run the unpackaged main process against stand-in.ts. These five run the
+      # PACKAGED app `npm run make` left (fuses flipped, asar integrity on) with the `ragon` this build made
+      # (resources/ragon), under the Chromium sandbox the .deb's install gives it (the AppArmor profile that
+      # Ubuntu 24.04 needs), against a model server of ours. A renamed app-server method, a flag `ragon`
+      # no longer takes, a fuse that is off or a sandbox that cannot start fails here.
+      - name: Packaged app against the real ragon
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          app_dir=$(ls -d out/Ragon-linux-* | head -1)
+          test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
+          "$app_dir/install-sandbox-profile.sh"
+          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-app 2>&1 | tee e2e-real.log
+          # All five ran: a skip or a missing spec is a spec that guarded nothing.
+          grep -Eq '^ +5 passed' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
+          if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
+      - name: Admin and Ask browser suites
+        working-directory: desktop/ui
+        run: |
+          (cd ../electron && npx playwright install --with-deps chromium)
+          export CHROMIUM_EXECUTABLE="$(cd ../electron && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          node --test src/admin/hosts.e2e.mjs src/admin/locale.e2e.mjs src/admin/ask/ask.e2e.mjs
       # The fresh-machine check of the app install: unpack the .deb the way install.sh does (per
       # user, `dpkg-deb -x`, nothing system-wide), put `ragon-app` on PATH as the installer's link
       # does, and have it answer `--version` with the version this build carries.
@@ -404,6 +456,14 @@ jobs:
       # fetches what it loads (PDFium, ONNX Runtime, its model), pinned; none of that is packaged.
       - name: Build ragon
         run: ragon-admin codex build --force
+      - name: Check sync pairing, session lifecycle and egress
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          python -m pip install pytest
+          export RAGON_E2E_RAGON="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_E2E_RAGON"
+          python -m pytest -q tests/test_sync_cli_lifecycle.py
+          ragon-admin audit egress --sync
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       - name: Test the web commands
@@ -414,17 +474,40 @@ jobs:
       - name: Test the local file index
         working-directory: ragon-docs-rs
         run: ~/.cargo/bin/cargo test --release --locked
-      # The messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
+      # Every ragon-rs member's tests (the web server first: 1,000+ tests, the whole web UI's backend), among
+      # them the messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
       # (ragon-rs/loop-guard), in the
       # export the build above left, with its profile, so nothing is compiled twice. Their
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
-      - name: Test the messenger bridges
+      - name: Test every ragon-rs crate
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard -p ragon-advise -p ragon-node-monitor
+            ~/.cargo/bin/cargo test --release \
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-airgapped -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+      # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
+      # tested by their own manifests in the export: the two automations binaries carry the contract
+      # environment the export wrote to their `.cargo/config.toml`.
+      - name: Test the standalone ragon-rs crates in the export
+        run: |
+          src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"
+          for crate in automations automations-cli automations-runner automations-sched desk safegit; do
+            CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
+              ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
+          done
+      # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
+      # package settings, so they build only as members of it. The build and the steps above are
+      # done, so this step lists them as members of the export's workspace (the lockfile may gain
+      # their entries; no later step reads it) and tests them there.
+      - name: Test the leaf ragon-rs crates
+        run: |
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",|' Cargo.toml
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
