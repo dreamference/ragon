@@ -110,6 +110,49 @@ describe("A card ended before its ticket", () => {
     }
   });
 
+  // x2-secrev-1473 round 5: the card reads discarded only after the primary acknowledged the end of its
+  // review; a failed acknowledgement keeps a retry on the card.
+  it("reads discarded only after the primary ended the review, and keeps Discard live on a failure", async () => {
+    start();
+    const discard = vi.fn<NonNullable<AskActionPort["discard"]>>().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    const actions: AskActionPort = { review: vi.fn(), execute: vi.fn(), cancel: vi.fn(), discard };
+    const onState = vi.fn();
+    const transport = mockPrimary();
+    const primary = transport.nodes[0];
+    act(() => root!.render(h(AskReview, {
+      proposal: { action: "forge.on", node: primary.id, inputs: {}, review }, state: "open", words: "Turn on the forge here.",
+      transport, session: admin, actions, t, onState, openArea: () => {}, openJob: () => {},
+    })));
+    act(() => byId("ask-review-cancel")!.click());
+    await settle();
+    expect(discard.mock.calls).toEqual([[review.id]]);
+    expect(onState).not.toHaveBeenCalled();
+    expect(byId("ask-review-cancelling")?.textContent).toContain(t("admin.ask.review.cancelFailed"));
+    expect((byId("ask-review-cancel") as HTMLButtonElement).disabled).toBe(false);
+    act(() => byId("ask-review-cancel")!.click());
+    await settle();
+    expect(discard).toHaveBeenCalledTimes(2);
+    expect(onState).toHaveBeenCalledWith("discarded");
+  });
+
+  it("retries the end of a replaced card's review until the primary acknowledges it", async () => {
+    start();
+    const discard = vi.fn<NonNullable<AskActionPort["discard"]>>().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    const actions: AskActionPort = { review: vi.fn(), execute: vi.fn(), cancel: vi.fn(), discard };
+    mount(actions, "open", review);
+    mount(actions, "stale", review);
+    await settle();
+    expect(discard).toHaveBeenCalledTimes(1);
+    act(() => byId("ask-review-retry-discard")!.click());
+    await settle();
+    expect(discard).toHaveBeenCalledTimes(2);
+    expect(byId("ask-review-retry-discard")).toBeNull();
+    expect(byId("ask-review-cancelling")).toBeNull();
+    mount(actions, "stale", review);
+    await settle();
+    expect(discard).toHaveBeenCalledTimes(2);
+  });
+
   it("cancels only the ticket once there is one, and an undo card names no review", async () => {
     start();
     const transport = mockPrimary();

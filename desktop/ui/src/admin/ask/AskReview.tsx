@@ -82,10 +82,28 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       void release.current?.(held);
     } else if ((state === "discarded" || state === "stale") && !issued.current && proposal.review && actions?.discard) {
       // A card ended before its ticket ends the conversation's review too: its id never issues one later.
-      issued.current = true;
-      actions.discard(proposal.review.id).catch(() => setReleased("failed"));
+      void end.current?.();
     }
   }, [state, actions, proposal]);
+  // The review is taken as ended only once the primary acknowledged it (x2-secrev-1473 round 5): a failure
+  // keeps a retry on the card, never a card that reads discarded while its review is still open.
+  const ending = useRef(false);
+  const end = useRef<() => Promise<boolean>>(undefined);
+  end.current = async () => {
+    const id = proposal.review?.id;
+    if (!id || !actions?.discard || issued.current) return true;
+    if (ending.current) return false;
+    ending.current = true;
+    try {
+      await actions.discard(id);
+      issued.current = true;
+      setReleased(undefined);
+      return true;
+    } catch {
+      setReleased("failed");
+      return false;
+    } finally { ending.current = false; }
+  };
 
   if (undo) {
     return <AskReview proposal={undo} state="open" words={words} {...{ transport, session, actions, t, openArea, openJob }}
@@ -103,7 +121,9 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   }
   if (state === "done") return <p className="ask-result" data-testid="ask-result">{outcome}</p>;
   const unconfirmed = released && <p className="ask-note" role="status" data-testid="ask-review-cancelling">
-    {t("admin.ask.review.cancelFailed")}</p>;
+    {t("admin.ask.review.cancelFailed")}
+    {!issued.current && proposal.review && <button type="button" data-testid="ask-review-retry-discard"
+      onClick={() => void end.current?.()}>{t("admin.ask.review.discard")}</button>}</p>;
   if (state === "stale") return <><p className="ask-note" data-testid="ask-review-stale">{t("admin.ask.review.stale")}</p>{unconfirmed}</>;
   if (state === "discarded") return <><p className="ask-note" data-testid="ask-review-discarded">{t("admin.ask.review.discarded")}</p>
     {unconfirmed}</>;
@@ -127,6 +147,18 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   async function discard() {
     if (running.current || cancelling === "pending") return;
     const held = ticket;
+    if (!held && proposal.review && actions?.discard && !issued.current) {
+      // Before its ticket: the card reads discarded only after the primary ended its review; a failure
+      // leaves the card open with the Discard button live (x2-secrev-1473 round 5).
+      setCancelling("pending");
+      const ended = await end.current?.();
+      setReleased(undefined);
+      if (!ended) {
+        setCancelling("failed");
+        return;
+      }
+      setCancelling(undefined);
+    }
     if (!held || !actions?.cancel) {
       setTicket(undefined);
       setStepUp(false);
