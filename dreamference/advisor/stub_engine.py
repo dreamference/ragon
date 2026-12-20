@@ -22,3 +22,7 @@ class StubAdvisorEngine:
     def healthy(self) -> bool:
         """True while a half is loaded and `fail_health` is off."""
         return self.loaded_half is not None and not self.fail_health
+
+    def endpoint(self) -> tuple[str, str]:
+        """A fixed local address and no CA."""
+        return "http://127.0.0.1:8730", ""
