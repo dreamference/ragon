@@ -28,15 +28,15 @@ import {
 
 type Pending = { request: Request; action: Action };
 
-const modeLabel: Record<SigninMode, string> = { off: text.modeOff, optional: text.modeOptional, required: text.modeRequired };
-const onceLabel: Record<string, string> = { link: text.testLink, password: text.tempPasswordOnce };
+const modeLabel = (mode: SigninMode): string => ({ off: text.modeOff, optional: text.modeOptional, required: text.modeRequired })[mode];
+const onceLabel = (key: string): string | undefined => key === "link" ? text.testLink : key === "password" ? text.tempPasswordOnce : undefined;
 
 export function SigninOnceDialog({ values, close }: { values: Record<string, string>; close(): void }) {
   const [copied, setCopied] = useState<string>();
   return <Dialog title={text.once} close={close}>
     <p>{en.onceHint}</p>
     {Object.entries(values).map(([key, value]) => <section key={key}>
-      <b>{onceLabel[key] ?? key}</b> <output>{value}</output>
+      <b>{onceLabel(key) ?? key}</b> <output>{value}</output>
       <button type="button" onClick={() => void copyText(value).then(ok => setCopied(ok ? key : undefined))}>
         {copied === key ? text.copied : text.copy}
       </button>
@@ -136,7 +136,7 @@ export function SigninSection({ node, session, transport, openJob }: {
 
     <section aria-label={text.statusHeading} {...askAnchor("accounts", "fact.accounts.enterprise-status")}>
       <h3>{text.statusHeading}</h3>
-      <p>{text.modeLabel(modeLabel[status.mode])} · {text.revisionLabel(status.revision)}</p>
+      <p>{text.modeLabel(modeLabel(status.mode))} · {text.revisionLabel(status.revision)}</p>
       <p>{status.active ? text.providerLine(status.active.label, status.active.issuer, status.active.clientId) : text.noProvider}</p>
       <p>{lastTest} {status.staged ? text.stagedYes : text.stagedNo}</p>
       {shown && <p>{shown.secretConfigured ? text.secretConfigured : text.secretMissing}</p>}
@@ -214,7 +214,7 @@ export function SigninSection({ node, session, transport, openJob }: {
       }}>
         <label>{text.modeChoice} <select {...askAnchor("accounts", "node.sso.mode.mode")} value={target}
           onChange={event => { setTarget(event.target.value as SigninMode); setAcknowledged(false); }}>
-          {signinModes.map(mode => <option key={mode} value={mode} disabled={mode === "required" && !requiredOk}>{modeLabel[mode]}</option>)}
+          {signinModes.map(mode => <option key={mode} value={mode} disabled={mode === "required" && !requiredOk}>{modeLabel(mode)}</option>)}
         </select></label>
         {!requiredOk && <p>{text.requiredBlocked}</p>}
         {wayBack && <label><input {...askAnchor("accounts", "node.sso.mode.acknowledge")} type="checkbox" checked={acknowledged}

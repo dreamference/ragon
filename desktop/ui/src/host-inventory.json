@@ -504,6 +504,13 @@
    "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch; hiding the view is the ide view row's"
   },
   {
+   "file": "boot.tsx",
+   "in": "?",
+   "text": "startTheme(browserThemeHost(host() === \"electron\" ? \"electron\" : \"web\", STORAGE_KEY));",
+   "decision": "keep",
+   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+  },
+  {
    "file": "bridge.ts",
    "in": "host",
    "text": "return window.ragonWindowType === \"electron\" || window.ragonWindowType === \"ide\" ? window.ragonWindo",
@@ -780,13 +787,6 @@
    "file": "bridge.ts",
    "in": "telegram",
    "text": "if (host() === \"electron\") return false;",
-   "decision": "keep",
-   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
-  },
-  {
-   "file": "main.tsx",
-   "in": "?",
-   "text": "startTheme(browserThemeHost(host() === \"electron\" ? \"electron\" : \"web\", STORAGE_KEY));",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },

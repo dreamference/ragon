@@ -25,7 +25,7 @@ First run: write the config, index the workspace, then check the install, downlo
 
 | Option | Description |
 |---|---|
-| `--model` | Model name served on vLLM GB10 endpoint. |
+| `--model` | Model name served on vLLM DGX Spark endpoint. |
 | `--vllm-host` | vLLM server URL. |
 | `--draft-model` | Speculative decoding draft model name. |
 | `--agent` | Primary AI agent runner. One of: `codex`, `cline`, `continue`, `openhands`. |
@@ -38,7 +38,7 @@ Run an autonomous coding task.
 | Option | Description |
 |---|---|
 | `prompt` | Task prompt for AI agent. |
-| `--model` | Model name served on vLLM GB10 endpoint. |
+| `--model` | Model name served on vLLM DGX Spark endpoint. |
 | `--draft-model` | Speculative decoding draft model name. |
 | `--agent` | Primary AI agent runner. One of: `codex`, `cline`, `continue`, `openhands`. |
 | `--hf-token` | HuggingFace API access token. |
@@ -47,7 +47,7 @@ Run an autonomous coding task.
 
 ### `ragon-admin status`
 
-Display local GB10 hardware & agent connection status.
+Display local DGX Spark hardware & agent connection status.
 
 ### `ragon-admin index`
 
@@ -77,7 +77,7 @@ Pre-download LLM & draft model weights into local HuggingFace cache.
 | Option | Description |
 |---|---|
 | `--model` | Specific model to pre-download. |
-| `--all` | Pre-download all qualified GB10 models. |
+| `--all` | Pre-download all qualified DGX Spark models. |
 | `--tensorize`, `--no-tensorize` | Auto-convert model to tensorize format after download (default: False) |
 
 ### `ragon-admin main-model`
@@ -126,13 +126,13 @@ Manage the model server container (start, stop, remove).
 
 #### `ragon-admin server start`
 
-Launch the local model server optimized for GB10 unified memory.
+Launch the local model server optimized for DGX Spark unified memory.
 
 | Option | Description |
 |---|---|
 | `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b) |
 | `--port` | Port for the model server's /v1 API. |
-| `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model since 0.9.0; SGLang with `sglang`). One of: `ragon`, `sglang`. |
+| `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`). One of: `ragon`, `sglang`. |
 | `--no-gate` | Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests. |
 | `--quantization` | Quantization method (int8, fp8, awq) |
 | `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b) |
@@ -145,8 +145,8 @@ Launch the local model server optimized for GB10 unified memory.
 | `--enable-auto-tool-choice` | Enable automatic tool choice for function calling (default: enabled) |
 | `--tool-call-parser` | Tool call parser name (default: from the model's registry recipe, e.g. hermes, qwen3_xml) |
 | `--reasoning-parser` | Reasoning-channel parser for models that emit separate thinking output (e.g. qwen3) |
-| `--moe-backend` | Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice. |
-| `--max-num-batched-tokens` | Max tokens per batch for chunked prefill (GB10 optimization) |
+| `--moe-backend` | Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice. |
+| `--max-num-batched-tokens` | Max tokens per batch for chunked prefill (DGX Spark optimization) |
 | `--guided-decoding-backend` | Structured-outputs backend for deterministic JSON/tool calls (auto, xgrammar, guidance). Unset leaves vLLM's own default. |
 | `--tensorize`, `--no-tensorize` | Save and load model in tensorize (.tensors) format (default: False) |
 | `--docker-image` | Docker image for vLLM. Unset uses the model's own docker_image recipe entry, then the pinned default. |
@@ -583,7 +583,7 @@ Create a user; the password is read without echo.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--no-password` | Set no known password: nobody sees one; `reset` later gives a one-time password. |
 | `--exist-ok` | An existing user of that name is not an error. |
 
@@ -593,9 +593,9 @@ Bind a chat identity to a user and print the bridge key as JSON (for a pipe).
 
 | Option | Description |
 |---|---|
-| `name` |  |
-| `kind` |  |
-| `identity` |  |
+| `name` | The account name. |
+| `kind` | The kind of identity to bind. |
+| `identity` | The identity to bind to the account. |
 
 #### `ragon-admin node user unbind`
 
@@ -603,9 +603,17 @@ Remove a user's binding of a chat identity and revoke its key.
 
 | Option | Description |
 |---|---|
-| `name` |  |
-| `kind` |  |
-| `identity` |  |
+| `name` | The account name. |
+| `kind` | The kind of identity to bind. |
+| `identity` | The identity to bind to the account. |
+
+#### `ragon-admin node user rekey-bridges`
+
+Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it).
+
+| Option | Description |
+|---|---|
+| `--dry-run` | Only list the bindings. |
 
 #### `ragon-admin node user reset`
 
@@ -613,7 +621,7 @@ Print a one-time password; the next sign-in must set a new one.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 
 #### `ragon-admin node user remove`
 
@@ -621,7 +629,7 @@ Remove a user and revoke tokens, keys and bindings.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 
 #### `ragon-admin node user promote`
 
@@ -629,7 +637,7 @@ Make a user an admin.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 
 #### `ragon-admin node user demote`
 
@@ -637,7 +645,7 @@ Make an admin a plain user.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 
 #### `ragon-admin node user key`
 
@@ -645,7 +653,7 @@ Mint an API key (shown once) or revoke one by name.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--name` | The key's name. |
 | `--revoke` | Revoke the key of this name. |
 | `--json` | Print the new key as one JSON line (for a pipe) |
@@ -672,7 +680,7 @@ Write the unit and root script that give a further account its own Unix user, ho
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--port` | Its ragon web's loopback port. |
 | `--install` | Default: the ragon on PATH. |
 | `--out` | Default: accounts/homes/<id>. |
@@ -692,7 +700,7 @@ Requests and tokens per user per day and client kind.
 
 | Option | Description |
 |---|---|
-| `--days` |  |
+| `--days` | How many days back. |
 | `--unauthenticated` | The requests served without credentials, per day, node, client kind and source. |
 
 #### `ragon-admin node user legacy-sessions`
@@ -713,7 +721,7 @@ Import an export.
 
 | Option | Description |
 |---|---|
-| `file` |  |
+| `file` | The export file to import. |
 
 #### `ragon-admin node signing-key`
 
@@ -792,7 +800,7 @@ Import the provider's CA certificate (PEM).
 
 | Option | Description |
 |---|---|
-| `file` |  |
+| `file` | The certificate authority file (default: read it from standard input) |
 | `--clear` | Trust the system's CAs only. |
 
 #### `ragon-admin node sso endpoints`
@@ -817,7 +825,7 @@ Switch company sign-in off, to optional or to required (second step).
 
 | Option | Description |
 |---|---|
-| `mode` | One of: `off`, `optional`, `required`. |
+| `mode` | The enterprise sign-in mode to set. One of: `off`, `optional`, `required`. |
 | `--admin` | Your admin account: second step. |
 | `--acknowledge` | Going back to optional or off: local password sign-in becomes available again. |
 
@@ -843,7 +851,7 @@ Give an account a temporary password, changed at its next sign-in.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node sso denied`
@@ -869,7 +877,7 @@ Approve a link made before the client registration changed.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node sso recheck`
@@ -895,7 +903,7 @@ Hours between checks, 1..24.
 
 | Option | Description |
 |---|---|
-| `hours` |  |
+| `hours` | Hours between rechecks. |
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node sso recheck confirm`
@@ -945,8 +953,8 @@ Require CLAIM to carry VALUE (dotted for nested).
 
 | Option | Description |
 |---|---|
-| `claim` |  |
-| `value` |  |
+| `claim` | The identity-provider claim to match. |
+| `value` | The value the claim must have. |
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node sso assignment off`
@@ -964,7 +972,7 @@ Show, pin (<node id>) or take (--self) the authentication primary.
 | Option | Description |
 |---|---|
 | `primary_id` | The primary's node id. |
-| `--self` |  |
+| `--self` | Make this node the primary. |
 
 #### `ragon-admin node migrate`
 
@@ -984,7 +992,7 @@ The emergency page's actions (run by the node's own web server; secrets on stand
 
 | Option | Description |
 |---|---|
-| `emergency_verb` | One of: `status`, `restart`, `promote`. |
+| `emergency_verb` | The emergency action to run. One of: `status`, `restart`, `promote`. |
 | `--json` | Answer as JSON. |
 
 #### `ragon-admin node enable`
@@ -1162,11 +1170,11 @@ Print the plugs and the nodes they power.
 
 #### `ragon-admin node provision`
 
-Set up new GB10s from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update.
+Set up new DGX Sparks from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update.
 
 | Option | Description |
 |---|---|
-| `hosts` | Host names, addresses or paired nodes; none lists unprovisioned GB10s on the network. |
+| `hosts` | Host names, addresses or paired nodes; none lists unprovisioned DGX Sparks on the network. |
 | `--all` | Every paired node: the fleet update. |
 | `--user` | The account on the machines (default: this user's name) |
 | `--model` | The model each node is assigned (default: this machine's configured model) |
@@ -1327,7 +1335,7 @@ Measure the running model server (forwards to ragon-profile).
 
 | Option | Description |
 |---|---|
-| `profile_args` |  |
+| `profile_args` | Arguments passed through to the profile command. |
 
 ### `ragon-admin desktop`
 
@@ -1400,6 +1408,40 @@ Start SearXNG on 127.0.0.1:8888 (recreates one made on Docker's default bridge).
 #### `ragon-admin searxng status`
 
 Show each search engine's state (ok, failing, suspended).
+
+### `ragon-admin advisor`
+
+Set up, check or remove the Advisor (two-box larger model).
+
+#### `ragon-admin advisor setup`
+
+Measure the link, fetch this box's half of the model, switch to text-only.
+
+| Option | Description |
+|---|---|
+| `--half` | One of: `0`, `1`. |
+| `--peer` | The other advisor box. |
+| `--keep-desktop` | Do not switch the box to text-only. |
+
+#### `ragon-admin advisor status`
+
+Show the Advisor's state.
+
+#### `ragon-admin advisor remove`
+
+Remove the Advisor; the model stays on disk.
+
+| Option | Description |
+|---|---|
+| `--purge` | Also delete the model. |
+
+#### `ragon-admin advisor text-only`
+
+Switch this box to text-only (on) or back to the desktop (off).
+
+| Option | Description |
+|---|---|
+| `state` | One of: `on`, `off`. |
 
 ### `ragon-admin google`
 
@@ -1614,7 +1656,7 @@ Let push notifications leave the machine (event ids only), or not.
 
 | Option | Description |
 |---|---|
-| `state` | One of: `on`, `off`. |
+| `state` | Turn the push notifications on or off. One of: `on`, `off`. |
 
 #### `ragon-admin matrix remove`
 
@@ -1638,6 +1680,7 @@ Set up (or update) the control plane here, the box over SSH, the tunnel, and thi
 | `--yes` | Do not ask; never wait for a sudo password. |
 | `--ssh` | Your SSH Host alias for the box, when `ssh <dns_name>` itself does not log in (remembered; never an address) |
 | `--ca-scope` | The domain the node's new CA may sign under (default: the parent of the box's name) |
+| `--narrow-ca` | Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again. |
 | `--box-only` | Deploy the box and stop: nothing runs on this node (no container, tunnel or sudo) |
 
 #### `ragon-admin remote status`
@@ -1738,3 +1781,87 @@ Launch Web Canvas UI interactive pair-programming pane.
 | Option | Description |
 |---|---|
 | `--port` | Port for Web Canvas UI. |
+
+#### `ragon-admin web public`
+
+The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10).
+
+#### `ragon-admin web public schedule-renewal`
+
+Arm the renewal timer for the running public page.
+
+#### `ragon-admin web public status`
+
+The certificate, the setting, the timer.
+
+#### `ragon-admin web public renew`
+
+What the renewal timer runs: renew when due, send the expiry notice.
+
+### `ragon-admin cloud`
+
+Turn cloud tasks on or off on this node and manage task environments.
+
+#### `ragon-admin cloud on`
+
+Enable cloud tasks on this node's gate.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud off`
+
+Disable cloud tasks on this node's gate.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud status`
+
+Show cloud-task switch, role, environments and queues.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud tick`
+
+Claim waiting spooled jobs and retry held reports once.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud environments`
+
+Manage primary cloud-task environments.
+
+#### `ragon-admin cloud environments add`
+
+Register a named git repository environment.
+
+| Option | Description |
+|---|---|
+| `label` | Environment label. |
+| `repo_url` | Remote git repository URL. |
+| `--setup` | Optional bounded setup script. |
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud environments list`
+
+List registered environments.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud environments remove`
+
+Remove an unused environment.
+
+| Option | Description |
+|---|---|
+| `env_id` | Environment identifier (env_<hex>) |
+| `--json` | Emit JSON output. |

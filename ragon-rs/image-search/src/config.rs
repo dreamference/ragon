@@ -30,7 +30,7 @@ pub const STATE_FILE: &str = "node/sidecars-state.json";
 /// The model's folder name in the node's model store.
 pub const SIGLIP_MODEL_NAME: &str = "siglip-base-patch16-224";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub port: u16,
     pub home: PathBuf,
@@ -42,6 +42,24 @@ pub struct Config {
     pub vision_model: String,
     pub engine_status_file: Option<PathBuf>,
     pub secret: String,
+}
+
+/// `Debug` shows every setting but the shared secret, so a logged or asserted `Config` never leaks it.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("port", &self.port)
+            .field("home", &self.home)
+            .field("data_dir", &self.data_dir)
+            .field("searxng_url", &self.searxng_url)
+            .field("siglip_url", &self.siglip_url)
+            .field("siglip_model_dir", &self.siglip_model_dir)
+            .field("vision_url", &self.vision_url)
+            .field("vision_model", &self.vision_model)
+            .field("engine_status_file", &self.engine_status_file)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
 }
 
 pub(crate) fn non_empty(env: &BTreeMap<String, String>, key: &str) -> Option<String> {
@@ -107,19 +125,35 @@ fn new_secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Writes a new file only its owner can read: created with mode 0600 (no window in which the
+/// default umask lets others read the secret), and never through a leftover link.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(text.as_bytes())
+}
+
 /// The shared secret in `home/secret`, written once (whole, then linked into place, so two first
 /// starts agree) when none exists. The MCP tool reads the same file.
 pub fn stored_secret(home: &Path) -> Result<String, String> {
     let path = home.join("secret");
+    let mut blank = false;
     if let Ok(existing) = std::fs::read_to_string(&path) {
         if !existing.trim().is_empty() {
             return Ok(existing.trim().to_string());
         }
+        blank = true;
     }
     std::fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
     let temporary = home.join(format!("secret.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, new_secret()?).map_err(|e| format!("cannot write the secret: {e}"))?;
-    let linked = std::fs::hard_link(&temporary, &path);
+    write_private(&temporary, &new_secret()?).map_err(|e| format!("cannot write the secret: {e}"))?;
+    // A link cannot replace a file, so an empty one (a crash between create and write) is
+    // replaced by renaming; otherwise the empty value would be read back as the secret.
+    let linked = if blank { std::fs::rename(&temporary, &path) } else { std::fs::hard_link(&temporary, &path) };
     let _ = std::fs::remove_file(&temporary);
     if let Err(e) = linked {
         if !path.exists() {
@@ -193,6 +227,26 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_stored_secret_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("image-search");
+        stored_secret(&home).unwrap();
+        let mode = std::fs::metadata(home.join("secret")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn debug_output_does_not_carry_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Config::from_env(&env(&[]), None, Some(dir.path().join("image-search"))).unwrap();
+        let shown = format!("{c:?}");
+        assert!(!shown.contains(&c.secret));
+        assert!(shown.contains("<redacted>"));
+    }
+
     #[test]
     fn the_platform_home() {
         let e = env(&[("HOME", "/h"), ("ProgramData", r"D:\PD")]);
@@ -233,5 +287,99 @@ mod tests {
         assert!(Config::from_env(&env(&[(PORT_ENV, "x")]), None, Some(dir.path().into())).is_err());
         let both = env(&[(SECRET_ENV, "a"), (SECRET_FILE_ENV, "/none")]);
         assert_eq!(Config::from_env(&both, None, Some(dir.path().into())).unwrap().secret, "a");
+    }
+
+    fn node_with_state(text: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(STATE_FILE).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(STATE_FILE), text).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_sidecar_port_comes_from_either_state_file_shape() {
+        let list = node_with_state(r#"[{"id":"a","port":1111}]"#);
+        let wrapped =
+            node_with_state(r#"{"sidecars":[{"id":"a","ports":{"http":2222},"port":9}]}"#);
+        assert_eq!(sidecar_http_port(list.path(), "a"), Some(1111));
+        // `ports.http` wins over the legacy `port`.
+        assert_eq!(sidecar_http_port(wrapped.path(), "a"), Some(2222));
+        assert_eq!(sidecar_http_port(list.path(), "other"), None);
+    }
+
+    #[test]
+    fn a_supervised_caller_waits_for_a_running_sidecar() {
+        let dir = node_with_state(
+            r#"[{"id":"up","state":"running","port":1},{"id":"starting","state":"starting","port":2},{"id":"bare","port":3}]"#,
+        );
+        for (id, healthy, want) in [
+            ("up", true, Some(1)),
+            ("starting", true, None),
+            ("bare", true, None),
+            ("starting", false, Some(2)),
+            ("bare", false, Some(3)),
+        ] {
+            assert_eq!(
+                sidecar_port(dir.path(), id, healthy),
+                want,
+                "{id} {healthy}"
+            );
+        }
+    }
+
+    #[test]
+    fn unusable_state_files_and_ports_give_no_port() {
+        for text in [
+            "",
+            "not json",
+            "{}",
+            r#"{"sidecars":{}}"#,
+            r#"[{"id":"a","port":0}]"#,
+            r#"[{"id":"a","port":65536}]"#,
+            r#"[{"id":"a","port":-1}]"#,
+            r#"[{"id":"a","port":"80"}]"#,
+            r#"[{"id":"a"}]"#,
+            r#"[{"port":80}]"#,
+        ] {
+            assert_eq!(
+                sidecar_http_port(node_with_state(text).path(), "a"),
+                None,
+                "{text}"
+            );
+        }
+        let missing = tempfile::tempdir().unwrap();
+        assert_eq!(sidecar_http_port(missing.path(), "a"), None);
+        // A port of 0 in `ports.http` does not fall back to the legacy field.
+        let zero = node_with_state(r#"[{"id":"a","ports":{"http":0},"port":5}]"#);
+        assert_eq!(sidecar_http_port(zero.path(), "a"), None);
+    }
+
+    #[test]
+    fn the_stored_secret_is_reused_trimmed_and_rewritten_when_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("deep").join("home");
+        let made = stored_secret(&home).unwrap();
+        assert_eq!(made.len(), 64);
+        assert!(made.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(stored_secret(&home).unwrap(), made);
+        std::fs::write(home.join("secret"), "  kept\n").unwrap();
+        assert_eq!(stored_secret(&home).unwrap(), "kept");
+        // A blank file is no secret: a new one replaces it.
+        std::fs::write(home.join("secret"), "\n").unwrap();
+        let again = stored_secret(&home).unwrap();
+        assert_eq!(again.len(), 64);
+        assert_ne!(again, made);
+        assert_eq!(stored_secret(&home).unwrap(), again);
+        let leftovers = std::fs::read_dir(&home).unwrap().count();
+        assert_eq!(leftovers, 1, "no temporary file is left behind");
+    }
+
+    #[test]
+    fn empty_environment_values_count_as_unset() {
+        let e = env(&[("A", ""), ("B", "x")]);
+        assert_eq!(non_empty(&e, "A"), None);
+        assert_eq!(non_empty(&e, "B").as_deref(), Some("x"));
+        assert_eq!(non_empty(&e, "C"), None);
+        assert_eq!(home_dir(&env(&[(HOME_ENV, "")])), home_dir(&env(&[])));
     }
 }

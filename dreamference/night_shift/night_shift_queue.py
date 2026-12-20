@@ -28,6 +28,8 @@ CANCELLED: Final[str] = "cancelled"
 # Statuses of a task that a `/night drop` cancelled or asked to cancel.
 CANCELLING_STATUSES: Final[tuple] = ("cancel-requested", CANCELLED)
 
+NT: Final[str] = "nt"
+
 
 class NightShiftQueue:
     """The files under `$CODEX_HOME/night/`."""
@@ -171,11 +173,20 @@ class NightShiftQueue:
                 return
             try:
                 handle.truncate(0)
-                handle.write(holder + "\n")
+                handle.write(("\n" if os.name == NT else "") + holder + "\n")
                 handle.flush()
                 yield True
             finally:
                 FileLock.unlock(handle)
+
+    @staticmethod
+    def _read_windows_locked_holder(lock_path: Path) -> str:
+        try:
+            with lock_path.open("rb") as handle:
+                handle.seek(1)
+                return handle.read().decode("utf-8", errors="replace").strip() or "a run"
+        except OSError:
+            return "a run"
 
     @classmethod
     def runner_holder(cls, night_dir: Path | None = None) -> str | None:
@@ -191,8 +202,13 @@ class NightShiftQueue:
         directory = night_dir or cls.night_dir()
         if not cls.runner_active(directory):
             return None
+        lock_path = directory / "runner.lock"
         try:
-            return (directory / "runner.lock").read_text().strip() or "a run"
+            return lock_path.read_text(encoding="utf-8").strip() or "a run"
+        except PermissionError:
+            if os.name == NT:
+                return cls._read_windows_locked_holder(lock_path)
+            return "a run"
         except OSError:
             return "a run"
 
@@ -243,7 +259,7 @@ class NightShiftQueue:
     @classmethod
     def _read(cls, path: Path) -> dict[str, Any] | None:
         try:
-            record = json.loads(path.read_text())
+            record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return record if isinstance(record, dict) else None
@@ -251,5 +267,7 @@ class NightShiftQueue:
     @classmethod
     def _write_atomically(cls, path: Path, record: dict[str, Any]) -> None:
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+        staging.write_text(
+            json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         Path(staging).replace(path)

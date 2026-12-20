@@ -3,7 +3,6 @@ import { askAnchor } from "../../ask/anchors";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import {
   compareNullableNumber,
-  compareText,
   nextSort,
   paginateRows,
   SortHeader,
@@ -12,13 +11,19 @@ import {
   type SortDirection,
   type SortState,
 } from "../../TableToolbar";
+import { adminLocale, formatAdminNumber, formatDateTime } from "../../../i18n";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
 import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type EnergyView, type Period, type QuietHours } from "./energy";
 
-const label: Record<Period, string> = { "24h": t.day, "7d": t.week, "30d": t.month };
-const utc = (seconds: number) => new Date(seconds * 1000).toISOString();
-const sensor = (value: number | null) => value === null ? t.unavailable : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+const label = (period: Period): string => ({ "24h": t.day, "7d": t.week, "30d": t.month })[period];
+// English keeps the ISO form it always showed (as Accounts does); another Admin language reads its own
+// date form, still in UTC (the long time style names the zone). The CSV/export formats are elsewhere.
+const utc = (seconds: number) => adminLocale() === "en"
+  ? new Date(seconds * 1000).toISOString() : formatDateTime(seconds * 1000, { timeStyle: "long" });
+const utcDay = (seconds: number) => adminLocale() === "en"
+  ? new Date(seconds * 1000).toISOString().slice(0, 10) : formatDateTime(seconds * 1000, { timeStyle: undefined });
+const sensor = (value: number | null) => value === null ? t.unavailable : formatAdminNumber(value, { maximumFractionDigits: 2 });
 const empty = { from: "", to: "" };
 
 export type EnergyReadingSortColumn = "time" | "watts" | "temperature";
@@ -112,7 +117,7 @@ function EnergyDailySection({
   const filtered = needle === ""
     ? perDay
     : perDay.filter(entry =>
-      utc(entry.day).slice(0, 10).toLowerCase().includes(needle)
+      utcDay(entry.day).toLowerCase().includes(needle)
       || sensor(entry.wh).toLowerCase().includes(needle),
     );
 
@@ -120,7 +125,7 @@ function EnergyDailySection({
     EnergyDailySortColumn,
     (a: EnergyReadings["perDay"][number], b: EnergyReadings["perDay"][number], dir: SortDirection) => number
   > = {
-    day: (a, b, dir) => compareText(utc(a.day).slice(0, 10), utc(b.day).slice(0, 10), dir),
+    day: (a, b, dir) => compareNullableNumber(a.day, b.day, dir),
     wh: (a, b, dir) => compareNullableNumber(a.wh, b.wh, dir),
   };
 
@@ -159,7 +164,7 @@ function EnergyDailySection({
           controlPrefix="energy-daily" />
       </tr></thead>
       <tbody>{pageRows.map(r => <tr key={r.day}>
-        <th scope="row">{utc(r.day).slice(0, 10)}</th><td>{sensor(r.wh)}</td>
+        <th scope="row">{utcDay(r.day)}</th><td>{sensor(r.wh)}</td>
       </tr>)}</tbody>
     </table>}
   </>;
@@ -277,7 +282,7 @@ function NodeEnergy({ transport, node }: Props) {
   return <section aria-label={t.title}>
     <EnergyLayout view={view} error="" unavailableReason={unavailableReason} controls={<>
       <label>{t.period} <select {...askAnchor("energy", "energy.show.period")} value={period} onChange={e => setPeriod(e.target.value as Period)}>
-        {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
+        {periods.map(p => <option key={p} value={p}>{label(p)}</option>)}</select></label>
       {check.phase !== "failed" && <button type="button" data-admin-control="refresh-energy" disabled={check.phase === "pending"}
         onClick={() => void refresh()}>{t.refresh}</button>}
       <CheckStatus id="energy" check={check} retry={() => void refresh()} failure={t.failed} stale={Boolean(report)} />

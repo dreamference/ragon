@@ -291,13 +291,15 @@ class NodeJobSender:
         import argparse
 
         parser = argparse.ArgumentParser(add_help=False, prog="ragon-admin node run")
-        parser.add_argument("--memory", default=None)
-        parser.add_argument("--time", default=None)
-        parser.add_argument("--test", default=None)
-        parser.add_argument("--gpu", action="store_true")
-        parser.add_argument("--setup", default=None)
-        parser.add_argument("--out", default=None)
-        parser.add_argument("--bind", action="append", default=[])
+        parser.add_argument("--memory", default=None, help="Memory limit for the job")
+        parser.add_argument("--time", default=None, help="Time limit for the job")
+        parser.add_argument("--test", default=None, help="The test command to run")
+        parser.add_argument("--gpu", action="store_true", help="Ask for a GPU")
+        parser.add_argument("--setup", default=None, help="The setup command to run first")
+        parser.add_argument("--out", default=None, help="Where the job writes its output")
+        parser.add_argument(
+            "--bind", action="append", default=[], help="A path to bind into the job (repeatable)"
+        )
         if COMMAND_SEPARATOR in words:
             at = words.index(COMMAND_SEPARATOR)
             return parser.parse_args(words[:at]), words[at + 1 :]

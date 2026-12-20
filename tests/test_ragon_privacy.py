@@ -38,9 +38,9 @@ def test_ragon_uses_its_own_home_before_codex_reads_one(tmp_path):
     start = main.index(signature) + len(signature)
     # The unindented closing brace ends main(), while nested blocks are indented.
     body = main[start : main.index("\n}", start)]
-    assert body.index("ragon_launcher::home::use_ragon_home();") < body.index(
-        "arg0_dispatch_or_else"
-    )
+    assert body.index(
+        "ragon_launcher::home::use_ragon_home(MultitoolCli::command());"
+    ) < body.index("arg0_dispatch_or_else")
 
 
 def test_the_python_side_reads_the_same_home(monkeypatch):

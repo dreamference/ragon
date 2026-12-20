@@ -201,9 +201,21 @@ def test_vllm_cache_root_is_mounted_for_every_model(vllm_recipes):
         # The image is whatever this model resolved to, which is no longer one global constant.
         image = cmd[cmd.index("--entrypoint") + 2]
         assert cmd.index(var) < cmd.index(image)
+
         # The cache root must sit under a path the -v flags actually bind, or it is container-local
         # again and the flag is a lie.
-        mounts = [cmd[i + 1].split(":")[1] for i, a in enumerate(cmd) if a == "-v"]
+        def _mount_target(spec: str) -> str:
+            rest = (
+                spec[2:]
+                if len(spec) >= 3
+                and spec[0].isalpha()
+                and spec[1] == ":"
+                and spec[2] in ("\\", "/")
+                else spec
+            )
+            return rest.split(":")[1]
+
+        mounts = [_mount_target(cmd[i + 1]) for i, a in enumerate(cmd) if a == "-v"]
         assert any(CONTAINER_VLLM_CACHE_ROOT.startswith(m) for m in mounts), mounts
 
 
@@ -636,6 +648,8 @@ def test_vllm_startup_monitor_memory_progress_percent():
 
 
 def test_vllm_build_launch_command_tensorizer(monkeypatch, tmp_path):
+    import json
+
     from dreamference.hardware.model_downloader import ModelDownloader
 
     mgr = VLLMServerManager()
@@ -653,8 +667,7 @@ def test_vllm_build_launch_command_tensorizer(monkeypatch, tmp_path):
     assert cmd[fmt_idx + 1] == "tensorizer"
     assert "--model-loader-extra-config" in cmd
     cfg_idx = cmd.index("--model-loader-extra-config")
-    assert "tensorizer_uri" in cmd[cfg_idx + 1]
-    assert str(tfile) in cmd[cfg_idx + 1]
+    assert json.loads(cmd[cfg_idx + 1])["tensorizer_uri"] == str(tfile)
 
 
 def test_vllm_build_launch_command_tensorizer_docker(monkeypatch, tmp_path):

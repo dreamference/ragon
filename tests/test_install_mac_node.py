@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import re
+import sys
 import tarfile
 from pathlib import Path
 
@@ -28,6 +29,10 @@ ROLE_RECORD = "/" + "Users/_ragon"
 # The release tests' fixtures, registered here under their own names.
 release_keys = base.release_keys
 release_server = base.release_server
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is a POSIX shell installer"
+)
 
 MAC_TARGET = "aarch64-apple-darwin"
 ENGINE = "ragon-engine-macos-arm64-0.9.10.tar.gz"
@@ -246,9 +251,16 @@ def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server
 @pytest.mark.parametrize(
     ("env", "reason"),
     [
-        ({"FAKE_CHIP": "Apple M2 Ultra"}, "needs an Apple M5 or later (an M1 or M2 is refused)"),
-        ({"FAKE_CHIP": "Apple M1"}, "needs an Apple M5 or later"),
+        (
+            {"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "16"},
+            "older Apple silicon needs at least 48 GB",
+        ),
+        (
+            {"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "32"},
+            "older Apple silicon needs at least 48 GB",
+        ),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
+        ({"FAKE_CHIP": "Apple"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),
         ({"FAKE_MACOS": "15.4"}, "the engine needs macOS 27.2 or later"),
         ({"FAKE_MACOS": "26.4"}, "macOS 26.4: the engine needs macOS 27.2 or later"),
@@ -268,9 +280,117 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
+def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, release_server):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M2 Ultra", FAKE_MEM_GB="192")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✅ Apple M2 Ultra (supported, slower" in result.stdout
+    assert "proven on M2 Ultra; other chips expected, not proven" in result.stdout
+    assert "❌" not in result.stdout
+
+
+def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mode(
+    tmp_path, release_server
+):
+    # The release's mode for older chips is one line of install.sh, one of the modes it takes.
+    script = (REPO_ROOT / "install.sh").read_text()
+    older = re.search(r"^MAC_OLDER_MODE=(\S+)$", script, re.M).group(1)
+    modes = re.search(r'^MAC_MODES="([^"]+)"$', script, re.M).group(1).split()
+    assert older in modes and modes[:3] == ["standard", "older", "slower"] and older == "older"
+    standard = dry_run(
+        tmp_path,
+        release_server,
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="standard",
+    )
+    assert standard.returncode == 0 and "Older-Mac mode" not in standard.stdout, standard.stdout
+    slower = dry_run(
+        tmp_path,
+        release_server,
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="slower",
+    )
+    assert slower.returncode == 0, slower.stdout + slower.stderr
+    assert (
+        "⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens"
+        " of context, and it serves one conversation at a time (a second one waits for the first) (slower)"
+        in slower.stdout
+    )
+    assert "in the mode slower: Older-Mac mode: " in slower.stdout
+    older_run = dry_run(
+        tmp_path,
+        release_server,
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="older",
+    )
+    assert older_run.returncode == 0, older_run.stdout + older_run.stderr
+    assert (
+        "⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens"
+        " of context (older)" in older_run.stdout
+    )
+    assert (
+        "one conversation at a time"
+        not in older_run.stdout.split("Older-Mac mode")[1].split("\n")[0]
+    )
+    # The class decides: an older chip with no variable gets the cap, an M5 does not.
+    default = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M2 Ultra", FAKE_MEM_GB="192")
+    assert "limited to 64K tokens of context (older)" in default.stdout, default.stdout
+    m5 = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max", FAKE_MEM_GB="192")
+    assert "Older-Mac mode" not in m5.stdout
+    bad = dry_run(
+        tmp_path,
+        release_server,
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="fast",
+    )
+    assert (
+        bad.returncode == 1
+        and "RAGON_MAC_MODE=fast: the node takes one of: standard older slower slower-fp8"
+        in bad.stdout
+    )
+    assert not (tmp_path / "sudo.log").exists()
+
+
+@pytest.mark.parametrize(
+    "mode, line",
+    [
+        ("standard", "bin/ragon server install"),
+        ("older", "env RAGON_MAC_MODE=older {ragon} server install"),
+        ("slower", "env RAGON_MAC_MODE=slower {ragon} server install"),
+        ("slower-fp8", "env RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8 {ragon} server install"),
+    ],
+)
+def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mode, line):
+    # sudo passes no environment, so the mode goes on `ragon server install`'s own line.
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE=mode,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    ragon = tmp_path / "mac/lib/bin/ragon"
+    sudo = logged(tmp_path, "sudo.log")
+    assert line.format(ragon=ragon) in sudo
+    if mode == "standard":
+        assert "RAGON_MAC_MODE" not in sudo
+    assert f"(ragon server install, mode {mode})" in result.stdout
+
+
+def test_an_m5_is_full_speed(tmp_path, release_server):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✅ Apple M5 Max (full speed)" in result.stdout
+
+
 def test_a_real_install_refuses_the_same_way_before_downloading(tmp_path, release_server):
     server = release_server(mac_release())
-    env = prepare(tmp_path, FAKE_CHIP="Apple M2 Max")
+    env = prepare(tmp_path, FAKE_CHIP="Apple M2 Max", FAKE_MEM_GB="16")
     result = run_install(
         tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64", env_extra=env
     )
@@ -489,6 +609,15 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
     fit = (REPO_ROOT / "scripts/fit/fit.sh").read_text()
     min_os = re.search(r'"id": "apple-m5".*?"min_os": "(\d+\.\d+)"', fit).group(1)
     assert value("MAC_MIN_MACOS") == min_os
+    older = re.search(
+        r'"id": "apple-silicon".*?"min_os": "(\d+\.\d+)".*?"min_memory_gb": (\d+)', fit
+    )
+    assert older.group(1) == min_os
+    assert int(older.group(2)) == int(value("MAC_SLOWER_MIN_GB"))
+    table = json.loads((REPO_ROOT / "release/fit-table.json").read_text())
+    family = next(f for f in table["families"] if f["id"] == "apple-silicon")
+    assert family["min_os"] == value("MAC_MIN_MACOS")
+    assert family["min_memory_gb"] == int(value("MAC_SLOWER_MIN_GB"))
 
     from dreamference.hardware import model_matrix_registry as registry
 
@@ -567,3 +696,19 @@ def test_an_enabled_firewall_is_named_and_left_alone(tmp_path, release_server):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "macOS's firewall is on; allow incoming connections for ragon-serve" in result.stdout
     assert (tmp_path / "firewall.log").read_text().split() == ["--getglobalstate"]
+
+
+def test_mac_node_installer_propagates_packed_sidecar_install_failure(tmp_path, release_server):
+    # The next release's signed engine includes the packed sidecars. Record the
+    # invocation and fail as a failed launchctl bootstrap would.
+    tarball = engine_tarball(
+        {
+            "bin/ragon-serve": b"#!/bin/sh\n",
+            "sidecars/python/bin/python3": b'#!/bin/sh\necho "$*" > "$HOME/sidecars.args"\nexit 1\n',
+        }
+    )
+    result = installed(tmp_path, release_server, "--no-model", release=mac_release(tarball=tarball))
+    assert result.returncode != 0
+    args = (tmp_path / "sidecars.args").read_text().split()
+    assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]
+    assert args[4:] == ["--bundle", str(tmp_path / "mac/lib/engine/sidecars")]

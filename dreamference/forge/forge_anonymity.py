@@ -17,6 +17,7 @@ history).
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Final
@@ -68,6 +69,7 @@ END: Final[str] = r"(?![\d.]*\d)"
 ZERO: Final[str] = "0" * 40
 # The `+++` line of a file a commit deletes.
 DEV_NULL: Final[str] = "/dev/null"
+WINDOWS_OS: Final[str] = "nt"
 
 
 class ForgeAnonymity:
@@ -179,7 +181,7 @@ class ForgeAnonymity:
             lines = cls.patterns(scope, denylist) or [r"(?!)"]
             staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w") as handle:
+            with os.fdopen(descriptor, "w", newline="\n") as handle:
                 handle.write("\n".join(lines) + "\n")
             Path(staging).replace(path)
 
@@ -241,12 +243,13 @@ class ForgeAnonymity:
             str: The `pre-receive.d` script.
         """
         safe = cls.plain_paths(exempt)
+        hook_dir = shlex.quote(directory.replace("\\", "/") if os.name == WINDOWS_OS else directory)
         lines = [
             "#!/usr/bin/env bash",
             "# Written by `ragon-admin forge`; rewritten at every start, edits are lost.",
             "# The forge's anonymity check (specs/DREAMFERENCE_RAGON_FORGEJO.md §3.2).",
             "set -u",
-            f"dir={directory}",
+            f"dir={hook_dir}",
             'if [ -e "$dir/frozen" ]; then',
             '  echo "The forge is frozen while its role moves to another node: push again in a few minutes."',
             "  exit 1",
@@ -345,7 +348,7 @@ class ForgeAnonymity:
             # whole, never an empty file that exits 0.
             staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             try:
-                staging.write_text(text)
+                staging.write_text(text, newline="\n")
                 staging.chmod(0o755)
                 staging.replace(path)
             except BaseException:

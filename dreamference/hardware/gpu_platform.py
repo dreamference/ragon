@@ -158,10 +158,15 @@ def kfd_has_svm() -> bool | None:
         return None
 
 
+def _is_linux_host() -> bool:
+    """Whether the active host platform is Linux."""
+    return sys.platform == SYS_PLATFORM_LINUX
+
+
 def detect_strix_halo() -> bool:
     """x86-64 Linux, 1002:1586 on the bus and a KFD node on gfx1151: from sysfs facts only."""
     return (
-        sys.platform == SYS_PLATFORM_LINUX
+        _is_linux_host()
         and (os.uname().machine if hasattr(os, "uname") else platform.machine()).lower()
         in ("x86_64", "amd64")
         and strix_halo_on_pci()

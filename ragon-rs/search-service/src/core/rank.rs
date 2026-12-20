@@ -139,4 +139,151 @@ mod tests {
         assert_eq!(rows[0].positions, [1, 2]);
         assert!(rows[0].score > rows[1].score);
     }
+
+    fn hit(url: &str, title: &str) -> RawResult {
+        RawResult::new(url, title, "", "", Category::General)
+    }
+
+    fn urls(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|r| r.url.as_str()).collect()
+    }
+
+    #[test]
+    fn only_plain_http_urls_with_a_host_and_no_credentials_are_kept() {
+        let rows = rank(vec![(
+            "one",
+            vec![
+                hit("javascript:alert(1)", "x"),
+                hit("ftp://example.org/f", "x"),
+                hit("https://user:pw@example.org/a", "x"),
+                hit("https://user@example.org/a", "x"),
+                hit("not a url", "x"),
+                hit(
+                    &format!("https://example.org/{}", "a".repeat(8192)),
+                    "too long",
+                ),
+                hit("http://example.org/ok", "x"),
+            ],
+        )]);
+        assert_eq!(urls(&rows), ["http://example.org/ok"]);
+    }
+
+    #[test]
+    fn a_blank_title_drops_the_hit_but_keeps_its_position_slot() {
+        let rows = rank(vec![(
+            "one",
+            vec![
+                hit("https://a.test/1", " \t"),
+                hit("https://a.test/2", "Two"),
+            ],
+        )]);
+        assert_eq!(urls(&rows), ["https://a.test/2"]);
+        assert_eq!(rows[0].positions, [2]);
+    }
+
+    #[test]
+    fn tracking_parameters_www_and_a_trailing_slash_do_not_split_a_result() {
+        let rows = rank(vec![
+            (
+                "one",
+                vec![hit(
+                    "https://www.Example.org/a/?utm_medium=x&id=7&fbclid=1",
+                    "A",
+                )],
+            ),
+            ("two", vec![hit("https://example.org/a?id=7&GCLID=9", "A")]),
+            ("three", vec![hit("https://example.org/a?id=8", "A")]),
+        ]);
+        assert_eq!(rows.len(), 2, "id=7 and id=8 stay distinct");
+        let seven = rows
+            .iter()
+            .find(|r| r.engines.len() == 2)
+            .expect("merged row");
+        assert_eq!(seven.engines, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_non_default_port_is_part_of_the_identity() {
+        let rows = rank(vec![(
+            "one",
+            vec![
+                hit("https://example.org:8443/a", "A"),
+                hit("https://example.org/a", "A"),
+            ],
+        )]);
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn an_image_hit_needs_a_valid_image_url_and_two_images_of_one_page_stay_apart() {
+        let image = |page: &str, src: &str| {
+            let mut r = RawResult::new(page, "Pic", "", "", Category::Images);
+            r.img_src = Some(src.into());
+            r
+        };
+        let rows = rank(vec![(
+            "one",
+            vec![
+                image("https://a.test/p", "javascript:x"),
+                image("https://a.test/p", "https://i.test/1.png"),
+                image("https://a.test/p", "https://i.test/2.png"),
+                RawResult::new("https://a.test/p", "No source", "", "", Category::Images),
+            ],
+        )]);
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn a_bad_thumbnail_is_dropped_but_the_result_stays() {
+        let mut r = hit("https://a.test/p", "A");
+        r.thumbnail = Some("data:image/png;base64,AAAA".into());
+        let rows = rank(vec![("one", vec![r])]);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].thumbnail_src.is_none());
+    }
+
+    #[test]
+    fn scores_weight_the_slow_engines_down_and_only_the_first_fifty_hits_count() {
+        let rows = rank(vec![
+            ("mwmbl", vec![hit("https://a.test/1", "A")]),
+            ("gmx", vec![hit("https://a.test/2", "B")]),
+            ("full", vec![hit("https://a.test/3", "C")]),
+        ]);
+        assert_eq!(
+            urls(&rows),
+            ["https://a.test/3", "https://a.test/1", "https://a.test/2"]
+        );
+        assert!((rows[0].score - 1.0).abs() < 1e-9);
+        assert!((rows[1].score - 0.6).abs() < 1e-9);
+        assert!((rows[2].score - 0.5).abs() < 1e-9);
+        let many: Vec<_> = (0..60)
+            .map(|i| hit(&format!("https://a.test/{i}"), "T"))
+            .collect();
+        assert_eq!(rank(vec![("one", many)]).len(), 50);
+    }
+
+    #[test]
+    fn long_text_is_cut_by_characters_not_bytes() {
+        let mut r = hit("https://a.test/p", &"é".repeat(500));
+        r.content = "世".repeat(2000);
+        let rows = rank(vec![("one", vec![r])]);
+        assert_eq!(rows[0].title.chars().count(), 384);
+        assert_eq!(rows[0].content.chars().count(), 1200);
+    }
+
+    #[test]
+    fn at_most_eighty_rows_come_back() {
+        let groups = (0..3)
+            .map(|g| {
+                let id: &'static str = ["a", "b", "c"][g];
+                (
+                    id,
+                    (0..50)
+                        .map(|i| hit(&format!("https://{id}.test/{i}"), "T"))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(rank(groups).len(), 80);
+    }
 }

@@ -1,0 +1,77 @@
+//! When to consult: the rules over the rollout (spec 3.2 and 3.3, rulings 74 and 78).
+use crate::rollout::{Item, turn_start};
+use crate::store::State;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Consult {
+    /// The same command failed after two fix attempts (round 1), or the advice was followed and it
+    /// still fails (round 2, which sees the earlier advice).
+    Stuck { key: String, round: u32, prior: Option<String> },
+    /// Two rounds are spent and it still fails: no call, the user is told.
+    Exhausted { key: String },
+    Verdict,
+}
+
+/// The command that just ran fails for the third time since it last passed or was consulted
+/// about; after a consult, one more failure asks for the second round; after the second, the user is
+/// told. Only the last item is looked at: the hook runs after each tool call.
+pub fn stuck(items: &[Item], state: &State) -> Option<Consult> {
+    let last = items.last()?;
+    if !last.failed() {
+        return None;
+    }
+    let key = last.key()?;
+    let entry = state.commands.get(&key).cloned().unwrap_or_default();
+    let mut failures = 0;
+    for item in items.iter().skip(entry.at) {
+        if item.key().as_deref() == Some(key.as_str()) {
+            match item.exit_code() {
+                Some(0) => failures = 0,
+                Some(_) => failures += 1,
+                None => {}
+            }
+        }
+    }
+    match entry.rounds {
+        0 if failures >= 3 => Some(Consult::Stuck { key, round: 1, prior: None }),
+        1 if failures >= 1 => Some(Consult::Stuck { key, round: 2, prior: Some(entry.advice) }),
+        n if n >= 2 && failures >= 1 && !entry.told => Some(Consult::Exhausted { key }),
+        _ => None,
+    }
+}
+
+fn reads_as_completion(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    if text.ends_with('?') {
+        return false;
+    }
+    ["done", "complete", "implemented", "fixed", "finished", "ready", "all tests pass", "now works"]
+        .iter()
+        .any(|word| text.contains(word))
+}
+
+/// Whether the turn's end is reviewed; the error says why not (it goes to the log).
+pub fn verdict(items: &[Item], state: &State, stop_hook_active: bool, diff_changed: bool) -> Result<Consult, &'static str> {
+    if stop_hook_active {
+        return Err("stop_hook_active: the turn was already continued once");
+    }
+    let turn = turn_start(items);
+    if state.blocked_turns.contains(&turn) {
+        return Err("this turn was already blocked once");
+    }
+    let patched = items.iter().skip(state.consult_at).any(|item| matches!(item, Item::Patch { .. }));
+    if !(patched || diff_changed) {
+        return Err("no file changed since the last consult");
+    }
+    let in_turn = &items[turn.min(items.len())..];
+    let tested = in_turn.iter().any(Item::is_test_command);
+    let completion = in_turn.iter().rev().find_map(|item| match item {
+        Item::Assistant(text) => Some(reads_as_completion(text)),
+        _ => None,
+    });
+    if tested || completion == Some(true) {
+        Ok(Consult::Verdict)
+    } else {
+        Err("no test ran and the last message does not read as completion")
+    }
+}

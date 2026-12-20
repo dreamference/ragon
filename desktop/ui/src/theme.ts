@@ -103,18 +103,18 @@ export class ThemeFollower {
 
 let follower: ThemeFollower | null = null;
 
-/** Starts following the theme for this page (main.tsx, before the first render). */
+/** Starts following the theme for this page (boot.tsx, before the first render). */
 export function startTheme(page: ThemeHost): ThemeFollower {
   follower = new ThemeFollower(page);
   return follower;
 }
 
-/** The page's follower; null before main.tsx started it (the unit tests). */
+/** The page's follower; null before boot.tsx started it (the unit tests). */
 export function theme(): ThemeFollower | null {
   return follower;
 }
 
-/** The theme shown now, re-rendering on each change (light before main.tsx started the follower). */
+/** The theme shown now, re-rendering on each change (light before boot.tsx started the follower). */
 export function useShownTheme(): Theme {
   return useSyncExternalStore(
     (listener) => follower?.subscribe(listener) ?? (() => undefined),

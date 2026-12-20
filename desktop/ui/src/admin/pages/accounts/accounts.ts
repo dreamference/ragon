@@ -1,3 +1,5 @@
+import { adminLocale, formatDateTime } from "../../../i18n";
+import { accountsText } from "./english";
 import type { AdminTransport, Inputs, Request } from "../../transport";
 
 export const inviteRoles = ["user", "admin"] as const;
@@ -100,6 +102,7 @@ export function formatEpochUtc(epochSeconds: number | null | undefined, empty = 
     return empty;
   }
   const date = new Date(epochSeconds * 1000);
+  if (adminLocale() !== "en") return accountsText.utcTime(formatDateTime(date));
   const ymd = `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
   const hm = `${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}`;
   return `${ymd} ${hm} UTC`;
@@ -413,8 +416,8 @@ export async function readFeedbackPage(
   const reply = await fetch(`/ragon/v1/feedback?offset=${offset}`, {
     headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error", signal,
   });
-  if (!reply.ok) throw new Error("Feedback is unavailable.");
-  if (!reply.body) throw new Error("Missing feedback page.");
+  if (!reply.ok) throw new Error(accountsText.feedbackUnavailable);
+  if (!reply.body) throw new Error(accountsText.feedbackMissing);
   const reader = reply.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const chunks: string[] = [];
@@ -424,7 +427,7 @@ export async function readFeedbackPage(
       const chunk = await reader.read();
       if (chunk.done) break;
       size += chunk.value.byteLength;
-      if (size > 4 * 1024 * 1024) throw new Error("Feedback page is too large.");
+      if (size > 4 * 1024 * 1024) throw new Error(accountsText.feedbackTooLarge);
       chunks.push(decoder.decode(chunk.value, { stream: true }));
     }
     chunks.push(decoder.decode());
@@ -439,7 +442,7 @@ export async function readFeedbackPage(
       !page.entries.every((e: Record<string, unknown> | null) =>
         e && typeof e.id === "string" && typeof e.username === "string" && typeof e.text === "string") ||
       !(page.next === null || (Number.isSafeInteger(page.next) && page.next > offset))) {
-    throw new Error("Invalid feedback page.");
+    throw new Error(accountsText.feedbackInvalid);
   }
   return page;
 }

@@ -1,0 +1,409 @@
+//! Starting the public page's listeners from the node's setting (PUBLIC_WEB PW-52, PW-56, PW3 wiring).
+//!
+//! `~/.config/dreamference/web-public.toml` is written by `ragon-admin web public enable`; it is the
+//! node's setting, never read from a checkout. `ragon web serve` reads it once at start:
+//!
+//! - no file, `enabled = false`, an unreadable or odd file: no public listener (fail closed; an
+//!   unreadable file is said on stderr);
+//! - `/airgapped on` (or a level that cannot be read): no public listener, and a running one is closed
+//!   within `AIRGAP_CHECK` of the level turning on (PW-55);
+//! - with restart permission and a tunnel credential, loopback HTTP answers live HTTP-01 challenges;
+//! - TLS binds when the first recorded name has a usable pair for the selected authority. The
+//!   listener selects certificates by SNI and refreshes the served names and renewed pairs.
+//!
+//! The TLS side serves `deny_router` (401 everywhere) until the sign-in page (row PW6) exists: nothing
+//! of the LAN server is reachable from the internet through this wiring. HSTS is sent for a production
+//! certificate only: a staging certificate is untrusted and a browser must never pin the name to it.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::public::{self, PublicConfig, PublicListener};
+use crate::public_cert::{self, PlainListener};
+use crate::public_names::LiveNames;
+use crate::public_restart::RestartPermit;
+
+/// The node's setting, under the home directory.
+pub const SETTINGS: &str = ".config/dreamference/web-public.toml";
+/// The certificate folders (`remote_public_web_store.ROOT`).
+pub const STORE: &str = ".config/dreamference/web-public";
+/// The node's loopback ports the box's tunnel reaches (`remote_public_route.NODE_PUBLIC_PORT`, `NODE_HTTP_PORT`).
+pub const TLS_PORT: u16 = 3443;
+pub const HTTP_PORT: u16 = 3480;
+const MAX_SETTINGS: u64 = 4096;
+const RELOAD_EVERY: Duration = Duration::from_secs(60);
+const AIRGAP_CHECK: Duration = Duration::from_secs(5);
+/// How long a shutdown waits for an unwritten "off" record before it reports failure.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Deserialize)]
+struct Raw {
+    enabled: bool,
+    name: String,
+    #[serde(default)]
+    staging: bool,
+}
+
+/// What `enable` recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub name: String,
+    pub staging: bool,
+}
+
+/// `Ok(None)` when the page is off (no file, or `enabled = false`); `Err` with a sentence when the file
+/// is there and cannot be trusted.
+pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
+    let (bytes, meta) = match public_cert::read_input(path, false, MAX_SETTINGS) {
+        Ok(input) => input,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_SETTINGS {
+        return Err(format!("{}: not a plain, small file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(format!("{}: not ours, or writable by others", path.display()));
+        }
+    }
+    let text = String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    let raw: Raw = toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    if !raw.enabled {
+        return Ok(None);
+    }
+    let config = PublicConfig::new(&raw.name, false).ok_or_else(|| format!("{}: not a usable public name", path.display()))?;
+    if config.name() != raw.name {
+        return Err(format!("{}: the name must be lowercase and trimmed", path.display()));
+    }
+    Ok(Some(Settings { name: raw.name, staging: raw.staging }))
+}
+
+/// Rewrites the setting as `enabled = false` (name and authority kept), by one rename, mode 0600: after
+/// the air gap closed the page, a restart must not reopen it (PW-55); only `enable` turns it on again.
+pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> {
+    use std::io::Write;
+    let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n", settings.name, settings.staging);
+    let folder = path.parent().ok_or("no folder")?;
+    let temporary = folder.join(format!(".web-public-{}-{}", std::process::id(), rand::random::<u64>()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary).map_err(|error| error.to_string())?;
+    let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .and_then(|()| std::fs::File::open(folder)?.sync_all());
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("{}: {error}", path.display()));
+    }
+    Ok(())
+}
+
+/// Records the page as off, durably: `persist_disabled`, and when that cannot be written (a full disk
+/// fails the temporary file) the setting is removed instead. An absent file is off, and only `enable`
+/// writes it again, so a restart cannot reopen the page from the old `enabled = true`. Err only when
+/// neither worked.
+pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
+    if let Err(write_error) = persist_disabled(path, settings) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{write_error}; and the setting could not be removed: {error}")),
+        }
+        let parent = path.parent().ok_or("no settings folder")?;
+        std::fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// The folder of one name under one authority (`PublicWebStore.folder`).
+pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
+    home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
+}
+
+/// The authenticated HTTP responder and its certificate-dependent TLS listener.
+#[derive(Debug)]
+pub struct Running {
+    stop: tokio::sync::watch::Sender<bool>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    permit: RestartPermit,
+    tripped: Arc<AtomicBool>,
+    /// The bound TLS and port-80 addresses.
+    tls_addr: Arc<std::sync::OnceLock<SocketAddr>>,
+    pub http_addr: SocketAddr,
+    pub name: String,
+    pub staging: bool,
+    /// Set while the air gap closed the page but the "off" record could not be written (cleared when a
+    /// retry succeeds): the page is closed either way, and the service says it.
+    unrecorded: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl Running {
+    /// TLS becomes available only once a recorded name has a usable certificate.
+    pub fn tls_addr(&self) -> Option<SocketAddr> { self.tls_addr.get().copied() }
+
+    /// The reason the page is closed but still recorded as on, or None when the record is durable.
+    pub fn unrecorded_off(&self) -> Option<String> {
+        self.unrecorded.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Closes both listeners and waits for them, giving an unwritten "off" record `SHUTDOWN_WAIT` to
+    /// become durable. Err (the reason) when it is still not: the caller must not exit as if clean.
+    pub async fn stop(self) -> Result<(), String> {
+        self.stop_within(SHUTDOWN_WAIT).await
+    }
+
+    /// `stop` with a given wait for the "off" record (tests).
+    pub async fn stop_within(self, wait: Duration) -> Result<(), String> {
+        let _ = self.stop.send(true);
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut joined = true;
+        for mut task in self.tasks {
+            match tokio::time::timeout_at(deadline, &mut task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => joined = false,
+                Err(_) => {
+                    joined = false;
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
+        }
+        if let Some(reason) = self.unrecorded.lock().map_err(|e| e.to_string())?.clone() {
+            return Err(reason);
+        }
+        if !joined {
+            return Err("public shutdown did not finish cleanly; explicit enable required".into());
+        }
+        if !self.tripped.load(Ordering::Acquire) {
+            self.permit.restore()?;
+        }
+        Ok(())
+    }
+
+    /// Resolves when a stop was asked for or the air-gap level closed the page.
+    pub async fn closed(&self) {
+        let mut rx = self.stop.subscribe();
+        let _ = rx.wait_for(|stopped| *stopped).await;
+    }
+}
+
+/// Starts the public listeners when the node's setting asks for them. `airgap_on` is the level check
+/// (true when it is on or cannot be read). Ok(None) is "off, nothing started"; Err is the sentence for
+/// stderr, and nothing is left running.
+pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>) -> Result<Option<Running>, String> {
+    start_on(
+        home,
+        SocketAddr::from(([127, 0, 0, 1], TLS_PORT)),
+        SocketAddr::from(([127, 0, 0, 1], HTTP_PORT)),
+        airgap_on,
+        AIRGAP_CHECK,
+        RELOAD_EVERY,
+    )
+    .await
+}
+
+/// `start` on given loopback addresses and air-gap polling interval (tests).
+pub async fn start_on(
+    home: &Path,
+    tls_addr: SocketAddr,
+    http_addr: SocketAddr,
+    airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
+    airgap_check: Duration,
+    reload_every: Duration,
+) -> Result<Option<Running>, String> {
+    let path = home.join(SETTINGS);
+    if read_settings(&path)?.is_none() {
+        return Ok(None);
+    }
+    let permit = RestartPermit::open(&path);
+    let Some(settings) = read_settings(&path)? else { return Ok(None) };
+    if airgap_on() {
+        // Attempt both records even if one inode cannot be updated.
+        let spent = permit.and_then(|grant| grant.spend());
+        return Err(match (spent, record_off(&path, &settings)) {
+            (_, Ok(())) => "/airgapped is on: the public page is recorded as off".to_owned(),
+            (Ok(()), Err(error)) => format!("/airgapped is on: the public restart permission is spent ({error})"),
+            (Err(grant), Err(setting)) => format!("/airgapped is on: cannot record shutdown ({grant}; {setting})"),
+        });
+    }
+    let permit = permit?;
+    let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging);
+    let tls = public_cert::reloadable_tls_config(names.clone()).map_err(|error| error.to_string())?;
+    let secret_path = home.join(".config/dreamference/remote/public/route-secret");
+    let (secret, _) = public_cert::read_input(&secret_path, true, 65).map_err(|e| format!("cannot read tunnel credential: {e}"))?;
+    let secret = secret.strip_suffix(b"\n").unwrap_or(&secret);
+    if !public::valid_secret(secret) { return Err("invalid tunnel credential".into()); }
+    permit.spend()?;
+    if !tls_addr.ip().is_loopback() { return Err("public TLS requires a loopback address".into()); }
+    let bound_tls = Arc::new(std::sync::OnceLock::new());
+    let bound = bound_tls.clone();
+    let tag = secret.to_vec();
+    let bind_tls = move || -> std::io::Result<PublicListener> {
+        let socket = public::bind_loopback(tls_addr)?;
+        let addr = socket.local_addr()?;
+        let listener = PublicListener::new(socket, tls.clone(), tag.clone())?;
+        let _ = bound.set(addr);
+        Ok(listener)
+    };
+    let initial = if names.can_serve_tls() { Some(bind_tls().map_err(|e| e.to_string())?) } else { None };
+    let http_listener = public::bind_loopback(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
+    let http_addr = http_listener.local_addr().map_err(|e| e.to_string())?;
+    let http_listener = PlainListener::new(http_listener, secret.to_vec()).map_err(|error| error.to_string())?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop_signal = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|stopped| *stopped).await;
+    };
+    let mut tasks = Vec::new();
+    let http_router = names.router(false);
+    let tls_router = names.router(true);
+    {
+        let names = names.clone();
+        let mut stopped = stopped.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stopped.wait_for(|s| *s) => return,
+                    _ = tokio::time::sleep(reload_every) => names.refresh(),
+                }
+            }
+        }));
+    }
+    let mut tls_stop = stopped.clone();
+    let tls_task = tokio::spawn(async move {
+        let listener = match initial {
+            Some(listener) => listener,
+            None => loop {
+                tokio::select! {
+                    _ = tls_stop.wait_for(|s| *s) => return Ok(()),
+                    _ = tokio::time::sleep(reload_every) => {
+                        if names.can_serve_tls() { break bind_tls()?; }
+                    }
+                }
+            }
+        };
+        public::serve_public(listener, tls_router, stop_signal(tls_stop)).await
+    });
+    for (serve, what) in [
+        (tls_task, "the public TLS listener"),
+        (
+            tokio::spawn(public_cert::serve_plain(http_listener, http_router, stop_signal(stopped.clone()))),
+            "the port-80 responder",
+        ),
+    ] {
+        let stop = stop.clone();
+        tasks.push(tokio::spawn(async move {
+            if let Ok(Err(error)) = serve.await {
+                eprintln!("{what} stopped: {error}");
+            }
+            // One side gone closes the other: a half-open page is not served.
+            let _ = stop.send(true);
+        }));
+    }
+    // PW-55: `/airgapped on` closes the page at once; the "off" record follows, and a record that cannot
+    // be written is retried until it is, while the service reports it (`Running::unrecorded_off`).
+    let tripped = Arc::new(AtomicBool::new(false));
+    let unrecorded = Arc::new(std::sync::Mutex::new(None));
+    {
+        let tripped = tripped.clone();
+        let (stop, mut stopped, unrecorded) = (stop.clone(), stopped.clone(), unrecorded.clone());
+        let (path, recorded) = (home.join(SETTINGS), Settings { name: settings.name.clone(), staging: settings.staging });
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let shutting_down = tokio::select! {
+                    _ = stopped.wait_for(|s| *s) => true,
+                    () = tokio::time::sleep(airgap_check) => false,
+                };
+                if !airgap_on() {
+                    if shutting_down {
+                        return;
+                    }
+                    continue;
+                }
+                tripped.store(true, Ordering::Release);
+                eprintln!("/airgapped is on: the public page is closed");
+                let _ = stop.send(true);
+                if let Err(error) = record_off(&path, &recorded) {
+                    eprintln!("the public page is closed but could not be recorded as off ({error}); retrying, the restart permission is spent");
+                    if let Ok(mut slot) = unrecorded.lock() {
+                        *slot = Some(error);
+                    }
+                    // Not detached: this task is awaited by `Running::stop`, which gives the retry a
+                    // bounded time and then reports the failure (fail closed).
+                    loop {
+                        tokio::time::sleep(airgap_check).await;
+                        if record_off(&path, &recorded).is_ok() {
+                            if let Ok(mut slot) = unrecorded.lock() {
+                                *slot = None;
+                            }
+                            eprintln!("the public page is now recorded as off");
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
+        }));
+    }
+    Ok(Some(Running { stop, tasks, permit, tripped, tls_addr: bound_tls, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn file(dir: &Path, text: &str, mode: u32) -> PathBuf {
+        let path = dir.join("web-public.toml");
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    fn dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ragon-pw3w-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_setting_is_read_strictly_and_fails_closed() {
+        let d = dir();
+        assert_eq!(read_settings(&d.join("none.toml")), Ok(None), "no file is off");
+        let on = file(&d, "enabled = true\nname = \"chat.example.org\"\n", 0o600);
+        assert_eq!(read_settings(&on), Ok(Some(Settings { name: "chat.example.org".into(), staging: false })));
+        let staging = file(&d, "enabled = true\nname = \"chat.example.org\"\nstaging = true\n", 0o600);
+        assert!(read_settings(&staging).unwrap().unwrap().staging);
+        let off = file(&d, "enabled = false\nname = \"chat.example.org\"\n", 0o600);
+        assert_eq!(read_settings(&off), Ok(None));
+        for bad in ["enabled = true\n", "enabled = true\nname = \"Chat.Example.org\"\n", "enabled = true\nname = \"10.0.0.1\"\n",
+            "enabled = \"yes\"\nname = \"a.example.org\"\n", "not toml", "enabled = true\nname = \"a b\"\n"] {
+            assert!(read_settings(&file(&d, bad, 0o600)).is_err(), "{bad:?}");
+        }
+        assert!(read_settings(&file(&d, "enabled = true\nname = \"a.example.org\"\n", 0o666)).is_err(), "writable by others");
+        let link = d.join("link.toml");
+        std::os::unix::fs::symlink(&on, &link).unwrap();
+        assert!(read_settings(&link).is_err(), "a symlink");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_folder_follows_the_store_layout() {
+        assert_eq!(name_folder(Path::new("/h"), "a.example.org", true), Path::new("/h/.config/dreamference/web-public/staging/a.example.org"));
+        assert_eq!(name_folder(Path::new("/h"), "a.example.org", false), Path::new("/h/.config/dreamference/web-public/production/a.example.org"));
+    }
+}

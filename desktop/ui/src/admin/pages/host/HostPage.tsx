@@ -173,7 +173,7 @@ export function HostView({
       <section className="admin-host-helper" aria-label={text.rootHelperHeading}>
         <h2>{text.rootHelperHeading}</h2>
         <dl>
-          <dt>Status</dt>
+          <dt>{text.columnStatus}</dt>
           <dd>{helper?.installed && helper.works ? text.rootHelperReady : text.rootHelperMissing}</dd>
           <dt>{text.rootHelperVerbs}</dt>
           <dd>{helper && helper.verbs.length > 0 ? helper.verbs.join(", ") : text.rootHelperNone}</dd>

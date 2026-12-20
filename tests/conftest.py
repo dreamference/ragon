@@ -376,19 +376,40 @@ decided("off", "default")
 def fake_ragon_airgapped(tmp_path_factory) -> str:
     folder = tmp_path_factory.mktemp("fake-ragon")
     if os.name == "nt":
-        from pip._vendor.distlib.scripts import ScriptMaker
-
-        src = folder / "src"
-        src.mkdir()
-        (src / "ragon").write_text(FAKE_RAGON_AIRGAPPED_PY, encoding="utf-8")
-        maker = ScriptMaker(str(src), str(folder))
-        maker.clobber = True
-        maker.executable = sys.executable
-        return maker.make("ragon")[0]
+        return str(write_python_standin(folder, "ragon", FAKE_RAGON_AIRGAPPED_PY))
     script = folder / "ragon"
     script.write_text(FAKE_RAGON_AIRGAPPED)
     script.chmod(0o755)
     return str(script)
+
+
+def write_python_standin(directory: Path, name: str, body: str) -> Path:
+    """Write a cross-platform stand-in executable backed by `sys.executable`."""
+    lines = body.splitlines()
+    if lines and lines[0].startswith("#!"):
+        lines = lines[1:]
+    script_body = "\n".join(lines) + "\n"
+    if os.name == "nt":
+        import tempfile
+
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as src:
+            (Path(src) / name).write_text(
+                "#!python\n" + script_body, encoding="utf-8", newline="\n"
+            )
+            maker = ScriptMaker(src, str(directory))
+            maker.clobber = True
+            maker.executable = sys.executable
+            made = maker.make(name)
+        exe_candidates = [Path(p) for p in made if p.lower().endswith(".exe")]
+        return exe_candidates[0] if exe_candidates else Path(made[0])
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / name
+    script.write_text(f"#!{sys.executable}\n" + script_body, encoding="utf-8", newline="\n")
+    script.chmod(0o755)
+    return script
 
 
 @pytest.fixture(autouse=True)
@@ -910,6 +931,7 @@ LINUX_ONLY_TESTS = {
         "the root helper needs GNU flock/sha256sum and /proc",
         (
             "test_a_bad_ticket_is_refused_and_the_verb_does_not_run",
+            "test_a_code_minted_by_the_emergency_page_backend_matches_the_real_helper_once",
             "test_a_job_id_works_once_and_the_used_file_is_root_s_and_pruned",
             "test_a_marker_line_of_another_live_job_stays_when_this_one_ends",
             "test_a_stale_marker_of_a_dead_process_is_ignored",
@@ -1336,3 +1358,43 @@ def pytest_configure(config):
     base = Path("/tmp") / f"pt-{os.getpid()}"
     config.option.basetemp = base
     config.add_cleanup(lambda: shutil.rmtree(base, ignore_errors=True))
+
+
+class FakeDocker:
+    """The little of docker the Ask conformance rig asks: images, inspect, run, rm."""
+
+    def __init__(self, images=("busybox",)):
+        self.images, self.up, self.calls = list(images), False, []
+        self.stopped = self.mine = False
+
+    def __call__(self, *argv):
+        import subprocess
+
+        self.calls.append(argv)
+        out, code = "", 0
+        if argv[0] == "images":
+            out = "\n".join(self.images)
+        elif argv[0] == "inspect":
+            if not (self.up or self.stopped):
+                code = 1
+            elif "Labels" in argv[2]:
+                out = "1" if self.mine else ""
+            else:
+                out = "true" if self.up else "false"
+        elif argv[0] == "run":
+            self.up = self.mine = True
+        elif argv[0] == "rm":
+            self.up = self.stopped = False
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+
+@pytest.fixture(autouse=True)
+def ask_docker(request, monkeypatch):
+    """The Ask conformance tests stage a running forge through a docker that is not real."""
+    if not request.module.__name__.startswith("test_ask_conformance"):
+        return None
+    import ask_conformance_stage_a as stage_a
+
+    fake = FakeDocker()
+    monkeypatch.setattr(stage_a, "_docker", fake)
+    return fake

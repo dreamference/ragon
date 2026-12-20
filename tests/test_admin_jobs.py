@@ -11,7 +11,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event
 
 import pytest
@@ -57,7 +57,23 @@ class FakeServiceManager:
 @pytest.fixture
 def manager(monkeypatch):
     fake = FakeServiceManager()
+    monkeypatch.setattr(jobs_module.NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
     monkeypatch.setattr(AdminJobs, "systemctl", classmethod(lambda cls, arguments: fake(arguments)))
+    if os.name == "nt":
+        # A unit file names POSIX paths and refuses a backslash: show it a POSIX job folder.
+        render = AdminJobs.render_unit.__func__
+        jobs_dir = AdminJobs.jobs_dir.__func__
+
+        def render_unit(cls, admin_bin):
+            monkeypatch.setattr(
+                cls, "jobs_dir", classmethod(lambda c: PurePosixPath("/var/lib/ragon/jobs"))
+            )
+            try:
+                return render(cls, admin_bin)
+            finally:
+                monkeypatch.setattr(cls, "jobs_dir", classmethod(jobs_dir))
+
+        monkeypatch.setattr(AdminJobs, "render_unit", classmethod(render_unit))
     return fake
 
 
@@ -83,6 +99,10 @@ def test_the_store_lives_under_the_test_home():
     assert AdminJobs.jobs_dir() == Path("~/.local/state/dreamference/admin-jobs").expanduser()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the systemd template unit is Linux-only by design: its state path must not hold a backslash",
+)
 def test_start_writes_the_record_and_starts_the_template_unit(manager):
     record = start()
     assert len(record["id"]) == 16 and int(record["id"], 16) >= 0
@@ -104,6 +124,10 @@ def test_start_writes_the_record_and_starts_the_template_unit(manager):
     assert "{" not in template
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the systemd template unit is Linux-only by design: its state path must not hold a backslash",
+)
 def test_the_template_is_written_once(manager):
     start()
     start()
@@ -639,11 +663,18 @@ def private_files(directory):
 
 def every_text(home):
     """Every byte written under the test home, as text, but the 0600 secrets kept until the start."""
-    return "".join(
-        path.read_bytes().decode("utf-8", "replace")
-        for path in home.rglob("*")
-        if path.is_file() and path.name != ".secrets.json"
-    )
+    chunks = []
+    for path in home.rglob("*"):
+        if not path.is_file() or path.name == ".secrets.json":
+            continue
+        try:
+            chunks.append(path.read_bytes().decode("utf-8", "replace"))
+        except PermissionError:
+            # Windows refuses a read of a lock sentinel another handle holds a byte-range lock on;
+            # those files are empty. Any other unreadable file must still fail the check.
+            if sys.platform != "win32" or not path.name.endswith(".lock"):
+                raise
+    return "".join(chunks)
 
 
 def test_t12_a_secret_in_an_exception_reaches_neither_the_log_nor_the_record(manager):
@@ -1384,10 +1415,14 @@ def test_index_lock_enforces_private_parent_permissions(existing):
 def test_records_and_the_index_survive_a_restart_of_the_web_server(manager):
     record = start()
     AdminJobs.index_record(record)
-    reloaded = importlib.reload(jobs_module).AdminJobs
-    assert reloaded.read(record["id"])["action"] == "models.download"
-    assert [entry["id"] for entry in reloaded.index_list()] == [record["id"]]
-    importlib.reload(jobs_module)
+    original = jobs_module.AdminJobs
+    try:
+        reloaded = importlib.reload(jobs_module).AdminJobs
+        assert reloaded.read(record["id"])["action"] == "models.download"
+        assert [entry["id"] for entry in reloaded.index_list()] == [record["id"]]
+    finally:
+        # A reload makes a second class; the importers keep the first, so put it back.
+        jobs_module.AdminJobs = original
 
 
 def test_the_index_lists_running_jobs_first_and_filters(manager, clock):

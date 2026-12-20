@@ -41,7 +41,7 @@ class AccountsEnterpriseLinkAdmin:
             "temp-password",
             help="Give an account a temporary password, changed at its next sign-in",
         )
-        temp.add_argument("name")
+        temp.add_argument("name", help="The account name")
         sub.add_parser("denied", help="Removed accounts whose company sign-in is refused")
         sub.add_parser(
             "password-policy",
@@ -54,7 +54,7 @@ class AccountsEnterpriseLinkAdmin:
         approve = sub.add_parser(
             "approve-link", help="Approve a link made before the client registration changed"
         )
-        approve.add_argument("name")
+        approve.add_argument("name", help="The account name")
         for command in (temp, clear, approve):
             command.add_argument("--admin", required=True, help="Your admin account: second step")
 
@@ -73,18 +73,32 @@ class AccountsEnterpriseLinkAdmin:
         """
         user = state.accounts.user_by_name(admin)
         if user["role"] != ROLE_ADMIN or user["service"]:
-            raise EnterpriseError("not-admin", f"{admin} is not an admin.")
+            raise EnterpriseError(
+                "not-admin",
+                f"{admin} is not an admin account. Give --admin the name of an admin who can sign in with a password.",
+            )
         if sys.stdin.isatty():
             typed = getpass.getpass(f"Password of {user['username']}: ")
         else:
             typed = sys.stdin.readline().rstrip("\r\n")
         result = AccountsStepUp(state.accounts).check(user["username"], typed)
         if result == NO_PASSWORD:
-            raise EnterpriseError("no-password", "Set a password for that admin account first.")
+            raise EnterpriseError(
+                "no-password",
+                "That admin account has no password yet, and this step needs one. Set a password for it, then "
+                "repeat the command.",
+            )
         if result == LOCKED:
-            raise EnterpriseError("locked", "Too many wrong passwords. Try again in ten minutes.")
+            raise EnterpriseError(
+                "locked",
+                "Too many wrong passwords; this admin is locked for ten minutes. Wait, then repeat the command "
+                "with the right password.",
+            )
         if result != OK:
-            raise EnterpriseError("wrong-password", "The password is wrong.")
+            raise EnterpriseError(
+                "wrong-password",
+                "The password is wrong. Repeat the command and type the password of the --admin account.",
+            )
         return str(user["username"])
 
     @classmethod
@@ -169,7 +183,10 @@ class AccountsEnterpriseLinkAdmin:
         links = AccountsEnterpriseLinks(state)
         admin = cls.second_step(state, args.admin)
         if not links.clear_deny(args.name):
-            raise EnterpriseError("no-record", f"No deny record names {args.name}.")
+            raise EnterpriseError(
+                "no-record",
+                f"No deny record names {args.name}. Run `ragon-admin node sso denied` to list the names that have one.",
+            )
         state.accounts.audit("oidc-deny-clear", args.name, f"admin:{admin}", "ok")
         cls.say(
             f"✅ Cleared. A removed account's identity may sign in again; a restored one is"

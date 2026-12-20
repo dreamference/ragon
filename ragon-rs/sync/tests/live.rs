@@ -2,6 +2,9 @@
 //! hub on loopback, a stand-in app-server on a scratch Unix socket that this test answers itself,
 //! and a phone that follows a turn and answers it. No real `ragon`, no real network.
 
+// The stand-in app-server listens on a Unix socket: nothing here runs on Windows.
+#![cfg(unix)]
+
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;

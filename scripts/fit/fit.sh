@@ -21,8 +21,8 @@ FIT_TABLE='
 "rules": {"nominal_sizes_gb": [16, 24, 32, 36, 48, 64, 96, 128, 192, 256], "below_fraction": 0.85, "tiers": [{"min_gb": 128, "tier": "full"}, {"min_gb": 64, "tier": "entry"}, {"min_gb": 0, "tier": "client"}], "disk_needed_gb": 0},
 "families": [
 {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
-{"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M5"}, "engine": true, "min_os": "27.2"},
-{"id": "apple-m2", "match": {"os": "macos", "cpu_brand_re": "^Apple M2"}, "engine": false, "reason": "chip_generation"},
+{"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M([5-9]|[1-9][0-9])"}, "engine": true, "min_os": "27.2", "speed": "full"},
+{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[0-9]"}, "engine": true, "min_os": "27.2", "speed": "slower", "min_memory_gb": 48},
 {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
 ],
 "rows": [
@@ -261,7 +261,7 @@ find_row() { # the row for this family and nominal memory; sets ROW
 }
 
 decide() { # sets TIER, REASON, and ROW
-    TIER=client; REASON=; ROW=
+    TIER=client; REASON=; ROW=; SPEED=; MEM_FLOOR=
     mem_tier=client
     if [ "$MEM_GB" -gt 0 ]; then mem_tier=$(tier_for_gb "$MEM_GB"); fi
     family_of
@@ -277,6 +277,15 @@ decide() { # sets TIER, REASON, and ROW
         if [ "$(jstr reason "$FAM")" = chip_generation ]; then REASON=fc.client_chip_generation; fi
         return 0
     fi
+    # a family with a memory floor (older Apple silicon, 48 GB for the full context): a Mac with a
+    # known size below it is refused with the floor as the reason, whatever the macOS version; at or
+    # above it the ordinary tiers apply, the same as for every other Apple family
+    floor=$(jnum min_memory_gb "$FAM")
+    below_floor=0
+    if [ -n "$floor" ] && [ -n "$MEM_BYTES" ] && [ "$MEM_GB" -lt "$floor" ]; then
+        below_floor=1
+        MEM_TIER=client
+    fi
     min_os=$(jstr min_os "$FAM")
     if [ -n "$min_os" ]; then
         if [ -z "$OS_VER" ] || ! version_ge "$OS_VER" "$min_os"; then
@@ -284,6 +293,12 @@ decide() { # sets TIER, REASON, and ROW
             MIN_OS=$min_os
             return 0
         fi
+    fi
+    SPEED=$(jstr speed "$FAM")
+    if [ "$below_floor" = 1 ]; then
+        REASON=fc.client_memory
+        MEM_FLOOR=$floor
+        return 0
     fi
     if [ "$mem_tier" = client ] || [ -z "$mem_tier" ]; then
         REASON=fc.client_memory
@@ -314,6 +329,7 @@ print_json() {
     printf '           "memory_gb": %s, "disk_free_gb": %s},\n' "${MEM_JSON:-null}" "${DISK_FREE:-null}"
     printf ' "expect": {"read_tps": %s, "write_tps": %s,\n' "$(json_cell "$E_READ")" "$(json_cell "$E_WRITE")"
     printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
+    if [ "$TIER" != client ] && [ -n "$SPEED" ]; then printf ' "speed": "%s",\n' "$SPEED"; fi
     if [ -n "$CARVEOUT_WARNING" ]; then printf ' "warning": "%s",\n' "$CARVEOUT_WARNING"; fi
     printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
 }
@@ -325,8 +341,19 @@ sentence() {
     if [ "$OS" = macos ]; then noun="This Mac"; noun_l="this Mac"; fi
     case "$REASON" in
         fc.full)  echo "$noun runs Ragon as a full node." ;;
-        fc.entry) echo "$noun runs Ragon as an entry node: the same speed per conversation as the 128 GB model, with fewer conversations at once." ;;
-        fc.client_memory) echo "$(printf '%s' "$MEM_LABEL" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }') is not enough to hold the model with room to work; $noun_l can use Ragon as a client of a node." ;;
+        fc.entry)
+            if [ "$SPEED" = slower ]; then
+                echo "$noun runs Ragon as an entry node, at the slower speed of this chip, with fewer conversations at once."
+            else
+                echo "$noun runs Ragon as an entry node: the same speed per conversation as the 128 GB model, with fewer conversations at once."
+            fi ;;
+        fc.client_memory)
+            lead="$(printf '%s' "$MEM_LABEL" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }') is not enough to hold the model with room to work"
+            if [ -n "$MEM_FLOOR" ]; then
+                echo "$lead: older Apple silicon needs at least $MEM_FLOOR GB for the full context. $noun can use Ragon as a client of a node."
+            else
+                echo "$lead; $noun_l can use Ragon as a client of a node."
+            fi ;;
         fc.client_memory_unknown) echo "This machine's memory could not be read; for now it can use Ragon as a client of a node." ;;
         fc.client_memory_48) echo "48 GB is under study; today the model does not fit with room for a conversation. $noun can use Ragon as a client of a node." ;;
         fc.client_os)
@@ -359,6 +386,9 @@ print_text() {
         *)     printf '  Tier: client only\n' ;;
     esac
     printf '  %s\n\n' "$(sentence)"
+    if [ "$TIER" != client ] && [ "$SPEED" = slower ]; then
+        printf '  Supported, slower: M5 runs at full speed; older Apple silicon with enough memory is supported but slower (proven on M2 Ultra; other chips expected, not proven).\n\n'
+    fi
     if [ "$TIER" != client ]; then
         date=$(jstr date "$ROW")
         if [ -n "$date" ]; then printf '  What to expect (measured on the same chip and memory, %s):\n' "$date"

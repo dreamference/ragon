@@ -139,7 +139,10 @@ export function appServer(found: Found, events: ChildEvents, options: { env?: No
   return new ChildProcess(
     { file: found.path, args: APP_SERVER_ARGS, env: childEnvironment(options.env), cwd: options.cwd },
     events,
-    { restart: options.restart === null ? undefined : (options.restart ?? DEFAULT_RESTART) },
+    {
+      restart: options.restart === null ? undefined : (options.restart ?? DEFAULT_RESTART),
+      launcher: (file, args) => command(file, args),
+    },
   );
 }
 

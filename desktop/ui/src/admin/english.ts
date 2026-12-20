@@ -1,16 +1,26 @@
-// English source for the shared shell until the translation table lands.
-export const areas = {
+// English source of the shared shell; localized() answers in the current Admin language (i18n/en.json keys).
+import { localized, msg } from "../i18n";
+
+export const areas = localized({
   dashboard: "Dashboard", jobs: "Jobs", server: "Server", models: "Models", nodes: "Nodes",
   accounts: "Accounts", usage: "Usage", remote: "Remote access", messengers: "Messengers", updates: "Updates",
   host: "Host", night: "Night Shift", forge: "Forge", monitor: "Monitor", services: "Services",
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
   sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
-};
+});
 // Catalogue identifiers also appear in the documented API. Keep the labels shared by both hosts.
-export const catalogueText = {
+export const catalogueText = localized({
   mailSections: [
-    { namespace: "gmail", heading: "Mail", empty: "No mail actions are available on this node." },
-    { namespace: "index", heading: "Indexing", empty: "No indexing actions are available on this node." },
+    {
+      namespace: "gmail", // i18n: keep
+      heading: "Mail",
+      empty: "No mail actions are available on this node.",
+    },
+    {
+      namespace: "index", // i18n: keep
+      heading: "Indexing",
+      empty: "No indexing actions are available on this node.",
+    },
   ],
   actions: {
     "model.list": "List models",
@@ -198,42 +208,44 @@ export const catalogueText = {
     "window": "Time window",
     "wipe": "Erase node data",
   } as Record<string, string>,
-  effect: (label: string, node: string) => `${label} on ${node}.`,
-  confirmTarget: (action: string, target: string) => `${action}: ${target}`,
-  option: (field: string, value: string) => `${field}: ${value}.`,
+  effect: (label: string, node: string) => msg("{label} on {node}.", { label, node }),
+  confirmTarget: (action: string, target: string) => msg("{action}: {target}", { action, target }),
+  option: (field: string, value: string) => msg("{field}: {value}.", { field, value }),
   yes: "Yes", no: "No",
   planned: "This operation is unavailable on this installation.",
   invalid: "Check the selected values and try again.",
-  exclusive: (options: string) => `Choose exactly one of these options: ${options}.`,
+  exclusive: (options: string) => msg("Choose exactly one of these options: {options}.", { options }),
   emptyChoices: "No choices available.",
-};
+});
 export type Area = keyof typeof areas;
-export const areaMenu = {
+export const areaMenu = localized({
   overview: "Overview", infrastructure: "Infrastructure", access: "Access",
   integrations: "Integrations", operations: "Operations",
   filter: "Search areas", none: "No matching areas.",
-  current: (area: string) => `Current area: ${area}`,
-};
-export const en = {
+  current: (area: string) => msg("Current area: {area}", { area }),
+});
+export const en = localized({
   ask: "Ask", work: "Work", admin: "Admin", views: "View", menu: "Areas", node: "Target node",
+  connecting: "Connecting to Admin…", connectFailed: "Admin could not connect to the primary.",
   primary: "Primary", member: "Member", online: "Online", offline: "Offline", unknown: "Unknown",
   preview: "Preview with sample nodes. Actions only change sample data.",
   unavailable: "This node offers no actions in this area.", away: "This node is offline.",
   fleetOverview: "Fleet overview", fleetAudit: "Fleet audit log",
-  connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.", connecting: "Connecting to Admin…",
-  page: (area: string, node: string) => `${area} on ${node}`,
+  connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.",
+  page: (area: string, node: string) => msg("{area} on {node}", { area, node }),
   command: "Show command", cancel: "Cancel", close: "Close", copy: "Copy", copied: "Copied",
-  copyNamed: (label: string) => `Copy ${label}`,
-  copiedNamedButton: (label: string) => `Copied ${label}`,
-  copiedNamedStatus: (label: string) => `${label} copied to clipboard.`,
-  copyFailedStatus: (label: string) => `Could not copy ${label} automatically. The value is selected below for manual copy.`,
-  manualCopyLabel: (label: string) => `Selected ${label} for manual copy`,
+  copyNamed: (label: string) => msg("Copy {label}", { label }),
+  copiedNamedButton: (label: string) => msg("Copied {label}", { label }),
+  copiedNamedStatus: (label: string) => msg("{label} copied to clipboard.", { label }),
+  copyFailedStatus: (label: string) => msg("Could not copy {label} automatically. The value is selected below for manual copy.", { label }),
+  manualCopyLabel: (label: string) => msg("Selected {label} for manual copy", { label }),
   clearFilters: "Clear filters", clearSelection: "Clear selection",
   previousPage: "Previous page", nextPage: "Next page",
-  pageOf: (page: number, total: number) => `Page ${page} of ${total}`,
-  sortAscending: (column: string) => `Sort by ${column} ascending`,
-  sortDescending: (column: string) => `Sort by ${column} descending`,
-  sortedAscMark: " ▲", sortedDescMark: " ▼",
+  pageOf: (page: number, total: number) => msg("Page {page} of {total}", { page, total }),
+  sortAscending: (column: string) => msg("Sort by {column} ascending", { column }),
+  sortDescending: (column: string) => msg("Sort by {column} descending", { column }),
+  sortedAscMark: " ▲", // i18n: keep
+  sortedDescMark: " ▼", // i18n: keep
   once: "Shown once", onceHint: "Copy this value before closing.", password: "Enter a sample password",
   stepRefused: "Nothing was changed: the password was not accepted. Check it and try again.",
   nameRefused: "Nothing was changed: the node's name did not match. If the node was renamed, reload this page and try again.",
@@ -241,61 +253,63 @@ export const en = {
     locked: "Nothing was changed: too many wrong passwords. Try again in ten minutes.",
     noPassword: "Nothing was changed: your account has no password to check. Set one on your Account page first.",
     unavailable: "Nothing was changed: your password could not be checked right now. Try again shortly.",
+    insecureOrigin: "Nothing was changed: this page was opened over plain http, where the browser cannot prepare the password check. Open this node at its https address, or on the node itself, and try again.",
   },
-  nameCheck: (node: string) => `Type ${node} to confirm.`,
-  disconnect: (node: string) => `Your connection to ${node} will drop. The page reconnects when it is back.`,
+  nameCheck: (node: string) => msg("Type {node} to confirm.", { node }),
+  disconnect: (node: string) => msg("Your connection to {node} will drop. The page reconnects when it is back.", { node }),
   failed: "The action could not be completed.", noJobs: "No jobs for this node.", job: "Job details",
   running: "Running", cancelled: "Cancelled", stopJob: "Cancel job", started: "Job started.",
   stop: "Stop server", reset: "Send reset link", summary: "Node summary",
   modelServer: "Model Server", serverHealth: "Health", serverDegraded: "Degraded",
   serverSessions: "Sessions in use", serverHolders: "Session holders", serverThroughput: "Tokens per second",
-  serverMemory: "Available memory", serverGiB: (value: string) => `${value} GiB`,
-  serverPool: "KV page pool", serverPoolFree: (free: string, total: string) => `${free} of ${total} pages free`,
+  serverMemory: "Available memory", serverGiB: (value: string) => msg("{value} GiB", { value }),
+  serverPool: "KV page pool", serverPoolFree: (free: string, total: string) => msg("{free} of {total} pages free", { free, total }),
   serverQueue: "Queue depth", serverErrors: "Recent errors",
   serverLogTail: "Live server events", serverNone: "None", serverUnavailable: "Unavailable",
   serverStarted: "Server started", serverStopped: "Server stopped", serverRestarted: "Server restarted",
   serverOutOfMemory: "Server ran out of memory", serverExited: "Server exited",
   startServer: "Start server", restartServer: "Restart server",
-  startEffect: (node: string) => `Start the model server on ${node} with its configured options.`,
-  restartEffect: (node: string) => `Restart the model server on ${node} with its configured options. Running sessions will end.`,
+  startEffect: (node: string) => msg("Start the model server on {node} with its configured options.", { node }),
+  restartEffect: (node: string) => msg("Restart the model server on {node} with its configured options. Running sessions will end.", { node }),
   serverControlsUnavailable: "Server lifecycle jobs are unavailable on this node.",
   serverUnsafe: "The host safety check refused to load the model.",
   port: "Server port", name: "Account", choose: "Choose a value", sampleAccount: "sample-account",
-  stopEffect: (node: string, port?: number) =>
-    `Stop the model server${port ? ` on port ${port}` : ""} on ${node}. Running sessions will end.`,
-  resetEffect: (name: string, node: string) => `Send a reset link for ${name} on ${node} and sign this account out on every device.`,
-  resetSent: (channel: string) => `Reset link sent to ${channel}. It is never shown here.`,
-  invite: "Invite person", role: "Role", inviteEffect: (role: string, node: string) => `Create a one-time invite with role ${role} on ${node}.`,
+  stopEffect: (node: string, port?: number) => port
+    ? msg("Stop the model server on port {port} on {node}. Running sessions will end.", { port: String(port), node })
+    : msg("Stop the model server on {node}. Running sessions will end.", { node }),
+  resetEffect: (name: string, node: string) => msg("Send a reset link for {name} on {node} and sign this account out on every device.", { name, node }),
+  resetSent: (channel: string) => msg("Reset link sent to {channel}. It is never shown here.", { channel }),
+  invite: "Invite person", role: "Role", inviteEffect: (role: string, node: string) => msg("Create a one-time invite with role {role} on {node}.", { role, node }),
   inviteLink: "Invite link", sampleInvite: "sample-invite-value", stepNeeded: "This action needs your password again.",
   jobLog: "Stopping the sample server.", channel: "Chat", sampleChannel: "sample-chat",
-  uploadLimit: (bytes: number) => `Choose a file of at most ${bytes} bytes.`,
+  uploadLimit: (bytes: number) => msg("Choose a file of at most {bytes} bytes.", { bytes: String(bytes) }),
   tagSet: "Add tag", tagRemove: "Remove tag", fleetRun: "Run on fleet",
   cleanStorage: "Clean storage", backupNow: "Back up now", updateRun: "Update node",
   tag: "Tag", targetNode: "Node", cleanKind: "Clean-up kind", fleetAction: "Fleet action",
-  tagSetEffect: (tag: string, target: string) => `Add tag ${tag} to ${target}.`,
-  tagRemoveEffect: (tag: string, target: string) => `Remove tag ${tag} from ${target}.`,
+  tagSetEffect: (tag: string, target: string) => msg("Add tag {tag} to {target}.", { tag, target }),
+  tagRemoveEffect: (tag: string, target: string) => msg("Remove tag {tag} from {target}.", { tag, target }),
   fleetRunEffect: (action: string, scope: string) =>
-    `Run ${action} across ${scope} as one job with one line per node.`,
-  cleanEffect: (kind: string, node: string) => `Clean ${kind} on ${node}. User data is untouched.`,
-  backupEffect: (node: string) => `Start an encrypted backup on ${node}.`,
-  updateEffect: (node: string) => `Update Ragon on ${node}.`,
+    msg("Run {action} across {scope} as one job with one line per node.", { action, scope }),
+  cleanEffect: (kind: string, node: string) => msg("Clean {kind} on {node}. User data is untouched.", { kind, node }),
+  backupEffect: (node: string) => msg("Start an encrypted backup on {node}.", { node }),
+  updateEffect: (node: string) => msg("Update Ragon on {node}.", { node }),
   backupStatus: "Backup status", backupDestinations: "Backup destinations",
-  backupScheduleEffect: (node: string) => `Save the backup schedule on ${node}.`,
-  backupNowEffect: (node: string) => `Start an encrypted backup on ${node}.`,
+  backupScheduleEffect: (node: string) => msg("Save the backup schedule on {node}.", { node }),
+  backupNowEffect: (node: string) => msg("Start an encrypted backup on {node}.", { node }),
   energyShow: "Show energy", energyPeriod: "Period", energyReadings: "Energy readings",
   energyUnavailable: "Energy readings unavailable",
-  energyEffect: (node: string, period: string) => `Show energy readings (${period}) on ${node}.`,
+  energyEffect: (node: string, period: string) => msg("Show energy readings ({period}) on {node}.", { period, node }),
   energyShowHelp: "Shows sampled watts and temperature, estimated daily energy and background quiet hours.",
   energyNodeHelp: "The node whose energy readings and background quiet hours are shown.",
   energyPeriodHelp: "How far back to show sampled watts, temperature and estimated daily energy.",
   quietSet: "Set background quiet hours", quietFrom: "From (HH:MM)", quietTo: "To (HH:MM)",
   quietEffect: (node: string, from: string, to: string) =>
-    from && from === to ? `Clear background quiet hours on ${node}.` :
-      `Set background quiet hours to ${from || "<from>"}-${to || "<to>"} UTC on ${node}.`,
+    from && from === to ? msg("Clear background quiet hours on {node}.", { node }) :
+      msg("Set background quiet hours to {from}-{to} UTC on {node}.", { from: from || "<from>", to: to || "<to>", node }),
   quietOff: "Background quiet hours are off.",
-  quietSaved: (from: string, to: string) => `Background quiet hours set to ${from}-${to} UTC.`,
-  quietUndoSet: (from: string, to: string) => ` To undo, set ${from}-${to} UTC.`,
-  quietUndoClear: " To undo, use Clear quiet hours.",
+  quietSaved: (from: string, to: string) => msg("Background quiet hours set to {from}-{to} UTC.", { from, to }),
+  quietUndoSet: (from: string, to: string) => ` ${msg("To undo, set {from}-{to} UTC.", { from, to })}`,
+  quietUndoClear: () => ` ${msg("To undo, use Clear quiet hours.")}`,
   quietSetHelp: "Sets or clears the node's UTC hours when indexing, Night Shift and benchmarks do not start.",
   quietNodeHelp: "The node whose background quiet hours are changed.",
   quietFromHelp: "Start of the UTC quiet-hours window as HH:MM. Equal start and end clears the schedule.",
@@ -304,19 +318,33 @@ export const en = {
   forgeStorage: "Forge storage",
   hostCheck: "Check this node",
   supportBundle: "Make a support bundle",
+  // Choice values of action fields, shown in the reader's language; the value sent stays the raw one.
+  options: {
+    user: "user", admin: "admin", off: "off", on: "on", day: "day", week: "week",
+    caches: "caches", rotatedLogs: "rotated logs", unusedImages: "unused images",
+    "24h": "24 hours", "7d": "7 days", "30d": "30 days",
+  } as Record<string, string>,
+  language: "Language",
+  languageLabel: "Admin language",
+  languageAutomatic: (name: string) => msg("Automatic: browser language ({name})", { name }),
+  languageHelp: "Admin pages, numbers and dates use this language on this device. Automatic follows the browser's languages, else English.",
+  groupAllow: "Allow a group", groupDisallow: "Disallow a group", groupList: "List allowed groups",
+  groupMemberAdd: "Add a named member", groupMemberRemove: "Remove a named member", groupMemberList: "List named members",
+  groupMessenger: "Messenger", groupId: "Group ID (include the messenger prefix)", groupMember: "Stable member ID",
+  desktopRootUnavailable: "Desktop sandbox profile setup requires the root-helper ticket path or running `ragon-admin desktop install` at the node.",
   startServerHelp: "Starts the model server on the node with its configured options after checking host memory safety.",
   // The shared action form field (F15a): marker, accepted range and format, and one error per field.
   fieldRequired: "(required)",
-  fieldRange: (min: number, max: number) => `Whole number from ${min} to ${max}.`,
-  fieldPort: (min: number, max: number) => `Port number from ${min} to ${max}.`,
+  fieldRange: (min: number, max: number) => msg("Whole number from {min} to {max}.", { min: String(min), max: String(max) }),
+  fieldPort: (min: number, max: number) => msg("Port number from {min} to {max}.", { min: String(min), max: String(max) }),
   fieldTime: "Time as HH:MM, 24-hour clock.",
-  fieldLength: (max: number) => `Up to ${max} characters.`,
-  fieldUpload: (bytes: number) => `A file of at most ${bytes} bytes.`,
-  fieldEnter: (label: string) => `Enter ${label}.`,
-  fieldChoose: (label: string) => `Choose ${label}.`,
-  fieldRangeError: (min: number, max: number) => `Enter a whole number from ${min} to ${max}.`,
+  fieldLength: (max: number) => msg("Up to {max} characters.", { max: String(max) }),
+  fieldUpload: (bytes: number) => msg("A file of at most {bytes} bytes.", { bytes: String(bytes) }),
+  fieldEnter: (label: string) => msg("Enter {label}.", { label }),
+  fieldChoose: (label: string) => msg("Choose {label}.", { label }),
+  fieldRangeError: (min: number, max: number) => msg("Enter a whole number from {min} to {max}.", { min: String(min), max: String(max) }),
   fieldTimeError: "Enter the time as HH:MM, for example 02:30.",
-  fieldLengthError: (max: number) => `Use at most ${max} characters.`,
+  fieldLengthError: (max: number) => msg("Use at most {max} characters.", { max: String(max) }),
   fieldCheck: "Check the marked fields; nothing was sent.",
   notDone: "Not done; your entries are kept so you can correct them.",
   accountPassword: "Your account password",
@@ -325,9 +353,9 @@ export const en = {
   idleUnlockAction: "Unlock Admin",
   idleUnlocking: "Unlocking…",
   idleUnlockFailed: "The password was not accepted.",
-};
+});
 
-export const unavailableArea = {
+export const unavailableArea = localized({
   title: "Area unavailable",
   offline: "The selected node is offline.",
   reconnect: "Bring the node back online or select another target to continue.",
@@ -357,12 +385,12 @@ export const unavailableArea = {
   labs: ["Labs controls are unavailable on this node.", "Select a node that exposes experimental features."],
   audit: ["Audit search is unavailable on this node.", "Select the primary to query the fleet audit log."],
   developer: ["Developer requires an enabled source checkout.", "On a source-capable node, enable Developer in Settings."],
-} as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>;
+} as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>);
 
-export const checkText = {
+export const checkText = localized({
   pending: "Checking…", failed: "The check failed.", complete: "Check complete.",
-  lastSuccess: (time: string) => `Last successful check: ${time}`, never: "None yet",
+  lastSuccess: (time: string) => msg("Last successful check: {time}", { time }), never: "None yet",
   retry: "Retry", stale: "Showing results from the last successful check.",
   primaryFailed: "Admin could not connect to the primary.",
   fleetFailed: "Some fleet checks could not be completed.",
-};
+});

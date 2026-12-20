@@ -39,6 +39,7 @@ CREATION_REFUSED_CLI: Final[str] = (
     " their account (`ragon-admin node sso mode` shows the policy)."
 )
 STAMP: Final[str] = "%Y-%m-%d %H:%M"
+CMD_REKEY: Final[str] = "rekey-bridges"
 COMMANDS: Final[tuple[str, ...]] = (
     "list",
     "add",
@@ -49,6 +50,7 @@ COMMANDS: Final[tuple[str, ...]] = (
     "key",
     "bind",
     "unbind",
+    "rekey-bridges",
     "move-threads",
     "home",
     "log",
@@ -76,7 +78,7 @@ class AccountsAdmin:
         listing = sub.add_parser("list", help="Users with role, service flag, created and last use")
         listing.add_argument("--sessions", action="store_true", help="Also every token and binding")
         add = sub.add_parser("add", help="Create a user; the password is read without echo")
-        add.add_argument("name")
+        add.add_argument("name", help="The account name")
         add.add_argument(
             "--no-password",
             action="store_true",
@@ -93,18 +95,23 @@ class AccountsAdmin:
             ("unbind", "Remove a user's binding of a chat identity and revoke its key"),
         ):
             bind = sub.add_parser(verb, help=text)
-            bind.add_argument("name")
-            bind.add_argument("kind")
-            bind.add_argument("identity")
+            bind.add_argument("name", help="The account name")
+            bind.add_argument("kind", help="The kind of identity to bind")
+            bind.add_argument("identity", help="The identity to bind to the account")
+        rekey = sub.add_parser(
+            "rekey-bridges",
+            help="Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it)",
+        )
+        rekey.add_argument("--dry-run", action="store_true", help="Only list the bindings")
         for verb, text in (
             ("reset", "Print a one-time password; the next sign-in must set a new one"),
             ("remove", "Remove a user and revoke tokens, keys and bindings"),
             ("promote", "Make a user an admin"),
             ("demote", "Make an admin a plain user"),
         ):
-            sub.add_parser(verb, help=text).add_argument("name")
+            sub.add_parser(verb, help=text).add_argument("name", help="The account name")
         key = sub.add_parser("key", help="Mint an API key (shown once) or revoke one by name")
-        key.add_argument("name")
+        key.add_argument("name", help="The account name")
         key.add_argument("--name", dest="key_name", default="default", help="The key's name")
         key.add_argument("--revoke", default=None, help="Revoke the key of this name")
         key.add_argument(
@@ -116,7 +123,7 @@ class AccountsAdmin:
             help="Write the unit and root script that give a further account its own Unix user,"
             " home and `ragon web` (runs nothing; prints the command to run as root)",
         )
-        home.add_argument("name")
+        home.add_argument("name", help="The account name")
         home.add_argument("--port", type=int, required=True, help="Its ragon web's loopback port")
         home.add_argument("--install", type=Path, default=None, help="Default: the ragon on PATH")
         home.add_argument("--out", type=Path, default=None, help="Default: accounts/homes/<id>")
@@ -128,7 +135,7 @@ class AccountsAdmin:
         )
         log.add_argument("--days", type=int, default=90, help="With --admin: how many days back")
         usage = sub.add_parser("usage", help="Requests and tokens per user per day and client kind")
-        usage.add_argument("--days", type=int, default=7)
+        usage.add_argument("--days", type=int, default=7, help="How many days back")
         usage.add_argument(
             "--unauthenticated",
             action="store_true",
@@ -140,7 +147,9 @@ class AccountsAdmin:
         )
         legacy.add_argument("--end", action="store_true", help="Sign every one of them out")
         sub.add_parser("export", help="Print users, roles and key hashes as JSON (never tokens)")
-        sub.add_parser("import", help="Import an export").add_argument("file")
+        sub.add_parser("import", help="Import an export").add_argument(
+            "file", help="The export file to import"
+        )
 
     @classmethod
     def add_unlock_parser(
@@ -239,10 +248,18 @@ class AccountsAdmin:
                 f" `ragon-admin node user {command}` on the primary."
             )
             return 1
-        store = store or AccountsStore()
+        # Opening the store creates it, and a node with an accounts file calls itself a primary:
+        # re-keying bridges on a node that has none opens nothing.
+        if store is None and not (
+            command == CMD_REKEY and not AccountsStore.default_path().exists()
+        ):
+            store = AccountsStore()
         handler = getattr(cls, f"_do_{command.replace('-', '_')}")
         try:
-            handler(args, store)
+            if store is None:
+                cls._say("No accounts on this node: no bridge binding to re-issue.")
+            else:
+                handler(args, store)
         except AccountsError as error:
             cls._say(f"❌ {error}")
             return 1
@@ -364,6 +381,16 @@ class AccountsAdmin:
             )
             + "\n"
         )
+
+    @classmethod
+    def _do_rekey_bridges(cls, args: argparse.Namespace, store: AccountsStore) -> None:
+        from dreamference.accounts.accounts_rekey import AccountsRekey
+
+        lines = AccountsRekey(store).rekey_all(dry_run=bool(args.dry_run))
+        for line in lines or ["No binding holds a key from 0.9.9.2."]:
+            cls._say(line)
+        if any(line.startswith("❌") for line in lines):
+            raise AccountsError("Some bridges kept their old key.")
 
     @classmethod
     def _do_unbind(cls, args: argparse.Namespace, store: AccountsStore) -> None:

@@ -8,6 +8,7 @@
 //!   paired Discord user ids with their DM channels (specs/DREAMFERENCE_RAGON_DISCORD.md §5);
 //! - `discord-state.json`: the Gateway session to resume, and the identifies of the last day;
 //! - `discord/pairing/`: pending Discord pairing codes, apart from Telegram's;
+//! - `wechat.json`, `wechat-state.json`: WeChat's iLink binding with the consent, and its poll state;
 //! - `threads.json`: which thread each chat is on, and its recent threads;
 //! - `pairing/`: pending Telegram pairing codes, under their SHA-256 (the web crate's functions).
 //!
@@ -179,6 +180,110 @@ impl TelegramConfig {
 
     pub fn new(token: String) -> TelegramConfig {
         TelegramConfig { token, consented: now_secs(), users: Vec::new() }
+    }
+}
+
+/// One lock for `wechat-state.json` in this process (see `WechatState::update`).
+static WECHAT_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `wechat.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §6.1), 0600: what iLink's
+/// binding returned, and the consent. `"enabled": true` is what the egress audit's declared
+/// exception keys on; `ragon chat wechat off` deletes the file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WechatConfig {
+    pub bot_token: String,
+    pub ilink_bot_id: String,
+    /// The API root iLink returned; always an `https://` Tencent name (`wechat_ilink::api_root`).
+    pub baseurl: String,
+    /// The `ilink_user_id` of the person who scanned the code.
+    pub binder: String,
+    /// When the user typed `yes` to the consent (seconds since the epoch).
+    pub consented: u64,
+    /// Paired `ilink_user_id`s (the binder, at setup).
+    pub users: Vec<String>,
+}
+
+impl WechatConfig {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wechat.json")
+    }
+
+    /// The configuration, when WeChat is set up. Fails closed: no consent time, no token, no
+    /// binder, or a base URL outside Tencent's names is "not set up".
+    pub fn load(dir: &Path) -> Option<WechatConfig> {
+        Self::load_unchecked(dir).filter(|config| crate::wechat_ilink::api_root(&config.baseurl).as_deref() == Some(config.baseurl.as_str()))
+    }
+
+    /// The same without the base URL check: for a running poller, whose client was built from a
+    /// checked `load` and which only asks whether WeChat is still on and who is paired (tests build
+    /// it against a loopback stand-in).
+    pub fn load_unchecked(dir: &Path) -> Option<WechatConfig> {
+        let value = read_json(&Self::path(dir));
+        let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let config = WechatConfig {
+            bot_token: text("bot_token")?,
+            ilink_bot_id: text("ilink_bot_id")?,
+            baseurl: text("baseurl")?,
+            binder: text("ilink_user_id")?,
+            consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
+            users: value.get("users").and_then(Value::as_array).map(|users| users.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        };
+        (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let text = json!({
+            "enabled": true,
+            "bot_token": self.bot_token,
+            "ilink_bot_id": self.ilink_bot_id,
+            "baseurl": self.baseurl,
+            "ilink_user_id": self.binder,
+            "consented": self.consented,
+            "users": self.users,
+        });
+        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+    }
+}
+
+/// `wechat-state.json`: the long poll's cursor, when the one-hour pause (`errcode -14`) ends, and
+/// whether the server refused this client version, for `ragon chat status`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WechatState {
+    pub cursor: String,
+    pub paused_until: u64,
+    pub version_refused: bool,
+}
+
+impl WechatState {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wechat-state.json")
+    }
+
+    pub fn load(dir: &Path) -> WechatState {
+        let value = read_json(&Self::path(dir));
+        WechatState {
+            cursor: value.get("cursor").and_then(Value::as_str).unwrap_or_default().to_string(),
+            paused_until: value.get("paused_until").and_then(Value::as_u64).unwrap_or(0),
+            version_refused: value.get("version_refused") == Some(&Value::Bool(true)),
+        }
+    }
+
+    /// Changes the state under this process's lock, on what the file holds now: the poller, the
+    /// renderer and `ragon chat status` all touch it, and a snapshot taken before a 35-second
+    /// poll must not undo what another writer saved meanwhile.
+    pub fn update(dir: &Path, change: impl FnOnce(&mut WechatState)) {
+        let _guard = WECHAT_STATE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = Self::load(dir);
+        let before = state.clone();
+        change(&mut state);
+        if state != before {
+            state.save(dir);
+        }
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused });
+        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
     }
 }
 
@@ -849,5 +954,86 @@ mod tests {
         assert_eq!(TelegramConfig::load_supervised(&data_dir, std::slice::from_ref(&node_dir)), None);
         assert_eq!(TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn secret_paths_lists_the_data_dir_first_then_each_root_without_repeats() {
+        let dir = PathBuf::from("data");
+        let root = PathBuf::from("node");
+        let paths = TelegramConfig::secret_paths(&dir, &[root.clone(), root.clone()]);
+        assert_eq!(
+            paths,
+            vec![
+                dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+                root.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+                root.join(".config").join("dreamference").join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+            ]
+        );
+        // A root equal to the data dir adds nothing for its own secrets folder.
+        assert_eq!(TelegramConfig::secret_paths(&dir, std::slice::from_ref(&dir)).len(), 2);
+        assert_eq!(TelegramConfig::secret_paths(&dir, &[]), vec![TelegramConfig::secret_path(&dir)]);
+    }
+
+    #[test]
+    fn users_in_and_has_json_token_read_telegram_json_alone() {
+        let dir = scratch("users-in");
+        assert!(TelegramConfig::users_in(&dir).is_empty() && !TelegramConfig::has_json_token(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(TelegramConfig::path(&dir), r#"{"token":"  ","users":[7,"x",9]}"#).unwrap();
+        assert_eq!(TelegramConfig::users_in(&dir), vec![7, 9], "non-integer entries are skipped");
+        assert!(!TelegramConfig::has_json_token(&dir), "a blank token is no token");
+        std::fs::write(TelegramConfig::path(&dir), r#"{"token":"1:abc"}"#).unwrap();
+        assert!(TelegramConfig::has_json_token(&dir));
+        assert!(TelegramConfig::users_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_space() {
+        assert_eq!(clean_bot_token("  123:abc\n"), Some("123:abc".to_string()));
+        assert_eq!(clean_bot_token(""), None);
+        assert_eq!(clean_bot_token(" \n"), None);
+        assert_eq!(clean_bot_token("nocolon"), None);
+        assert_eq!(clean_bot_token("12 3:abc"), None);
+        assert_eq!(clean_bot_token("123:a\tbc"), None);
+    }
+
+    #[test]
+    fn wechat_state_update_merges_onto_the_file_and_skips_the_write_when_nothing_changed() {
+        let dir = scratch("wechat-state");
+        std::fs::create_dir_all(&dir).unwrap();
+        WechatState::update(&dir, |s| s.cursor = "c1".into());
+        WechatState::update(&dir, |s| s.paused_until = 42);
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c1", 42, false));
+        // A no-op change leaves the file alone (a deleted file stays deleted).
+        std::fs::remove_file(WechatState::path(&dir)).unwrap();
+        WechatState::update(&dir, |_| {});
+        assert!(!WechatState::path(&dir).exists());
+        // Only a literal true sets version_refused.
+        std::fs::write(WechatState::path(&dir), r#"{"version_refused":"true","paused_until":"x"}"#).unwrap();
+        let loose = WechatState::load(&dir);
+        assert!(!loose.version_refused && loose.paused_until == 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_token_needs_a_colon_and_no_whitespace() {
+        assert_eq!(clean_bot_token("  12:abc\n").as_deref(), Some("12:abc"));
+        for bad in ["", "   ", "nocolon", "12:ab cd"] {
+            assert!(clean_bot_token(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_whitespace() {
+        assert_eq!(clean_bot_token("123:abc\n").as_deref(), Some("123:abc"));
+        assert_eq!(clean_bot_token("  123:abc  ").as_deref(), Some("123:abc"));
+        assert_eq!(clean_bot_token(""), None);
+        assert_eq!(clean_bot_token(" \n"), None);
+        assert_eq!(clean_bot_token("nocolon"), None);
+        assert_eq!(clean_bot_token("123: abc"), None);
+        assert_eq!(clean_bot_token("123:a\tbc"), None);
+        assert_eq!(clean_bot_token("123:abc\n456:def"), None);
     }
 }

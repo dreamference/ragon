@@ -1,13 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import websiteLanguages from "../../../../website/src/languages.json";
 import english from "../../i18n/en.json";
+import shared from "../../i18n/shared/keys.json";
 import {
   adminLocaleAttributes,
   adminLocales,
+  type AdminMessage,
   checkTranslationRow,
   createAdminI18n,
+  loadAdminLocale,
   resolveAdminLocale,
 } from "./index";
 
@@ -15,6 +18,8 @@ const rows = import.meta.glob<Record<string, unknown>>("../../i18n/*.json", {
   eager: true,
   import: "default",
 });
+
+beforeAll(() => Promise.all(adminLocales.map(loadAdminLocale)).then(() => undefined));
 
 describe("Admin translation rows (T18)", () => {
   it("uses the website's exact language set, HTML tags and directions", () => {
@@ -24,13 +29,96 @@ describe("Admin translation rows (T18)", () => {
     );
   });
 
+  it("translates the Delete-user dialog body in every language (N3)", () => {
+    const key = "admin.accounts.accountsText.deleteEffect";
+    const same = Object.entries(rows)
+      .filter(([path]) => !path.endsWith("/en.json"))
+      .filter(([, row]) => row[key] === (english as Record<string, string>)[key])
+      .map(([path]) => path);
+    expect(same).toEqual([]);
+    // Pidgin: the body is not the English sentence in other words (N3: it read "Turn {name} off ... revoke ... immediately").
+    expect(rows["../../i18n/pcm.json"][key]).not.toMatch(/\b(revoke|immediately|hold the data|Turn)\b/);
+  });
+
   it("checks English and every locale shipped with the UI", () => {
     expect(rows["../../i18n/en.json"]).toEqual(english);
     for (const [path, row] of Object.entries(rows)) {
       const locale = adminLocales.find((code) => path === `../../i18n/${code}.json`);
       if (!locale) throw new Error(`Unexpected translation row: ${path}`);
-      expect(checkTranslationRow(locale, row), locale).toEqual([]);
+      const keep = (shared as Record<string, AdminMessage[]>)[locale] ?? [];
+      expect(checkTranslationRow(locale, row, keep), locale).toEqual([]);
     }
+  });
+
+  it("shares only keys that exist and still read the same as English", () => {
+    for (const [locale, keys] of Object.entries(shared as Record<string, string[]>)) {
+      expect(adminLocales, locale).toContain(locale);
+      const row = rows[`../../i18n/${locale}.json`] ?? {};
+      for (const key of keys) {
+        expect(english, `${locale} ${key}`).toHaveProperty([key]);
+        expect(row[key], `${locale} ${key}`).toBe(english[key as keyof typeof english]);
+      }
+    }
+  });
+
+  // The window has no Node types: the child process module is taken at run time, by name.
+  it("keeps en.json in step with the text modules (extract.mjs --check)", async () => {
+    const childName = "node:child_process";
+    const child = (await import(/* @vite-ignore */ childName)) as {
+      spawnSync(command: string, args: string[], options: { encoding: "utf8" }): { status: number | null; stderr: string };
+    };
+    const node = (globalThis as unknown as { process: { execPath: string } }).process.execPath;
+    const script = decodeURIComponent(new URL("../../i18n/extract.mjs", import.meta.url).pathname);
+    const run = child.spawnSync(node, [script, "--check"], { encoding: "utf8" });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  }, 60_000);
+
+  it("shares only short labels, names and units with English", () => {
+    const words = (text: string) => text.replace(/<[^>]+>|\{[^{}]*\}/g, " ").match(/[A-Za-z][\w.-]*/g) ?? [];
+    for (const [locale, keys] of Object.entries(shared as Record<string, string[]>)) {
+      for (const key of keys) {
+        const source = english[key as keyof typeof english] ?? "";
+        expect(words(source).length, `${locale} ${key}: ${source}`).toBeLessThanOrEqual(3);
+      }
+    }
+  });
+
+  it("fails a planted translation that drops a count the English prints", () => {
+    const key = "admin.dashboard.dashboardText.showingNodes";
+    const row = { ...english, [key]: "Showing {shown} of {total, plural, one {node} other {nodes}}" };
+    expect(checkTranslationRow("en", row)).toEqual([{ key, issue: "hidden-value" }]);
+  });
+
+  it("fails a planted plural case that covers several counts but prints none", () => {
+    const key = "admin.dashboard.dashboardText.showingNodes";
+    const arabic = rows["../../i18n/ar.json"] as Record<string, string>;
+    const keep = (shared as Record<string, AdminMessage[]>).ar ?? [];
+    expect(arabic[key]).toContain("many {# ");
+    expect(checkTranslationRow("ar", arabic, keep)).toEqual([]);
+    // "many" covers 11 to 99 in Arabic: without "#" the total 23 would vanish from "Showing 2 of 23".
+    const planted = { ...arabic, [key]: arabic[key].replace("many {# ", "many {") };
+    expect(checkTranslationRow("ar", planted, keep)).toEqual([{ key, issue: "hidden-value" }]);
+    // A case that stands for one count may name it in words.
+    expect(arabic[key]).toMatch(/one \{[^#}]+\}/u);
+  });
+
+  it("leaves no sentence of the public pages in English", () => {
+    const tables = import.meta.glob<Record<string, string>>("../../../../ragon-rs/web/static/i18n/*.json", { eager: true, import: "default" });
+    const source = tables["../../../../ragon-rs/web/static/i18n/en.json"];
+    const words = (text: string) => text.replace(/<[^>]+>|\{[^{}]*\}/g, " ").match(/[A-Za-z]{3,}/g) ?? [];
+    expect(Object.keys(tables)).toHaveLength(20);
+    for (const [path, table] of Object.entries(tables)) {
+      if (path.endsWith("/en.json")) continue;
+      for (const [key, text] of Object.entries(source)) {
+        if (words(text).length > 3) expect(table[key], `${path} ${key}`).not.toBe(text);
+      }
+    }
+  });
+
+  it("fails a planted direction mark", () => {
+    const row = { ...english, "admin.pageTitle": "\u200e{area} on {node}" };
+    expect(checkTranslationRow("en", row)).toEqual([{ key: "admin.pageTitle", issue: "bidi-control" }]);
   });
 
   it("fails a planted missing key", () => {
@@ -111,8 +199,6 @@ describe("Admin browser language and layout (T18)", () => {
     expect(() => t("admin.pageTitle", { area: "Server" })).toThrow(
       "Missing placeholder node for admin.pageTitle",
     );
-
-    const missingLocale = adminLocales.find((code) => !Object.hasOwn(rows, `../../i18n/${code}.json`));
-    if (missingLocale) expect(createAdminI18n(missingLocale).t("mode.admin")).toBe("Admin");
+    // An absent row (English text, English plural rules) is fallback.test.ts, with a table that lacks it.
   });
 });

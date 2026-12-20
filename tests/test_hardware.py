@@ -311,11 +311,14 @@ def test_every_gb10_machine_is_found_by_its_gpu_and_named_by_its_firmware(tmp_pa
         HardwareManager.gb10_on_pci() is False
         and HardwareManager.detect_gb10_hardware().is_gb10 is False
     )
-    _write(tmp_path / "pci/0000:00:00.0/vendor", "0x10de\n")
-    _write(tmp_path / "pci/0000:00:00.0/device", "0x22ce\n")  # a root port, not the GPU
+    root_slot, gpu_slot = (
+        ("0000-00-00.0", "000f-01-00.0") if os.name == "nt" else ("0000:00:00.0", "000f:01:00.0")
+    )
+    _write(tmp_path / f"pci/{root_slot}/vendor", "0x10de\n")
+    _write(tmp_path / f"pci/{root_slot}/device", "0x22ce\n")  # a root port, not the GPU
     assert HardwareManager.gb10_on_pci() is False
-    _write(tmp_path / "pci/000f:01:00.0/vendor", "0x10de\n")
-    _write(tmp_path / "pci/000f:01:00.0/device", "0x2e12\n")
+    _write(tmp_path / f"pci/{gpu_slot}/vendor", "0x10de\n")
+    _write(tmp_path / f"pci/{gpu_slot}/device", "0x2e12\n")
     hw = HardwareManager.detect_gb10_hardware()
     assert hw.is_gb10 is True and "GB10" in hw.gpu_name
 
@@ -897,7 +900,7 @@ def test_the_container_mounts_a_relative_hf_home_by_its_absolute_path(tmp_path, 
 def test_a_cache_path_docker_cannot_mount_is_refused_by_name(tmp_path, monkeypatch):
     from dreamference.hardware import ModelDownloader
 
-    monkeypatch.setenv("HF_HOME", str(tmp_path / "a:b"))
+    monkeypatch.setenv("HF_HOME", f"{tmp_path}{os.sep}a:b")
     with pytest.raises(ValueError, match="cannot be mounted"):
         ModelDownloader.container_volume_args()
 
@@ -975,11 +978,23 @@ def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0):
     def run(argv, *args, **kwargs):
         if argv[0] == "docker":
             docker_runs.append(argv)
-            mounts = dict(argv[i + 1].split(":", 1)[::-1] for i, a in enumerate(argv) if a == "-v")
+            mounts = {}
+            for i, a in enumerate(argv):
+                if a == "-v":
+                    spec = argv[i + 1]
+                    sep = (
+                        spec.find(":", 2)
+                        if len(spec) >= 3
+                        and spec[0].isalpha()
+                        and spec[1] == ":"
+                        and spec[2] in ("\\", "/")
+                        else spec.find(":")
+                    )
+                    mounts[spec[sep + 1 :]] = spec[:sep]
             target = re.search(r"TensorSerializer\('([^']+)'\)", argv[-1]).group(1)
             for inside, outside in mounts.items():
                 if target.startswith(inside + "/"):
-                    host = Path(outside + target[len(inside) :])
+                    host = Path(outside) / target[len(inside) + 1 :]
                     written.append(host)
                     host.parent.mkdir(parents=True, exist_ok=True)
                     host.write_bytes(b"tensors")

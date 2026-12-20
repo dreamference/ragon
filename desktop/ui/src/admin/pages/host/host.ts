@@ -183,11 +183,12 @@ export function registerHostHelp(help: {
   actionHelp: Record<string, string>;
   fieldHelp: Record<string, string>;
 }): void {
-  for (const [key, value] of Object.entries(hostActionHelp)) {
-    help.actionHelp[key] ??= value;
+  // Lazy entries: the table reads the source object when asked, so a language switch shows at once.
+  for (const key of Object.keys(hostActionHelp)) {
+    if (!(key in help.actionHelp)) Object.defineProperty(help.actionHelp, key, { get: () => hostActionHelp[key], enumerable: true, configurable: true });
   }
-  for (const [key, value] of Object.entries(hostFieldHelp)) {
-    help.fieldHelp[key] ??= value;
+  for (const key of Object.keys(hostFieldHelp)) {
+    if (!(key in help.fieldHelp)) Object.defineProperty(help.fieldHelp, key, { get: () => hostFieldHelp[key], enumerable: true, configurable: true });
   }
 }
 
@@ -195,7 +196,7 @@ export const hostActions: Action[] = [
   {
     id: "host.check",
     area: "host",
-    label: text.checkNode,
+    get label() { return text.checkNode; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.checkNode, node),
@@ -204,7 +205,7 @@ export const hostActions: Action[] = [
   {
     id: "host.setup",
     area: "host",
-    label: text.fixAll,
+    get label() { return text.fixAll; },
     risk: "risky",
     inputs: {},
     effect: text.setupEffect,
@@ -213,7 +214,7 @@ export const hostActions: Action[] = [
   {
     id: "host.root-helper.status",
     area: "host",
-    label: text.rootHelperHeading,
+    get label() { return text.rootHelperHeading; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.rootHelperHeading, node),
@@ -222,7 +223,7 @@ export const hostActions: Action[] = [
   {
     id: "host.root-helper.install",
     area: "host",
-    label: text.showInstallCommand,
+    get label() { return text.showInstallCommand; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.showInstallCommand, node),
@@ -231,7 +232,7 @@ export const hostActions: Action[] = [
   {
     id: "host.root-helper.remove",
     area: "host",
-    label: text.showRemoveCommand,
+    get label() { return text.showRemoveCommand; },
     risk: "read",
     inputs: {},
     effect: node => en.page(text.showRemoveCommand, node),
@@ -240,9 +241,9 @@ export const hostActions: Action[] = [
   {
     id: "diag.bundle",
     area: "host",
-    label: text.makeBundle,
+    get label() { return text.makeBundle; },
     risk: "read",
-    inputs: { node: { label: en.node, kind: "pick:node.list" } },
+    inputs: { node: { get label() { return en.node; }, kind: "pick:node.list" } },
     effect: text.bundleEffect,
     command: inputs => `ragon-admin status # diag.bundle ${String(inputs.node ?? "<node>")}`,
   },

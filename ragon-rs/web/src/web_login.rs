@@ -232,6 +232,34 @@ impl Login {
         call(&self.addr, method, path, &[("Authorization", &bearer)], text.as_deref().map(|text| ("application/json", text))).await
     }
 
+    /// Resolve a public admin session only from a complete, bounded identity response.
+    pub(crate) async fn public_admin_identity(&self, token: &str) -> Result<(u16, Value), String> {
+        use axum::body::Body;
+        use axum::http::{Request, header};
+        use hyper_util::rt::TokioIo;
+
+        let mut bearer = axum::http::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| "bad bearer")?;
+        bearer.set_sensitive(true);
+        let request = Request::get("/internal/admin/identity").header(header::HOST, &self.addr)
+            .header(header::AUTHORIZATION, bearer).header(header::ACCEPT, "application/json")
+            .header(header::CONNECTION, "close")
+            .body(Body::empty()).map_err(|_| "bad identity request")?;
+        let exchange = async {
+            let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr))
+                .await.map_err(|_| "identity connection timed out")?.map_err(|_| "identity service unavailable")?;
+            let (mut client, connection) = hyper::client::conn::http1::Builder::new().max_buf_size(32 * 1024)
+                .handshake(TokioIo::new(stream)).await.map_err(|_| "identity service unavailable")?;
+            let mut driver = tokio::task::JoinSet::new();
+            driver.spawn(connection);
+            let response = client.send_request(request).await.map_err(|_| "invalid identity response")?;
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER_BYTES as usize)
+                .await.map_err(|_| "incomplete or oversized identity response")?;
+            Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+        };
+        tokio::time::timeout(ANSWER_TIMEOUT, exchange).await.map_err(|_| "identity response timed out")?
+    }
+
     /// Who the Bearer JWT is, asked of the service (so revoked sessions stop at once, after at most
     /// the short cache). None when the service refuses it or cannot be reached: it opens nothing.
     pub async fn verify(&self, token: &str) -> Option<Identity> {
@@ -343,6 +371,26 @@ impl Login {
     /// A closed connection.
     pub fn forget(&self, tab: u64) {
         self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&tab);
+    }
+
+    /// A new token set of the session held for the browser (the page of this machine's own sign-in
+    /// has none): a refresh at the primary with the session's refresh token, kept and handed to the
+    /// app-servers like a page's own. None when no one is signed in or the primary refuses.
+    pub async fn browser_session(&self) -> Option<Value> {
+        let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
+        let fields = [("grant_type", "refresh_token"), ("refresh_token", held.refresh_token.as_str()), ("client_id", CLIENT_ID)];
+        let set = match self.token(&fields).await {
+            Ok((200, set)) => set,
+            Ok(_) => {
+                self.clear_session();
+                return None;
+            }
+            Err(_) => return None,
+        };
+        let access = set.get("access_token").and_then(Value::as_str)?.to_string();
+        let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&held.refresh_token).to_string();
+        self.set_session(&access, &refresh, held.identity);
+        Some(json!({ "access_token": access, "refresh_token": refresh }))
     }
 
     /// The answer to the app-server's `account/chatgptAuthTokens/refresh` request `id`: a refresh

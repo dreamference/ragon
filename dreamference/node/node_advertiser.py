@@ -36,6 +36,8 @@ from dreamference.node.node_settings import LOOPBACK, NodeSettings
 WEB_UNIT = str(pathlib.Path("~/.config/systemd/user/ragon-web.service").expanduser())
 # Ubuntu puts the daemon in /usr/sbin, which is not on every user's PATH.
 AVAHI_DAEMON = "/usr/sbin/avahi-daemon"
+WINDOWS_OS_NAME = "nt"
+WINDOWS_EXECUTABLE_SUFFIXES = (".exe", ".cmd", ".bat", ".com")
 HTTP_OK = 200
 LAN_FLAG = " --lan"
 LINGER_DIR = "/var/lib/systemd/linger"
@@ -59,6 +61,10 @@ def _say(text: str) -> None:
     """Writes one line for the person enabling or disabling the node, and shows it at once."""
     sys.stdout.write(text + "\n")
     sys.stdout.flush()
+
+
+_ROLE_MAIN = "main"
+_ROLE_ADVISOR = "advisor"
 
 
 class NodeAdvertiser:
@@ -107,6 +113,7 @@ class NodeAdvertiser:
             web_port=WEB_PORT if cls.ragon_web_available() and not no_web else None,
             search_port=cls.search_port(),
             main=cls.serves_main_model(),
+            advisor=cls.serves_advisor_model(),
             remote=cls.remote_name(),
             auth_primary=NodeSettings.auth_primary(),
             platform=platform,
@@ -246,6 +253,7 @@ class NodeAdvertiser:
                 port=port,
                 version=cls.version(),
                 main=cls.is_main_model(model_key),
+                advisor=cls.is_advisor_model(model_key),
                 platform=cls.node_platform() or KEEP,
             )
         )
@@ -276,7 +284,12 @@ class NodeAdvertiser:
         from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
         path = CodexBrandedBuilder.executable_path()
-        return path if pathlib.Path(path).is_file() and os.access(path, os.X_OK) else None
+        candidate = pathlib.Path(path)
+        if not candidate.is_file():
+            return None
+        if os.name == WINDOWS_OS_NAME:
+            return path if candidate.suffix.lower() in WINDOWS_EXECUTABLE_SUFFIXES else None
+        return path if os.access(path, os.X_OK) else None
 
     @classmethod
     def ragon_web_available(cls) -> bool:
@@ -536,8 +549,34 @@ class NodeAdvertiser:
         """
         from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
-        return model_key in ModelMatrixRegistry.MATRIX and not ModelMatrixRegistry.is_diffusion(
-            model_key
+        return (
+            model_key in ModelMatrixRegistry.MATRIX
+            and not ModelMatrixRegistry.is_diffusion(model_key)
+            and ModelMatrixRegistry.role_of(model_key) == _ROLE_MAIN
+        )
+
+    @classmethod
+    def serves_advisor_model(cls) -> bool:
+        """Tell whether this node's assigned model has role `advisor`.
+
+        Returns:
+        bool: True if the model assigned to this node is an advisor model.
+        """
+        from dreamference.config import DreamferenceConfig
+
+        return cls.is_advisor_model(DreamferenceConfig().model)
+
+    @classmethod
+    def is_advisor_model(cls, model_key: str) -> bool:
+        """Args: model_key: A model matrix key.
+
+        Returns:
+            bool: True when the matrix entry's role is `advisor`; nobody sets it.
+        """
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+
+        return model_key in ModelMatrixRegistry.MATRIX and (
+            ModelMatrixRegistry.role_of(model_key) == _ROLE_ADVISOR
         )
 
     @classmethod

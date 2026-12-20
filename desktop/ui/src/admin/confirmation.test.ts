@@ -65,6 +65,7 @@ describe("destructive confirmation", () => {
     expect(alert({ refused: "locked" })).toBe("Nothing was changed: too many wrong passwords. Try again in ten minutes.");
     expect(alert({ refused: "unavailable" })).toBe("Nothing was changed: your password could not be checked right now. Try again shortly.");
     expect(alert({ refused: "noPassword" })).toContain("has no password to check");
+    expect(alert({ refused: "insecureOrigin" })).toContain("plain http");
   });
 
   it.each([

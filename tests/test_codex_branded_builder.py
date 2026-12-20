@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
@@ -28,6 +29,27 @@ RUSTC_WORKS = (
 SUBMODULE_PRESENT = Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
 
 
+def _write_python_standin(directory: Path, name: str, body: str) -> Path:
+    """Writes a runnable cross-platform Python executable stand-in in `directory`."""
+    lines = body.splitlines(keepends=True)
+    if lines and lines[0].startswith("#!"):
+        body = "".join(lines[1:])
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        with tempfile.TemporaryDirectory() as src_dir:
+            Path(src_dir, name).write_text(f"#!python\n{body}", encoding="utf-8", newline="\n")
+            maker = ScriptMaker(src_dir, str(directory))
+            maker.clobber = True
+            maker.executable = sys.executable
+            return Path(maker.make(name)[0])
+    path = directory / name
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+    return path
+
+
 def test_the_patch_series_is_ordered_and_non_empty():
     names = [Path(p).name for p in CodexBrandedBuilder.patches()]
     assert names == sorted(names)
@@ -39,12 +61,12 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     session = (
         tmp_path / "src" / "codex-rs" / "tui" / "src" / "history_cell" / "session.rs"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert '"OpenAI Codex"' not in session and '"Ragon"' in session
     # The plugin catalog's section label is what "<label> unavailable." shows when the section fails.
     requests = (
         tmp_path / "src" / "codex-rs" / "tui" / "src" / "app" / "background_requests.rs"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert '"vertical",\n            "Curated",' in requests
     # The launcher crate is copied in from ragon-rs/ and reached through one dependency line.
     assert (tmp_path / "src" / "codex-rs" / "ragon" / "src" / "lib.rs").is_file()
@@ -54,19 +76,23 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     ).is_file()
     runner_cfg = (
         tmp_path / "src" / "codex-rs" / "ragon" / "automations-runner" / ".cargo" / "config.toml"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert 'AGREED_INTERFACE = "ragon-rs-automations@1"' in runner_cfg
     assert 'AGREED_INTERFACE_IMPL = "real"' in runner_cfg
     assert (tmp_path / "src" / "codex-rs" / "ragon" / "automations-runner" / "Cargo.lock").is_file()
     cli_cfg = (
         tmp_path / "src" / "codex-rs" / "ragon" / "automations-cli" / ".cargo" / "config.toml"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert 'AGREED_INTERFACE = "ragon-rs-automations@1"' in cli_cfg
     assert 'AGREED_INTERFACE_IMPL = "real"' in cli_cfg
     assert (tmp_path / "src" / "codex-rs" / "ragon" / "automations-cli" / "Cargo.lock").is_file()
-    cli_manifest = (tmp_path / "src" / "codex-rs" / "cli" / "Cargo.toml").read_text()
+    cli_manifest = (tmp_path / "src" / "codex-rs" / "cli" / "Cargo.toml").read_text(
+        encoding="utf-8"
+    )
     assert 'ragon-launcher = { path = "../ragon" }' in cli_manifest
-    cli_main = (tmp_path / "src" / "codex-rs" / "cli" / "src" / "main.rs").read_text()
+    cli_main = (tmp_path / "src" / "codex-rs" / "cli" / "src" / "main.rs").read_text(
+        encoding="utf-8"
+    )
     assert "ragon_launcher::parse::<MultitoolCli>().await?" in cli_main
     # The exit summary's "To continue this session, run: codex resume <id>" names ragon (found by a
     # capture of a session's end); `codex/` itself is never changed.
@@ -78,18 +104,20 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     # The --remote dial trusts CODEX_CA_CERTIFICATE (the primary's node CA) beside the native roots,
     # with the HTTP client's own loader; unset, it dials exactly as before (0044).
     client = tmp_path / "src" / "codex-rs" / "app-server-client"
-    remote = (client / "src" / "remote.rs").read_text()
+    remote = (client / "src" / "remote.rs").read_text(encoding="utf-8")
     assert "codex_http_client::maybe_build_rustls_client_config_with_custom_ca()" in remote
     assert ".map(tokio_tungstenite::Connector::Rustls)" in remote
     assert "/*disable_nagle*/ false,\n            connector," in remote
     assert "connect_async_with_config(" not in remote
-    assert "codex-http-client = { workspace = true }" in (client / "Cargo.toml").read_text()
+    assert "codex-http-client = { workspace = true }" in (client / "Cargo.toml").read_text(
+        encoding="utf-8"
+    )
     # The managed daemon's updater fetches the primary's install script (the gate named in
     # CODEX_APP_SERVER_LOGIN_ISSUER), which runs `ragon update`; never the vendor's, and with no
     # gate, or one reached over plain http beyond this machine's loopback (the daemon pipes the
     # script to /bin/sh), an empty URL no request can reach (0045, spec A9).
     daemon = tmp_path / "src" / "codex-rs" / "app-server-daemon" / "src" / "update_loop.rs"
-    update_loop = daemon.read_text()
+    update_loop = daemon.read_text(encoding="utf-8")
     assert "chatgpt.com/codex/install" not in update_loop
     assert 'std::env::var("CODEX_APP_SERVER_LOGIN_ISSUER")' in update_loop
     assert 'format!("{gate}/ragon/v1/install.{ext}")' in update_loop
@@ -113,23 +141,25 @@ def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(
     # compiled and run: https and loopback are used, every other issuer gives "".
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     daemon = tmp_path / "src" / "codex-rs" / "app-server-daemon" / "src"
-    update_loop = (daemon / "update_loop.rs").read_text()
+    update_loop = (daemon / "update_loop.rs").read_text(encoding="utf-8")
     start = update_loop.index("fn install_url")
     end = update_loop.index("\n}\n", update_loop.index("fn is_loopback_http")) + 3
-    tests = (daemon / "update_loop_tests.rs").read_text()
+    tests = (daemon / "update_loop_tests.rs").read_text(encoding="utf-8")
     unit = tests[tests.index("#[test]\nfn install_url") :]
     source = tmp_path / "install_url.rs"
     source.write_text(
         update_loop[start:end]
         + "\n#[cfg(test)]\nmod tests {\n    use super::install_url;\n    use std::assert_eq;\n"
         + unit
-        + "}\n"
+        + "}\n",
+        encoding="utf-8",
     )
-    binary = tmp_path / "install_url_test"
+    binary = tmp_path / ("install_url_test" + builder_module.EXE_SUFFIX)
     build = subprocess.run(
         ["rustc", "--edition", "2024", "--test", str(source), "-o", str(binary)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert build.returncode == 0, build.stderr[-2000:]
     run = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -151,7 +181,7 @@ def stand_in_codex(tmp_path, monkeypatch):
 
     submodule = tmp_path / "codex"
     (submodule / "codex-rs").mkdir(parents=True)
-    (submodule / "codex-rs" / "main.rs").write_text("codex\n")
+    (submodule / "codex-rs" / "main.rs").write_text("codex\n", newline="\n", encoding="utf-8")
     git("init", "-q", cwd=submodule)
     git("add", "-A", cwd=submodule)
     git("commit", "-q", "-m", "pin", cwd=submodule)
@@ -161,7 +191,9 @@ def stand_in_codex(tmp_path, monkeypatch):
     patch_file = tmp_path / "0001-brand.patch"
     patch_file.write_text(
         "diff --git a/codex-rs/main.rs b/codex-rs/main.rs\n--- a/codex-rs/main.rs\n"
-        "+++ b/codex-rs/main.rs\n@@ -1 +1 @@\n-codex\n+ragon\n"
+        "+++ b/codex-rs/main.rs\n@@ -1 +1 @@\n-codex\n+ragon\n",
+        newline="\n",
+        encoding="utf-8",
     )
     crate = tmp_path / "ragon-rs"
     crate.mkdir()
@@ -184,17 +216,21 @@ def test_the_patches_apply_to_an_export_inside_another_git_repository(stand_in_c
     # unpatched and prepare_source still said it succeeded (found, exporting into a
     # worktree). Here the export is inside an unrelated repository.
     assert CodexBrandedBuilder.prepare_source(str(stand_in_codex / "export"))
-    assert (stand_in_codex / "export" / "codex-rs" / "main.rs").read_text() == "ragon\n"
+    assert (stand_in_codex / "export" / "codex-rs" / "main.rs").read_text(
+        encoding="utf-8"
+    ) == "ragon\n"
 
 
 def test_the_export_builds_from_the_committed_lockfile(stand_in_codex, tmp_path, monkeypatch):
     # Upstream's lock cannot pin the crates ragon-rs/ brings in, so without this copy every build
     # resolved them afresh from crates.io (found: 55 crates, pgp and mdns-sd among them).
     lockfile = tmp_path / "Cargo.lock"
-    lockfile.write_text("# pinned\n")
+    lockfile.write_text("# pinned\n", encoding="utf-8")
     monkeypatch.setattr(builder_module, "CODEX_LOCKFILE", str(lockfile))
     assert CodexBrandedBuilder.prepare_source(str(stand_in_codex / "export"))
-    assert (stand_in_codex / "export" / "codex-rs" / "Cargo.lock").read_text() == "# pinned\n"
+    assert (stand_in_codex / "export" / "codex-rs" / "Cargo.lock").read_text(
+        encoding="utf-8"
+    ) == "# pinned\n"
 
     lockfile.unlink()
     with pytest.raises(FileNotFoundError):
@@ -227,12 +263,15 @@ def test_codex_branded_builder_prepare_source_raises_when_archive_has_no_stdout(
 
 
 def _locked_names(lock_path):
-    return {package["name"] for package in tomllib.loads(Path(lock_path).read_text())["package"]}
+    return {
+        package["name"]
+        for package in tomllib.loads(Path(lock_path).read_text(encoding="utf-8"))["package"]
+    }
 
 
 def _third_party_dependencies(manifest):
     """Yields the name of every dependency of a ragon-rs manifest that comes from a registry."""
-    data = tomllib.loads(manifest.read_text())
+    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
     kinds = ("dependencies", "build-dependencies", "dev-dependencies")
     tables = [
         table.get(kind, {}) for table in [data, *data.get("target", {}).values()] for kind in kinds
@@ -249,10 +288,10 @@ def test_all_launcher_test_binaries_use_the_private_home_harness():
     integration = crate / "tests"
     targets = [crate / "src/lib.rs", *integration.glob("*.rs"), *integration.glob("*/main.rs")]
     for target in targets:
-        assert "extern crate ragon_test_home_macros;" in target.read_text(), target
+        assert "extern crate ragon_test_home_macros;" in target.read_text(encoding="utf-8"), target
     for folder in (crate / "src", integration):
         for source in folder.rglob("*.rs"):
-            assert "#[tokio::test" not in source.read_text(), (
+            assert "#[tokio::test" not in source.read_text(encoding="utf-8"), (
                 f"{source}: use #[test] on async tests to run them in a private home"
             )
 
@@ -278,7 +317,7 @@ def test_every_dependency_in_the_lockfile_names_one_locked_package():
     # Cargo writes a bare name only while the lock holds that crate once, and "name version"
     # otherwise. A hand-added second version leaves the bare names pointing at either, which is
     # how a second libsqlite3-sys broke resolution of the 0.9.3 build: regenerate the lock instead.
-    packages = tomllib.loads(Path(CODEX_LOCKFILE).read_text())["package"]
+    packages = tomllib.loads(Path(CODEX_LOCKFILE).read_text(encoding="utf-8"))["package"]
     versions = {}
     for package in packages:
         versions.setdefault(package["name"], set()).add(package["version"])
@@ -298,6 +337,7 @@ def test_the_lockfile_was_made_for_the_pinned_codex():
         ["git", "-C", builder_module.REPO_ROOT, "ls-files", "-s", "codex"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     if listed.returncode != 0 or not listed.stdout:
         pytest.skip("not a git checkout")
@@ -307,7 +347,7 @@ def test_the_lockfile_was_made_for_the_pinned_codex():
 
 
 def test_the_lockfile_fetches_only_from_crates_io_and_pinned_git():
-    for package in tomllib.loads(Path(CODEX_LOCKFILE).read_text())["package"]:
+    for package in tomllib.loads(Path(CODEX_LOCKFILE).read_text(encoding="utf-8"))["package"]:
         source = package.get("source", "registry+https://github.com/rust-lang/crates.io-index")
         assert source.startswith(
             ("registry+https://github.com/rust-lang/crates.io-index", "git+https://")
@@ -320,6 +360,7 @@ def test_the_lockfile_keeps_every_crate_upstream_pins():
         ["git", "-C", CODEX_SUBMODULE_DIR, "show", f"{CODEX_LOCKFILE_COMMIT}:codex-rs/Cargo.lock"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     ).stdout
     third_party = {
@@ -336,6 +377,7 @@ def test_the_codex_submodule_is_committed_as_a_submodule():
         ["git", "-C", builder_module.REPO_ROOT, "ls-files", "-s", "codex"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     if listed.returncode != 0 or not listed.stdout:
         pytest.skip("not a git checkout")
@@ -453,12 +495,54 @@ def test_the_patches_stay_small():
     # builder, 4,036 bytes; the owner approved the patch 2026-12-01 20:05Z); 129,237 after.
     # Raised to 129,700 for row A68 (0014 sets no-new-privileges in main() before Codex builds its
     # runtime, RQ-9.2; 224 bytes); 129,461 after.
+    # Raised to 132,500 for 0049 (cloud-tasks accepts the primary's host via ragon-airgapped, 3,345
+    # bytes, 0006 removed) on top of 0007's re-pointing (129,686 before it); 132,485 after.
     # A24-F1 explicitly adds 832 bytes to 0042 for the sign-in issuer and verified node id.
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 832
-    assert sum(sizes.values()) - sign_in_growth < 129_700
+    assert sum(sizes.values()) - sign_in_growth < 132_500
+
+
+def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primary():
+    # Patch 0007 re-pointed (REMOTE_SESSIONS §7.4, D3): nothing hides `remote-control` any more,
+    # and the relay's host check gains one https arm for the host the launcher names in
+    # RAGON_PRIMARY_HOST (auth::codex_env, a pinned https gate only). The plain http arm, loopback
+    # only, is untouched, so plain http to another machine stays refused.
+    text = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0007-"))
+    ).read_text()
+    changed = [
+        line for line in text.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")
+    ]
+    assert not any("hide" in line for line in changed)
+    assert [line for line in changed if not line.lstrip("+ ").startswith("//")] == [
+        '+        "https" if std::env::var("RAGON_PRIMARY_HOST").ok().as_deref()'
+        " == remote_control_url.host_str() => {}"
+    ]
+    auth = Path(RAGON_CRATE_DIR, "src", "auth", "mod.rs").read_text()
+    assert 'pub const PRIMARY_HOST_ENV: &str = "RAGON_PRIMARY_HOST";' in auth
+
+
+def test_the_reconnect_hint_under_watch_is_one_call_in_0008():
+    # Under `ragon --remote <address> --watch <host id>` Codex dials the launcher's loopback
+    # listener, so its exit hint would name a port that ends with the process. One added line in
+    # 0008 (before the auth-env arm of `run_tui_with_recovery`, no context above it, to stay under
+    # the cap) hands the hint to relay_forward::reconnect_hint, which names the address typed and
+    # the flag (REMOTE_SESSIONS §7.4, row 6).
+    text = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0008-"))
+    ).read_text()
+    added = [
+        line for line in text.splitlines() if line.startswith("+") and "reconnect_hint" in line
+    ]
+    assert added == [
+        "+                if let Some(d) = &mut exit_info.disconnect_info"
+        " { ragon_launcher::relay_forward::reconnect_hint(&mut d.command) }"
+    ]
+    forward = Path(RAGON_CRATE_DIR, "src", "relay_forward.rs").read_text()
+    assert "pub fn reconnect_hint(command: &mut Vec<String>)" in forward
 
 
 def test_airgapped_treats_every_profile_without_a_sandbox_like_full_access():
@@ -467,7 +551,9 @@ def test_airgapped_treats_every_profile_without_a_sandbox_like_full_access():
     # `[permissions]` profile with `":root" = "write"`. Asking only "is it Full Access?" let such a
     # profile take `/airgapped on`, and a configured `on`, with commands that kept the network.
     # Both checks now ask Codex's own question: does this profile get a sandbox?
-    texts = {Path(p).name: Path(p).read_text() for p in CodexBrandedBuilder.patches()}
+    texts = {
+        Path(p).name: Path(p).read_text(encoding="utf-8") for p in CodexBrandedBuilder.patches()
+    }
     no_sandbox = "codex_sandboxing::policy_transforms::runs_without_platform_sandbox("
     tui = texts["0019-airgapped.patch"]
     assert "PermissionProfile::Disabled)).into_iter()" not in tui
@@ -490,7 +576,7 @@ def test_the_exit_summary_names_ragon_in_every_command_it_prints():
 
     cli = Path(
         next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0001-"))
-    ).read_text()
+    ).read_text(encoding="utf-8")
     line = next(
         line
         for line in cli.splitlines()
@@ -508,33 +594,33 @@ def test_the_exit_summary_names_ragon_in_every_command_it_prints():
 def test_the_build_key_changes_with_the_patches(tmp_path):
     patch_dir = tmp_path / "patches"
     patch_dir.mkdir()
-    (patch_dir / "0001-a.patch").write_text("one")
+    (patch_dir / "0001-a.patch").write_text("one", encoding="utf-8")
     with (
         patch.object(builder_module, "CODEX_PATCH_DIR", str(patch_dir)),
         patch.object(CodexBrandedBuilder, "source_commit", return_value="a" * 40),
     ):
         first = CodexBrandedBuilder.build_key()
-        (patch_dir / "0001-a.patch").write_text("two")
+        (patch_dir / "0001-a.patch").write_text("two", encoding="utf-8")
         assert CodexBrandedBuilder.build_key() != first
 
 
 def test_the_build_key_changes_with_the_launcher_source(tmp_path):
     crate = tmp_path / "ragon-rs"
     (crate / "src").mkdir(parents=True)
-    (crate / "src" / "lib.rs").write_text("// one")
+    (crate / "src" / "lib.rs").write_text("// one", encoding="utf-8")
     with (
         patch.object(builder_module, "RAGON_CRATE_DIR", str(crate)),
         patch.object(CodexBrandedBuilder, "source_commit", return_value="a" * 40),
     ):
         first = CodexBrandedBuilder.build_key()
-        (crate / "src" / "lib.rs").write_text("// two")
+        (crate / "src" / "lib.rs").write_text("// two", encoding="utf-8")
         assert CodexBrandedBuilder.build_key() != first
 
 
 def test_the_build_key_changes_with_the_ui_that_ragon_web_embeds(tmp_path):
     ui = tmp_path / "ui"
     (ui / "src").mkdir(parents=True)
-    (ui / "src" / "App.tsx").write_text("// one")
+    (ui / "src" / "App.tsx").write_text("// one", encoding="utf-8")
     (ui / "node_modules").mkdir()
     (ui / "dist").mkdir()
     with (
@@ -543,11 +629,11 @@ def test_the_build_key_changes_with_the_ui_that_ragon_web_embeds(tmp_path):
     ):
         first = CodexBrandedBuilder.build_key()
         # Installed packages and a previous build's output are not sources.
-        (ui / "node_modules" / "x.js").write_text("x")
-        (ui / "dist" / "index.html").write_text("x")
+        (ui / "node_modules" / "x.js").write_text("x", encoding="utf-8")
+        (ui / "dist" / "index.html").write_text("x", encoding="utf-8")
         assert CodexBrandedBuilder.build_key() == first
         assert CodexBrandedBuilder.web_ui_files() == [str(ui / "src" / "App.tsx")]
-        (ui / "src" / "App.tsx").write_text("// two")
+        (ui / "src" / "App.tsx").write_text("// two", encoding="utf-8")
         assert CodexBrandedBuilder.build_key() != first
 
 
@@ -555,7 +641,7 @@ def test_ragon_is_not_built_without_the_ui_it_serves(tmp_path, capsys):
     # A `ragon` whose `ragon web` serves the placeholder page is the bug this build step fixes.
     ui = tmp_path / "ui"
     ui.mkdir()
-    (ui / "package.json").write_text("{}")
+    (ui / "package.json").write_text("{}", encoding="utf-8")
     with (
         patch.object(builder_module, "WEB_UI_DIR", str(ui)),
         patch.object(builder_module.shutil, "which", return_value=None),
@@ -569,7 +655,7 @@ def test_ragon_is_not_built_without_the_ui_it_serves(tmp_path, capsys):
         calls.append(command[1:])
         if command[1:] == ["run", "build"]:
             (ui / "dist").mkdir()
-            (ui / "dist" / "index.html").write_text("<html>")
+            (ui / "dist" / "index.html").write_text("<html>", encoding="utf-8")
         return 0
 
     with (
@@ -605,22 +691,23 @@ def test_the_export_reports_ragons_version_not_the_upstream_tag(tmp_path, monkey
     manifest = tmp_path / "Cargo.toml"
     manifest.write_text(
         '[workspace]\nmembers = ["cli"]\n\n[workspace.package]\nversion = "0.158.0"\n'
-        'edition = "2024"\n\n[workspace.dependencies]\nfoo = { version = "1" }\n'
+        'edition = "2024"\n\n[workspace.dependencies]\nfoo = { version = "1" }\n',
+        encoding="utf-8",
     )
     assert CodexBrandedBuilder.stamp_version(str(manifest), "0.9.1")
-    text = manifest.read_text()
+    text = manifest.read_text(encoding="utf-8")
     assert '[workspace.package]\nversion = "0.9.1"\n' in text and 'foo = { version = "1" }' in text
     assert not CodexBrandedBuilder.stamp_version(str(manifest), "not a version")
     # A patch release of a release (0.9.8.1) is no version Cargo takes: its fourth number becomes
     # build metadata.
     assert CodexBrandedBuilder.stamp_version(str(manifest), "0.9.8.1")
-    assert '[workspace.package]\nversion = "0.9.8+1"\n' in manifest.read_text()
+    assert '[workspace.package]\nversion = "0.9.8+1"\n' in manifest.read_text(encoding="utf-8")
     assert CodexBrandedBuilder.cargo_version("0.9.8") == "0.9.8"
     assert CodexBrandedBuilder.cargo_version("0.9.9-rc.1") == "0.9.9-rc.1"
     # A candidate of a patch release keeps its suffix as Cargo's pre-release.
     assert CodexBrandedBuilder.cargo_version("0.9.9.2-rc.1") == "0.9.9-rc.1+2"
     assert CodexBrandedBuilder.stamp_version(str(manifest), "0.9.9.2-rc.1")
-    assert '[workspace.package]\nversion = "0.9.9-rc.1+2"\n' in manifest.read_text()
+    assert '[workspace.package]\nversion = "0.9.9-rc.1+2"\n' in manifest.read_text(encoding="utf-8")
 
     monkeypatch.setenv("RAGON_VERSION", "2.0.0-rc.1")
     assert CodexBrandedBuilder.ragon_version() == "2.0.0-rc.1"
@@ -634,7 +721,9 @@ def test_the_version_lines_show_the_release_not_cargos_stamp():
     # Cargo's `0.9.8+1` is no number a user, the updater or a QA check knows: `--version` goes
     # through the launcher's help rewrite, and each line that prints a version on its own reads
     # the release's number.
-    text = {Path(p).name: Path(p).read_text() for p in CodexBrandedBuilder.patches()}
+    text = {
+        Path(p).name: Path(p).read_text(encoding="utf-8") for p in CodexBrandedBuilder.patches()
+    }
     branding = text["0001-brand-ragon-name.patch"]
     assert "+            version: ragon_launcher::shown_version(version)," in branding
     assert "ragon_launcher::shown_version(CODEX_CLI_VERSION)" in branding
@@ -644,7 +733,7 @@ def test_the_version_lines_show_the_release_not_cargos_stamp():
     )
     doctor = text["0034-doctor-windows.patch"]
     assert 'ragon_launcher::shown_version(env!("CARGO_PKG_VERSION"))' in doctor
-    help_rs = Path(builder_module.RAGON_CRATE_DIR, "src", "help.rs").read_text()
+    help_rs = Path(builder_module.RAGON_CRATE_DIR, "src", "help.rs").read_text(encoding="utf-8")
     assert "command.get_version().map(crate::update::shown_version)" in help_rs
 
 
@@ -710,94 +799,98 @@ def test_the_build_compiles_the_exported_copy_not_the_submodule(tmp_path):
 
 def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
-    (tmp_path / "build-key").write_text("k\n")
+    (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
         path = tmp_path / "bin" / name
         path.parent.mkdir(exist_ok=True)
-        path.write_text("#!/bin/sh\n")
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is False
     delegate = tmp_path / "bin" / "ragon-delegate"
-    delegate.write_text("#!/bin/sh\n")
+    delegate.write_text("#!/bin/sh\n", encoding="utf-8")
     delegate.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is True
 
 
 def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
-    (tmp_path / "build-key").write_text("k\n")
+    (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
         path = tmp_path / "bin" / name
         path.parent.mkdir(exist_ok=True)
-        path.write_text("#!/bin/sh\n")
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is False
     runner = tmp_path / "bin" / "ragon-automation-run-one"
-    runner.write_text("#!/bin/sh\n")
+    runner.write_text("#!/bin/sh\n", encoding="utf-8")
     runner.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is True
 
 
 def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
-    (tmp_path / "build-key").write_text("k\n")
+    (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
         path = tmp_path / "bin" / name
         path.parent.mkdir(exist_ok=True)
-        path.write_text("#!/bin/sh\n")
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is False
     cli = tmp_path / "bin" / "ragon-automations"
-    cli.write_text("#!/bin/sh\n")
+    cli.write_text("#!/bin/sh\n", encoding="utf-8")
     cli.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is True
 
 
 def test_the_delegate_binary_is_installed_beside_ragon_and_linked_onto_path():
-    script = (Path(__file__).resolve().parent.parent / "install.sh").read_text()
+    script = (Path(__file__).resolve().parent.parent / "install.sh").read_text(encoding="utf-8")
     assert "ragon-signal ragon-delegate" in script
     assert "codex-code-mode-host|ragon-signal) ;;" in script
-    assert builder_module.DELEGATE_PATH_LINK.endswith("/.local/bin/ragon-delegate")
+    assert Path(builder_module.DELEGATE_PATH_LINK).as_posix().endswith("/.local/bin/ragon-delegate")
 
 
 def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
-    (tmp_path / "build-key").write_text("k\n")
+    (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
         path = tmp_path / "bin" / name
         path.parent.mkdir(exist_ok=True)
-        path.write_text("#!/bin/sh\n")
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is False
     bridge = tmp_path / "bin" / "ragon-signal"
-    bridge.write_text("#!/bin/sh\n")
+    bridge.write_text("#!/bin/sh\n", encoding="utf-8")
     bridge.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is True
 
 
 def test_the_runner_never_falls_back_to_an_upstream_codex(tmp_path):
     upstream = tmp_path / "codex"
-    upstream.write_text("#!/bin/sh\n")
+    upstream.write_text("#!/bin/sh\n", encoding="utf-8")
     upstream.chmod(0o755)
     with (
         patch.object(builder_module, "INSTALL_DIR", str(tmp_path / "not-built")),
@@ -807,9 +900,9 @@ def test_the_runner_never_falls_back_to_an_upstream_codex(tmp_path):
 
 
 def test_the_runner_resolves_the_branded_executable(tmp_path):
-    binary = tmp_path / "bin" / "ragon"
+    binary = tmp_path / "bin" / ("ragon" + builder_module.EXE_SUFFIX)
     binary.parent.mkdir()
-    binary.write_text("#!/bin/sh\n")
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     with patch.object(builder_module, "INSTALL_DIR", str(tmp_path)):
         assert CodexInstaller.get_codex_executable() == str(binary)
@@ -828,23 +921,25 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
     venv_bin = tmp_path / "venv" / "bin"
     venv_bin.mkdir(parents=True)
     fake_admin = venv_bin / "ragon-admin"
-    fake_admin.write_text("#!/bin/sh\n")
+    fake_admin.write_text("#!/bin/sh\n", encoding="utf-8")
     fake_admin.chmod(0o755)
     monkeypatch.setattr(builder.sys, "executable", str(venv_bin / "python"))
 
     binary = tmp_path / "ragon"
-    binary.write_text("#!/bin/sh\n")
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setattr(
         builder.CodexBrandedBuilder, "executable_path", classmethod(lambda cls: str(binary))
     )
+    monkeypatch.setattr(builder, "IS_WINDOWS", False)
+    monkeypatch.setattr(builder, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder, "INSTALL_DIR", str(tmp_path / "install"))
     admin = builder.CodexBrandedBuilder.console_script_path("ragon-admin")
     assert admin == str(fake_admin)
 
     # A web command is linked only once its binary exists: never a dangling link.
     builder.CodexBrandedBuilder.link_onto_path()
-    assert str(Path(builder.PATH_LINK).readlink()) == str(binary)
-    assert str(Path(builder.ADMIN_PATH_LINK).readlink()) == admin
+    assert str(Path(builder.PATH_LINK).readlink()).removeprefix("\\\\?\\") == str(binary)
+    assert str(Path(builder.ADMIN_PATH_LINK).readlink()).removeprefix("\\\\?\\") == admin
     assert not os.path.lexists(builder.SEARCH_PATH_LINK) and not os.path.lexists(
         builder.FETCH_PATH_LINK
     )
@@ -853,14 +948,23 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
     for name in ("ragon-search", "ragon-fetch", "ragon-delegate"):
         path = tmp_path / "install" / "bin" / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("#!/bin/sh\n")
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
         installed[name] = str(path)
     builder.CodexBrandedBuilder.link_onto_path()
     # The Rust binaries, not a console script of this virtualenv.
-    assert str(Path(builder.SEARCH_PATH_LINK).readlink()) == installed["ragon-search"]
-    assert str(Path(builder.FETCH_PATH_LINK).readlink()) == installed["ragon-fetch"]
-    assert str(Path(builder.DELEGATE_PATH_LINK).readlink()) == installed["ragon-delegate"]
+    assert (
+        str(Path(builder.SEARCH_PATH_LINK).readlink()).removeprefix("\\\\?\\")
+        == installed["ragon-search"]
+    )
+    assert (
+        str(Path(builder.FETCH_PATH_LINK).readlink()).removeprefix("\\\\?\\")
+        == installed["ragon-fetch"]
+    )
+    assert (
+        str(Path(builder.DELEGATE_PATH_LINK).readlink()).removeprefix("\\\\?\\")
+        == installed["ragon-delegate"]
+    )
 
     # A real file of that name belongs to someone else and is left alone.
     Path(builder.ADMIN_PATH_LINK).unlink()
@@ -893,7 +997,7 @@ def test_codex_branded_builder_link_staging_is_per_process_and_refuses_a_plain_f
 
     link = tmp_path / "bin" / "link"
     target = tmp_path / "target"
-    target.write_text("#!/bin/sh\n")
+    target.write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setattr(builder.os, "getpid", lambda: 4242)
     builder.CodexBrandedBuilder._link(str(target), str(link))
     assert link.is_symlink() and str(Path(link).readlink()).removeprefix("\\\\?\\") == str(target)
@@ -901,15 +1005,15 @@ def test_codex_branded_builder_link_staging_is_per_process_and_refuses_a_plain_f
 
     # A stale staging file of this process's name is cleared before the new link is made.
     staging = link.parent / f"link.{os.getpid()}.new"
-    staging.write_text("stale")
+    staging.write_text("stale", encoding="utf-8")
     builder.CodexBrandedBuilder._link(str(target), str(link))
     assert str(Path(link).readlink()).removeprefix("\\\\?\\") == str(target)
 
     # A plain file of the link's name belongs to someone else: it is reported, not replaced.
     plain = tmp_path / "bin" / "plain"
-    plain.write_text("mine")
+    plain.write_text("mine", encoding="utf-8")
     builder.CodexBrandedBuilder._link(str(target), str(plain))
-    assert not plain.is_symlink() and plain.read_text() == "mine"
+    assert not plain.is_symlink() and plain.read_text(encoding="utf-8") == "mine"
     assert "leaving it" in capsys.readouterr().out
 
 
@@ -922,7 +1026,7 @@ def test_the_web_commands_build_from_their_own_crate_with_its_lockfile(tmp_path,
         release.mkdir(parents=True, exist_ok=True)
         for name in builder_module.WEB_BIN_NAMES:
             binary = release / (name + builder_module.EXE_SUFFIX)
-            binary.write_text("#!/bin/sh\n")
+            binary.write_text("#!/bin/sh\n", encoding="utf-8")
             binary.chmod(0o755)
         return 0
 
@@ -955,12 +1059,12 @@ def test_the_web_commands_build_from_their_own_crate_with_its_lockfile(tmp_path,
 def test_the_web_crate_key_changes_with_its_source(tmp_path):
     crate = tmp_path / "ragon-web-rs"
     (crate / "src").mkdir(parents=True)
-    (crate / "src" / "lib.rs").write_text("// one")
+    (crate / "src" / "lib.rs").write_text("// one", encoding="utf-8")
     (crate / "target").mkdir()
     first = CodexBrandedBuilder.crate_key(str(crate))
-    (crate / "target" / "junk").write_text("build output is not source")
+    (crate / "target" / "junk").write_text("build output is not source", encoding="utf-8")
     assert CodexBrandedBuilder.crate_key(str(crate)) == first
-    (crate / "src" / "lib.rs").write_text("// two")
+    (crate / "src" / "lib.rs").write_text("// two", encoding="utf-8")
     assert CodexBrandedBuilder.crate_key(str(crate)) != first
 
 
@@ -969,20 +1073,21 @@ def test_a_crate_key_changes_with_a_path_dependency_s_source(tmp_path):
     # dependency (spec DREAMFERENCE_RAGON_AIRGAPPED.md §6.5): a change there must rebuild them.
     leaf = tmp_path / "ragon-rs" / "airgapped"
     (leaf / "src").mkdir(parents=True)
-    (leaf / "Cargo.toml").write_text('[package]\nname = "ragon-airgapped"\n')
-    (leaf / "src" / "lib.rs").write_text("// one")
+    (leaf / "Cargo.toml").write_text('[package]\nname = "ragon-airgapped"\n', encoding="utf-8")
+    (leaf / "src" / "lib.rs").write_text("// one", encoding="utf-8")
     (leaf / "target").mkdir()
     crate = tmp_path / "ragon-web-rs"
     (crate / "src").mkdir(parents=True)
-    (crate / "src" / "lib.rs").write_text("// web")
+    (crate / "src" / "lib.rs").write_text("// web", encoding="utf-8")
     (crate / "Cargo.toml").write_text(
         '[package]\nname = "ragon-web"\n\n[dependencies]\nragon-airgapped = { path = "../ragon-rs/airgapped" }\n'
-        'serde = "1"\n\n[target.\'cfg(unix)\'.dependencies]\ngone = { path = "../nowhere" }\n'
+        'serde = "1"\n\n[target.\'cfg(unix)\'.dependencies]\ngone = { path = "../nowhere" }\n',
+        encoding="utf-8",
     )
     first = CodexBrandedBuilder.crate_key(str(crate))
-    (leaf / "target" / "junk").write_text("build output is not source")
+    (leaf / "target" / "junk").write_text("build output is not source", encoding="utf-8")
     assert CodexBrandedBuilder.crate_key(str(crate)) == first
-    (leaf / "src" / "lib.rs").write_text("// two")
+    (leaf / "src" / "lib.rs").write_text("// two", encoding="utf-8")
     assert CodexBrandedBuilder.crate_key(str(crate)) != first
 
 
@@ -1019,7 +1124,7 @@ def test_ragon_code_builds_from_its_own_crate_and_is_linked_onto_path(tmp_path, 
         release = tmp_path / "cache" / "target" / "release"
         release.mkdir(parents=True, exist_ok=True)
         binary = release / ("ragon-code" + builder_module.EXE_SUFFIX)
-        binary.write_text("#!/bin/sh\n")
+        binary.write_text("#!/bin/sh\n", encoding="utf-8")
         binary.chmod(0o755)
         return 0
 
@@ -1066,7 +1171,7 @@ def test_ragon_docs_builds_from_its_own_crate_installs_its_runtime_and_is_linked
         calls.append((command, cwd, env))
         release = tmp_path / "cache" / "target" / "release"
         release.mkdir(parents=True, exist_ok=True)
-        (release / "ragon-docs").write_text("#!/bin/sh\n")
+        (release / "ragon-docs").write_text("#!/bin/sh\n", encoding="utf-8")
         (release / "ragon-docs").chmod(0o755)
         return 0
 
@@ -1165,7 +1270,11 @@ def test_v8_elsewhere_is_the_static_library_upstream_names_lib_a():
 
 def test_a_windows_checkout_keeps_the_patches_and_shell_scripts_as_lf():
     """With core.autocrlf=true a CRLF patch no longer applies to the LF export, and bash reads the CR."""
-    rules = (Path(__file__).resolve().parent.parent / ".gitattributes").read_text().splitlines()
+    rules = (
+        (Path(__file__).resolve().parent.parent / ".gitattributes")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
     assert "*.patch -text" in rules
     assert "*.sh text eol=lf" in rules
 
@@ -1178,26 +1287,28 @@ def test_the_remaining_codex_names_on_screen_say_ragon(tmp_path):
     # workspace", and `ragon exec` labelled the model's replies "codex".
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     rs = tmp_path / "src" / "codex-rs"
-    popup = (rs / "tui" / "src" / "bottom_pane" / "command_popup.rs").read_text()
+    popup = (rs / "tui" / "src" / "bottom_pane" / "command_popup.rs").read_text(encoding="utf-8")
     assert 'item.description().replace("Codex", "Ragon")' in popup
-    permissions = (rs / "tui" / "src" / "chatwidget" / "permissions_menu.rs").read_text()
+    permissions = (rs / "tui" / "src" / "chatwidget" / "permissions_menu.rs").read_text(
+        encoding="utf-8"
+    )
     assert "Ragon can edit files outside this workspace" in permissions
-    exec_output = (rs / "exec" / "src" / "event_processor_with_human_output.rs").read_text()
+    exec_output = (rs / "exec" / "src" / "event_processor_with_human_output.rs").read_text(
+        encoding="utf-8"
+    )
     assert '"codex".style' not in exec_output and exec_output.count('"ragon".style') == 2
     # The frame drawn while ragon starts up has its own composer, built outside the one patch
     # 0001 renames; found by Codex's own PTY test, which waits for that placeholder.
-    startup = (rs / "tui" / "src" / "startup_draft.rs").read_text()
+    startup = (rs / "tui" / "src" / "startup_draft.rs").read_text(encoding="utf-8")
     assert '"Ask Codex to do anything"' not in startup and '"Ask Ragon to do anything"' in startup
 
 
 def _sccache_on_path(tmp_path):
     """A stand-in sccache in a folder of its own, and an environment whose PATH finds it."""
     folder = tmp_path / "bin"
-    folder.mkdir()
-    sccache = folder / "sccache"
-    sccache.write_text("#!/bin/sh\nexit 0\n")
-    sccache.chmod(0o755)
-    return str(sccache), {"PATH": str(folder)}
+    sccache = _write_python_standin(folder, "sccache", "import sys\nsys.exit(0)\n")
+    found = shutil.which("sccache", path=str(folder)) or str(sccache)
+    return found, {"PATH": str(folder)}
 
 
 @pytest.fixture
@@ -1282,9 +1393,7 @@ def test_a_server_that_does_not_start_means_a_build_without_the_cache(
 def test_the_server_probe_answers_from_the_exit_status(tmp_path):
     sccache, environment = _sccache_on_path(tmp_path)
     assert CodexBrandedBuilder.sccache_server_ready(sccache, environment) is True
-    failing = tmp_path / "failing"
-    failing.write_text("#!/bin/sh\nexit 2\n")
-    failing.chmod(0o755)
+    failing = _write_python_standin(tmp_path, "failing", "import sys\nsys.exit(2)\n")
     assert CodexBrandedBuilder.sccache_server_ready(str(failing), environment) is False
     assert CodexBrandedBuilder.sccache_server_ready(str(tmp_path / "missing"), environment) is False
 
@@ -1323,14 +1432,14 @@ def _fake_crate(tmp_path, monkeypatch, during_build=None):
     """A one-binary crate whose cargo build is faked; `during_build` runs while it compiles."""
     crate = tmp_path / "crate"
     (crate / "src").mkdir(parents=True)
-    (crate / "src" / "main.rs").write_text("fn main() {}\n")
+    (crate / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
 
     def fake_call(command, cwd=None, env=None):
         if during_build:
             during_build(crate)
         release = tmp_path / "cache" / "target" / "release"
         release.mkdir(parents=True, exist_ok=True)
-        (release / "x").write_text("#!/bin/sh\n")
+        (release / "x").write_text("#!/bin/sh\n", encoding="utf-8")
         (release / "x").chmod(0o755)
         return 0
 
@@ -1348,7 +1457,9 @@ def test_a_crate_edited_during_its_build_is_not_stamped_current(tmp_path, monkey
     crate = _fake_crate(
         tmp_path,
         monkeypatch,
-        lambda crate: (crate / "src" / "main.rs").write_text("fn main() { 1; }\n"),
+        lambda crate: (crate / "src" / "main.rs").write_text(
+            "fn main() { 1; }\n", encoding="utf-8"
+        ),
     )
     assert (
         CodexBrandedBuilder.build_crate(str(crate), str(tmp_path / "cache"), "stamp", ("x",))
@@ -1363,13 +1474,13 @@ def test_a_crate_install_leaves_another_installs_staging_file_alone(tmp_path, mo
     crate = _fake_crate(tmp_path, monkeypatch)
     bin_dir = tmp_path / "install" / "bin"
     bin_dir.mkdir(parents=True)
-    (bin_dir / ".x.new").write_text("another install's copy")
+    (bin_dir / ".x.new").write_text("another install's copy", encoding="utf-8")
     assert (
         CodexBrandedBuilder.build_crate(str(crate), str(tmp_path / "cache"), "stamp", ("x",))
         is True
     )
-    assert (bin_dir / ".x.new").read_text() == "another install's copy"
-    assert (bin_dir / "x").read_text() == "#!/bin/sh\n"
+    assert (bin_dir / ".x.new").read_text(encoding="utf-8") == "another install's copy"
+    assert (bin_dir / "x").read_text(encoding="utf-8") == "#!/bin/sh\n"
 
 
 def test_a_directory_named_like_a_crate_binary_is_not_current(tmp_path, monkeypatch):
@@ -1392,7 +1503,7 @@ def test_a_failed_crate_copy_leaves_no_staging_file(tmp_path, monkeypatch):
     crate = _fake_crate(tmp_path, monkeypatch)
 
     def full_disk(source, target):
-        Path(target).write_text("half a bin")
+        Path(target).write_text("half a bin", encoding="utf-8")
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(builder_module.shutil, "copy2", full_disk)
@@ -1463,7 +1574,7 @@ def _stand_in_export(tmp_path, monkeypatch, patch_text):
 
     submodule = tmp_path / "codex"
     (submodule / "codex-rs").mkdir(parents=True)
-    (submodule / "codex-rs" / "main.rs").write_text("codex\n")
+    (submodule / "codex-rs" / "main.rs").write_text("codex\n", newline="\n", encoding="utf-8")
     git("init", "-q", cwd=submodule)
     git("add", "-A", cwd=submodule)
     git("commit", "-q", "-m", "pin", cwd=submodule)
@@ -1471,10 +1582,10 @@ def _stand_in_export(tmp_path, monkeypatch, patch_text):
         ["git", "rev-parse", "HEAD"], cwd=submodule, capture_output=True, text=True
     ).stdout.strip()
     patch_file = tmp_path / "0001-brand.patch"
-    patch_file.write_text(patch_text)
+    patch_file.write_text(patch_text, newline="\n", encoding="utf-8")
     crate = tmp_path / "ragon-rs"
     (crate / "src").mkdir(parents=True)
-    (crate / "src" / "lib.rs").write_text("// launcher\n")
+    (crate / "src" / "lib.rs").write_text("// launcher\n", encoding="utf-8")
     monkeypatch.setattr(builder_module, "CODEX_SUBMODULE_DIR", str(submodule))
     monkeypatch.setattr(builder_module, "RAGON_CRATE_DIR", str(crate))
     monkeypatch.setattr(CodexBrandedBuilder, "source_commit", classmethod(lambda cls: commit))
@@ -1496,7 +1607,7 @@ def test_the_launcher_is_copied_into_the_export_with_fresh_mtimes(tmp_path, monk
     os.utime(crate / "src" / "lib.rs", (1_000_000, 1_000_000))
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "export"))
     copied = tmp_path / "export" / "codex-rs" / "ragon" / "src" / "lib.rs"
-    assert copied.read_text() == "// launcher\n"
+    assert copied.read_text(encoding="utf-8") == "// launcher\n"
     assert copied.stat().st_mtime > 1_000_000
 
 
@@ -1514,7 +1625,7 @@ def test_a_patch_that_does_not_fit_stops_the_export_and_names_the_release_tag(
     out = capsys.readouterr().out
     assert "0001-brand.patch does not apply" in out
     assert builder_module.CODEX_RELEASE_TAG in out
-    assert (tmp_path / "export" / "codex-rs" / "main.rs").read_text() == "codex\n"
+    assert (tmp_path / "export" / "codex-rs" / "main.rs").read_text(encoding="utf-8") == "codex\n"
 
 
 V8_TARGET = "x86_64-unknown-linux-gnu"
@@ -1550,7 +1661,7 @@ def _v8_release(tmp_path, monkeypatch, served=None, manifest_returncode=0, manif
     export = tmp_path / "export"
     (export / "codex-rs").mkdir(parents=True)
     (export / "codex-rs" / "Cargo.toml").write_text(
-        '[workspace.dependencies]\nrusty_v8 = "=9.9.9"\nv8 = "=146.4.0"\n'
+        '[workspace.dependencies]\nrusty_v8 = "=9.9.9"\nv8 = "=146.4.0"\n', encoding="utf-8"
     )
     shown, downloaded = [], []
 
@@ -1645,7 +1756,9 @@ def test_a_failed_v8_download_stops_the_fetch(tmp_path, monkeypatch):
 
 def test_a_missing_v8_pin_in_the_export_stops_the_fetch(tmp_path, monkeypatch, capsys):
     export, shown, downloaded = _v8_release(tmp_path, monkeypatch)
-    (Path(export) / "codex-rs" / "Cargo.toml").write_text("[workspace.dependencies]\n")
+    (Path(export) / "codex-rs" / "Cargo.toml").write_text(
+        "[workspace.dependencies]\n", encoding="utf-8"
+    )
     assert CodexBrandedBuilder.fetch_rusty_v8(export) is None
     assert shown == []
     assert downloaded == []
@@ -1668,11 +1781,11 @@ def test_a_checksum_file_that_omits_a_v8_file_stops_the_fetch(tmp_path, monkeypa
 
 def test_the_build_key_changes_with_the_lockfile_and_the_profile_overrides(tmp_path, monkeypatch):
     lockfile = tmp_path / "Cargo.lock"
-    lockfile.write_text("one")
+    lockfile.write_text("one", encoding="utf-8")
     monkeypatch.setattr(builder_module, "CODEX_LOCKFILE", str(lockfile))
     monkeypatch.setattr(CodexBrandedBuilder, "source_commit", classmethod(lambda cls: "a" * 40))
     first = CodexBrandedBuilder.build_key()
-    lockfile.write_text("two")
+    lockfile.write_text("two", encoding="utf-8")
     second = CodexBrandedBuilder.build_key()
     assert second != first
     monkeypatch.setitem(
@@ -1685,7 +1798,7 @@ def test_the_build_key_changes_when_a_launcher_file_is_renamed(tmp_path, monkeyp
     # A module's path is part of the crate as much as its text is.
     crate = tmp_path / "ragon-rs"
     (crate / "src").mkdir(parents=True)
-    (crate / "src" / "a.rs").write_text("// same")
+    (crate / "src" / "a.rs").write_text("// same", encoding="utf-8")
     monkeypatch.setattr(builder_module, "RAGON_CRATE_DIR", str(crate))
     monkeypatch.setattr(CodexBrandedBuilder, "source_commit", classmethod(lambda cls: "a" * 40))
     first = CodexBrandedBuilder.build_key()
@@ -1701,19 +1814,19 @@ def _installed_ragon(tmp_path, monkeypatch, key="k"):
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
-    (tmp_path / "build-key").write_text("k\n")
+    (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
-        path = tmp_path / "bin" / name
+        path = tmp_path / "bin" / (name + builder_module.EXE_SUFFIX)
         path.parent.mkdir(exist_ok=True)
-        path.write_text("#!/bin/sh\n")
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
-    return tmp_path / "bin" / "codex-code-mode-host"
+    return tmp_path / "bin" / ("codex-code-mode-host" + builder_module.EXE_SUFFIX)
 
 
 def test_ragon_is_current_only_under_a_stamp_for_its_inputs(tmp_path, monkeypatch):
     _installed_ragon(tmp_path, monkeypatch)
     assert CodexBrandedBuilder.is_current() is True
-    (tmp_path / "build-key").write_text("built from older patches\n")
+    (tmp_path / "build-key").write_text("built from older patches\n", encoding="utf-8")
     assert CodexBrandedBuilder.is_current() is False
     (tmp_path / "build-key").unlink()
     assert CodexBrandedBuilder.is_current() is False
@@ -1721,6 +1834,8 @@ def test_ragon_is_current_only_under_a_stamp_for_its_inputs(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("damage", ["missing", "not-executable"])
 def test_ragon_without_a_runnable_code_mode_host_is_not_current(tmp_path, monkeypatch, damage):
+    if damage == "not-executable" and builder_module.IS_WINDOWS:
+        pytest.skip("Windows NTFS has no POSIX execute permission bit")
     host = _installed_ragon(tmp_path, monkeypatch)
     if damage == "missing":
         host.unlink()
@@ -1736,11 +1851,13 @@ def test_a_release_install_is_current_only_with_both_binaries_runnable(tmp_path,
     assert CodexBrandedBuilder.is_current() is False
     (tmp_path / "bin").mkdir()
     for name in ("ragon", "codex-code-mode-host"):
-        (tmp_path / "bin" / name).write_text("#!/bin/sh\n")
-        (tmp_path / "bin" / name).chmod(0o755)
+        binary = tmp_path / "bin" / (name + builder_module.EXE_SUFFIX)
+        binary.write_text("#!/bin/sh\n", encoding="utf-8")
+        binary.chmod(0o755)
         assert CodexBrandedBuilder.is_current() is (name == "codex-code-mode-host")
-    (tmp_path / "bin" / "codex-code-mode-host").chmod(0o644)
-    assert CodexBrandedBuilder.is_current() is False
+    if not builder_module.IS_WINDOWS:
+        (tmp_path / "bin" / "codex-code-mode-host").chmod(0o644)
+        assert CodexBrandedBuilder.is_current() is False
 
 
 def test_a_checkout_needs_both_the_patch_series_and_the_launcher_crate(tmp_path, monkeypatch):
@@ -1797,8 +1914,10 @@ def test_a_failed_export_is_not_built(stand_in_codex, tmp_path, monkeypatch, fai
 
 def test_the_launchers_own_build_output_is_not_exported(stand_in_codex, tmp_path):
     (tmp_path / "ragon-rs" / "target" / "release").mkdir(parents=True)
-    (tmp_path / "ragon-rs" / "target" / "release" / "ragon").write_text("a stale binary")
-    (tmp_path / "ragon-rs" / "Cargo.toml").write_text("[package]\n")
+    (tmp_path / "ragon-rs" / "target" / "release" / "ragon").write_text(
+        "a stale binary", encoding="utf-8"
+    )
+    (tmp_path / "ragon-rs" / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "export"))
     launcher = tmp_path / "export" / builder_module.RAGON_CRATE_DEST
     assert (launcher / "Cargo.toml").is_file()
@@ -1849,22 +1968,27 @@ def test_git_apply_drops_an_inherited_repository_and_stops_at_the_export(tmp_pat
 def test_only_a_full_cargo_version_is_stamped(tmp_path, version):
     # The version is written into the manifest as it is, so anything after it would be TOML too.
     manifest = tmp_path / "Cargo.toml"
-    manifest.write_text('[workspace.package]\nversion = "0.158.0"\n')
+    manifest.write_text('[workspace.package]\nversion = "0.158.0"\n', encoding="utf-8")
     assert CodexBrandedBuilder.stamp_version(str(manifest), version) is False
-    assert manifest.read_text() == '[workspace.package]\nversion = "0.158.0"\n'
+    assert manifest.read_text(encoding="utf-8") == '[workspace.package]\nversion = "0.158.0"\n'
 
 
 def test_the_version_is_stamped_only_inside_workspace_package(tmp_path):
     manifest = tmp_path / "Cargo.toml"
     text = '[workspace.package]\nedition = "2024"\n\n[package]\nname = "x"\nversion = "0.0.1"\n'
-    manifest.write_text(text)
+    manifest.write_text(text, encoding="utf-8")
     assert CodexBrandedBuilder.stamp_version(str(manifest), "0.9.1") is False
-    assert manifest.read_text() == text
+    assert manifest.read_text(encoding="utf-8") == text
 
     # Keys that end in "version" stay as they are.
-    manifest.write_text('[workspace.package]\nrust-version = "1.85"\nversion = "0.158.0"\n')
+    manifest.write_text(
+        '[workspace.package]\nrust-version = "1.85"\nversion = "0.158.0"\n', encoding="utf-8"
+    )
     assert CodexBrandedBuilder.stamp_version(str(manifest), "0.9.1") is True
-    assert manifest.read_text() == '[workspace.package]\nrust-version = "1.85"\nversion = "0.9.1"\n'
+    assert (
+        manifest.read_text(encoding="utf-8")
+        == '[workspace.package]\nrust-version = "1.85"\nversion = "0.9.1"\n'
+    )
 
 
 def _tar(*members):
@@ -1890,12 +2014,12 @@ def test_the_export_keeps_its_symbolic_links_except_on_windows(tmp_path, monkeyp
     monkeypatch.setattr(builder_module, "IS_WINDOWS", windows)
     stream = _tar(("codex-rs/LICENSE.txt", None), ("codex-rs/LICENSE", "LICENSE.txt"))
     assert CodexBrandedBuilder.extract_archive(stream, str(tmp_path)) is True
-    assert (tmp_path / "codex-rs" / "LICENSE.txt").read_text() == "text"
+    assert (tmp_path / "codex-rs" / "LICENSE.txt").read_text(encoding="utf-8") == "text"
     assert (tmp_path / "codex-rs" / "LICENSE").is_symlink() is not windows
 
 
 def test_an_export_that_cannot_be_written_is_reported_not_raised(tmp_path, capsys):
-    (tmp_path / "codex-rs").write_text("a file where the tree's directory goes")
+    (tmp_path / "codex-rs").write_text("a file where the tree's directory goes", encoding="utf-8")
     assert (
         CodexBrandedBuilder.extract_archive(_tar(("codex-rs/main.rs", None)), str(tmp_path))
         is False
@@ -1915,7 +2039,7 @@ def _codex_build(tmp_path, monkeypatch, **steps):
         calls.append((command, env))
         release.mkdir(parents=True, exist_ok=True)
         for name in [command[i + 1] for i, arg in enumerate(command) if arg == "--bin"]:
-            (release / name).write_text(f"built {name}")
+            (release / name).write_text(f"built {name}", encoding="utf-8")
             (release / name).chmod(0o755)
         return 0
 
@@ -1985,7 +2109,7 @@ def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
     )
     bin_dir = tmp_path / "install" / "bin"
     # Cargo's `codex` is installed as `ragon`; nothing named codex is put on the machine.
-    assert (bin_dir / "ragon").read_text() == "built codex"
+    assert (bin_dir / "ragon").read_text(encoding="utf-8") == "built codex"
     assert not (bin_dir / "codex").exists()
     for name in (
         "codex-code-mode-host",
@@ -1994,9 +2118,9 @@ def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
         "ragon-automation-run-one",
         "ragon-automations",
     ):
-        assert (bin_dir / name).read_text() == f"built {name}"
+        assert (bin_dir / name).read_text(encoding="utf-8") == f"built {name}"
         assert os.access(bin_dir / name, os.X_OK)
-    assert (tmp_path / "install" / "build-key").read_text() == "k\n"
+    assert (tmp_path / "install" / "build-key").read_text(encoding="utf-8") == "k\n"
     assert linked == [1]
     assert CodexBrandedBuilder.is_current() is True
 
@@ -2023,11 +2147,11 @@ def test_a_codex_install_replaces_ragon_rather_than_writing_into_it(tmp_path, mo
     _codex_build(tmp_path, monkeypatch)
     bin_dir = tmp_path / "install" / "bin"
     bin_dir.mkdir(parents=True)
-    (bin_dir / "ragon").write_text("the running ragon")
+    (bin_dir / "ragon").write_text("the running ragon", encoding="utf-8")
     os.link(bin_dir / "ragon", tmp_path / "running")
     assert CodexBrandedBuilder._build_locked() is True
-    assert (bin_dir / "ragon").read_text() == "built codex"
-    assert (tmp_path / "running").read_text() == "the running ragon"
+    assert (bin_dir / "ragon").read_text(encoding="utf-8") == "built codex"
+    assert (tmp_path / "running").read_text(encoding="utf-8") == "the running ragon"
     assert not [p.name for p in bin_dir.iterdir() if p.name.endswith(".new")]
 
 
@@ -2119,8 +2243,9 @@ def test_without_its_crate_a_crate_binary_is_current_only_if_installed(tmp_path,
     missing = str(tmp_path / "no-crate")
     assert CodexBrandedBuilder.crate_is_current(missing, "stamp", ("x",)) is False
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "x").write_text("#!/bin/sh\n")
-    (tmp_path / "bin" / "x").chmod(0o755)
+    binary = tmp_path / "bin" / ("x" + builder_module.EXE_SUFFIX)
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
     assert CodexBrandedBuilder.crate_is_current(missing, "stamp", ("x",)) is True
 
 
@@ -2174,11 +2299,16 @@ def test_a_staging_link_left_by_a_crashed_link_of_this_process_is_replaced(tmp_p
 
 def test_only_a_runnable_console_script_is_linked(tmp_path, monkeypatch):
     # A link to a script this virtualenv does not have would be a dangling ragon-admin.
-    monkeypatch.setattr(builder_module.sys, "executable", str(tmp_path / "python"))
+    monkeypatch.setattr(
+        builder_module.sys, "executable", str(tmp_path / ("python" + builder_module.EXE_SUFFIX))
+    )
     assert CodexBrandedBuilder.console_script_path("ragon-admin") is None
-    script = tmp_path / "ragon-admin"
-    script.write_text("#!/bin/sh\n")
+    bare = tmp_path / "ragon-admin"
+    bare.write_text("#!/bin/sh\n", encoding="utf-8")
     assert CodexBrandedBuilder.console_script_path("ragon-admin") is None
+    script = tmp_path / ("ragon-admin" + builder_module.EXE_SUFFIX)
+    if script != bare:
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
     script.chmod(0o755)
     assert CodexBrandedBuilder.console_script_path("ragon-admin") == str(script)
 
@@ -2186,7 +2316,7 @@ def test_only_a_runnable_console_script_is_linked(tmp_path, monkeypatch):
 def test_the_runner_does_not_resolve_a_branded_file_it_cannot_run(tmp_path):
     binary = tmp_path / "bin" / "ragon"
     binary.parent.mkdir()
-    binary.write_text("#!/bin/sh\n")
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
     with patch.object(builder_module, "INSTALL_DIR", str(tmp_path)):
         assert CodexInstaller.get_codex_executable() is None
 
@@ -2270,7 +2400,7 @@ def test_a_loopback_http_base_address_is_a_valid_backend_origin_and_nothing_else
     # names.
     patch = next(
         Path(p) for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0046-")
-    ).read_text()
+    ).read_text(encoding="utf-8")
     added = [
         line[1:]
         for line in patch.splitlines()
@@ -2295,6 +2425,19 @@ def test_a_loopback_http_base_address_is_a_valid_backend_origin_and_nothing_else
     tests = Path(
         builder_module.REPO_ROOT, "codex-tests", "patches", "0008-tests-loopback-http-origin.patch"
     )
-    text = tests.read_text()
+    text = tests.read_text(encoding="utf-8")
     assert "a_non_loopback_http_effective_base_url_is_still_refused" in text
     assert "a_discovered_or_required_http_origin_is_refused_even_on_loopback" in text
+
+
+def test_the_automations_export_excludes_the_standalone_ragon_crates_from_the_workspace(tmp_path):
+    manifest = tmp_path / "codex-rs" / "Cargo.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+    CodexBrandedBuilder._export_automations_contract(str(tmp_path))
+
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count("exclude = ") == 1
+    for crate in ("ragon/automations", "ragon/automations-sched", "ragon/desk", "ragon/safegit"):
+        assert f'"{crate}"' in text

@@ -870,6 +870,8 @@ pub fn build(
     };
     let mut plans = None;
     let mut gpu_budget_mb = None;
+    let mut budget_mb = None;
+    let mut switch: Option<crate::fleet::SwitchOf> = None;
     if let Some(dir) = self::sidecars_dir(sidecars_dir).as_deref() {
         match sidecar::load_with(dir, &settings_path, tier, &folders, handed_plans) {
             Ok(loaded) => {
@@ -877,7 +879,12 @@ pub fn build(
                     say(&format!("sidecar not started: {refused}"));
                 }
                 gpu_budget_mb = loaded.gpu_budget_mb;
+                budget_mb = loaded.budget_mb;
                 plans = Some(loaded.plans);
+                // `ragon node remote setup` and `remove` switch their sidecars in the settings while
+                // the node runs, then leave a start or stop request: the switch is read again then.
+                let (dir, settings_path) = (dir.to_path_buf(), settings_path.clone());
+                switch = Some(Arc::new(move |id: &str| sidecar::switched_on(&dir, &settings_path, id)));
             }
             Err(e) => say(&format!("no sidecars started: {e}")),
         }
@@ -886,11 +893,16 @@ pub fn build(
     let plans = plans.unwrap_or_else(|| handed_plans(&unbounded(), &Settings::default()));
     let check: PortCheck = Arc::new(check_port);
     let flag = Arc::new(AtomicBool::new(false));
-    Fleet::new(plans, |plan| make_browsing(plan, &flag, browse.as_ref().map(|b| (b, state_dir))), check)
+    let fleet = Fleet::new(plans, |plan| make_browsing(plan, &flag, browse.as_ref().map(|b| (b, state_dir))), check)
         .with_airgap_flag(flag.clone())
         .with_gpu_budget(gpu_budget_mb)
+        .with_budget(tier, budget_mb)
         .with_memory(Arc::new(memory_of), Box::new(available_memory))
-        .with_detail(Arc::new(status_detail))
+        .with_detail(Arc::new(status_detail));
+    match switch {
+        Some(switch) => fleet.with_switch(switch),
+        None => fleet,
+    }
 }
 
 /// The longest detail a status line carries, its `...` included.
@@ -1802,5 +1814,111 @@ mod tests {
         assert!(cards.contains("\"gpu\":\"granted\"") && cards.contains("\"gpu\":\"denied\""), "{cards}");
         fleet.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    use crate::fleet::{Answer, Hold};
+
+    /// The shipped descriptors' fleet for TIER with Night Shift handed over and SETTINGS in the
+    /// settings file, which the fleet reads its switch from again; and its folder, to rewrite them.
+    fn shipped_fleet(tier: Tier, settings: &str) -> (Fleet, Vec<String>, PathBuf) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("sidecars");
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("sidecar-shipped-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let settings_path = root.join(sidecar::SETTINGS_FILE);
+        std::fs::write(&settings_path, settings).unwrap();
+        let folders = Folders { install: root.clone(), data_root: root.clone(), state: root.join("node") };
+        let night = |policy: &Policy, settings: &Settings| {
+            vec![Descriptor::process("night", &["ragon".into(), "night".into()]).unwrap().plan(policy, settings, tier, &folders).unwrap()]
+        };
+        let loaded = sidecar::load_with(&shipped, &settings_path, tier, &folders, night).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let check: PortCheck = Arc::new(|_, _| None);
+        let read: crate::fleet::SwitchOf = Arc::new(move |id: &str| sidecar::switched_on(&shipped, &settings_path, id));
+        let fleet = Fleet::new(loaded.plans, |plan| make(plan, &flag), check).with_budget(tier, loaded.budget_mb).with_switch(read);
+        (fleet, loaded.refused, root)
+    }
+
+    const NETBIRD_ON: &str = r#"{"netbird-server": {"enabled": true}, "netbird-tunnel": {"enabled": true}, "netbird": {"enabled": true}}"#;
+
+    #[test]
+    fn remote_setup_switches_the_shipped_netbird_sidecars_on_where_the_budget_has_room() {
+        // 128 GB: room for all three beside every shipped sidecar.
+        let (mut fleet, refused, root) = shipped_fleet(Tier::Large, "{}");
+        assert!(refused.is_empty(), "{refused:?}");
+        for id in ["netbird-tunnel", "netbird", "netbird-server"] {
+            assert_eq!(fleet.request_start(id), Answer::Refused(format!("{id} is switched off in the settings")));
+        }
+        std::fs::write(root.join(sidecar::SETTINGS_FILE), NETBIRD_ON).unwrap();
+        for id in ["netbird-tunnel", "netbird", "netbird-server"] {
+            assert_eq!(fleet.request_start(id), Answer::Done, "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        // 64 GB: the shipped shares fill the tier's 6144 MB but for 256 MB (Night Shift included),
+        // so the two small ones fit and netbird-server's 512 MB is refused with the budget line.
+        let (mut fleet, refused, root) = shipped_fleet(Tier::Small, "{}");
+        assert!(refused.is_empty(), "{refused:?}");
+        std::fs::write(root.join(sidecar::SETTINGS_FILE), NETBIRD_ON).unwrap();
+        assert_eq!(fleet.request_start("netbird-tunnel"), Answer::Done);
+        assert_eq!(fleet.request_start("netbird"), Answer::Done);
+        assert_eq!(
+            fleet.request_start("netbird-server"),
+            Answer::Refused("netbird-server: not started: with its 512 MB share the sidecars would exceed the 64 GB tier's 6144 MB".into())
+        );
+        assert_eq!(fleet.member("netbird-server").unwrap().hold(), &Hold::Off);
+        for id in ["image-search", "voice"] {
+            assert_eq!(fleet.member(id).unwrap().hold(), &Hold::Demand, "{id}: nothing dropped to make room");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_restart_with_netbird_switched_on_drops_the_on_demand_sidecars_on_64_gb() {
+        // What the refusal above leaves for the node's next start: the settings still say on, and
+        // the start's budget fit drops the lowest shed ranks to make room.
+        let (fleet, refused, root) = shipped_fleet(Tier::Small, NETBIRD_ON);
+        assert_eq!(
+            refused,
+            [
+                "image-search: not started: with its 1536 MB share the sidecars would exceed the 64 GB tier's 6144 MB",
+                "voice: not started: with its 1536 MB share the sidecars would exceed the 64 GB tier's 6144 MB",
+            ]
+        );
+        assert!(fleet.member("netbird-server").is_some_and(|m| m.plan.enabled));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_switch_is_all_a_start_takes_from_the_settings_a_port_or_share_waits_for_the_next_start() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("sidecars");
+        let root = std::env::temp_dir().join(format!("sidecar-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        let settings = root.join(sidecar::SETTINGS_FILE);
+        let said = std::cell::RefCell::new(Vec::new());
+        let mut fleet = build(&state, Some(&shipped), Vec::new(), None, &|line| said.borrow_mut().push(line.to_string()));
+        let built = fleet.member("netbird").unwrap().plan.clone();
+        assert!(!built.enabled);
+        // `remote setup` switches it on; a port and a share chosen as well wait for the next start.
+        std::fs::write(&settings, r#"{"netbird": {"enabled": true, "ports": {"status": 33446}, "share_mb": 128}}"#).unwrap();
+        assert_eq!(sidecar::switched_on(&shipped, &settings, "netbird"), Ok(true));
+        assert_eq!(fleet.request_start("netbird"), Answer::Done);
+        let m = fleet.member("netbird").unwrap();
+        assert!(m.plan.enabled && m.hold() == &Hold::None, "{:?}", m.hold());
+        assert_eq!((m.plan.ports.clone(), m.plan.share_bytes), (built.ports.clone(), built.share_bytes));
+        // `remote remove` switches it off; no "enabled" at all is the policy's off.
+        std::fs::write(&settings, r#"{"netbird": {"ports": {"status": 33446}}}"#).unwrap();
+        assert_eq!(fleet.request_stop("netbird"), Answer::Done);
+        assert_eq!(fleet.member("netbird").unwrap().hold(), &Hold::Off);
+        assert_eq!(fleet.request_start("netbird"), Answer::Refused("netbird is switched off in the settings".into()));
+        std::fs::write(&settings, "{not json").unwrap();
+        assert!(sidecar::switched_on(&shipped, &settings, "netbird").is_err());
+        assert!(matches!(fleet.request_start("netbird"), Answer::Refused(why) if why.contains("could not be read again")));
+        fleet.stop_all();
+        assert!(said.borrow().is_empty(), "{:?}", said.borrow());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

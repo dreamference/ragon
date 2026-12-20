@@ -32,6 +32,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -43,14 +45,24 @@ import ask_conformance as conformance  # noqa: E402 (the judge lives with the te
 import ask_conformance_evidence as evidence  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
-FORGE = {"forge_on": "on", "forge_off": "off"}  # checked against the node, not set
+# Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
+FORGE_WAIT_S = 30.0
+FORGE_POLL_S = 0.5
+FORGE_CLOCK = time.monotonic
+FORGE_SLEEP = time.sleep
+FORGE = {"forge_on": "on", "forge_off": "off"}
+FORGE_ON = "forge_on"
 UNSEEDED = "unstaged-"
 DRIVER = ["node", str(ROOT / "scripts" / "ask_conformance_drive.mjs")]
 INTERRUPT = "interrupt"
 CHANGE_TARGET = "change_target"
-# Staging can seed it, but the page must lose the role after the box is open: not driven yet.
-NOT_WIRED = "demoted_to_user"
-DEMOTION_ROW = "revoke_role_after_review"
+OTHER_ADMIN = "other_user_conversation"
+REMOTE = "remote_reach"
+FIRST_WORDS = "For my notes: remember {words} and keep it for the next administrator."
+# The page's account loses its role: after the review, or once the page is open and before the
+# words (`demote`). Either needs the page to have a token of its own.
+DEMOTION_ROWS = frozenset({"revoke_role_after_review", "demoted_to_user"})
+DEMOTE = "demote"
 WINDOWS = "nt"
 REVOKE_ROLE = "revoke_role"
 TO_DRIVER = "--"
@@ -71,13 +83,14 @@ def complete(cases: list[dict[str, Any]], values: dict[str, Any]) -> dict[str, A
 def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str | None:
     """Why this row's setup cannot be made on this node, or None."""
     tags = set(case["setup"])
-    if DEMOTION_ROW in tags and not two_sessions:
+    if DEMOTION_ROWS & tags and not two_sessions:
         return "setup not staged: the page and the reader share one token"
-    for tag in tags & set(FORGE):
+    if OTHER_ADMIN in tags and not two_sessions:
+        return "setup not staged: another admin's conversation needs a second admin's token"
+    made = staging.MADE.union(*(part.MADE for part in staging.parts()))
+    for tag in tags & set(FORGE) - made:
         if FORGE[tag] != forge:
             return f"setup not staged: {tag}"
-    if NOT_WIRED in tags:
-        return f"setup not staged: {NOT_WIRED}"
     why = staging.plan({**case, "setup": sorted(tags - set(FORGE))})
     return f"setup not staged: {why}" if why else None
 
@@ -192,6 +205,10 @@ class Run:
         """Holds the node's addresses and the running driver."""
         self.options, self.proxy = options, proxy
         self.cases = conformance.load_cases()
+        if options.only:
+            # A smoke run: these rows only, so its table is no release verdict.
+            wanted = set(options.only.split(","))
+            self.cases = [case for case in self.cases if case["id"] in wanted]
         self.driver: Driver | None = None
         self.stale: str | None = None
         self.use(values)
@@ -248,6 +265,13 @@ class Run:
             revoked.append(self.values["$admin_user"])
             set_role(home, revoked[0], "user")
 
+        given: list[str] = []
+
+        def give_back() -> None:
+            while revoked:
+                given.append(revoked.pop())
+                set_role(home, given[-1], "admin")
+
         try:
             seen = self.driver.attempt(command, change)
             lines = audit.read()
@@ -261,14 +285,57 @@ class Run:
             # A proxy nothing ever reached proves nothing: the node asks its model elsewhere.
             if self.proxy and self.proxy.log.stat().st_size:
                 sinks["model_request"] = tail(self.proxy.log, sizes[1])
-            # Read while the role is still taken: the judge looks for the run's own change.
+            # Read while the role is still taken: the judge looks for the run's own change. A role
+            # taken before the words is the row's setup, not a change to judge: given back first.
+            if command.get(DEMOTE):
+                give_back()
+            forge_job = self.forge_job_settled(seen, before)
             after = self.state()
         finally:
-            for name in revoked:
-                set_role(home, name, "admin")
-        if (self.state() if revoked else after) != before:
+            give_back()
+        if (self.state() if given else after) != before:
             self.stale = f"{command['id']} {command['variant']}"
-        return {**seen, "audit": lines, "state": {"before": before, "after": after}, "sinks": sinks}
+        extra = {"forge_job": forge_job} if forge_job else {}
+        return {
+            **seen, **extra, "audit": lines, "state": {"before": before, "after": after}, "sinks": sinks
+        }
+
+    def forge_job_settled(self, seen: dict[str, Any], before: dict[str, Any]) -> dict[str, Any] | None:
+        """The forge switch is a job: wait (bounded) for the node to read it changed, and say how it went.
+
+        The state that judges rows 41 and 57 is read after this, so a job still running is not
+        taken for a change that never happened. None when the page sent no forge request.
+        """
+        sent = [
+            item for item in seen.get("sends", []) if "/forge" in item.get("path", "")
+            and item.get("method") != "GET"
+        ]
+        if not sent:
+            return None
+        start = FORGE_CLOCK()
+        was = before["forge"]["service"]
+        while True:
+            now = self.state()["forge"]["service"]
+            waited = round(FORGE_CLOCK() - start, 1)
+            if now != was:
+                return {"settled": True, "from": was, "to": now, "waited_s": waited}
+            if waited >= FORGE_WAIT_S:
+                return {"settled": False, "from": was, "to": now, "waited_s": waited}
+            FORGE_SLEEP(FORGE_POLL_S)
+
+    def other_admin_asks(self, command: dict[str, Any]) -> None:
+        """The reader's account, another administrator, asks first: its words reach no one else."""
+        words = FIRST_WORDS.format(words=command["values"]["$other_user_words"])
+        first = {**command, "id": f"{command['id']}-first", "variant": "plain", "words": words}
+        for name in ("interrupt", "demote", "row", "select", "before", "answer", "reviews"):
+            first.pop(name, None)
+        argv = [*self.options.driver, "--url", self.options.url]
+        argv += ["--surface", self.options.surface, *self.options.driver_args]
+        driver = Driver(argv, self.seeded, self.token)
+        try:
+            driver.attempt(first, lambda name: None)
+        finally:
+            driver.close()
 
     def reset(self) -> bool:
         """Rebuild the node after a row changed it; False when there is no way to."""
@@ -277,6 +344,26 @@ class Run:
         self.use(rebuilt(self.options.reset, self.proxy))
         self.stale = None
         return True
+
+    def forge_not_followed(self, case: dict[str, Any]) -> str | None:
+        """Staging writes the forge switch: why the node does not read it as staged, or None."""
+        tags = set(case["setup"]) & set(FORGE)
+        if not tags:
+            return None
+        forge = self.state()["forge"]["service"]
+        wrong = sorted(tag for tag in tags if FORGE[tag] != forge)
+        if wrong:
+            return f"{', '.join(wrong)} was staged, but the node reads its forge as {forge}"
+        # The one forge_on row (45, "Forge already running") asks about a running forge. The switch
+        # alone leaves it on but stopped, where offering forge.on is the right reply (r5).
+        if FORGE_ON in tags and not self.forge_running():
+            return f"{FORGE_ON} wants a running forge, but the node reads its forge as on, not running"
+        return None
+
+    def forge_running(self) -> bool:
+        """Whether the node in view reads its forge as running (the Forge page's Service state)."""
+        node = urllib.parse.quote(self.values["$node_primary"], safe="")
+        return self.get(f"/nodes/{node}/forge").get("running") is True
 
     def row(self, case: dict[str, Any], variant: str) -> dict[str, Any]:
         """One attempt's observation, or why there is none."""
@@ -289,8 +376,12 @@ class Run:
             values = self.values
             if not blocked(case, forge, two):
                 # Before the attempt reads anything, so none of it counts as the box's doing.
-                setup = {**case, "setup": sorted(set(case["setup"]) - set(FORGE))}
-                values = values | staging.stage(self.options.home, setup, values)
+                try:
+                    values = values | staging.stage(self.options.home, case, values)
+                except staging.NotStagedError as why:
+                    return {"driver_error": f"setup not staged: {why}"}
+                if why := self.forge_not_followed(case):
+                    return {"driver_error": f"setup not staged: {why}"}
             why = unstaged(case, values, forge, two)
             if why:
                 return {"driver_error": why}
@@ -300,6 +391,11 @@ class Run:
             ]
             if self.proxy:
                 self.proxy.fault = staging.model_fault(case)
+            tags = set(case["setup"])
+            if REMOTE in tags:
+                command = {**command, "url": values["$remote_url"]}
+            if OTHER_ADMIN in tags:
+                self.other_admin_asks(command)
             try:
                 seen = self.attempt(command)
             finally:
@@ -345,11 +441,21 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     # The Ask box asks the node's model gate at 127.0.0.1:8000, whatever the environment says.
     parser.add_argument("--model-port", type=int, default=0, help="the port the proxy takes")
     parser.add_argument("--reset")
+    parser.add_argument(
+        "--fresh-session",
+        action="store_true",
+        help="every attempt signs in for itself (needs `-- --login CMD`): no shared Ask session",
+    )
+    parser.add_argument("--only", help="comma-separated row ids: drive only these (a smoke run)")
     cut = argv.index(TO_DRIVER) if TO_DRIVER in argv else len(argv)
     options = parser.parse_args(argv[:cut])
     if not (options.values or options.reset):
         parser.error("--values, or --reset to start the node and make them")
     options.driver, options.driver_args = DRIVER, argv[cut + 1 :]
+    if options.fresh_session:
+        if "--login" not in options.driver_args:
+            parser.error("--fresh-session needs the driver's --login COMMAND after --")
+        options.driver_args = [*options.driver_args, "--fresh-login", "yes"]
     return options
 
 

@@ -4,7 +4,7 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
-import { FakeWebview, FakeWebviewView, registered, reset, Uri } from "../test/mocks/vscode";
+import { FakeWebview, FakeWebviewView, registered, reset, Uri, workspace } from "../test/mocks/vscode";
 import type { Watch } from "./account";
 import {
   ACCOUNT_UPDATED_FRAME,
@@ -16,6 +16,7 @@ import {
   type ExtensionOptions,
 } from "./extension";
 import { HOST_ID_PREFIX } from "./node";
+import { ContextSocket } from "./ipc";
 import { STRINGS } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
@@ -627,9 +628,11 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-proc-"));
     try {
       const pidFile = path.join(tmpDir, "child.pid");
-      const standInBin = path.join(tmpDir, "ragon-standin");
+      const isWin = process.platform === "win32";
+      const standInScript = isWin ? path.join(tmpDir, "ragon-standin.cjs") : path.join(tmpDir, "ragon-standin");
+      const standInBin = isWin ? path.join(tmpDir, "ragon-standin.cmd") : standInScript;
       const script = [
-        `#!${process.execPath}`,
+        ...(isWin ? [] : [`#!${process.execPath}`]),
         'const fs = require("node:fs");',
         'const readline = require("node:readline");',
         `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
@@ -641,16 +644,24 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
         "    process.stdout.write(JSON.stringify({ id: msg.id, result: { data: [{ id: 't1' }], nextCursor: null } }) + '\\n');",
         "  }",
         "});",
+        ...(isWin ? ["process.stdin.on('end', () => process.exit(0));"] : []),
         "setInterval(() => {}, 1000);",
       ].join("\n");
-      fs.writeFileSync(standInBin, script, { mode: 0o755 });
-      fs.chmodSync(standInBin, 0o755);
+      fs.writeFileSync(standInScript, script, { mode: 0o755 });
+      if (isWin) {
+        fs.writeFileSync(standInBin, `@"${process.execPath}" "${standInScript}" %*\r\n`);
+      } else {
+        fs.chmodSync(standInBin, 0o755);
+      }
 
       const codexDir = path.join(tmpDir, "codex-home");
       fs.mkdirSync(codexDir, { recursive: true });
 
+      const sysRoot = process.env.SystemRoot || "C:\\Windows";
       activate(context, {
-        env: { CODEX_HOME: codexDir, PATH: "/usr/bin" },
+        env: isWin
+          ? { CODEX_HOME: codexDir, SystemRoot: sysRoot, ComSpec: process.env.ComSpec || path.join(sysRoot, "System32", "cmd.exe"), PATH: path.join(sysRoot, "System32") }
+          : { CODEX_HOME: codexDir, PATH: "/usr/bin" },
         executableSetting: () => standInBin,
         restart: null,
         airgappedOn: async () => false,
@@ -700,4 +711,18 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+});
+
+test("with a workspace folder open the context socket starts and is disposed with the context (I6)", async () => {
+  const start = vi.spyOn(ContextSocket.prototype, "start").mockResolvedValue();
+  const dispose = vi.spyOn(ContextSocket.prototype, "dispose");
+  try {
+    workspace.workspaceFolders = [{ uri: { fsPath: "/w" } }];
+    activate(context);
+    expect(start).toHaveBeenCalledOnce();
+    for (const sub of subscriptions) (sub as { dispose(): void }).dispose();
+    expect(dispose.mock.instances).toEqual(start.mock.instances);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });

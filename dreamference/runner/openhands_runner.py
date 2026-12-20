@@ -68,8 +68,9 @@ class OpenHandsRunner:
             int: Subprocess exit code (0 for success).
         """
         # Docker would refuse the mount with an error about its mode rather than the path.
-        cwd = str(Path.cwd())
-        if DOCKER_VOLUME_SEPARATOR in cwd:
+        cwd_path = Path.cwd()
+        cwd = str(cwd_path)
+        if DOCKER_VOLUME_SEPARATOR in cwd[len(cwd_path.drive) :]:
             return self._refuse(
                 f"OpenHands cannot mount {cwd}: Docker reads a ':' in it as a separator.",
                 "Run it from a directory whose path has no ':'.",

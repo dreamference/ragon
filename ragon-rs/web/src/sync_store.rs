@@ -157,7 +157,7 @@ impl Chain {
             return None;
         }
         for (index, slot) in full.iter_mut().enumerate() {
-            *slot = u8::from_str_radix(full_hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
+            *slot = u8::try_from(crate::ascii_hex_u64(full_hex.get(index * 2..index * 2 + 2)?)?).ok()?;
         }
         Some(Chain { full, full_len, tail })
     }
@@ -1616,5 +1616,20 @@ mod tests {
         assert!(!enabled(&home) && hub_dir(&home).join("rollouts").exists());
         forget(&home).unwrap();
         assert!(!hub_dir(&home).exists());
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn resume_refuses_a_sign_or_non_ascii_digit_in_the_saved_hex() {
+        let good = "00".repeat(32);
+        assert!(Chain::resume(&good, 0, Vec::new()).is_some());
+        let plus = format!("+f{}", "00".repeat(31));
+        assert!(Chain::resume(&plus, 0, Vec::new()).is_none());
+        let wide = format!("\u{661}{}", "0".repeat(62));
+        assert!(Chain::resume(&wide, 0, Vec::new()).is_none());
     }
 }

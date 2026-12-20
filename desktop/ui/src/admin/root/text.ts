@@ -1,8 +1,9 @@
+import { localized, msg } from "../../i18n";
 /** English source for the root step. Keys are ready to move into i18n/en.json in one step. */
-export const rootText = {
+export const rootText = localized({
   "admin.root.title": "Root step",
   "admin.root.probing": "Checking the node's root helper.",
-  "admin.root.helper": (step: string) => `This step runs as root through the node's root helper: ${step}.`,
+  "admin.root.helper": (step: string) => msg("This step runs as root through the node's root helper: {step}.", { step }),
   "admin.root.run": "Run as root",
   "admin.root.manualIntro": "This node has no usable root helper. Run this command at the node, then check again:",
   "admin.root.installIntro": "To let Admin run root steps, install the helper at the node first:",
@@ -14,5 +15,5 @@ export const rootText = {
   "admin.root.failed": "The root step could not be completed.",
   "admin.root.cancel": "Cancel",
   "admin.root.close": "Close",
-} as const;
+} as const);
 export type RootKey = keyof typeof rootText;

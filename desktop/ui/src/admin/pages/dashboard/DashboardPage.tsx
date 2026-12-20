@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CheckStatus } from "../../CheckStatus";
 import { checkText } from "../../english";
+import { isolated } from "../../../i18n";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
 import { askAnchor, askRow } from "../../ask/anchors";
 import type { Area } from "../../english";
@@ -86,7 +87,7 @@ function nodeFieldStrings(card: NodeCardData) {
     memory: offline && card.memory.totalGb === 0 ? t.unavailableValue : t.memoryValue(card.memory.usedGb, card.memory.totalGb),
     gpu: offline && card.gpu.name === null ? t.unavailableValue : t.gpuValue(card.gpu.name, card.gpu.inUse),
     temperature: offline && card.temperatureC === null ? t.unavailableValue : t.temperatureValue(card.temperatureC),
-    version: offline && card.version === "—" ? t.unavailableValue : card.version,
+    version: offline && card.version === "—" ? t.unavailableValue : isolated(card.version),
     backup: offline && card.lastBackup.state === "none" && card.lastBackup.when === null
       ? t.unavailableValue
       : t.backupValue(card.lastBackup.state, card.lastBackup.when),
@@ -102,7 +103,7 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
   return <div className="admin-node-tags">
     {card.tags.length === 0 ? <span>{t.noTags}</span> : card.tags.map(tag => <span key={tag} className="admin-tag">
       <span>{tag}</span>
-      {canTag && <button type="button" disabled={busy} aria-label={`${t.removeTag(tag)} on ${card.name}`}
+      {canTag && <button type="button" disabled={busy} aria-label={t.removeTagOn(tag, card.name)}
         {...askRow("dashboard", "fleet.tag.remove", tag, card.id)}
         onClick={() => onTagRemove(card.id, tag)}>×</button>}
     </span>)}
@@ -110,7 +111,7 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
       event.preventDefault();
       if (draft.trim()) { onTagSet(card.id, draft); setDraft(""); }
     }}>
-      <input {...askAnchor("dashboard", "fleet.tag.set.tag", card.id)} aria-label={`${t.newTag} for ${card.name}`} value={draft} placeholder={t.newTag}
+      <input {...askAnchor("dashboard", "fleet.tag.set.tag", card.id)} aria-label={t.newTagFor(card.name)} value={draft} placeholder={t.newTag}
         autoComplete="off" onChange={event => setDraft(event.target.value)} />
       <button type="submit" disabled={busy || !draft.trim()}>{t.addTag}</button>
     </form>}
@@ -239,15 +240,15 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
   const versions = Array.from(new Set(state.cards.map(card => card.version).filter(v => v !== "—")));
   const healthKnown = state.fleetCheck.phase === "complete";
   const tiles: { area: Area; title: string; detail: string }[] = [
-    { area: "nodes", title: t.tileNames.nodes, detail: healthKnown ? `${onlineCount} of ${state.cards.length} online` : "—" },
-    { area: "server", title: t.tileNames.server, detail: healthKnown ? `${serversUp} serving · ${totalSessions} sessions` : "—" },
-    { area: "jobs", title: t.tileNames.jobs, detail: `${jobsCount} job(s)` },
-    { area: "accounts", title: t.tileNames.accounts, detail: session.user ? `Signed in: ${session.user}` : "Local admin" },
-    { area: "remote", title: t.tileNames.remote, detail: `${state.cards.length} fleet endpoint(s)` },
+    { area: "nodes", title: t.tileNames.nodes, detail: healthKnown ? t.tileOnline(onlineCount, state.cards.length) : "—" },
+    { area: "server", title: t.tileNames.server, detail: healthKnown ? t.tileServing(serversUp, totalSessions) : "—" },
+    { area: "jobs", title: t.tileNames.jobs, detail: t.tileJobs(jobsCount) },
+    { area: "accounts", title: t.tileNames.accounts, detail: session.user ? t.tileSignedIn(session.user) : t.tileLocalAdmin },
+    { area: "remote", title: t.tileNames.remote, detail: t.tileEndpoints(state.cards.length) },
     { area: "messengers", title: t.tileNames.messengers, detail: activeBridges.length ? activeBridges.join(", ") : t.bridgesOff },
-    { area: "updates", title: t.tileNames.updates, detail: versions.length ? versions.join(", ") : "—" },
-    { area: "host", title: t.tileNames.host, detail: healthKnown ? `${state.problems.length} active warning(s)` : "—" },
-    { area: "audit", title: t.tileNames.audit, detail: "Admin action log" },
+    { area: "updates", title: t.tileNames.updates, detail: versions.length ? isolated(versions.join(", ")) : "—" },
+    { area: "host", title: t.tileNames.host, detail: healthKnown ? t.tileWarnings(state.problems.length) : "—" },
+    { area: "audit", title: t.tileNames.audit, detail: t.tileAudit },
   ];
   const statusMessage = state.status
     ? (state.status.viewNodeId === node.id ? state.status.text : "")

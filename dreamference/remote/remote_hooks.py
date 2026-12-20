@@ -69,10 +69,97 @@ SECRET_BYTES: Final[int] = 32
 SECRET_LENGTH: Final[int] = 43
 URLSAFE_EXTRA: Final[str] = "-_"
 NOT_ANSWERING: Final[int] = 2
+WINDOWS_OS: Final[str] = "nt"
+WIN_DIR_REPARSE_MASK: Final[int] = 0x410
 
 
 def _say(text: str) -> None:
     sys.stdout.write(text + "\n")
+
+
+def _open_nofollow(path: Path, flags: int, mode: int = 0o600) -> int:
+    """Opens a regular file without following a symlink or reparse point at `path`."""
+    if os.name != WINDOWS_OS:
+        return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), mode)
+
+    import ctypes
+    import importlib
+    from ctypes import wintypes
+
+    ctypes_mod: Any = ctypes
+    msvcrt: Any = importlib.import_module("msvcrt")
+    win_dll: Any = ctypes_mod.WinDLL
+    win_error: Any = ctypes_mod.WinError
+    get_last_error: Any = ctypes_mod.get_last_error
+
+    generic_read = 0x80000000
+    generic_write = 0x40000000
+    share_all = 0x00000001 | 0x00000002 | 0x00000004
+    open_existing = 3
+    open_always = 4
+    flag_open_reparse_point = 0x00200000
+    file_type_disk = 1
+    attr_directory = 0x00000010
+    attr_reparse_point = 0x00000400
+
+    class ByHandleFileInfo(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", wintypes.FILETIME),
+            ("ftLastAccessTime", wintypes.FILETIME),
+            ("ftLastWriteTime", wintypes.FILETIME),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    kernel32 = win_dll("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create_file.restype = wintypes.HANDLE
+    get_file_type = kernel32.GetFileType
+    get_file_type.argtypes = [wintypes.HANDLE]
+    get_file_type.restype = wintypes.DWORD
+    get_file_info = kernel32.GetFileInformationByHandle
+    get_file_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(ByHandleFileInfo)]
+    get_file_info.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+
+    writable = bool(flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT))
+    access = (generic_read | generic_write) if writable else generic_read
+    disposition = open_always if (flags & os.O_CREAT) else open_existing
+    raw = create_file(
+        str(path), access, share_all, None, disposition, flag_open_reparse_point, None
+    )
+    invalid = ctypes.c_void_p(-1).value
+    if raw is None or raw == invalid:
+        raise win_error(get_last_error())
+    info = ByHandleFileInfo()
+    try:
+        if (
+            get_file_type(raw) != file_type_disk
+            or not get_file_info(raw, ctypes.byref(info))
+            or (info.dwFileAttributes & (attr_directory | attr_reparse_point)) != 0
+        ):
+            raise OSError("hooks file has unsafe permissions or type")
+        crt_flags = (os.O_RDWR if writable else os.O_RDONLY) | getattr(os, "O_BINARY", 0)
+        return int(msvcrt.open_osfhandle(raw, crt_flags))
+    except BaseException:
+        close_handle(raw)
+        raise
 
 
 class RemoteHooks:
@@ -110,13 +197,8 @@ class RemoteHooks:
 
     @staticmethod
     def _read_file(path: Path, limit: int, private: bool = False) -> str:
-        flags = (
-            os.O_RDONLY
-            | getattr(os, "O_BINARY", 0)
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-        )
-        with os.fdopen(os.open(path, flags), "rb") as handle:
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(_open_nofollow(path, flags), "rb") as handle:
             mode = os.fstat(handle.fileno()).st_mode
             if not stat.S_ISREG(mode) or (private and hasattr(os, "getuid") and mode & 0o077):
                 raise OSError("hooks file has unsafe permissions or type")
@@ -132,14 +214,22 @@ class RemoteHooks:
         Returns:
             str: The secret (43 characters of base64url).
         """
+        secret_path = RemoteSettings.path(SECRET_FILE)
         try:
-            current = cls._read_file(RemoteSettings.path(SECRET_FILE), 45, private=True).strip()
+            current = cls._read_file(secret_path, 45, private=True).strip()
         except (OSError, UnicodeError):
             current = ""
         if len(current) == SECRET_LENGTH and all(
             c.isalnum() or c in URLSAFE_EXTRA for c in current
         ):
             return current
+        if os.name == WINDOWS_OS:
+            try:
+                attrs = getattr(secret_path.lstat(), "st_file_attributes", 0)
+                if attrs & WIN_DIR_REPARSE_MASK == WIN_DIR_REPARSE_MASK:
+                    secret_path.rmdir()
+            except OSError:
+                pass
         secret = secrets.token_urlsafe(SECRET_BYTES)
         RemoteSettings.write_private(SECRET_FILE, secret + "\n")
         return secret
@@ -317,8 +407,8 @@ class RemoteHooks:
     def _lock() -> Iterator[None]:
         folder = RemoteSettings.folder()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(folder / "hooks.lock", flags, 0o600), "r+b") as handle:
+        flags = os.O_RDWR | os.O_CREAT
+        with os.fdopen(_open_nofollow(folder / "hooks.lock", flags, 0o600), "r+b") as handle:
             FileLock.lock(handle)
             try:
                 yield
@@ -522,8 +612,10 @@ class RemoteHooks:
             return 0
         _say(f"hooks: on, {name}")
         secret = RemoteSettings.path(SECRET_FILE)
-        private = secret.is_file() and (
-            not hasattr(os, "getuid") or not secret.stat().st_mode & 0o077
+        private = (
+            not secret.is_symlink()
+            and secret.is_file()
+            and (not hasattr(os, "getuid") or not secret.stat().st_mode & 0o077)
         )
         _say(f"  path secret: {'present, private' if private else 'missing or readable by others'}")
         tunnel_unit = RemoteTunnel.unit_path()

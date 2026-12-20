@@ -1766,6 +1766,12 @@
   },
   {
    "page": "keys",
+   "id": "keys",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "keys",
    "id": "keys.filter-scope",
    "kind": "control",
    "perNode": false
@@ -1978,6 +1984,29 @@
    "id": "node.primary",
    "kind": "action",
    "action": "node.primary",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "node.remove",
+   "kind": "action",
+   "action": "node.remove",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "node.remove.name",
+   "kind": "field",
+   "action": "node.remove",
+   "field": "name",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "node.remove.wipe",
+   "kind": "field",
+   "action": "node.remove",
+   "field": "wipe",
    "perNode": false
   },
   {
@@ -2265,7 +2294,7 @@
   {
    "id": "status",
    "cli": "ragon-admin status",
-   "help": "Display local GB10 hardware & agent connection status",
+   "help": "Display local DGX Spark hardware & agent connection status",
    "route": {
     "operationId": "status",
     "method": "GET",
@@ -2363,7 +2392,7 @@
   {
    "id": "server.start",
    "cli": "ragon-admin server start",
-   "help": "Launch the local model server optimized for GB10 unified memory",
+   "help": "Launch the local model server optimized for DGX Spark unified memory",
    "route": {
     "operationId": "server.start",
     "method": "POST",
@@ -2392,7 +2421,7 @@
      "kind": "pick:server.engines",
      "optional": true,
      "pageOnly": false,
-     "help": "Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model since 0.9.0; SGLang with `sglang`).",
+     "help": "Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`).",
      "helpKey": "server.start.engine"
     },
     "noGate": {
@@ -2490,7 +2519,7 @@
      "kind": "pick:server.moe-backend",
      "optional": true,
      "pageOnly": false,
-     "help": "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice",
+     "help": "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice",
      "helpKey": "server.start.moeBackend"
     },
     "toolCallParser": {
@@ -2525,7 +2554,7 @@
      "kind": "int:256..1048576",
      "optional": true,
      "pageOnly": false,
-     "help": "Max tokens per batch for chunked prefill (GB10 optimization)",
+     "help": "Max tokens per batch for chunked prefill (DGX Spark optimization)",
      "helpKey": "server.start.maxNumBatchedTokens"
     },
     "enableAutoToolChoice": {
@@ -2847,7 +2876,7 @@
      "kind": "bool",
      "optional": false,
      "pageOnly": false,
-     "help": "Pre-download all qualified GB10 models",
+     "help": "Pre-download all qualified DGX Spark models",
      "helpKey": "model.download.all"
     },
     "tensorize": {
@@ -3471,7 +3500,15 @@
     "cancel": true,
     "destructive": false
    },
-   "undo": null,
+   "undo": {
+    "action": "node.remove",
+    "carries": [],
+    "controls": [
+     "nodes/node.remove",
+     "nodes/node.remove.name",
+     "nodes/node.remove.wipe"
+    ]
+   },
    "proposable": false,
    "helpKey": "node.add",
    "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
@@ -3505,15 +3542,21 @@
      "helpKey": "node.remove.wipe"
     }
    },
-   "scope": "node",
+   "scope": "primary",
    "flags": {
     "long": true,
     "cuts": false,
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/node.remove",
+    "nodes/node.remove.name",
+    "nodes/node.remove.wipe"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -3526,9 +3569,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.remove",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.remove"
   },
   {
    "id": "node.reboot",
@@ -4229,7 +4271,7 @@
   {
    "id": "node.provision",
    "cli": "ragon-admin node provision",
-   "help": "Set up new GB10s from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update",
+   "help": "Set up new DGX Sparks from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update",
    "route": {
     "operationId": "node.provision",
     "method": "POST",
@@ -5085,7 +5127,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.reset.name"
     },
     "channel": {
@@ -5197,7 +5239,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.remove.name"
     }
    },
@@ -5645,7 +5687,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.promote.name"
     }
    },
@@ -5703,7 +5745,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.demote.name"
     }
    },
@@ -5964,7 +6006,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.key.name"
     },
     "keyName": {
@@ -6179,7 +6221,7 @@
      "kind": "upload:json:1048576",
      "optional": false,
      "pageOnly": true,
-     "help": "",
+     "help": "The export file to import",
      "helpKey": "node.user.import.file"
     }
    },
@@ -6293,7 +6335,7 @@
      ],
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The enterprise sign-in mode to set",
      "helpKey": "node.sso.mode.mode"
     },
     "acknowledge": {
@@ -6666,7 +6708,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.sso.temp-password.name"
     }
    },
@@ -6716,7 +6758,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.sso.approve-link.name"
     }
    },
@@ -14823,7 +14865,7 @@
      "kind": "int:1..24",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "Hours between rechecks",
      "helpKey": "node.sso.recheck.interval.hours"
     }
    },
@@ -15277,7 +15319,7 @@
     {
      "name": "--model",
      "dest": "model",
-     "help": "Model name served on vLLM GB10 endpoint"
+     "help": "Model name served on vLLM DGX Spark endpoint"
     },
     {
      "name": "--vllm-host",
@@ -15320,7 +15362,7 @@
     {
      "name": "--model",
      "dest": "model",
-     "help": "Model name served on vLLM GB10 endpoint"
+     "help": "Model name served on vLLM DGX Spark endpoint"
     },
     {
      "name": "--draft-model",
@@ -15363,7 +15405,7 @@
   },
   {
    "path": "status",
-   "help": "Display local GB10 hardware & agent connection status",
+   "help": "Display local DGX Spark hardware & agent connection status",
    "options": [],
    "action": "status"
   },
@@ -15415,7 +15457,7 @@
     {
      "name": "--all",
      "dest": "all",
-     "help": "Pre-download all qualified GB10 models"
+     "help": "Pre-download all qualified DGX Spark models"
     },
     {
      "name": "--tensorize, --no-tensorize",
@@ -15494,7 +15536,7 @@
   },
   {
    "path": "server start",
-   "help": "Launch the local model server optimized for GB10 unified memory",
+   "help": "Launch the local model server optimized for DGX Spark unified memory",
    "options": [
     {
      "name": "--model",
@@ -15509,7 +15551,7 @@
     {
      "name": "--engine",
      "dest": "engine",
-     "help": "Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model since 0.9.0; SGLang with `sglang`).",
+     "help": "Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`).",
      "choices": [
       "ragon",
       "sglang"
@@ -15578,12 +15620,12 @@
     {
      "name": "--moe-backend",
      "dest": "moe_backend",
-     "help": "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice"
+     "help": "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice"
     },
     {
      "name": "--max-num-batched-tokens",
      "dest": "max_num_batched_tokens",
-     "help": "Max tokens per batch for chunked prefill (GB10 optimization)"
+     "help": "Max tokens per batch for chunked prefill (DGX Spark optimization)"
     },
     {
      "name": "--guided-decoding-backend",
@@ -16595,7 +16637,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--no-password",
@@ -16617,17 +16659,17 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "kind",
      "dest": "kind",
-     "help": ""
+     "help": "The kind of identity to bind"
     },
     {
      "name": "identity",
      "dest": "identity",
-     "help": ""
+     "help": "The identity to bind to the account"
     }
    ],
    "action": null
@@ -16639,17 +16681,29 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "kind",
      "dest": "kind",
-     "help": ""
+     "help": "The kind of identity to bind"
     },
     {
      "name": "identity",
      "dest": "identity",
-     "help": ""
+     "help": "The identity to bind to the account"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node user rekey-bridges",
+   "help": "Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it)",
+   "options": [
+    {
+     "name": "--dry-run",
+     "dest": "dry_run",
+     "help": "Only list the bindings"
     }
    ],
    "action": null
@@ -16661,7 +16715,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": "node.user.reset"
@@ -16673,7 +16727,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": "node.user.remove"
@@ -16685,7 +16739,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": "node.user.promote"
@@ -16697,7 +16751,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": "node.user.demote"
@@ -16709,7 +16763,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--name",
@@ -16788,7 +16842,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--port",
@@ -16832,7 +16886,7 @@
     {
      "name": "--days",
      "dest": "days",
-     "help": ""
+     "help": "How many days back"
     },
     {
      "name": "--unauthenticated",
@@ -16867,7 +16921,7 @@
     {
      "name": "file",
      "dest": "file",
-     "help": ""
+     "help": "The export file to import"
     }
    ],
    "action": "node.user.import"
@@ -17010,7 +17064,7 @@
     {
      "name": "file",
      "dest": "file",
-     "help": ""
+     "help": "The certificate authority file (default: read it from standard input)"
     },
     {
      "name": "--clear",
@@ -17051,7 +17105,7 @@
     {
      "name": "mode",
      "dest": "mode",
-     "help": "",
+     "help": "The enterprise sign-in mode to set",
      "choices": [
       "off",
       "optional",
@@ -17102,7 +17156,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--admin",
@@ -17148,7 +17202,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--admin",
@@ -17194,7 +17248,7 @@
     {
      "name": "hours",
      "dest": "hours",
-     "help": ""
+     "help": "Hours between rechecks"
     },
     {
      "name": "--admin",
@@ -17276,12 +17330,12 @@
     {
      "name": "claim",
      "dest": "claim",
-     "help": ""
+     "help": "The identity-provider claim to match"
     },
     {
      "name": "value",
      "dest": "value",
-     "help": ""
+     "help": "The value the claim must have"
     },
     {
      "name": "--admin",
@@ -17315,7 +17369,7 @@
     {
      "name": "--self",
      "dest": "primary_self",
-     "help": ""
+     "help": "Make this node the primary"
     }
    ],
    "action": "node.primary"
@@ -17345,7 +17399,7 @@
     {
      "name": "emergency_verb",
      "dest": "emergency_verb",
-     "help": "",
+     "help": "The emergency action to run",
      "choices": [
       "status",
       "restart",
@@ -17710,12 +17764,12 @@
   },
   {
    "path": "node provision",
-   "help": "Set up new GB10s from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update",
+   "help": "Set up new DGX Sparks from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update",
    "options": [
     {
      "name": "hosts",
      "dest": "hosts",
-     "help": "Host names, addresses or paired nodes; none lists unprovisioned GB10s on the network"
+     "help": "Host names, addresses or paired nodes; none lists unprovisioned DGX Sparks on the network"
     },
     {
      "name": "--all",
@@ -18070,7 +18124,7 @@
     {
      "name": "profile_args",
      "dest": "profile_args",
-     "help": ""
+     "help": "Arguments passed through to the profile command"
     }
    ],
    "action": null,
@@ -18198,6 +18252,72 @@
    "help": "Show each search engine's state (ok, failing, suspended)",
    "options": [],
    "action": "searxng.status"
+  },
+  {
+   "path": "advisor",
+   "help": "Set up, check or remove the Advisor (two-box larger model)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "advisor setup",
+   "help": "Measure the link, fetch this box's half of the model, switch to text-only",
+   "options": [
+    {
+     "name": "--half",
+     "dest": "half",
+     "help": "",
+     "choices": [
+      "0",
+      "1"
+     ]
+    },
+    {
+     "name": "--peer",
+     "dest": "peer",
+     "help": "The other advisor box"
+    },
+    {
+     "name": "--keep-desktop",
+     "dest": "keep_desktop",
+     "help": "Do not switch the box to text-only"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "advisor status",
+   "help": "Show the Advisor's state",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "advisor remove",
+   "help": "Remove the Advisor; the model stays on disk",
+   "options": [
+    {
+     "name": "--purge",
+     "dest": "purge",
+     "help": "Also delete the model"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "advisor text-only",
+   "help": "Switch this box to text-only (on) or back to the desktop (off)",
+   "options": [
+    {
+     "name": "state",
+     "dest": "state",
+     "help": "",
+     "choices": [
+      "on",
+      "off"
+     ]
+    }
+   ],
+   "action": null
   },
   {
    "path": "google",
@@ -18595,7 +18715,7 @@
     {
      "name": "state",
      "dest": "state",
-     "help": "",
+     "help": "Turn the push notifications on or off",
      "choices": [
       "on",
       "off"
@@ -18645,6 +18765,11 @@
      "name": "--ca-scope",
      "dest": "ca_scope",
      "help": "The domain the node's new CA may sign under (default: the parent of the box's name)"
+    },
+    {
+     "name": "--narrow-ca",
+     "dest": "narrow_ca",
+     "help": "Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again"
     },
     {
      "name": "--box-only",
@@ -18827,6 +18952,146 @@
    ],
    "action": null,
    "noPage": "Admin mode replaces it"
+  },
+  {
+   "path": "web public",
+   "help": "The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public schedule-renewal",
+   "help": "Arm the renewal timer for the running public page",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public status",
+   "help": "The certificate, the setting, the timer",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public renew",
+   "help": "What the renewal timer runs: renew when due, send the expiry notice",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "cloud",
+   "help": "Turn cloud tasks on or off on this node and manage task environments",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "cloud on",
+   "help": "Enable cloud tasks on this node's gate",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud off",
+   "help": "Disable cloud tasks on this node's gate",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud status",
+   "help": "Show cloud-task switch, role, environments and queues",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud tick",
+   "help": "Claim waiting spooled jobs and retry held reports once",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud environments",
+   "help": "Manage primary cloud-task environments",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "cloud environments add",
+   "help": "Register a named git repository environment",
+   "options": [
+    {
+     "name": "label",
+     "dest": "label",
+     "help": "Environment label"
+    },
+    {
+     "name": "repo_url",
+     "dest": "repo_url",
+     "help": "Remote git repository URL"
+    },
+    {
+     "name": "--setup",
+     "dest": "setup",
+     "help": "Optional bounded setup script"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud environments list",
+   "help": "List registered environments",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud environments remove",
+   "help": "Remove an unused environment",
+   "options": [
+    {
+     "name": "env_id",
+     "dest": "env_id",
+     "help": "Environment identifier (env_<hex>)"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
   }
  ],
  "noPage": {

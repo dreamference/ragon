@@ -37,8 +37,11 @@ INDEX_ARG: Final[str] = "index"
 NON_INTERACTIVE: Final[frozenset] = frozenset(
     {
         "exec",
+        "admin-exec",
         "pair",
         "server",
+        "relay-forward",
+        "advise",
         "e",
         "app-server",
         "mcp-server",

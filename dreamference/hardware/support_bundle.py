@@ -1999,7 +1999,7 @@ class SupportBundle:
     def _read_tail_bytes(path: Path, max_bytes: int) -> tuple[bytes, bool] | None:
         if max_bytes <= 0:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         try:
             fd = os.open(path, flags)
         except OSError:
@@ -2019,7 +2019,7 @@ class SupportBundle:
 
     @staticmethod
     def _read_regular_bytes(path: Path, max_bytes: int) -> bytes:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         try:
             fd = os.open(path, flags)
         except OSError as exc:

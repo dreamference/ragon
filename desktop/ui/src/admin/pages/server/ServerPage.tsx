@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { CheckStatus, useCheck, type CheckedValue, type CheckMode } from "../../CheckStatus";
 import { ActionForm } from "../../ActionForm";
+import { formatAdminNumber } from "../../../i18n";
 import { en } from "../../english";
 import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
 
@@ -9,7 +10,7 @@ const tailLines = 30;
 
 function count(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? value.toLocaleString("en", { maximumFractionDigits: 1 }) : en.serverUnavailable;
+    ? formatAdminNumber(value, { maximumFractionDigits: 1 }) : en.serverUnavailable;
 }
 
 function gib(value: unknown): string {
@@ -21,10 +22,14 @@ function asFields(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
-const eventLabels = new Map([
-  ["start", en.serverStarted], ["stop", en.serverStopped], ["restart", en.serverRestarted],
-  ["oom", en.serverOutOfMemory], ["die", en.serverExited],
-]);
+function eventLabel(event: unknown): string | undefined {
+  return event === "start" ? en.serverStarted
+    : event === "stop" ? en.serverStopped
+    : event === "restart" ? en.serverRestarted
+    : event === "oom" ? en.serverOutOfMemory
+    : event === "die" ? en.serverExited
+    : undefined;
+}
 
 export function serverControlPort(summary: CheckedValue<Record<string, unknown>>): number | undefined {
   const port = summary.phase === "complete" ? summary.value?.port : undefined;
@@ -45,7 +50,7 @@ export function ServerPage({ node, session, transport, openJob }: {
   const refreshLogs = useCallback((mode: CheckMode = "interactive") => runLogs(async () => {
     const events = asFields(await transport.read(node.id, "server.logs", { lines: tailLines }))?.events;
     if (!Array.isArray(events)) throw new Error(en.serverUnavailable);
-    return events.slice(-tailLines).filter(event => eventLabels.has(event));
+    return events.slice(-tailLines).filter(event => eventLabel(event) !== undefined);
   }, mode), [node.id, transport, runLogs]);
 
   useEffect(() => {
@@ -99,12 +104,12 @@ export function ServerPage({ node, session, transport, openJob }: {
         <dt>{en.serverMemory}</dt><dd>{gib(status?.mem_available_bytes)}</dd>
         <dt>{en.serverPool}</dt><dd>{pagePool}</dd>
         <dt>{en.serverQueue}</dt><dd>{count(status?.queue)}</dd>
-        <dt>{en.serverErrors}</dt><dd>{recentErrors ? recentErrors.map(event => eventLabels.get(event)).join(", ") || en.serverNone : en.serverUnavailable}</dd>
+        <dt>{en.serverErrors}</dt><dd>{recentErrors ? recentErrors.map(event => eventLabel(event)).join(", ") || en.serverNone : en.serverUnavailable}</dd>
       </dl>
       <h3>{en.serverLogTail}</h3>
       <CheckStatus id="server-events" check={logs} retry={refreshLogs} stale />
       <pre tabIndex={0} aria-label={en.serverLogTail} style={{ maxBlockSize: "12rem", overflow: "auto" }}>
-        {events ? events.map(event => eventLabels.get(event)).join("\n") || en.serverNone : en.serverUnavailable}
+        {events ? events.map(event => eventLabel(event)).join("\n") || en.serverNone : en.serverUnavailable}
       </pre>
     </section>
     {start ? <>

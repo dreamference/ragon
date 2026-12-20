@@ -369,7 +369,9 @@ impl OpenverseImages {
             let detail = payload.detail.as_deref().map(str::trim).unwrap_or("");
             let lower = detail.to_ascii_lowercase();
             if lower.contains("throttl")
-                || lower.contains("rate")
+                || lower.contains("rate limit")
+                || lower.contains("rate-limit")
+                || lower.contains("rate_limit")
                 || lower.contains("token")
                 || lower.contains("credential")
                 || lower.contains("permission")
@@ -593,6 +595,20 @@ struct BingCard {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn openverse_error_text_with_generate_is_a_parse_error_not_a_refusal() {
+        let body = br#"{"detail":"Could not generate results"}"#;
+        assert!(matches!(
+            OpenverseImages::parse(body),
+            Err(EngineError::Parse(_))
+        ));
+        let body = br#"{"detail":"Request was throttled"}"#;
+        assert!(matches!(
+            OpenverseImages::parse(body),
+            Err(EngineError::Refused { .. })
+        ));
+    }
+
     use super::*;
     use crate::engines::media::block_on_ready;
     use std::{collections::BTreeMap, time::Duration};

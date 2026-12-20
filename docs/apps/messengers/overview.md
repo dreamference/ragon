@@ -1,6 +1,6 @@
 # Phone messengers
 
-You can ask Ragon questions from your phone, through **Signal**, **Matrix**, **Telegram** or **Discord**.
+You can ask Ragon questions from your phone, through **Signal**, **Matrix**, **Telegram**, **Discord**, **KakaoTalk** or **WeChat**.
 A question you send becomes an Ask chat on the node, the same kind `ragon web` opens, and the
 answer comes back in the same chat.
 
@@ -14,13 +14,15 @@ anywhere. When one is on, `ragon-admin audit egress` lists it in every report as
 | **Matrix** | Your own homeserver on the node, reached over your tailnet. | `ragon-admin matrix start`, then `ragon chat start` | `ragon chat stop`, `ragon-admin matrix stop` |
 | **Telegram** | Less private: messages pass through Telegram's servers unencrypted. | `ragon chat telegram setup`, then `ragon chat start` | `ragon chat telegram off` |
 | **Discord** | The least private: Discord keeps every message, unencrypted, with your account. | `ragon chat discord setup`, then `ragon chat start` | `ragon chat discord off` |
+| **KakaoTalk** | Not private: Kakao reads every message, unencrypted. Needs the [hooks name](kakaotalk.md). | `ragon chat kakao setup`, then `ragon chat start` | `ragon chat kakao off` |
+| **WeChat** | Not private: Tencent reads every message, unencrypted. Through Tencent's ClawBot plugin. | `ragon chat wechat setup`, then `ragon chat start` | `ragon chat wechat off` |
 
 All of them need `ragon web` running on the node (`ragon web start`). The air gap applies to the
-three that leave the machine. At `/airgapped on`, Signal sends nothing, not even a read receipt, and
-Telegram and Discord pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
+five that leave the machine. At `/airgapped on`, Signal sends nothing, not even a read receipt, and
+Telegram, Discord, KakaoTalk and WeChat pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
 working, because its homeserver is on the node and has no route out.
 
-Looking for WeChat with a third-party client instead? That is not part of Ragon and is against WeChat's terms; see the [add-on page](../../messengers-wechat-addon.md), after reading the warning at its top.
+Setup pages: [KakaoTalk](kakaotalk.md) and [WeChat](wechat.md). Looking for WeChat with a third-party client instead? That is not part of Ragon and is against WeChat's terms; see the [add-on page](../../messengers-wechat-addon.md), after reading the warning at its top.
 
 **Matrix, Telegram and Discord are previews.** They are tested against stand-ins of a homeserver,
 of Telegram's Bot API and of Discord's API and Gateway, not yet against the real services. Signal has been used with a real account and

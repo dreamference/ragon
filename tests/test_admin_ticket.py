@@ -85,31 +85,38 @@ def test_an_issued_ticket_verifies_with_the_public_key_in_its_namespace_only(key
     ticket = RootTicket.issue(str(key), "job-1", "node-a", "power", ["reboot"])
     body, _, signature = ticket.partition("-----BEGIN SSH SIGNATURE-----")
     sig = tmp_path / "sig"
-    sig.write_text("-----BEGIN SSH SIGNATURE-----" + signature)
-    public = Path(f"{key}.pub").read_text().split()[:2]
+    sig.write_text("-----BEGIN SSH SIGNATURE-----" + signature, encoding="utf-8", newline="\n")
+    public = Path(f"{key}.pub").read_text(encoding="utf-8").split()[:2]
     signers = tmp_path / "signers"
-    signers.write_text('t namespaces="ragon-admin-ticket" ' + " ".join(public) + "\n")
+    signers.write_text(
+        't namespaces="ragon-admin-ticket" ' + " ".join(public) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     def verify(namespace):
-        return subprocess.run(
-            [
-                "ssh-keygen",
-                "-Y",
-                "verify",
-                "-f",
-                str(signers),
-                "-I",
-                "t",
-                "-n",
-                namespace,
-                "-s",
-                str(sig),
-            ],
-            input=body,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).returncode
+        payload = tmp_path / "ticket_payload"
+        payload.write_text(body, encoding="utf-8", newline="\n")
+        with payload.open("rb") as handle:
+            return subprocess.run(
+                [
+                    RootTicket.keygen_executable(),
+                    "-Y",
+                    "verify",
+                    "-f",
+                    str(signers),
+                    "-I",
+                    "t",
+                    "-n",
+                    namespace,
+                    "-s",
+                    str(sig),
+                ],
+                stdin=handle,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            ).returncode
 
     assert verify("ragon-admin-ticket") == 0
     assert verify("ragon-release") != 0
@@ -178,3 +185,21 @@ def test_every_refusal_key_has_its_text():
         assert f"refused.{key}" in MESSAGES
     assert str(RootTicketError("verb", verb="probe")).startswith("probe is not")
     assert time.time() > 0
+
+
+def test_keygen_executable_is_plain_ssh_keygen_off_windows(monkeypatch):
+    monkeypatch.setattr(root_ticket, "WINDOWS_OS", "nt")
+    monkeypatch.setattr(root_ticket.shutil, "which", lambda _name: "/should/not/be/used")
+    assert RootTicket.keygen_executable() == "ssh-keygen"
+
+
+def test_keygen_executable_prefers_the_git_openssh_tool_on_windows(monkeypatch):
+    monkeypatch.setattr(root_ticket, "WINDOWS_OS", root_ticket.os.name)
+    monkeypatch.setattr(root_ticket.shutil, "which", lambda name: name)
+    assert RootTicket.keygen_executable() == root_ticket.GIT_OPENSSH_KEYGEN
+
+
+def test_keygen_executable_falls_back_when_git_is_not_installed_on_windows(monkeypatch):
+    monkeypatch.setattr(root_ticket, "WINDOWS_OS", root_ticket.os.name)
+    monkeypatch.setattr(root_ticket.shutil, "which", lambda _name: None)
+    assert RootTicket.keygen_executable() == "ssh-keygen"

@@ -7,6 +7,7 @@ here reaches Google or Docker.
 
 import io
 import json
+import os
 import pathlib
 import subprocess
 import urllib.error
@@ -522,7 +523,11 @@ def test_the_container_is_on_the_sidecar_network_published_on_loopback():
     joined = " ".join(command)
     assert "--network dreamference-sidecars" in joined
     assert "-p 127.0.0.1:8767:8000" in joined
-    assert "--user" in command and command[command.index("-e") + 1] == "RAGON_GMAIL_SECRET"
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        assert "--user" in command
+    else:
+        assert "--user" not in command
+    assert command[command.index("-e") + 1] == "RAGON_GMAIL_SECRET"
     assert command[-2:] == ["python3", "/config/service.py"]
 
 

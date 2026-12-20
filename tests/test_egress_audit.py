@@ -11,6 +11,7 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -22,11 +23,32 @@ from dreamference.audit import (
     StraceParser,
     TuiSession,
 )
-from dreamference.audit.egress_audit import IMAGE_PROMPT
+from dreamference.audit.egress_audit import ADMIN_BIN_NAME, IMAGE_PROMPT
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED
 
 FIXTURES = os.fspath(Path(__file__).resolve().parent / "fixtures" / "egress")
 ALLOWED = EgressAudit.allowed_ports("http://localhost:8000")
+
+
+def _write_python_standin(directory: Path, name: str, body: str) -> Path:
+    """Writes a runnable cross-platform Python executable stand-in in `directory`."""
+    lines = body.splitlines(keepends=True)
+    if lines and lines[0].startswith("#!"):
+        body = "".join(lines[1:])
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        with tempfile.TemporaryDirectory() as src_dir:
+            Path(src_dir, name).write_text(f"#!python\n{body}", encoding="utf-8", newline="\n")
+            maker = ScriptMaker(src_dir, str(directory))
+            maker.clobber = True
+            maker.executable = sys.executable
+            return Path(maker.make(name)[0])
+    path = directory / name
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+    return path
 
 
 def fixture(name: str) -> EgressTrace:
@@ -201,10 +223,10 @@ def test_the_audit_runs_the_session_in_a_throwaway_repository_and_home(
 ):
     # A stand-in for strace: it records how it was called and plays back the recorded trace.
     calls = tmp_path / "calls.json"
-    strace = tmp_path / "bin" / "strace"
-    strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
-import json, os, shutil, sys
+    strace = _write_python_standin(
+        tmp_path / "bin",
+        "strace",
+        f"""import json, os, shutil, sys
 args = sys.argv[1:]
 json.dump({{"args": args, "cwd": os.getcwd(), "CODEX_HOME": os.environ.get("CODEX_HOME"),
            "config": open(os.environ["DREAMFERENCE_CONFIG_PATH"]).read(),
@@ -214,8 +236,8 @@ json.dump({{"args": args, "cwd": os.getcwd(), "CODEX_HOME": os.environ.get("CODE
            "worktree": os.environ.get("DREAMFERENCE_RAGON_WORKTREE")}}, open({str(calls)!r}, "w"))
 shutil.copy({os.fspath(Path(FIXTURES, "exec_pass.strace"))!r}, args[args.index("-o") + 1])
 open(args[len(args) - 2], "w").write("pong")
-""")
-    strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
+""",
+    )
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     home = tmp_path / "codex-home"
     monkeypatch.setenv("CODEX_HOME", str(home))
@@ -263,7 +285,7 @@ open(args[len(args) - 2], "w").write("pong")
     }
     assert result["codex_tag"].startswith("rust-v")
     # /opt/ragon is not the installed build: no build key and no patch list are credited to it.
-    assert result["ragon_bin"] == "/opt/ragon" and result["build_key"] == ""
+    assert result["ragon_bin"] == os.path.realpath("/opt/ragon") and result["build_key"] == ""
     assert result["build_matches_checkout"] is False and result["patches"] is None
 
 
@@ -274,7 +296,7 @@ def test_the_identity_names_the_traced_binary_and_credits_patches_only_to_a_matc
 
     install = tmp_path / "install"
     (install / "bin").mkdir(parents=True)
-    installed = install / "bin" / builder.BRANDED_EXECUTABLE_NAME
+    installed = install / "bin" / (builder.BRANDED_EXECUTABLE_NAME + builder.EXE_SUFFIX)
     installed.write_bytes(b"installed")
     scratch = tmp_path / "scratch-ragon"
     scratch.write_bytes(b"without 0015")
@@ -325,10 +347,10 @@ def test_the_web_audit_traces_the_server_while_an_untraced_client_asks_it(
     # A stand-in for strace that plays `ragon web serve`: it records how it was called, writes the
     # server file the audit waits for, plays back the recorded trace, and serves until stopped.
     calls = tmp_path / "calls.json"
-    strace = tmp_path / "bin" / "strace"
-    strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
-import json, os, shutil, signal, sys, time
+    strace = _write_python_standin(
+        tmp_path / "bin",
+        "strace",
+        f"""import json, os, shutil, signal, sys, time
 args = sys.argv[1:]
 json.dump({{"args": args, "HOME": os.environ["HOME"], "XDG_RUNTIME_DIR": os.environ["XDG_RUNTIME_DIR"],
            "CODEX_HOME": os.environ["CODEX_HOME"], "host": os.environ.get("DREAMFERENCE_VLLM_HOST")}},
@@ -339,17 +361,18 @@ os.makedirs(web, exist_ok=True)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 open(os.path.join(web, "server.json"), "w").write("{{}}")
 time.sleep(60)
-""")
-    strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
+""",
+    )
     # The client, `ragon web ask`, is the stand-in `ragon` itself.
     asked = tmp_path / "asked.json"
-    ragon = tmp_path / "ragon"
-    ragon.write_text(f"""#!{os.sys.executable}
-import json, sys
+    ragon = _write_python_standin(
+        tmp_path,
+        "ragon",
+        f"""import json, sys
 json.dump(sys.argv[1:], open({str(asked)!r}, "w"))
 print("pong")
-""")
-    ragon.chmod(0o755)
+""",
+    )
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     code = EgressAudit.run(ragon_bin=str(ragon), vllm_host="http://localhost:8000", web=True)
     out = capsys.readouterr().out
@@ -647,10 +670,10 @@ def test_the_desktop_app_is_traced_hidden_as_ragon_app_opens_it(tmp_path, monkey
     # A stand-in for strace: records how it was called, plays back the recorded trace, exits 0 as
     # an app that ran its audit session to the end does.
     calls = tmp_path / "calls.json"
-    strace = tmp_path / "bin" / "strace"
-    strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
-import json, os, shutil, sys
+    strace = _write_python_standin(
+        tmp_path / "bin",
+        "strace",
+        f"""import json, os, shutil, sys
 args = sys.argv[1:]
 json.dump({{"args": args, "HOME": os.environ.get("HOME"), "audit": os.environ.get("RAGON_APP_AUDIT"),
            "bin": os.environ.get("RAGON_BIN"), "CODEX_HOME": os.environ.get("CODEX_HOME"),
@@ -660,8 +683,8 @@ shutil.copy({os.fspath(Path(FIXTURES, "exec_pass.strace"))!r}, args[args.index("
 if not os.environ.get("NO_PREVIEW"):
     import urllib.request
     urllib.request.urlopen(os.environ["RAGON_APP_AUDIT_PREVIEW"] + "seen", timeout=5).read()
-""")
-    strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
+""",
+    )
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("DISPLAY", ":99")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
@@ -1077,10 +1100,10 @@ def _web_stand_ins(tmp_path, monkeypatch, answer: str):
     The serve only says it listens; the ask records each
     question and what the scratch home held, and answers `answer` to the image question.
     """
-    strace = tmp_path / "bin" / "strace"
-    strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
-import os, shutil, signal, sys, time
+    strace = _write_python_standin(
+        tmp_path / "bin",
+        "strace",
+        f"""import os, shutil, signal, sys, time
 args = sys.argv[1:]
 shutil.copy({os.fspath(Path(FIXTURES, "exec_pass.strace"))!r}, args[args.index("-o") + 1])
 web = os.path.join(os.environ["CODEX_HOME"], "web")
@@ -1088,22 +1111,23 @@ os.makedirs(web, exist_ok=True)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 open(os.path.join(web, "server.json"), "w").write("{{}}")
 time.sleep(60)
-""")
-    strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
+""",
+    )
     asked = tmp_path / "asked.jsonl"
-    ragon = tmp_path / "ragon"
-    ragon.write_text(f"""#!{os.sys.executable}
-import json, os, sys
+    ragon = _write_python_standin(
+        tmp_path,
+        "ragon",
+        f"""import json, os, sys
 home = os.environ["HOME"]
 config = os.path.join(home, ".config", "dreamference")
-admin = os.path.join(home, ".local", "bin", "ragon-admin")
+admin = os.path.join(home, ".local", "bin", {ADMIN_BIN_NAME!r})
 with open({str(asked)!r}, "a") as out:
     out.write(json.dumps({{"prompt": sys.argv[-1], "node": os.path.isfile(os.path.join(config, "node-id")),
                           "secret": open(os.path.join(config, "image-search", "secret")).read(),
                           "admin_is_link": os.path.islink(admin)}}) + "\\n")
 print({answer!r} if "image_search" in sys.argv[-1] else "pong")
-""")
-    ragon.chmod(0o755)
+""",
+    )
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     return ragon, asked
 
@@ -1140,7 +1164,7 @@ def test_the_session_gets_the_tool_server_of_the_code_under_audit_not_the_instal
     _image_search_set_up(tmp_path, monkeypatch)
     user_home = tmp_path / "user"
     assert EgressAudit.prepare_image_search(str(user_home)) is True
-    admin = user_home / ".local" / "bin" / "ragon-admin"
+    admin = user_home / ".local" / "bin" / ADMIN_BIN_NAME
     env = dict(os.environ, HOME=str(user_home), PYTHONPATH="/nonexistent")
     done = subprocess.run(
         [str(admin), "images", "mcp"],
@@ -1163,6 +1187,19 @@ def test_a_tool_server_that_cannot_start_is_named_and_the_question_not_asked(
     _image_search_set_up(tmp_path, monkeypatch)
 
     def stale(cls, path):
+        if os.name == "nt":
+            target = Path(path)
+            made = _write_python_standin(
+                target.parent,
+                target.stem,
+                "import sys\n"
+                'sys.stderr.write("ragon-admin: error: argument command: invalid choice: '
+                "'images' (choose from 'init', 'run')\\n\")\n"
+                "sys.exit(2)\n",
+            )
+            if made != target:
+                made.replace(target)
+            return
         with Path(path).open("w") as handle:
             handle.write(STALE_ADMIN)
         Path(path).chmod(0o755)
@@ -1384,18 +1421,18 @@ def test_the_compatibility_audit_runs_print_mode_in_a_repository_with_claude_cod
     # A stand-in for strace playing `ragon --compat claude -p`: it records the command line and the
     # repository's files, plays back the recorded trace and prints a result message.
     calls = tmp_path / "calls.json"
-    strace = tmp_path / "bin" / "strace"
-    strace.parent.mkdir()
     recorded = Path(FIXTURES) / "exec_pass.strace"
-    strace.write_text(f"""#!{os.sys.executable}
-import json, os, pathlib, shutil, sys
+    strace = _write_python_standin(
+        tmp_path / "bin",
+        "strace",
+        f"""import json, os, pathlib, shutil, sys
 args = sys.argv[1:]
-files = sorted(str(p) for p in pathlib.Path(".").rglob("*") if p.is_file() and ".git" not in p.parts)
+files = sorted(p.as_posix() for p in pathlib.Path(".").rglob("*") if p.is_file() and ".git" not in p.parts)
 json.dump({{"args": args, "files": files}}, open({str(calls)!r}, "w"))
 shutil.copy({str(recorded)!r}, args[args.index("-o") + 1])
 print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "pong"}}))
-""")
-    strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
+""",
+    )
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     code = EgressAudit.run(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000", compat=True)
@@ -1986,16 +2023,19 @@ def _ide_stand_in(tmp_path, monkeypatch, result: str, code: int = 0):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (tmp_path / "result.txt").write_text(result)
-    node = bin_dir / "node"
-    node.write_text(
-        "#!/bin/sh\n"
-        f"for name in RAGON_IDE_AUDIT_RAGON RAGON_IDE_AUDIT_WORKSPACE RAGON_IDE_AUDIT_USER_DATA_DIR "
-        f'RAGON_IDE_AUDIT_EXTENSIONS_DIR RAGON_IDE_AUDIT_PROMPT; do eval "echo $name=\\$$name"; done '
-        f'> "{tmp_path / "seen.txt"}"\n'
-        f'cp "{tmp_path / "result.txt"}" "$RAGON_IDE_AUDIT_RESULT"\n'
-        f"exit {code}\n"
+    _write_python_standin(
+        bin_dir,
+        "node",
+        "import os, shutil, sys\n"
+        "keys = ('RAGON_IDE_AUDIT_RAGON', 'RAGON_IDE_AUDIT_WORKSPACE', "
+        "'RAGON_IDE_AUDIT_USER_DATA_DIR', 'RAGON_IDE_AUDIT_EXTENSIONS_DIR', "
+        "'RAGON_IDE_AUDIT_PROMPT')\n"
+        f"with open({str(tmp_path / 'seen.txt')!r}, 'w', encoding='utf-8') as out:\n"
+        "    for name in keys:\n"
+        "        out.write(f'{name}={os.environ.get(name, \"\")}\\n')\n"
+        f"shutil.copyfile({str(tmp_path / 'result.txt')!r}, os.environ['RAGON_IDE_AUDIT_RESULT'])\n"
+        f"sys.exit({code})\n",
     )
-    node.chmod(0o755)
     (tmp_path / "egress-run.mjs").write_text("")
     monkeypatch.setattr(
         IdeEditorSession, "runner", classmethod(lambda cls: str(tmp_path / "egress-run.mjs"))
@@ -2004,7 +2044,7 @@ def _ide_stand_in(tmp_path, monkeypatch, result: str, code: int = 0):
         (tmp_path / name).mkdir(exist_ok=True)
     return IdeEditorSession.run(
         [],
-        {"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        {"PATH": os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")])},
         str(tmp_path / "work"),
         str(tmp_path / "repo"),
         "/opt/ragon",

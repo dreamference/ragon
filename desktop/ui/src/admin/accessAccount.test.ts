@@ -195,6 +195,14 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     }
   });
 
+  it("keeps a stale-token 401 on GET /api/admin/v1/account an expected probe (S03)", async () => {
+    const { byId, calls, constructedErrors } = bootAccountPage(() => ({ status: 401, body: { error: { message: "Incorrect API key provided." } } }), "stale");
+    await flushMicrotasks();
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/admin/v1/account"]);
+    expect(constructedErrors).toEqual([]);
+    expect(byId.get("signin")?.hidden).toBe(false);
+  });
+
   it("treats GET /api/admin/v1/account 401 when signed out as an expected probe without constructing or throwing an Error (S03)", async () => {
     const { byId, calls, constructedErrors } = bootAccountPage((_method, path) => {
       if (path === "/api/admin/v1/account") {
@@ -204,7 +212,7 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     });
     await flushMicrotasks();
 
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/admin/v1/account"]);
+    expect(calls).toEqual([]);
     expect(constructedErrors).toEqual([]);
     expect(byId.get("signin")?.hidden).toBe(false);
     expect(byId.get("signed-in")?.hidden).toBe(true);

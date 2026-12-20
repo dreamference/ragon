@@ -82,6 +82,15 @@ BENCHMARK_SERVER_POINTER: Final[str] = (
 PROFILE_BINARY_NAME: Final[str] = "ragon-profile"
 # `ragon-admin remote` (dreamference/remote/).
 REMOTE_COMMAND: Final[str] = "remote"
+CLOUD_COMMAND: Final[str] = "cloud"
+_CLOUD_ON: Final[str] = "on"
+_CLOUD_OFF: Final[str] = "off"
+_CLOUD_STATUS: Final[str] = "status"
+_CLOUD_TICK: Final[str] = "tick"
+_CLOUD_ENVS: Final[str] = "environments"
+_CLOUD_ADD: Final[str] = "add"
+_CLOUD_LIST: Final[str] = "list"
+_CLOUD_REMOVE: Final[str] = "remove"
 # Literals the argument dispatch compares against, named once.
 _SERVER_ERROR_MARKER: Final[str] = "391"
 _ARG_ANTARTIFACT: Final[str] = "<antArtifact"
@@ -149,6 +158,7 @@ _ARG_SERVER_NAME: Final[str] = "server_name="
 _ARG_SERVICE_INITIALIZED_AS_CLIENT: Final[str] = "Service initialized as client"
 _ARG_SET: Final[str] = "set"
 _ARG_START: Final[str] = "start"
+_DARWIN: Final[str] = "darwin"
 _ARG_STATUS: Final[str] = "status"
 WHEEL_ONLY_COMMANDS: Final[frozenset[str]] = frozenset({_ARG_INIT, _ARG_RUN, _ARG_STATUS})
 _ARG_STOP: Final[str] = "stop"
@@ -194,6 +204,10 @@ _ARG_PREPARE: Final[str] = "prepare"
 _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
+_ARG_ADVISOR: Final[str] = "advisor"
+_ADVISOR_SETUP: Final[str] = "setup"
+_ADVISOR_REMOVE: Final[str] = "remove"
+_ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
@@ -204,6 +218,7 @@ _ARG_SYNC_MODEL: Final[str] = "sync-model"
 _ARG_TEST: Final[str] = "test"
 _ARG_VOICE: Final[str] = "voice"
 _ARG_WEB: Final[str] = "web"
+_ARG_PUBLIC: Final[str] = "public"
 _SLOT_BUSY_FRACTION: Final[float] = 0.5
 _HTTP_OK: Final[int] = 200
 _MIN_FENCE_PARTS: Final[int] = 2
@@ -1180,6 +1195,26 @@ class DreamferenceCLIController:
         return action()
 
     @classmethod
+    def _web_public(cls, args: argparse.Namespace) -> int:
+        """`ragon-admin web public status|renew` (PUBLIC_WEB PW-53).
+
+        Args:
+            args (argparse.Namespace): The parsed arguments.
+
+        Returns:
+            int: The exit code; 2 without a subcommand.
+        """
+        from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+
+        admin = PublicWebAdmin()
+        command = getattr(args, "public_command", None)
+        actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
+        if command not in actions:
+            print("usage: ragon-admin web public {status,renew,schedule-renewal}")
+            return 2
+        return actions[command]()
+
+    @classmethod
     def _remote_certificate(cls, args: argparse.Namespace) -> int:
         """`ragon-admin remote certificate issue|renew|off` (REMOTE_ACCESS §15).
 
@@ -1689,6 +1724,9 @@ class DreamferenceCLIController:
         agent_table.add_row("Continue IDE Runtime", continue_str)
         agent_table.add_row("OpenHands Docker Runtime", openhands_str)
         agent_table.add_row("ragon agent", codex_str)
+        remote_row = cls._remote_access_status()
+        if remote_row:
+            agent_table.add_row("Remote Access", remote_row)
         # With no config file anywhere, the resolver names where one *would* be written (the
         # current directory), which read as though settings were being loaded from there.
         config_path = str(config.config_file_path)
@@ -1696,6 +1734,23 @@ class DreamferenceCLIController:
             config_path += " (not present; built-in defaults)"
         agent_table.add_row("Ragon Config Path", config_path)
         return agent_table
+
+    @classmethod
+    def _remote_access_status(cls) -> str:
+        """The `Remote Access` row of `ragon-admin status` (REMOTE_ACCESS §13.2).
+
+        Returns:
+            str: The box, the overlay name and the tunnel's state; empty on a node that never ran
+            `ragon-admin remote setup`, which shows no row at all (§9.6).
+        """
+        from dreamference.remote.remote_access import RemoteAccess
+
+        facts = RemoteAccess.summary()
+        if not facts.get("set_up"):
+            return ""
+        if facts.get("box_only"):
+            return f"{facts['dns_name']} (box only: ragon-admin remote status)"
+        return f"{facts['dns_name']}, {facts.get('overlay_name')}, tunnel {facts['tunnel']}"
 
     @classmethod
     def _context_index_table(cls, ctx_summary: "dict[str, Any]") -> "Table":
@@ -1898,7 +1953,7 @@ class DreamferenceCLIController:
             ),
         )
         init_parser.add_argument(
-            "--model", default=None, help="Model name served on vLLM GB10 endpoint"
+            "--model", default=None, help="Model name served on vLLM DGX Spark endpoint"
         )
         init_parser.add_argument("--vllm-host", default=None, help="vLLM server URL")
         init_parser.add_argument(
@@ -1918,7 +1973,7 @@ class DreamferenceCLIController:
         run_parser = subparsers.add_parser("run", help="Run an autonomous coding task")
         run_parser.add_argument("prompt", type=str, help="Task prompt for AI agent")
         run_parser.add_argument(
-            "--model", default=None, help="Model name served on vLLM GB10 endpoint"
+            "--model", default=None, help="Model name served on vLLM DGX Spark endpoint"
         )
         run_parser.add_argument(
             "--draft-model", default=None, help="Speculative decoding draft model name"
@@ -1942,7 +1997,7 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin status
         subparsers.add_parser(
-            "status", help="Display local GB10 hardware & agent connection status"
+            "status", help="Display local DGX Spark hardware & agent connection status"
         )
 
         # Command: ragon-admin index
@@ -2007,7 +2062,7 @@ class DreamferenceCLIController:
         )
         download_parser.add_argument("--model", default=None, help="Specific model to pre-download")
         download_parser.add_argument(
-            "--all", action="store_true", help="Pre-download all qualified GB10 models"
+            "--all", action="store_true", help="Pre-download all qualified DGX Spark models"
         )
         download_parser.add_argument(
             "--tensorize",
@@ -2050,7 +2105,7 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin server start
         start_server_parser = server_subparsers.add_parser(
-            "start", help="Launch the local model server optimized for GB10 unified memory"
+            "start", help="Launch the local model server optimized for DGX Spark unified memory"
         )
         # default=None, resolved to the *configured* model in the handler. A concrete default
         # here silently outranked `ragon-admin main-model set`: the config said one model and
@@ -2072,7 +2127,7 @@ class DreamferenceCLIController:
             choices=("ragon", "sglang"),
             default=None,
             help="Engine to serve the model with (default: server_engine in the config, else the "
-            "model's own: ragon-serve for the default model since 0.9.0; SGLang with `sglang`).",
+            "model's own: ragon-serve for the default model; SGLang with `sglang`).",
         )
         start_server_parser.add_argument(
             "--no-gate",
@@ -2137,13 +2192,16 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--moe-backend",
             default=None,
-            help="Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice",
+            help=(
+                "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); "
+                "the DGX Spark requires an SM121-safe choice"
+            ),
         )
         start_server_parser.add_argument(
             "--max-num-batched-tokens",
             type=int,
             default=None,
-            help="Max tokens per batch for chunked prefill (GB10 optimization)",
+            help="Max tokens per batch for chunked prefill (DGX Spark optimization)",
         )
         start_server_parser.add_argument(
             "--guided-decoding-backend",
@@ -2776,14 +2834,14 @@ class DreamferenceCLIController:
         node_provision_parser = node_subparsers.add_parser(
             "provision",
             help=(
-                "Set up new GB10s from this one: install Ragon, the root half, the model, "
+                "Set up new DGX Sparks from this one: install Ragon, the root half, the model, "
                 "pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update"
             ),
         )
         node_provision_parser.add_argument(
             "hosts",
             nargs="*",
-            help="Host names, addresses or paired nodes; none lists unprovisioned GB10s on the network",
+            help="Host names, addresses or paired nodes; none lists unprovisioned DGX Sparks on the network",
         )
         node_provision_parser.add_argument(
             "--all", action="store_true", help="Every paired node: the fleet update"
@@ -2910,7 +2968,11 @@ class DreamferenceCLIController:
             add_help=False,
             help="Measure the running model server (forwards to ragon-profile)",
         )
-        profile_parser.add_argument("profile_args", nargs=argparse.REMAINDER)
+        profile_parser.add_argument(
+            "profile_args",
+            nargs=argparse.REMAINDER,
+            help="Arguments passed through to the profile command",
+        )
 
         # Command: ragon-admin desktop {run,build,status}
         #
@@ -2994,6 +3056,32 @@ class DreamferenceCLIController:
         searxng_subparsers.add_parser(
             "status", help="Show each search engine's state (ok, failing, suspended)"
         )
+
+        # Command: ragon-admin advisor (the Advisor pair: setup, status, remove)
+        advisor_parser = subparsers.add_parser(
+            "advisor", help="Set up, check or remove the Advisor (two-box larger model)"
+        )
+        advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
+        advisor_setup_parser = advisor_subparsers.add_parser(
+            "setup",
+            help="Measure the link, fetch this box's half of the model, switch to text-only",
+        )
+        advisor_setup_parser.add_argument("--half", type=int, choices=(0, 1), required=True)
+        advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
+        advisor_setup_parser.add_argument(
+            "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
+        )
+        advisor_subparsers.add_parser("status", help="Show the Advisor's state")
+        advisor_remove_parser = advisor_subparsers.add_parser(
+            "remove", help="Remove the Advisor; the model stays on disk"
+        )
+        advisor_remove_parser.add_argument(
+            "--purge", action="store_true", help="Also delete the model"
+        )
+        advisor_text_parser = advisor_subparsers.add_parser(
+            "text-only", help="Switch this box to text-only (on) or back to the desktop (off)"
+        )
+        advisor_text_parser.add_argument("state", choices=("on", "off"))
 
         # Command: ragon-admin google (the service behind Gmail, Drive and Calendar in /apps)
         google_parser = subparsers.add_parser(
@@ -3089,7 +3177,9 @@ class DreamferenceCLIController:
         matrix_push_parser = matrix_subparsers.add_parser(
             "push", help="Let push notifications leave the machine (event ids only), or not"
         )
-        matrix_push_parser.add_argument("state", choices=["on", "off"])
+        matrix_push_parser.add_argument(
+            "state", choices=["on", "off"], help="Turn the push notifications on or off"
+        )
         matrix_remove_parser = matrix_subparsers.add_parser(
             "remove", help="Delete the homeserver, every account and every message"
         )
@@ -3125,6 +3215,12 @@ class DreamferenceCLIController:
             metavar="DOMAIN",
             help="The domain the node's new CA may sign under "
             "(default: the parent of the box's name)",
+        )
+        remote_setup_parser.add_argument(
+            "--narrow-ca",
+            action="store_true",
+            help="Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names "
+            "and reissue the certificates; every enrolled client must join again",
         )
         remote_setup_parser.add_argument(
             "--box-only",
@@ -3254,6 +3350,20 @@ class DreamferenceCLIController:
             "web", help="Launch Web Canvas UI interactive pair-programming pane"
         )
         web_parser.add_argument("--port", type=int, default=8501, help="Port for Web Canvas UI")
+        web_subparsers = web_parser.add_subparsers(dest="web_command")
+        web_public_parser = web_subparsers.add_parser(
+            _ARG_PUBLIC,
+            help="The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
+        )
+        web_public_subparsers = web_public_parser.add_subparsers(dest="public_command")
+        web_public_subparsers.add_parser(
+            "schedule-renewal", help="Arm the renewal timer for the running public page"
+        )
+        web_public_subparsers.add_parser("status", help="The certificate, the setting, the timer")
+        web_public_subparsers.add_parser(
+            "renew", help="What the renewal timer runs: renew when due, send the expiry notice"
+        )
+        cloud_parser = cls._add_cloud_parser(subparsers)
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
         # Without it `ragon-admin server` (or clear, model, …) matched no branch and exited 0
@@ -3265,6 +3375,7 @@ class DreamferenceCLIController:
             "server": (server_parser, "server_command"),
             "desktop": (desktop_parser, "desktop_command"),
             "searxng": (searxng_parser, "searxng_command"),
+            "advisor": (advisor_parser, "advisor_command"),
             "docs": (docs_parser, "docs_command"),
             _ARG_BROWSER: (browser_parser, "browser_command"),
             "google": (google_parser, "google_command"),
@@ -3275,6 +3386,7 @@ class DreamferenceCLIController:
             "voice": (voice_parser, "voice_command"),
             "matrix": (matrix_parser, "matrix_command"),
             "remote": (remote_parser, "remote_command"),
+            CLOUD_COMMAND: (cloud_parser, "cloud_command"),
         }
         if diffusion_model_parser is not None:
             parser.command_groups["diffusion-model"] = (  # type: ignore[attr-defined]
@@ -3282,6 +3394,99 @@ class DreamferenceCLIController:
                 "diffusion_model_command",
             )
         return parser
+
+    @classmethod
+    def _add_cloud_parser(
+        cls,
+        subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    ) -> argparse.ArgumentParser:
+        """Add `ragon-admin cloud` subcommands (`on`, `off`, `status`, `tick`, `environments`).
+
+        Args:
+            subparsers: Top-level subparsers action.
+
+        Returns:
+            argparse.ArgumentParser: The `cloud` group parser.
+        """
+        cloud_parser = subparsers.add_parser(
+            CLOUD_COMMAND,
+            help="Turn cloud tasks on or off on this node and manage task environments",
+        )
+        subs = cloud_parser.add_subparsers(dest="cloud_command")
+        for verb, desc in (
+            (_CLOUD_ON, "Enable cloud tasks on this node's gate"),
+            (_CLOUD_OFF, "Disable cloud tasks on this node's gate"),
+            (_CLOUD_STATUS, "Show cloud-task switch, role, environments and queues"),
+            (_CLOUD_TICK, "Claim waiting spooled jobs and retry held reports once"),
+        ):
+            sub = subs.add_parser(verb, help=desc)
+            sub.add_argument("--json", action="store_true", help="Emit JSON output")
+        env_parser = subs.add_parser(_CLOUD_ENVS, help="Manage primary cloud-task environments")
+        env_subs = env_parser.add_subparsers(dest="cloud_env_command")
+        add_p = env_subs.add_parser(_CLOUD_ADD, help="Register a named git repository environment")
+        add_p.add_argument("label", help="Environment label")
+        add_p.add_argument("repo_url", help="Remote git repository URL")
+        add_p.add_argument("--setup", default="", help="Optional bounded setup script")
+        add_p.add_argument("--json", action="store_true", help="Emit JSON output")
+        list_p = env_subs.add_parser(_CLOUD_LIST, help="List registered environments")
+        list_p.add_argument("--json", action="store_true", help="Emit JSON output")
+        rm_p = env_subs.add_parser(_CLOUD_REMOVE, help="Remove an unused environment")
+        rm_p.add_argument("env_id", help="Environment identifier (env_<hex>)")
+        rm_p.add_argument("--json", action="store_true", help="Emit JSON output")
+        return cloud_parser
+
+    @classmethod
+    def _run_cloud_cli(cls, args: argparse.Namespace) -> int:
+        """Dispatch `ragon-admin cloud` subcommands and print the outcome."""
+        import json
+
+        from dreamference.admin import cloud_actions
+
+        verb = getattr(args, "cloud_command", None) or ""
+        if verb in (_CLOUD_ON, _CLOUD_OFF):
+            code, doc = cloud_actions.set_cloud_enabled(verb == _CLOUD_ON)
+            if code == 0:
+                timer = cloud_actions.ConsumerTimer.switch(verb == _CLOUD_ON)
+                doc["consumer_timer"] = timer
+                if timer == cloud_actions.TIMER_FAILED:
+                    # Nothing would claim the jobs: undo the switch instead of saying "on".
+                    cloud_actions.set_cloud_enabled(False)
+                    code = 1
+                    doc.update(
+                        ok=False,
+                        enabled=False,
+                        error="The job consumer's timer did not start; cloud tasks stay off.",
+                    )
+        elif verb == _CLOUD_STATUS:
+            code, doc = cloud_actions.cloud_status()
+        elif verb == _CLOUD_TICK:
+            code, doc = cloud_actions.consumer_tick()
+        elif verb == _CLOUD_ENVS:
+            code, doc = cls._run_cloud_env_cli(args)
+        else:
+            print("usage: ragon-admin cloud {on,off,status,tick,environments}")
+            return 2
+        if getattr(args, "json", False):
+            print(json.dumps(doc))
+        elif not doc.get("ok"):
+            print(f"error: {doc.get('error', 'cloud command failed')}")
+        else:
+            print(json.dumps(doc, indent=2))
+        return code
+
+    @staticmethod
+    def _run_cloud_env_cli(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+        """Dispatch `ragon-admin cloud environments {add,list,remove}`."""
+        from dreamference.admin import cloud_actions
+
+        sub = getattr(args, "cloud_env_command", None) or ""
+        if sub == _CLOUD_ADD:
+            return cloud_actions.environment_add(args.label, args.repo_url, args.setup)
+        if sub == _CLOUD_LIST:
+            return cloud_actions.environment_list()
+        if sub == _CLOUD_REMOVE:
+            return cloud_actions.environment_remove(args.env_id)
+        return 2, {"ok": False, "error": "usage: ragon-admin cloud environments {add,list,remove}"}
 
     @classmethod
     def _add_browser_parser(
@@ -5276,6 +5481,14 @@ class DreamferenceCLIController:
                 sys.exit(0 if disabled else 1)
             if args.node_command == _ARG_STATUS and not args.name:
                 print(NodeAdvertiser.status())
+                if sys.platform == _DARWIN:
+                    from dreamference.chat import mac_sidecars
+
+                    print(
+                        "\n".join(
+                            mac_sidecars.MacSidecars.status_lines(mac_sidecars.searxng_macos._run)
+                        )
+                    )
                 sys.exit(0)
             if args.node_command == _ARG_ID:
                 from dreamference.node import NodeIdentity
@@ -5568,6 +5781,19 @@ class DreamferenceCLIController:
 
             sys.exit(SearxngCommand.run(args.searxng_command))
 
+        elif args.command == _ARG_ADVISOR:
+            from dreamference.cli.advisor_command import AdvisorCommand
+
+            words = [args.advisor_command or ""]
+            if words[0] == _ADVISOR_SETUP:
+                words += ["--half", str(args.half), "--peer", args.peer]
+                words += ["--keep-desktop"] if args.keep_desktop else []
+            elif words[0] == _ADVISOR_REMOVE and args.purge:
+                words.append("--purge")
+            elif words[0] == _ADVISOR_TEXT_ONLY:
+                words.append(args.state)
+            sys.exit(AdvisorCommand.run([w for w in words if w]))
+
         elif args.command == _ARG_GOOGLE:
             cls._run_google(args.google_command)
 
@@ -5616,6 +5842,7 @@ class DreamferenceCLIController:
                     ssh_to=args.ssh_to,
                     box_only=args.box_only,
                     ca_scope=args.ca_scope,
+                    narrow_ca=args.narrow_ca,
                 ),
                 "status": RemoteAccess.status,
                 "remove": lambda: RemoteAccess.remove(purge=args.purge, yes=args.yes),
@@ -5643,6 +5870,12 @@ class DreamferenceCLIController:
                 )
                 sys.exit(2)
             sys.exit(action())
+
+        elif args.command == CLOUD_COMMAND:
+            sys.exit(cls._run_cloud_cli(args))
+
+        elif args.command == _ARG_WEB and getattr(args, "web_command", None) == _ARG_PUBLIC:
+            sys.exit(cls._web_public(args))
 
         elif args.command == _ARG_WEB:
             cls.display_header()

@@ -1,8 +1,9 @@
 // English source for the Usage page; the keys move into the translation table in one step.
-export const usageText = {
+import { localized, msg } from "../../../i18n";
+export const usageText = localized({
   title: "Usage", heading: "Fleet usage",
   scope: "Fleet totals from the primary. Dates are in UTC.",
-  period: (from: string, to: string, by: string) => `${from} through ${to} (UTC) · ${by}`,
+  period: (from: string, to: string, by: string) => msg("{from} through {to} (UTC) · {by}", { from, to, by }),
   from: "From", to: "To", by: "Group by", apply: "Show usage", export: "Export CSV",
   by_user: "User", by_group: "Group", by_day: "Day",
   countsOnly: "Counts only. No message text is stored or shown.",
@@ -10,4 +11,4 @@ export const usageText = {
   failed: "The usage report could not be loaded.",
   devices: "Signed-in devices", sessions: "Running sessions", tokens: "Tokens", keys: "API keys",
   key: "Name", total: "Total",
-};
+});

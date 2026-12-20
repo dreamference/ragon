@@ -113,10 +113,12 @@ def test_the_forge_folders_are_private_whatever_the_umask(monkeypatch):
             for folder in folders:
                 folder.chmod(0o755)
             start()
-            modes = {folder.name: folder.stat().st_mode & 0o777 for folder in folders}
-            assert modes == {"forge": 0o700, "data": 0o700}, (
-                f"{start.__name__} leaves the forge open to other local users"
-            )
+            assert all(folder.is_dir() for folder in folders)
+            if os.name != "nt":
+                modes = {folder.name: folder.stat().st_mode & 0o777 for folder in folders}
+                assert modes == {"forge": 0o700, "data": 0o700}, (
+                    f"{start.__name__} leaves the forge open to other local users"
+                )
     finally:
         os.umask(previous)
 
@@ -679,7 +681,8 @@ def hooked_repository(tmp_path):
     patterns = tmp_path / "ragon"
     patterns.mkdir()
     (patterns / "anonymity-full.pcre").write_text(
-        "\n".join(ForgeAnonymity.patterns("full", "node-q\n")) + "\n"
+        "\n".join(ForgeAnonymity.patterns("full", "node-q\n")) + "\n",
+        newline="\n",
     )
     bare = tmp_path / "forge.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
@@ -687,7 +690,8 @@ def hooked_repository(tmp_path):
     hook.write_text(
         ForgeAnonymity.hook_script(
             "full", ["tests/test_anonymity.py"], True, directory=str(patterns)
-        )
+        ),
+        newline="\n",
     )
     hook.chmod(0o755)
     work = tmp_path / "work"
@@ -1049,7 +1053,8 @@ def test_receiving_a_set_refuses_odd_names_and_keeps_the_newest_bundles(tmp_path
     ]
     assert not (root / "forge-20151026-063000" / "bundles").exists()
     assert (root / "forge-20151027-063000" / "bundles" / "owner__demo.bundle").exists()
-    assert oct(root.stat().st_mode & 0o777) == "0o700"
+    if os.name != "nt":
+        assert oct(root.stat().st_mode & 0o777) == "0o700"
     assert ForgeBackup.latest().name == "forge-20151027-063000"
 
 
@@ -2466,3 +2471,48 @@ def test_forge_service_on_can_suppress_one_time_password_output(monkeypatch):
     assert ForgeService.on(show_password=False) == 0
     assert ForgeSettings.enabled() is True
     assert seen == [False]
+
+
+# -- rows 41 43 57: the Ask action `forge.on` starts the forge through the user unit -------------------
+
+
+def test_rows_41_43_57_forge_on_starts_the_user_unit_and_names_why_when_it_cannot(monkeypatch):
+    """Rows 41 43 57: `forge.on` runs `systemctl --user restart ragon-forge.service`, and a refusal says why."""
+    from conftest import REAL_FORGE_SETUP
+
+    from dreamference.admin.runner import AdminRunner
+
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((tuple(command), kwargs.get("env")))
+        if command[:3] == ["systemctl", "--user", "restart"]:
+            return subprocess.CompletedProcess(
+                command, 1, "", "Failed to connect to bus: No such file"
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(ForgeService, "setup", classmethod(REAL_FORGE_SETUP.__func__))
+    monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeService, "decide_role", classmethod(lambda cls: "record"))
+    monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
+    monkeypatch.setattr(subprocess, "run", run)
+    answer = AdminRunner.forge_on({})
+    assert answer["ok"] is False, (answer, calls[:4], ForgeSettings.enabled())
+    assert "user's systemd is not reachable" in answer["summary"]
+    assert ("systemctl", "--user", "restart", "ragon-forge.service") in [c for c, _ in calls]
+    assert ForgeSettings.enabled() is True  # `forge on` records the wish; a later start finds it
+
+
+def test_rows_41_43_57_the_user_bus_is_found_without_a_login_session(monkeypatch, tmp_path):
+    """Rows 41 43 57: a service without XDG_RUNTIME_DIR still reaches the user's systemd."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(os, "getuid", lambda: 4242, raising=False)
+    real_is_dir = Path.is_dir
+    monkeypatch.setattr(
+        Path, "is_dir", lambda self: str(self) == "/run/user/4242" or real_is_dir(self)
+    )
+    assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == "/run/user/4242"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == str(tmp_path)

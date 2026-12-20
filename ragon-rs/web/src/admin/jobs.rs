@@ -658,7 +658,7 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
     }
     let query = head.uri.query().and_then(|_| Query::<HashMap<String, String>>::try_from_uri(&head.uri).ok()).map(|Query(pairs)| pairs).unwrap_or_default();
     let Some(given) = query.get("ticket").filter(|given| !given.is_empty()) else { return hidden() };
-    let from = query.get("from").and_then(|from| from.parse::<usize>().ok()).unwrap_or(0);
+    let from = query.get("from").and_then(|from| crate::ascii_uint::<usize>(from)).unwrap_or(0);
     // The upgrade is taken first: it has no side effect, and a ticket is not spent on a request that cannot open a socket.
     let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut head, &()).await else { return hidden() };
     let admin = &server.admin;
@@ -676,6 +676,9 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
 fn reach_of(server: &Server, head: &RequestParts) -> super::Reach {
     let peer = head.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
     let interface = head.extensions.get::<super::Interface>().map(|interface| interface.0);
+    if head.extensions.get::<crate::public::FromPublic>().is_some() {
+        return super::Reach::Public;
+    }
     super::classify(peer, interface, server.through_proxy(&head.headers))
 }
 

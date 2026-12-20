@@ -33,8 +33,7 @@ SVM = 0x08000000
 
 
 def _uname(machine: str, release: str):
-    sysname = os.uname().sysname if hasattr(os, "uname") else "Linux"
-    return lambda: type("U", (), {"machine": machine, "release": release, "sysname": sysname})()
+    return lambda: type("U", (), {"machine": machine, "release": release, "sysname": "Linux"})()
 
 
 MACHINE_DEFAULTS: dict[str, Any] = {
@@ -90,6 +89,7 @@ def fake_machine(root: Path, monkeypatch: pytest.MonkeyPatch, **changes: Any) ->
     monkeypatch.setattr(gpu_platform, "KFD_NODES_DIR", root / "kfd")
     monkeypatch.setattr(gpu_platform, "DRM_ROOT", root / "drm")
     monkeypatch.setattr(gpu_platform, "MEMINFO_PATH", root / "meminfo")
+    monkeypatch.setattr(gpu_platform, "_is_linux_host", lambda: True)
     monkeypatch.setattr(os, "uname", _uname(arch, kernel), raising=False)
     monkeypatch.delenv(PLATFORM_ENV, raising=False)
     monkeypatch.setattr(

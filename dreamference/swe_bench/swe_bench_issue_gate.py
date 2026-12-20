@@ -28,8 +28,9 @@ import re
 import shlex
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import IO, Any, Dict, Iterator, List, Optional
 
 CONDITIONS_FILE = "conditions.json"
 STATE_FILE = "state.json"
@@ -60,6 +61,8 @@ KEEP = 40
 PYTHON = re.compile(r"(^|/)(i?python[0-9.]*)$")
 PYTEST = re.compile(r"(^|/)(py\.?test)$")
 CALL = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+WIN_DRIVE_PATH = re.compile(r"([A-Za-z]:)(?:\\[^\s'\"|;&<>()]+)+")
+NT = "nt"
 BACKSLASH = "\\"
 DOUBLE_QUOTE = '"'
 QUOTES = "'\""
@@ -205,7 +208,7 @@ class SweBenchIssueGate:
             return None
         if GIT_DIR in relative.parts[:1] or not full.is_file():
             return None
-        return str(relative)
+        return relative.as_posix()
 
     @classmethod
     def quoted_mask(cls, command: str) -> "list[bool]":
@@ -274,6 +277,8 @@ class SweBenchIssueGate:
     @classmethod
     def words(cls, segment: str) -> List[str]:
         """Split a command segment into words, or on whitespace when it does not parse as shell."""
+        if os.name == NT:
+            segment = WIN_DRIVE_PATH.sub(lambda match: match.group(0).replace("\\", "/"), segment)
         try:
             return shlex.split(segment, comments=False, posix=True)
         except ValueError:
@@ -595,6 +600,29 @@ class SweBenchIssueGate:
     # -- the process ---------------------------------------------------------------------------
 
     @classmethod
+    def _lock_file(cls, handle: IO[str], acquire: bool) -> None:
+        if os.name == NT:
+            import msvcrt
+
+            ms: Any = msvcrt
+            handle.seek(0)
+            ms.locking(handle.fileno(), ms.LK_LOCK if acquire else ms.LK_UNLCK, 1)
+            return
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX if acquire else fcntl.LOCK_UN)
+
+    @classmethod
+    @contextmanager
+    def _locked_state(cls, base: Path) -> Iterator[None]:
+        with (base / LOCK_FILE).open("a") as lock:
+            cls._lock_file(lock, True)
+            try:
+                yield
+            finally:
+                cls._lock_file(lock, False)
+
+    @classmethod
     def handle(cls, event: str, directory: str, payload: Dict[str, Any]) -> Optional[str]:
         """Run one hook event.
 
@@ -610,10 +638,7 @@ class SweBenchIssueGate:
             Optional[str]: The reason to block, or None.
         """
         base = Path(directory)
-        import fcntl  # POSIX only; the gate runs inside Linux images, so it loads on Windows
-
-        with (base / LOCK_FILE).open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with cls._locked_state(base):
             state_path = base / STATE_FILE
             try:
                 with state_path.open() as handle:

@@ -36,13 +36,13 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
-from io import TextIOWrapper
-from pathlib import Path
+from io import IncrementalNewlineDecoder, TextIOWrapper
+from pathlib import Path, PurePosixPath
 from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
 from dreamference.admin import catalogue
-from dreamference.admin.job_units import WINDOWS, NativeJobUnits
+from dreamference.admin.job_units import NativeJobUnits
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import set_windows_acl
 
@@ -151,11 +151,24 @@ TEXT: Final[dict[str, str]] = {
 }
 
 
+WINDOWS_OS_NAME = "nt"
+
+
 class AdminJobs:
     """The record, the unit, progress, cancel, pruning and the primary's index of Admin mode jobs."""
 
     _WORKER_GUARD: ClassVar[threading.Lock] = threading.Lock()
     _ACTIVE_WORKERS: ClassVar[set[str]] = set()
+    CLOUD_JOB_ACTION: ClassVar[str] = "cloud.node_job"
+
+    @classmethod
+    def internal_handler(cls, action: object) -> Callable[..., Mapping[str, Any]] | None:
+        """Return the unit worker for a node-internal job action not exposed in the catalogue."""
+        if action != cls.CLOUD_JOB_ACTION:
+            return None
+        from dreamference.remote.cloud_job_consumer import run_unit_job
+
+        return run_unit_job
 
     # -- where things live -----------------------------------------------------------------------
 
@@ -344,7 +357,7 @@ class AdminJobs:
         """
         state = str(cls.jobs_dir())
         for path in (admin_bin, state):
-            if not Path(path).is_absolute() or any(char in path for char in "\n\r%\\ \t"):
+            if not PurePosixPath(path).is_absolute() or any(char in path for char in "\n\r%\\ \t"):
                 raise ValueError(f"cannot write a unit for the path {path!r}")
         template = (Path(__file__).parent / "units" / UNIT_TEMPLATE).read_text()
         return template.replace("{admin}", admin_bin).replace("{state}", state)
@@ -1471,8 +1484,9 @@ class AdminJobs:
         cls, read_fds: Sequence[int], job_id: str, hidden: Mapping[str, Any]
     ) -> None:
         """Drains captured unit stdout and stderr pipes into the serialized job log."""
-        if NativeJobUnits.platform() == WINDOWS and len(read_fds) > 1:
-            # Windows selects only on sockets: one thread per pipe, each blocking on its read.
+        if os.name == WINDOWS_OS_NAME and len(read_fds) > 1:
+            # Windows selects only on sockets (whatever manager the job is told it has):
+            # one thread per pipe, each blocking on its read.
             readers = [
                 Thread(target=cls._drain_unit_output, args=((fd,), job_id, hidden), daemon=True)
                 for fd in read_fds
@@ -1483,14 +1497,13 @@ class AdminJobs:
                 reader.join()
             return
         compiled = cls._compile_needles(hidden)
-        incremental_utf8 = codecs.getincrementaldecoder("utf-8")
         selector = selectors.DefaultSelector()
         try:
             for read_fd in read_fds:
                 selector.register(
                     read_fd,
                     selectors.EVENT_READ,
-                    {"decoder": incremental_utf8("replace"), "scrubbed": "", "raw": ""},
+                    {"decoder": cls._unit_output_decoder(), "scrubbed": "", "raw": ""},
                 )
             while selector.get_map():
                 for key, _ in cls._ready(selector):
@@ -1502,9 +1515,19 @@ class AdminJobs:
             selector.close()
 
     @staticmethod
+    def _unit_output_decoder() -> codecs.IncrementalDecoder:
+        """Returns: a UTF-8 decoder for unit output; on Windows it folds the CRLF a text-mode child writes."""
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        if os.name == WINDOWS_OS_NAME:
+            return cast(
+                codecs.IncrementalDecoder, IncrementalNewlineDecoder(decoder, translate=True)
+            )
+        return decoder
+
+    @staticmethod
     def _ready(selector: selectors.BaseSelector) -> list[tuple[selectors.SelectorKey, int]]:
         """Returns: the pipes to read now; on Windows the thread's one pipe, whose read blocks."""
-        if NativeJobUnits.platform() == WINDOWS:
+        if os.name == WINDOWS_OS_NAME:
             return [(key, selectors.EVENT_READ) for key in list(selector.get_map().values())]
         return selector.select()
 
@@ -1539,7 +1562,7 @@ class AdminJobs:
         """Wraps `write_fd` in a write-through UTF-8 text stream that owns the descriptor."""
         stream = cast(
             TextIOWrapper,
-            os.fdopen(write_fd, "w", encoding="utf-8", errors="replace", buffering=1),
+            os.fdopen(write_fd, "w", encoding="utf-8", errors="replace", buffering=1, newline="\n"),
         )
         stream.reconfigure(write_through=True)
         return stream

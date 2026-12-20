@@ -44,8 +44,23 @@ pub struct Upstream {
 
 /// The routes a secondary forwards to its primary unchanged, exactly `accounts_secondary.py`'s
 /// `FORWARDED_EXACT` and `FORWARDED_PREFIXES` (AUTH §7); everything else answers 404 here.
-pub const FORWARDED_EXACT: &[&str] = &["/codex/device", "/.well-known/openid-configuration", "/ragon/v1/users", "/ragon/v1/nodes", "/ragon/v1/setup"];
-pub const FORWARDED_PREFIXES: &[&str] = &["/oauth", "/api/accounts/deviceauth", "/ragon/v1/users", "/ragon/v1/bindings", "/ragon/v1/nodes"];
+pub const FORWARDED_EXACT: &[&str] = &[
+    "/codex/device",
+    "/.well-known/openid-configuration",
+    "/ragon/v1/users",
+    "/ragon/v1/nodes",
+    "/ragon/v1/setup",
+    "/backend-api/plugins/featured",
+];
+pub const FORWARDED_PREFIXES: &[&str] = &[
+    "/oauth",
+    "/api/accounts/deviceauth",
+    "/ragon/v1/users",
+    "/ragon/v1/bindings",
+    "/ragon/v1/nodes",
+    "/backend-api/ps/plugins",
+    "/ragon/v1/plugins.git",
+];
 /// The request headers passed on (`FORWARD_HEADERS`), plus the body's framing.
 /// The request headers passed on. The body's framing is not among them: the forwarder reads one
 /// body of `Content-Length` bytes itself (`body_length`) and states that length afresh.
@@ -65,7 +80,7 @@ pub fn forwarded(path: &str) -> bool {
 pub fn parse_primary_url(url: &str) -> Option<(String, u16)> {
     let rest = url.trim().strip_prefix("https://")?.trim_end_matches('/');
     let (host, port) = match rest.rsplit_once(':') {
-        Some((host, port)) => (host, port.parse::<u16>().ok()?),
+        Some((host, port)) => (host, crate::ascii_uint::<u16>(port)?),
         None => (rest, 8000),
     };
     let plain = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
@@ -170,7 +185,7 @@ pub fn body_length(head: &str) -> Result<usize, String> {
         }
     }
     let Some(value) = length.filter(|value| !value.is_empty()) else { return Ok(0) };
-    match value.parse::<i64>() {
+    match crate::ascii_int(value).ok_or(()) {
         Ok(n) if n < 0 || n as u64 > MAX_BODY as u64 => Err(api_error(413, "Payload Too Large", "body_too_large", "The body is too large.")),
         Ok(n) => Ok(n as usize),
         Err(_) => Err(api_error(400, "Bad Request", "invalid_request", "Bad Content-Length.")),
@@ -200,13 +215,42 @@ fn answer(status: u16, reason: &str, message: &str) -> String {
     )
 }
 
-/// What an unreachable primary answers (AUTH §10): the live check 401, any other route 503.
+fn json_ok(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// What an unreachable primary answers (AUTH §10, remote-sessions §3.2 V18): the live check 401,
+/// GET reads of the plugin catalogue an empty list, any other route 503.
 pub fn unreachable(path: &str) -> String {
-    if path.starts_with("/ragon/v1/users/me") {
-        answer(401, "Unauthorized", "authentication server unreachable")
-    } else {
-        answer(503, "Service Unavailable", "authentication server unreachable")
+    unreachable_for("GET", path)
+}
+
+pub fn unreachable_for(method: &str, path: &str) -> String {
+    let route = path.split('?').next().unwrap_or(path).trim_end_matches('/');
+    if route.starts_with("/ragon/v1/users/me") {
+        return answer(401, "Unauthorized", "authentication server unreachable");
     }
+    if method == "GET" {
+        match route {
+            "/backend-api/ps/plugins/list"
+            | "/backend-api/ps/plugins/search"
+            | "/backend-api/ps/plugins/workspace/shared"
+            | "/backend-api/ps/plugins/installed" => {
+                return json_ok(r#"{"plugins":[],"pagination":{"next_page_token":null}}"#);
+            }
+            "/backend-api/ps/plugins/suggested/codex" => {
+                return json_ok(r#"{"enabled":false,"plugins":[]}"#);
+            }
+            "/backend-api/plugins/featured" => {
+                return json_ok("[]");
+            }
+            _ => {}
+        }
+    }
+    answer(503, "Service Unavailable", "authentication server unreachable")
 }
 
 /// Reads up to the end of the head; the bytes after it (the start of a body) come back too.
@@ -233,7 +277,7 @@ async fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 /// One connection: a single request forwarded, the primary's answer copied back, then closed.
 async fn forward(mut client: TcpStream, upstream: Arc<Upstream>, tls: Arc<rustls::ClientConfig>) {
     let Some((received, early)) = read_head(&mut client).await else { return };
-    let Some((_, path, head)) = rewrite_head(&received, &upstream.host, upstream.port) else {
+    let Some((method, path, head)) = rewrite_head(&received, &upstream.host, upstream.port) else {
         let _ = client.write_all(answer(400, "Bad Request", "bad request").as_bytes()).await;
         return;
     };
@@ -263,7 +307,7 @@ async fn forward(mut client: TcpStream, upstream: Arc<Upstream>, tls: Arc<rustls
     let mut primary = match connected {
         Ok(Ok(stream)) => stream,
         Ok(Err(_)) | Err(_) => {
-            let _ = client.write_all(unreachable(&path).as_bytes()).await;
+            let _ = client.write_all(unreachable_for(&method, &path).as_bytes()).await;
             return;
         }
     };
@@ -324,6 +368,10 @@ mod tests {
             "/api/accounts/deviceauth/usercode",
             "/codex/device",
             "/oauth/userinfo?x=1",
+            "/backend-api/plugins/featured",
+            "/backend-api/ps/plugins/list?limit=10",
+            "/backend-api/ps/plugins/alpha/install",
+            "/ragon/v1/plugins.git/info/refs?service=git-upload-pack",
         ] {
             assert!(forwarded(path), "{path}");
         }
@@ -413,10 +461,14 @@ mod tests {
     }
 
     #[test]
-    fn an_unreachable_primary_is_401_on_the_live_check_and_503_elsewhere() {
+    fn an_unreachable_primary_is_401_on_the_live_check_empty_on_plugin_lists_and_503_elsewhere() {
         assert!(unreachable("/ragon/v1/users/me").starts_with("HTTP/1.1 401 "));
         assert!(unreachable("/oauth/token").starts_with("HTTP/1.1 503 "));
         assert!(unreachable("/oauth/token").contains("authentication server unreachable"));
+        assert!(unreachable_for("GET", "/backend-api/ps/plugins/list?limit=5").ends_with(r#"{"plugins":[],"pagination":{"next_page_token":null}}"#));
+        assert!(unreachable_for("GET", "/backend-api/ps/plugins/suggested/codex").ends_with(r#"{"enabled":false,"plugins":[]}"#));
+        assert!(unreachable_for("GET", "/backend-api/plugins/featured").ends_with("[]"));
+        assert!(unreachable_for("POST", "/backend-api/ps/plugins/alpha/install").starts_with("HTTP/1.1 503 "));
     }
 
     #[test]
@@ -497,5 +549,20 @@ mod tests {
         let wrong = start(&crate::node_tls::ca_pem(&dir.join("other")).unwrap()).await;
         let (status, body) = crate::web_login::call(&wrong, "GET", "/ragon/v1/users/me", &[("Authorization", "Bearer x")], None).await.unwrap();
         assert_eq!(status, 401, "another CA's primary is never trusted: {body}");
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_length_or_port_is_refused() {
+        assert_eq!(body_length("POST / HTTP/1.1\r\nContent-Length: 12").unwrap(), 12);
+        assert!(body_length("POST / HTTP/1.1\r\nContent-Length: +12").is_err());
+        assert!(body_length("POST / HTTP/1.1\r\nContent-Length: \u{661}2").is_err());
+        assert!(parse_primary_url("https://example.org:8443").is_some());
+        assert!(parse_primary_url("https://example.org:+8443").is_none());
+        assert!(parse_primary_url("https://example.org:\u{668}443").is_none());
     }
 }

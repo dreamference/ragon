@@ -90,6 +90,12 @@ impl HooksConfig {
         valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string() })
     }
 
+    /// The path the skill URL ends in (`/kakao/<secret>`), for `ragon chat kakao setup` to print once
+    /// on a terminal. The secret is never logged.
+    pub fn skill_path(&self) -> String {
+        format!("/kakao/{}", self.secret)
+    }
+
     /// The listener's configuration under `home`, or None unless everything is present and well
     /// formed: `hooks.json` with a port, the certificate and key files, and a path secret in a
     /// file that no other user can read. None means: open no socket.
@@ -110,7 +116,11 @@ impl HooksConfig {
     }
 }
 
-fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
+    read_regular(path, limit, private).ok()
+}
+
+pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -119,19 +129,20 @@ fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
     #[cfg(unix)]
     if private {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 { return None; }
+        if meta.permissions().mode() & 0o077 != 0 { return Err(io::Error::other("invalid private file")); }
     }
     #[cfg(not(unix))]
     let _ = private;
-    if !meta.is_file() || meta.len() > limit as u64 { return None; }
+    if !meta.is_file() || meta.len() > limit as u64 { return Err(io::Error::other("invalid private file")); }
     let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= limit).then_some(bytes)
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit { return Err(io::Error::other("file too large")); }
+    Ok(bytes)
 }
 
 fn valid_secret(secret: &str) -> bool {
@@ -385,4 +396,73 @@ async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str) -> io:
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-hooks-unit-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_path_secret_is_exactly_the_fixed_length_of_url_safe_characters() {
+        let good = "a".repeat(SECRET_LEN);
+        assert!(valid_secret(&good));
+        assert!(valid_secret(&format!("{}-_9", "Z".repeat(SECRET_LEN - 3))));
+        assert!(!valid_secret(&good[1..]));
+        assert!(!valid_secret(&format!("{good}a")));
+        assert!(!valid_secret(&format!("{}/", "a".repeat(SECRET_LEN - 1))));
+        assert!(!valid_secret(&format!("{} ", "a".repeat(SECRET_LEN - 1))));
+        assert!(!valid_secret(&format!("{}é", "a".repeat(SECRET_LEN - 2))));
+        assert!(!valid_secret(""));
+    }
+
+    #[test]
+    fn the_secret_comparison_needs_equal_length_and_every_byte() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"xbc"));
+        assert!(!constant_time_eq(b"abc", b"ab"));
+        assert!(!constant_time_eq(b"ab", b"abc"));
+    }
+
+    #[test]
+    fn the_header_end_is_found_at_its_first_position_or_not_at_all() {
+        assert_eq!(find(b"GET / HTTP/1.1\r\n\r\nbody", b"\r\n\r\n"), Some(14));
+        assert_eq!(find(b"a\r\n\r\nb\r\n\r\n", b"\r\n\r\n"), Some(1));
+        assert_eq!(find(b"\r\n\r", b"\r\n\r\n"), None);
+        assert_eq!(find(b"", b"\r\n\r\n"), None);
+        assert_eq!(find(b"\r\n\r\n", b"\r\n\r\n"), Some(0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_read_refuses_loose_modes_symlinks_directories_and_oversize_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("read");
+        let file = dir.join("secret");
+        fs::write(&file, b"12345").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_regular(&file, 5, true).unwrap(), b"12345");
+        assert!(read_regular(&file, 4, true).is_err(), "one byte over the limit is refused");
+        assert_eq!(read_file(&file, 4, true), None);
+
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(read_regular(&file, 5, true).is_err(), "group-readable private file is refused");
+        assert_eq!(read_regular(&file, 5, false).unwrap(), b"12345", "a non-private read ignores the mode");
+
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(read_regular(&link, 5, false).is_err(), "a symlink is never followed");
+        assert!(read_regular(&dir, 5, false).is_err(), "a directory is not a file");
+        assert!(read_regular(&dir.join("missing"), 5, true).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

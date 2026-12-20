@@ -255,7 +255,10 @@ pub fn has_console() -> bool {
 fn ctrl_break(pid: u32, shared: bool) -> bool {
     use std::sync::Mutex;
     use windows_sys::Win32::Foundation::{BOOL, FALSE, TRUE};
-    use windows_sys::Win32::System::Console::{AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle,
+    };
     unsafe extern "system" fn swallow(_event: u32) -> BOOL {
         TRUE
     }
@@ -268,6 +271,11 @@ fn ctrl_break(pid: u32, shared: bool) -> bool {
     let _one = ATTACH.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: plain Win32 calls; the handler only returns TRUE.
     unsafe {
+        // AttachConsole points this process's standard handles at the child's console, and
+        // FreeConsole leaves them there. A service has no console of its own, so its stderr then
+        // names a console it left and every write fails with "Access is denied"; `eprintln!` panics
+        // on that (the W16 soak's silent supervisor). Put the handles back as they were.
+        let std_handles = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| (which, GetStdHandle(which)));
         if AttachConsole(pid) == 0 {
             return false;
         }
@@ -276,6 +284,9 @@ fn ctrl_break(pid: u32, shared: bool) -> bool {
         FreeConsole();
         if swallowing {
             SetConsoleCtrlHandler(Some(swallow), FALSE);
+        }
+        for (which, handle) in std_handles {
+            SetStdHandle(which, handle);
         }
         sent
     }

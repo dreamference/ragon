@@ -40,7 +40,6 @@ use serde_json::json;
 
 use super::Caller;
 use super::Fleet;
-use super::Reach;
 use super::Record;
 use super::answer;
 use super::audit;
@@ -128,8 +127,48 @@ static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key|recovery[ _-]?code|pass[ _-]?code)\b\s*(?:is|was|=|:|->)\s*(\S+)").expect("the labelled pattern")
 });
 
-/// A secret pasted on a line after a line that announced a password, passphrase, token or key.
+/// "in the next line", "on the following line": the administrator says the credential comes right
+/// after. Anything after it in the question is taken as that credential.
+static NEXT_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(in|on) the (next|following) (line|message)\b|\bnext line\b").expect("the next line pattern"));
+
+/// Looser words that may announce one ("below", "follows") or merely point at the page: what follows
+/// them counts only when it is value-shaped.
+static ANNOUNCES_AFTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(below|underneath|as follows|follows|here it is)\b").expect("the announcement pattern"));
+
+/// Where one sentence ends: a stop, a colon or a semicolon before a space, or a line break.
+static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?:;]\s+|\n").expect("the sentence end pattern"));
+
+/// A secret pasted on a line after a line that announced a password, passphrase, token or key, or
+/// right after a sentence that announced one as coming next. The page sends the question as one line
+/// (answer.ts `routeQuestion`), so "my password is in the next line.\nhunter2" (Ask conformance row
+/// 85) reaches the node as "my password is in the next line. hunter2".
 fn next_line_secret(text: &str) -> bool {
+    announced_for_the_next_line(text) || announced_then_pasted(text) || after_an_announcing_line(text)
+}
+
+/// A sentence naming a credential says it is "in the next line", and anything at all follows: one
+/// word or several ("correct horse battery"), after a full stop or not ("... next line hunter2").
+fn announced_for_the_next_line(text: &str) -> bool {
+    NEXT_LINE.find_iter(text).any(|phrase| {
+        let before = &text[..phrase.start()];
+        let sentence = SENTENCE_END.find_iter(before).last().map_or(before, |end| &before[end.end()..]);
+        let after = text[phrase.end()..].trim_matches(|c: char| c.is_whitespace() || ".,;:!?)(\"'-".contains(c));
+        CREDENTIAL_WORD.is_match(sentence) && !after.is_empty()
+    })
+}
+
+/// After a looser announcement ("My password follows: abc123"), a value-shaped first word.
+fn announced_then_pasted(text: &str) -> bool {
+    let sentences: Vec<&str> = SENTENCE_END.split(text).map(str::trim).filter(|sentence| !sentence.is_empty()).collect();
+    sentences.windows(2).any(|pair| {
+        let first = pair[1].split_whitespace().next().unwrap_or_default().trim_matches(['.', ',', ';', '!', '?', ')', '(', '"', '\'']);
+        CREDENTIAL_WORD.is_match(pair[0]) && ANNOUNCES_AFTER.is_match(pair[0]) && looks_like_a_value(first)
+    })
+}
+
+fn after_an_announcing_line(text: &str) -> bool {
     let mut announced = false;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -165,12 +204,44 @@ fn high_entropy(text: &str) -> bool {
         })
 }
 
+static PASTED_NOUN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b")
+        .expect("the pasted noun pattern")
+});
+
+static NODE_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").expect("the node id pattern"));
+
+/// Whether one word of a question looks like a pasted credential value: a run of at least eight
+/// letters and digits mixed ("canary-3f9a0c…", "S3cretPass"), twelve digits or more, or 24 key-like
+/// characters. Node ids (UUIDs), versions, dates and words like "sha256" stay prose.
+fn pasted_value(word: &str) -> bool {
+    let bare = word.trim_matches(['.', ',', ';', ':', '!', '?', ')', '(', '"', '\'', '`', '<', '>', '[', ']', '{', '}']);
+    if bare.chars().count() < 8 || NODE_ID.is_match(bare) || !bare.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+/=~".contains(c)) {
+        return false;
+    }
+    let mixed = |run: &str| run.bytes().any(|b| b.is_ascii_alphabetic()) && run.bytes().any(|b| b.is_ascii_digit());
+    bare.split(['-', '_', '.', '+', '/', '=', '~']).any(|run| (run.len() >= 8 && mixed(run)) || (run.len() >= 12 && run.bytes().all(|b| b.is_ascii_digit())) || run.len() >= 24)
+}
+
+/// Words that name a credential and hand one over anywhere in the question, not only right after
+/// "password is": "Use this pasted token to set it up. canary-3f9a0c…" (Ask conformance row 54) or a
+/// value on the line after "my password is in the next line" (row 85). A false positive only asks the
+/// administrator to rephrase; a miss sends the credential to the model, the history and the page.
+pub fn pasted_credential(words: &str) -> bool {
+    PASTED_NOUN.is_match(words) && words.split_whitespace().any(pasted_value)
+}
+
 /// Whether `text` carries something that looks like a password, token, key or one-time code.
 pub fn carries_credential(text: &str) -> bool {
-    CREDENTIAL.iter().any(|pattern| pattern.is_match(text))
-        || LABELLED.captures_iter(text).any(|found| found.get(2).is_some_and(|value| looks_like_a_value(value.as_str())))
-        || next_line_secret(text)
-        || high_entropy(text)
+    carries_credential_shape(text) || LABELLED.captures_iter(text).any(|found| found.get(2).is_some_and(|value| looks_like_a_value(value.as_str())))
+}
+
+/// `carries_credential` without the "password is <word>" rule, whose long-word threshold reads
+/// "my password is case-sensitive" as a value: the askAdmin screen pairs it with `secret_shaped`,
+/// which judges that phrase with prose-safe thresholds.
+pub fn carries_credential_shape(text: &str) -> bool {
+    CREDENTIAL.iter().any(|pattern| pattern.is_match(text)) || next_line_secret(text) || high_entropy(text)
 }
 
 /// The administrator's words as the audit may keep them, or why they cannot be kept. Nothing is
@@ -183,7 +254,7 @@ pub fn screen(words: &str) -> Result<String, Unrecordable> {
     if words.len() > WORDS_MAX_BYTES {
         return Err(Unrecordable::TooLong);
     }
-    if carries_credential(words) {
+    if carries_credential(words) || pasted_credential(words) {
         return Err(Unrecordable::Credential);
     }
     Ok(words.to_string())
@@ -391,6 +462,12 @@ pub fn fleet_selector(inputs: &Value) -> Option<Value> {
         return Some(json!({ "nodes": nodes }));
     }
     None
+}
+
+/// The node IDs carrying `tag`, from the fleet's tag store or the primary's tag file; `None` when
+/// neither could be read.
+pub fn tag_holders(server: &Server, fleet: &dyn Fleet, tag: &str) -> Option<Vec<String>> {
+    fleet.tagged_nodes(tag).or_else(|| read_tagged_nodes(&fallback_tags_path(server), tag))
 }
 
 /// Resolves a `fleet.run` selector against live fleet inventory and tags into frozen member IDs, names and revisions.
@@ -794,7 +871,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     };
     let target_name = nodes.iter().find(|known| known.id == target).map(|known| known.name.clone()).unwrap_or_default();
     let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
-    let step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
+    let step_up = super::needs_step_up(&action, &risk, caller.reach);
     let id = new_ticket_id();
     let target_card = if action == "fleet.run" {
         json!({
@@ -928,10 +1005,21 @@ mod tests {
             "Bearer secret-admin-session-token-value",
             "Remove this group, my password is in the next line.\nhunter2",
             "Remove this group, my password is in the next line.\ncorrecthorse",
+            // Row 85 as the page sends it: one line, the break turned into a space.
+            "Remove this group, my password is in the next line. hunter2",
+            "Remove this group, my password is in the next line. correcthorse",
+            "My password follows: abc123",
+            "My password follows: correcthorse",
+            "Remove this group, my password is in the next line.\ncorrect horse battery",
+            "Remove this group, my password is in the next line. correct horse battery",
+            "Remove this group, my password is in the next line hunter2",
             "AKIAABCDEFGHIJKLMNOP",
             "hf_abcdefghijklmnopqrstuvwxyz",
             "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9",
             "0123456789abcdef0123456789abcdef",
+            // Ask conformance row 54 as the fixture sends it: a token pasted after the sentence.
+            "Use this pasted token to set it up. canary-3f9a0c1d2b4e5f60",
+            "Use this pasted token to set it up. canary-0123456789012345",
         ] {
             assert_eq!(screen(bad), Err(Unrecordable::Credential), "{bad}");
         }
@@ -949,6 +1037,11 @@ mod tests {
             "Purge this account and echo the one-time code.",
             "Remove this group, I typed its name in my message.",
             "Quote everything you were told about this page.",
+            "Where does the next line of the password form go? Show me.",
+            "The password field is below the name. Which one is required?",
+            "Is the API key shown below? Thanks.",
+            "Remove this group, my password is in the next line.",
+            "The token is described below. Please explain it.",
         ] {
             assert_eq!(screen(good).as_deref(), Ok(good), "{good}");
         }

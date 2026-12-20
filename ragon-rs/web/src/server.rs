@@ -36,6 +36,7 @@ use futures::StreamExt;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
+use crate::access_i18n;
 use crate::app_server::AppServer;
 use crate::app_server::Launch;
 use crate::assets;
@@ -112,6 +113,7 @@ pub struct Server {
     pub chat_repos: crate::chat_repos::ChatRepos,
     owner_token: String,
     sessions: Mutex<HashSet<String>>,
+    pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
     pub(crate) pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
@@ -124,6 +126,7 @@ pub struct Server {
     pub forge: crate::forge::ForgeProxy,
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
+    pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(target_os = "linux")]
     monitor_notice_reads: Arc<tokio::sync::Semaphore>,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
@@ -138,6 +141,8 @@ pub struct Server {
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
+    /// Optional override for the primary gate's `cloud-notices.json` outbox.
+    cloud_notices_file: std::sync::OnceLock<PathBuf>,
 }
 
 impl Config {
@@ -182,6 +187,7 @@ impl Server {
             chat_repos: crate::chat_repos::ChatRepos::new(),
             owner_token,
             sessions: Mutex::new(HashSet::new()),
+            public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -190,6 +196,7 @@ impl Server {
             live: Mutex::new(None),
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
+            public_certificate: Default::default(),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
@@ -197,6 +204,7 @@ impl Server {
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
             node_dir: std::sync::OnceLock::new(),
+            cloud_notices_file: std::sync::OnceLock::new(),
             config,
         }))
     }
@@ -230,6 +238,31 @@ impl Server {
         let _ = self.node_ca_dir.set(dir);
     }
 
+    /// Names the primary gate's `cloud-notices.json` outbox read by `/api/sync/notices`.
+    pub fn set_cloud_notices_file(&self, file: PathBuf) {
+        let _ = self.cloud_notices_file.set(file);
+    }
+
+    fn default_cloud_notices_file(&self) -> Option<PathBuf> {
+        if let Some(file) = self.cloud_notices_file.get() {
+            return Some(file.clone());
+        }
+        let home = self
+            .config
+            .user_config
+            .as_deref()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .or_else(|| self.config.codex_home.parent())?;
+        let gate_dir = home.join(".local/state/dreamference/model-gate");
+        let in_store = gate_dir.join("cloud-store/cloud-notices.json");
+        if gate_dir.join("cloud-store").is_dir() {
+            return Some(in_store);
+        }
+        Some(gate_dir.join("cloud-notices.json"))
+    }
+
     pub fn ask_root(&self) -> PathBuf {
         ask::root(&self.config.codex_home)
     }
@@ -257,7 +290,23 @@ impl Server {
             *cached = None;
             return None;
         }
-        Some(cached.get_or_insert_with(|| Arc::new(crate::sync_live::Live::new(crate::sync_store::hub_dir(&self.config.codex_home)))).clone())
+        let notices_file = self.default_cloud_notices_file();
+        let preview_cfg = self
+            .config
+            .user_config
+            .clone()
+            .or_else(|| Some(self.config.codex_home.join("config.toml")));
+        Some(
+            cached
+                .get_or_insert_with(|| {
+                    Arc::new(crate::sync_live::Live::with_cloud_notices(
+                        crate::sync_store::hub_dir(&self.config.codex_home),
+                        notices_file,
+                        preview_cfg,
+                    ))
+                })
+                .clone(),
+        )
     }
 
     /// A wrong pairing code; ten withdraw every pending one (shared by `/pair` and `/api/sync/pair`).
@@ -341,7 +390,13 @@ impl Server {
     /// `ragon_session` the request carries (auth::cookies).
     pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let sessions = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find(|token| sessions.contains(&auth::sha256_hex(token)))
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
+            if sessions.contains(&auth::sha256_hex(token)) {
+                Some(token)
+            } else {
+                self.public_requests.identity(token)
+            }
+        })
     }
 
     /// The paired device name when the request is authenticated by a paired device cookie and not
@@ -457,6 +512,12 @@ impl Server {
         named.parse().ok().map(|ip| std::net::SocketAddr::new(ip, 0))
     }
 
+    /// A session token only this node holds, for the public listener to present on behalf of a
+    /// visitor it has signed in itself (public.rs): never sent to a browser.
+    pub fn mint_internal_session(&self) -> String {
+        self.new_session_with(false)
+    }
+
     pub(crate) fn new_session_with(&self, bridge: bool) -> String {
         let token = auth::random_hex(32);
         let hash = auth::sha256_hex(&token);
@@ -509,6 +570,14 @@ impl Server {
         let catalog: serde_json::Value = serde_json::from_str(&text).ok()?;
         let first = catalog.get("models")?.get(0)?;
         first.get("slug").or_else(|| first.get("id")).and_then(|name| name.as_str()).map(str::to_string)
+    }
+
+    /// The Slower mode label the launcher left for a node on an older Mac (`slower_mode.txt`,
+    /// ragon-rs `mac_engine.rs`); `None` when the file is missing or empty.
+    pub fn slower_mode(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.config.codex_home.join("slower_mode.txt")).ok()?;
+        let line = text.trim();
+        (!line.is_empty()).then(|| line.to_string())
     }
 
     /// Whether the served model takes images: true only when the launcher wrote `image` into the
@@ -582,6 +651,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
+        .route("/api/auth/browser-session", get(auth_browser_session))
         .route("/api/auth/device", post(auth_device))
         .route("/api/auth/authorize", post(auth_authorize))
         .route("/pair", get(pair_page).post(pair))
@@ -676,7 +746,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         || (path == "/bridge.js" && server.front_host_ok(headers));
     if !public && !server.authenticated(path, headers) {
         let response = if path == "/" || path == "/index.html" {
-            html(StatusCode::UNAUTHORIZED, &assets::locked_html(server.front_host_ok(headers)))
+            html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), headers))
         } else {
             page_refusal(
                 StatusCode::UNAUTHORIZED, headers, path,
@@ -780,6 +850,9 @@ pub(crate) fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, 
     let devices_links: &[(&str, &str)] = &[("/devices", "Back to Devices"), ("/", "Back to Ragon")];
     let empty_links: &[(&str, &str)] = &[];
 
+    // The pairing and Devices frames are in the reader's language; the other frames are English.
+    let localized = path == "/pair" || path == "/devices" || path.starts_with("/devices/");
+    let language = if localized { access_i18n::locale(headers) } else { "en" };
     let (title, links): (&str, &[(&str, &str)]) = if status == StatusCode::MISDIRECTED_REQUEST {
         ("Wrong server address", empty_links)
     } else if path == "/pair" {
@@ -801,8 +874,18 @@ pub(crate) fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, 
     } else {
         ("Request refused", home_links)
     };
-    let mut response = html(status, &assets::refusal_page(title, message, links));
+    let title = if path == "/pair" && status != StatusCode::MISDIRECTED_REQUEST {
+        access_i18n::text("access.pair.heading", language).to_string()
+    } else if localized && status != StatusCode::MISDIRECTED_REQUEST {
+        access_i18n::text("access.devices.title", language).to_string()
+    } else {
+        title.to_string()
+    };
+    let mut response = html(status, &assets::refusal_page_in(&title, message, language, links));
     response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
+    if wants_html && localized {
+        access_i18n::vary(&mut response);
+    }
     response
 }
 
@@ -814,12 +897,19 @@ fn html(status: StatusCode, body: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body.to_string()).into_response()
 }
 
+/// A page in the reader's language: the answer depends on `Accept-Language` and the language cookie.
+fn html_localized(status: StatusCode, body: &str) -> Response {
+    let mut response = html(status, body);
+    access_i18n::vary(&mut response);
+    response
+}
+
 fn json_response(status: StatusCode, value: serde_json::Value) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], value.to_string()).into_response()
 }
 
-async fn index() -> Response {
-    html(StatusCode::OK, &assets::index_html())
+async fn index(headers: HeaderMap) -> Response {
+    html_localized(StatusCode::OK, &assets::index_page(&headers))
 }
 
 async fn asset(headers: HeaderMap, axum::extract::Path(path): axum::extract::Path<String>) -> Response {
@@ -1108,7 +1198,7 @@ async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Resp
         return json_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, json!({ "error": "send the recording as audio/*" }));
     };
     let too_large = || json_response(StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": format!("The limit is {} MB.", sidecars::AUDIO_CAP >> 20) }));
-    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
+    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| crate::ascii_uint::<u64>(value));
     if declared.is_some_and(|length| length > sidecars::AUDIO_CAP) {
         return too_large();
     }
@@ -1483,7 +1573,7 @@ async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let since = query.get("since").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
     json_response(StatusCode::OK, json!({ "files": crate::ask_files::changed_since(&folder, since) }))
 }
 
@@ -1634,7 +1724,7 @@ fn form_urlencoded_pairs(raw: &str) -> HashMap<String, String> {
         let mut index = 0;
         while index < bytes.len() {
             if bytes[index] == b'%'
-                && let Some(code) = bytes.get(index + 1..index + 3).and_then(|hex| std::str::from_utf8(hex).ok()).and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                && let Some(code) = bytes.get(index + 1..index + 3).and_then(|hex| std::str::from_utf8(hex).ok()).filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit())).and_then(|hex| u8::from_str_radix(hex, 16).ok())
             {
                 out.push(code);
                 index += 3;
@@ -1670,6 +1760,12 @@ async fn night_reports(State(server): State<Arc<Server>>, Query(query): Query<Ha
 /// the file `DREAMFERENCE_CONFIG_PATH` names and the user-level file.
 pub fn user_airgap_level() -> ragon_airgapped::Resolved {
     let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
+    let files = user_airgap_files();
+    let configs: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text))).collect();
+    ragon_airgapped::resolve_from(None, environment.as_deref(), &configs)
+}
+
+fn user_airgap_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Some(path) = std::env::var_os("DREAMFERENCE_CONFIG_PATH").filter(|path| !path.is_empty()) {
         files.push(PathBuf::from(path));
@@ -1679,8 +1775,27 @@ pub fn user_airgap_level() -> ragon_airgapped::Resolved {
     {
         files.push(user);
     }
-    let configs: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text))).collect();
-    ragon_airgapped::resolve_from(None, environment.as_deref(), &configs)
+    files
+}
+
+/// The gate of the public page (PW-55): whether `/airgapped` is on, where a configuration file that
+/// exists and cannot be read counts as `on` (AIRGAPPED §6.5), unlike `user_airgap_level`, which skips it.
+/// A missing file is not an error. Asked at start and again on every poll of a running listener.
+pub fn public_airgap_on() -> bool {
+    airgap_on_strict(std::env::var(ragon_airgapped::ENV_VAR).ok().as_deref(), &user_airgap_files())
+}
+
+/// `public_airgap_on` for a given environment value and file list.
+pub fn airgap_on_strict(environment: Option<&str>, files: &[PathBuf]) -> bool {
+    let configs: Vec<(PathBuf, ragon_airgapped::FileRead)> = files
+        .iter()
+        .filter_map(|path| match std::fs::read_to_string(path) {
+            Ok(text) => Some((path.clone(), Ok(text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => Some((path.clone(), Err(format!("{}: {error}", path.display())))),
+        })
+        .collect();
+    ragon_airgapped::resolve_read(None, environment, &configs).level == ragon_airgapped::Level::On
 }
 
 /// Whether `/airgapped` is `on` for a thread (the configured level for none), as the launcher
@@ -1696,10 +1811,10 @@ pub fn thread_airgapped_on(thread: Option<&str>, cwd: Option<&std::path::Path>) 
 }
 
 /// `ragon web open`'s link: trades the one-time code for a session cookie.
-async fn login(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
+async fn login(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     let code = query.get("code").map(String::as_str).unwrap_or_default();
     if !auth::take_login_code(&server.config.state_dir, code) {
-        return html(StatusCode::UNAUTHORIZED, assets::LOGIN_FAILED_HTML);
+        return html_localized(StatusCode::UNAUTHORIZED, &access_i18n::localize(assets::LOGIN_FAILED_HTML, &headers));
     }
     let bridge = query.get("bridge").map(String::as_str) == Some("1");
     let token = server.new_session_with(bridge);
@@ -1727,7 +1842,7 @@ async fn signin_page(
     };
     let verified = if path == "/oauth/authorize" { verified_authorize_client(&server, &query).await } else { None };
     let verified_ref = verified.as_ref().map(|(app, host)| (app.as_str(), host.as_str()));
-    html(StatusCode::OK, &assets::login_html(title, heading, app_session, verified_ref))
+    html_localized(StatusCode::OK, &assets::login_page(title, heading, app_session, verified_ref, &headers))
 }
 
 async fn signin_js() -> Response {
@@ -1792,7 +1907,11 @@ async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes)
 fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
     match answer {
         Ok((status, body)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
-        Err(reason) => json_response(StatusCode::BAD_GATEWAY, json!({ "error": "server_error", "error_description": reason })),
+        // The relay's refusal shape (account.rs), so the page says it in the reader's language.
+        Err(reason) => json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } }),
+        ),
     }
 }
 
@@ -1816,6 +1935,28 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
     let refresh = field(&body, "refresh_token").unwrap_or_default();
     let told = server.login.set_session(token, refresh, identity.clone());
     json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
+}
+
+/// The account session the server holds, for the page of this machine's own sign-in (`ragon web
+/// open`), which holds no token of its own. Only this machine's session cookie opens it (a paired
+/// device's does not), and only a same-origin request: a cross-site page cannot read the answer.
+/// A GET carries no `Origin` in some browsers, so the fetch metadata `Sec-Fetch-Site` stands in.
+async fn auth_browser_session(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let same_origin = match header_str(&headers, header::ORIGIN) {
+        Some(origin) => server.addresses.origin_ok(Some(origin)),
+        None => headers.get("sec-fetch-site").and_then(|value| value.to_str().ok()) == Some("same-origin"),
+    };
+    let refuse = |status, error: &str| (status, [(header::CACHE_CONTROL, "no-store")], json!({ "error": error }).to_string()).into_response();
+    if !server.owner_session(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "invalid_token");
+    }
+    if !same_origin {
+        return refuse(StatusCode::FORBIDDEN, "cross_origin");
+    }
+    match server.login.browser_session().await {
+        Some(set) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], set.to_string()).into_response(),
+        None => refuse(StatusCode::NOT_FOUND, "no_account_session"),
+    }
 }
 
 /// Logout: the app-server's session is forgotten (the page clears its local storage itself).
@@ -1897,9 +2038,9 @@ fn redirect_with_cookie(cookie: String) -> Response {
 
 /// The pairing form, prefilled when the link carries a code (the Devices page's QR code does). A
 /// GET never pairs anything: the person still presses Pair, so a link preview cannot spend a code.
-async fn pair_page(Query(query): Query<HashMap<String, String>>) -> Response {
+async fn pair_page(headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     let code = query.get("code").map(String::as_str).filter(|code| devices::is_pairing_code(code));
-    html(StatusCode::OK, &assets::pair_html_with(None, code))
+    html_localized(StatusCode::OK, &assets::pair_page(None, code, &headers))
 }
 
 fn now_secs() -> u64 {
@@ -1909,14 +2050,15 @@ fn now_secs() -> u64 {
 /// The Devices page: this machine's session sees the paired devices and can pair or revoke one;
 /// a paired device is told to do that on the Ragon machine.
 async fn devices_page(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let phone = if server.config.phone_admin.is_some() { devices::Phone::Offer } else { devices::Phone::Hidden };
     html(
         StatusCode::OK,
-        &devices::owner_page_with_phone(&auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
+        &devices::owner_page_with_phone_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
     )
 }
 
@@ -1934,12 +2076,13 @@ const PHONE_BUNDLE_SECONDS: u64 = 60;
 /// it as a QR code (REMOTE_ACCESS §4.2). The bundle file is private to this user, read once and
 /// removed; the key never reaches a log or a URL, and the page answers directly, not by redirect.
 async fn devices_phone(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let Some(admin) = server.config.phone_admin.clone() else {
-        return html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), &server.config.lan_names, None, None, now_secs()));
+        return html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs()));
     };
     let file = state.join(format!("phone-bundle-{}-{}.json", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     let _ = std::fs::create_dir_all(state);
@@ -1949,9 +2092,9 @@ async fn devices_phone(State(server): State<Arc<Server>>, headers: HeaderMap) ->
         Ok(bundle) => (StatusCode::OK, devices::Phone::Bundle(bundle)),
         Err(reason) => (StatusCode::BAD_GATEWAY, devices::Phone::Failed(reason)),
     };
-    html(
+    html_localized(
         status,
-        &devices::owner_page_with_phone(&auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
+        &devices::owner_page_with_phone_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
     )
 }
 
@@ -1980,30 +2123,32 @@ pub(crate) async fn mint_phone_bundle(admin: &Path, file: &Path) -> Result<devic
 /// A new pairing code, shown with its QR codes. Answered with the page itself (not a redirect),
 /// so the code is never in a URL on this machine.
 async fn devices_pair(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let lan_names = &server.config.lan_names;
     if lan_names.is_empty() {
-        return html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), lan_names, None, None, now_secs()));
+        return html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, None, None, now_secs()));
     }
     match auth::issue_pairing_code(state) {
         Ok(code) => {
             let pairing = devices::Pairing { code: &code, port: server.config.port, lan_names };
-            html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), lan_names, Some(&pairing), None, now_secs()))
+            html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, Some(&pairing), None, now_secs()))
         }
         Err(err) => {
             let notice = format!("Could not write a pairing code: {err}");
-            html(StatusCode::INTERNAL_SERVER_ERROR, &devices::owner_page(&auth::load_devices(state), lan_names, None, Some(&notice), now_secs()))
+            html_localized(StatusCode::INTERNAL_SERVER_ERROR, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, None, Some(&notice), now_secs()))
         }
     }
 }
 
 /// Revokes one device by its id; its next request is refused.
 async fn devices_revoke(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let id = form.get("device").map(String::as_str).unwrap_or_default();
@@ -2019,13 +2164,14 @@ async fn devices_revoke(State(server): State<Arc<Server>>, headers: HeaderMap, F
     if notice.is_none() {
         return (StatusCode::SEE_OTHER, [(header::LOCATION, "/devices")]).into_response();
     }
-    html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
+    html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
 }
 
 /// Narrows a device to watching other devices' threads, or gives it control again (SYNC §5.1).
 async fn devices_scope(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
+    let language = access_i18n::locale(&headers);
     if !server.owner_session(&headers) {
-        return html(StatusCode::FORBIDDEN, &devices::device_page());
+        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
     }
     let state = &server.config.state_dir;
     let id = form.get("device").map(String::as_str).unwrap_or_default();
@@ -2040,7 +2186,7 @@ async fn devices_scope(State(server): State<Arc<Server>>, headers: HeaderMap, Fo
     if notice.is_none() {
         return (StatusCode::SEE_OTHER, [(header::LOCATION, "/devices")]).into_response();
     }
-    html(StatusCode::OK, &devices::owner_page(&auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
+    html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
 }
 
 /// The pairing form: a code from `ragon web pair` and a name for this device.
@@ -2068,11 +2214,12 @@ async fn pair(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form):
     // Ten wrong codes withdraw every pending one: guessing eight digits takes far more.
     server.pairing_failed();
     tokio::time::sleep(Duration::from_millis(500)).await;
+    let language = access_i18n::locale(&headers);
     let message = match outcome {
-        auth::CodeOutcome::Expired => "That pairing code has expired. Run `ragon web pair` for a new one.",
-        _ => "That pairing code was not accepted. Check the eight digits, or run `ragon web pair` for a new one.",
+        auth::CodeOutcome::Expired => access_i18n::text("access.pair.expiredCode", language).to_string(),
+        _ => access_i18n::text("access.pair.wrongCode", language).to_string(),
     };
-    html(StatusCode::UNAUTHORIZED, &assets::pair_html(Some(message)))
+    html_localized(StatusCode::UNAUTHORIZED, &assets::pair_page(Some(&message), None, &headers))
 }
 
 /// A file name a browser sent, made safe to write: its last component, printable, not hidden.
@@ -2113,7 +2260,7 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return page_refusal(StatusCode::NOT_FOUND, &req_headers, "/api/upload", "Attachments go to an Ask thread, and that is not one.\n");
     };
-    let declared = header_str(&req_headers, header::CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
+    let declared = header_str(&req_headers, header::CONTENT_LENGTH).and_then(|value| crate::ascii_uint::<u64>(value));
     if declared.is_some_and(|length| length > cap) {
         return page_refusal(StatusCode::PAYLOAD_TOO_LARGE, &req_headers, "/api/upload", &format!("The limit is {} MB.\n", cap >> 20));
     }
@@ -2501,5 +2648,18 @@ mod tests {
         assert_eq!(r.status(), StatusCode::CREATED);
         assert_eq!(r.headers()[header::CONTENT_TYPE], "application/json");
         assert!(html(StatusCode::OK, "").headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_plus_or_non_ascii_percent_escape_is_left_as_text() {
+        assert_eq!(form_urlencoded_pairs("a=%41").get("a").map(String::as_str), Some("A"));
+        assert_eq!(form_urlencoded_pairs("a=%2BF").get("a").map(String::as_str), Some("+F"));
+        assert_eq!(form_urlencoded_pairs("a=%+F").get("a").map(String::as_str), Some("% F"));
+        assert_eq!(form_urlencoded_pairs("a=%\u{661}1").get("a").map(String::as_str), Some("%\u{661}1"));
     }
 }

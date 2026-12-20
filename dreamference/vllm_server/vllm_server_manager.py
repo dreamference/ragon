@@ -695,11 +695,16 @@ class VLLMServerManager:
         tpath = get_tensorized_path(model)
         if not tpath:
             return None
-        t_uri = str(tpath)
-        dgx_cache_host = str(Path("~/.cache/dreamference").expanduser())
-        if is_docker_launch and t_uri.startswith(dgx_cache_host):
-            t_uri = t_uri.replace(dgx_cache_host, "/root/.cache/dreamference", 1)
-        return t_uri
+        tpath_obj = Path(tpath)
+        dgx_cache_host = Path("~/.cache/dreamference").expanduser()
+        if is_docker_launch and tpath_obj.is_relative_to(dgx_cache_host):
+            rel = tpath_obj.relative_to(dgx_cache_host).as_posix()
+            return (
+                "/root/.cache/dreamference"
+                if tpath_obj == dgx_cache_host
+                else f"/root/.cache/dreamference/{rel}"
+            )
+        return str(tpath)
 
     def build_launch_command(
         self,
@@ -2181,6 +2186,11 @@ class VLLMServerManager:
         gpu_memory_utilization = overrides.get(
             "gpu_memory_utilization", DEFAULT_GPU_MEMORY_UTILIZATION
         )
+
+        # A model whose weights are mapped read-only is bound by disk, not the arena (advisor spec 4.1).
+        from dreamference.hardware.model_disk_check import check_model_disk
+
+        check_model_disk(model)
 
         actual_total_gb = hw.total_unified_memory_gb
         actual_free_gb = hw.available_memory_gb

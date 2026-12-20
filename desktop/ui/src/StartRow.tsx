@@ -39,24 +39,9 @@ export function locationLabel(mode: "local" | "worktree"): string {
   return mode === "worktree" ? "Worktree" : "Local";
 }
 
-/** The three ideas shown under the empty composer on Home; picking one writes it into the box. */
-export const HOME_SUGGESTIONS: { label: string; prompt: string }[] = [
-  { label: "Explain this codebase", prompt: "Explain how this codebase is organised and where to start reading." },
-  { label: "Find and fix a bug", prompt: "Look for a likely bug in the code I am working on and fix it." },
-  { label: "Write tests", prompt: "Write tests for the code that has none, and run them." },
-];
-
 export interface StartNode {
   name: string;
   choice: string;
-}
-
-export function HomeSuggestions(props: { onPick: (prompt: string) => void }) {
-  return (
-    <div className="home-suggestions" role="group" aria-label="Suggestions">
-      {HOME_SUGGESTIONS.map((item) => <button key={item.label} className="suggestion" onClick={() => props.onPick(item.prompt)}>{item.label}</button>)}
-    </div>
-  );
 }
 
 export function StartRow(props: {

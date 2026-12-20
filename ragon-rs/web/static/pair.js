@@ -3,10 +3,16 @@
 // result reachable in real browsers without changing origin/referrer checks.
 (function () {
   "use strict";
+  var I18N = {};
+  try {
+    var block = document.getElementById && document.getElementById("ragon-i18n");
+    I18N = JSON.parse((block && block.textContent) || "{}");
+  } catch (e) { I18N = {}; }
+  var t = function (key, english) { return I18N[key] || english; };
   var TEXT = {
-    headingRejected: "Pairing code not accepted",
-    codeRejected: "That pairing code was not accepted. Check the eight digits, or run `ragon web pair` for a new one.",
-    unreachable: "Could not reach Ragon. Check your connection and try again."
+    headingRejected: t("access.js.pairHeadingRejected", "Pairing code not accepted"),
+    codeRejected: t("access.js.pairCodeRejected", "That pairing code was not accepted. Check the eight digits, or run `ragon web pair` for a new one."),
+    unreachable: t("access.js.unreachable", "Could not reach Ragon. Check your connection and try again.")
   };
   var $ = function (id) { return document.getElementById(id); };
   var form = document.querySelector ? document.querySelector('form[action="/pair"]') : null;

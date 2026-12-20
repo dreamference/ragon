@@ -39,6 +39,10 @@ from dreamference.vllm_server import (
 )
 
 INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is a POSIX shell installer"
+)
 TARGET = "aarch64-unknown-linux-gnu"
 
 
@@ -413,7 +417,8 @@ def run_install(
     shutil.rmtree(pci_dir, ignore_errors=True)
     pci_dir.mkdir()
     for number, (vendor, device) in enumerate(pci):
-        slot = pci_dir / f"0000:0{number}:00.0"
+        slot_name = f"0000-0{number}-00.0" if os.name == "nt" else f"0000:0{number}:00.0"
+        slot = pci_dir / slot_name
         slot.mkdir()
         (slot / "vendor").write_text(vendor + "\n")
         (slot / "device").write_text(device + "\n")
@@ -820,15 +825,15 @@ def test_an_unknown_argument_is_refused_before_anything_is_downloaded(tmp_path, 
 
 
 def _an_m2_mac(home):
-    """A stand-in sysctl for an Apple M2 Ultra, which the Mac node checks refuse on any host."""
+    """A stand-in sysctl for an Apple M2 Max with 32 GB, which the Mac node checks refuse on any host."""
     if os.name == "nt":
         pytest.skip("install.sh targets POSIX hosts (Linux/macOS); Windows uses install.ps1")
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     (fake_bin / "sysctl").write_text(
         "#!/bin/bash\n"
-        'case "$*" in *brand_string*) echo "Apple M2 Ultra";; *arm64*) echo 1;;'
-        " *memsize*) echo 137438953472;; *) exit 1;; esac\n"
+        'case "$*" in *brand_string*) echo "Apple M2 Max";; *arm64*) echo 1;;'
+        " *memsize*) echo 34359738368;; *) exit 1;; esac\n"
     )
     (fake_bin / "sysctl").chmod(0o755)
 
@@ -918,7 +923,7 @@ def test_a_mac_that_fails_the_node_checks_is_refused_before_the_release_is_asked
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
-    assert "needs an Apple M5 or later" in result.stdout + result.stderr
+    assert "older Apple silicon needs at least 48 GB" in result.stdout + result.stderr
     assert "Nothing was installed." in result.stderr
     assert server.requested_assets() == []
 
@@ -1516,6 +1521,25 @@ def test_node_package_upgrade_runs_guarded_migration_after_installing_the_wheel(
     )
 
 
+def test_node_package_upgrade_reissues_the_bridge_keys_and_a_failure_only_warns(
+    tmp_path, release_server
+):
+    options = ("--role", "node", "--no-advertise", "--no-host-setup", "--no-model", "--no-app")
+    initial = run_install(tmp_path, release_server(node_release(), tag="v9.9.8"), *options)
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    assert "rekey-bridges" not in logged(tmp_path, "admin.log")
+
+    upgraded = run_install(
+        tmp_path,
+        release_server(node_release()),
+        *options,
+        env_extra={"FAKE_ADMIN_FAIL": "node user"},
+    )
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert "node user rekey-bridges" in logged(tmp_path, "admin.log").splitlines()
+    assert "kept a binding key the accounts service refuses" in upgraded.stdout
+
+
 def test_a_bundle_with_a_wheelhouse_installs_the_node_without_a_package_index(
     tmp_path, release_server
 ):
@@ -1649,7 +1673,7 @@ def release_install(tmp_path, monkeypatch):
     def place(*names):
         (install_dir / "bin").mkdir(parents=True, exist_ok=True)
         for name in names:
-            path = install_dir / "bin" / name
+            path = install_dir / "bin" / (name + codex_branded_builder.EXE_SUFFIX)
             path.write_text("#!/bin/sh\n")
             path.chmod(0o755)
 
@@ -1769,7 +1793,9 @@ def host(monkeypatch):
     monkeypatch.setattr(
         host_safety_setup.Path,
         "exists",
-        lambda self: state["swap_file_exists"] if str(self) == "/swap.img" else path_exists(self),
+        lambda self: (
+            state["swap_file_exists"] if self.as_posix() == "/swap.img" else path_exists(self)
+        ),
     )
     # The machine's own /etc/apparmor.d must not decide a test: a CI runner's image has a profile
     # for bwrap where this machine has none, and the fix then loads that one instead of ours.
@@ -1910,7 +1936,7 @@ def test_the_swap_check_counts_only_swap_on_disk(tmp_path, monkeypatch):
     )
 
     def fake_open(self, *a, **k):
-        return real_open(tmp_path / "swaps" if str(self) == "/proc/swaps" else self, *a, **k)
+        return real_open(tmp_path / "swaps" if self.as_posix() == "/proc/swaps" else self, *a, **k)
 
     monkeypatch.setattr(Path, "open", fake_open)
     assert round(VLLMServerManager._swap_total_gb()) == 64  # not 128: zram is not counted
@@ -2272,7 +2298,7 @@ def test_swap_areas_are_read_from_proc_swaps(tmp_path, monkeypatch):
         host_safety_setup.Path,
         "open",
         lambda self, *a, **k: real_open(
-            tmp_path / "swaps" if str(self) == "/proc/swaps" else self, *a, **k
+            tmp_path / "swaps" if self.as_posix() == "/proc/swaps" else self, *a, **k
         ),
     )
     areas = HostSafetySetup.swap_areas()
@@ -3405,4 +3431,52 @@ def test_a_release_without_signed_fit_sh_refuses_node_install(tmp_path, release_
     assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
     assert logged(tmp_path, "sudo.log") == ""
     assert logged(tmp_path, "apt.log") == ""
+    assert nothing_installed(tmp_path)
+
+
+def test_the_plugin_mirror_is_checked_against_sha256sums_and_installed(tmp_path, release_server):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"zstd-plugin-mirror-payload"
+    result = run_install(tmp_path, release_server(sign(assets)), "--role", "client")
+    assert result.returncode == 0, result.stdout + result.stderr
+    mirror = tmp_path / ".local/share/dreamference/ragon/plugins-mirror.tar.zst"
+    assert mirror.read_bytes() == b"zstd-plugin-mirror-payload"
+    expected_mode = 0o644
+    mode_mask = 0o777
+    assert (mirror.stat().st_mode & mode_mask) == expected_mode
+
+
+def test_a_corrupt_plugin_mirror_stops_the_install_before_anything_is_placed(
+    tmp_path, release_server
+):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"good-mirror"
+    signed = sign(assets)
+    signed["plugins-mirror.tar.zst"] = b"tampered-mirror"
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "plugins-mirror.tar.zst does not match its checksum in SHA256SUMS" in result.stderr
+    assert nothing_installed(tmp_path)
+    assert not (tmp_path / ".local/share/dreamference/ragon/plugins-mirror.tar.zst").exists()
+
+
+def test_a_plugin_mirror_listed_in_sha256sums_but_missing_from_the_release_stops_the_install(
+    tmp_path, release_server
+):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"good-mirror"
+    signed = sign(assets)
+    del signed["plugins-mirror.tar.zst"]
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "SHA256SUMS lists plugins-mirror.tar.zst, but release" in result.stderr
+    assert nothing_installed(tmp_path)
+
+
+def test_an_unlisted_plugin_mirror_on_a_signed_release_stops_the_install(tmp_path, release_server):
+    signed = binaries()
+    signed["plugins-mirror.tar.zst"] = b"unlisted-mirror"
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "SHA256SUMS has no checksum for plugins-mirror.tar.zst" in result.stderr
     assert nothing_installed(tmp_path)

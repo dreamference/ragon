@@ -368,6 +368,15 @@ def test_node_prepare_returns_structured_missing_steps(
 ) -> None:
     """8/8 `node.prepare`: structured read-only inspection of missing root preparation steps."""
     _seed_home(monkeypatch, tmp_path)
+    from dreamference.node import node_prepare
+
+    # `grp` and `pwd` are POSIX-only; the inspection reads steps only where they imported.
+    monkeypatch.setattr(
+        node_prepare, "grp", getattr(node_prepare, "grp", None) or object(), raising=False
+    )
+    monkeypatch.setattr(
+        node_prepare, "pwd", getattr(node_prepare, "pwd", None) or object(), raising=False
+    )
     monkeypatch.setattr(NodePrepare, "user", classmethod(lambda _cls: "operator"))
     monkeypatch.setattr(
         NodePrepare,

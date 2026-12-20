@@ -9,12 +9,12 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import stat
 import sys
 import tarfile
 from pathlib import Path
 
 import pytest
+from conftest import write_python_standin
 
 ROOT = Path(__file__).resolve().parent.parent
 INDUSTRY = ROOT / "scripts" / "industry_evals"
@@ -138,9 +138,7 @@ for kind in ("strict", "loose"):
 
 
 def _fake(path: Path, text: str) -> Path:
-    path.write_text(text)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
-    return path
+    return write_python_standin(path.parent, path.name, text)
 
 
 def test_the_ifeval_runner_answers_each_prompt_scores_it_and_writes_the_summary(

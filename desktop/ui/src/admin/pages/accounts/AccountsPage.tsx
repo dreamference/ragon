@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, Dialog, OnceValueRow, StepUpRefused, submit, type CopyOutcome, type Refusal } from "../../ActionForm";
-import { askAnchor, askRow } from "../../ask/anchors";
+import { askAnchor, askRow, drawOnReach } from "../../ask/anchors";
 import { en } from "../../english";
 import {
   compareNullableNumber,
@@ -34,11 +34,21 @@ import {
   userLimitsRequest,
   type AccountEntry,
   type AccountsSnapshot,
+  type OpenInviteEntry,
   type RegularKeyEntry,
 } from "./accounts";
 import { accountsText as text } from "./english";
 import { AccountDetail } from "./AccountDetail";
 import { parseLinks, personRequest, type LinkEntry } from "../signin/signin";
+
+// The text of an open invite's row and of a key's row, in the Admin language with dates still in UTC.
+export function InviteSummary({ inv }: { inv: OpenInviteEntry }) {
+  return <>{inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · {text.labelValue(text.expiresLabel, formatEpochUtc(inv.expires))}</>;
+}
+
+export function KeySummary({ entry }: { entry: RegularKeyEntry }) {
+  return <><strong>{entry.username}</strong> · <span>{entry.name}</span> · {text.labelValue(text.lastUseLabel, formatEpochUtc(entry.lastUse, text.never))}</>;
+}
 
 type Pending = { request: Request; action: Action; handOverUser?: string; verb?: string; details?: ReactNode };
 
@@ -414,6 +424,21 @@ export function AccountsPage({
   }), [run, transport, node.id]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // "Take me to the daily token limit" (spec §18.3 rows 22, 23): a person's limits are in their details, so
+  // with nobody open the box opens the person the destination names, else the signed-in administrator, else
+  // the first person listed. It only opens the details; nothing is submitted.
+  const drawLimits = useRef<(row?: string) => boolean>(() => false);
+  useLayoutEffect(() => {
+    drawLimits.current = row => {
+      const users = snapshot?.users ?? [];
+      if (!users.length || (selectedUser && users.some(u => u.username === selectedUser))) return false;
+      const named = users.find(u => u.username === row) ?? users.find(u => u.username === session.user) ?? users[0];
+      selectPerson(named.username);
+      return true;
+    };
+  });
+  useLayoutEffect(() => drawOnReach("accounts", "node.user.limits", (_, row) => drawLimits.current(row)), []);
   const checkStatus = <CheckStatus id="accounts" check={check} retry={refresh} failure={text.unreadable} pending={text.loading} stale />;
 
   async function execute(item: Pending, proof?: string) {

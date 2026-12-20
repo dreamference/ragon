@@ -58,6 +58,29 @@ def test_sources_reads_every_bind_mount_form_and_skips_named_volumes():
     ]
 
 
+def test_sources_parses_windows_drive_letter_bind_mounts():
+    argv = [
+        "docker",
+        "run",
+        "-v",
+        r"C:\Users\alice\.cache:/root/.cache",
+        "--volume",
+        "D:/models/hub:/hub:ro",
+        "--volume=E:\\work:/work",
+        "--mount",
+        r"type=bind,source=C:\Users\alice\src,target=/src,readonly",
+        "-v",
+        "named-volume:/d",
+        "image",
+    ]
+    assert HostMountSources.sources(argv) == [
+        Path(r"C:\Users\alice\.cache"),
+        Path("D:/models/hub"),
+        Path("E:\\work"),
+        Path(r"C:\Users\alice\src"),
+    ]
+
+
 def test_a_fresh_home_gets_the_mounted_folders_as_the_user(fresh_home):
     cache = fresh_home / ".cache" / "dreamference"
     outside = fresh_home.parent / "elsewhere"
@@ -148,7 +171,7 @@ def test_the_docker_run_prefix_makes_the_folders_before_the_command_is_built(fre
 
 
 def test_install_sh_makes_the_cache_folder_before_the_model_download_and_server_start():
-    text = (REPO / "install.sh").read_text()
+    text = (REPO / "install.sh").read_text(encoding="utf-8")
     made = text.index('mkdir -p "$HOME/.cache/dreamference/vllm"')
     assert made < text.index("with_docker model download")
     assert made < text.index("with_docker server start")

@@ -11,6 +11,8 @@ the relay binary for the box (taken from the relay image's per-architecture mani
 SHA-256 on the node and again on the box), and the client's release archive for the node's own peer.
 """
 
+import contextlib
+import ipaddress
 import json
 import os
 import tempfile
@@ -114,15 +116,18 @@ SETUP_KEY_MAX_MINUTES: Final[int] = 24 * 60
 
 TUNNEL_UNIT: Final[str] = "ragon-remote-tunnel.service"
 
+# The hooks listener sits on 8445: 8444 and 8480 are the public page route's box ports (remote_public_route).
 # The hooks name (KakaoTalk's inbound path, specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §4):
 # `hooks.<parent domain>`, its own ACME account, TLS ending in `ragon chat serve` on the node's
 # loopback port, reached through a second reverse-tunnel port on the box.
 HOOKS_LABEL: Final[str] = "hooks"
 HOOKS_ACCOUNT_ID: Final[str] = "ragon-hooks"
 HOOKS_PORT: Final[int] = 3110
-BOX_HOOKS_TUNNEL_PORT: Final[int] = 8444
+BOX_HOOKS_TUNNEL_PORT: Final[int] = 8445
 
 # The node's own peer name in the overlay: its id, so the name is the node's and nobody else's.
+IPV6_COLON: Final[str] = ":"
+DOT: Final[str] = "."
 NODE_PEER_PREFIX: Final[str] = "ragon-"
 NODE_PEER_PREFIXES: Final = (NODE_PEER_PREFIX, "mightling-")
 
@@ -310,6 +315,55 @@ class RemoteSettings:
         """
         name, base = dns_name.lower().strip("."), scope.lower().strip(".")
         return name == base or name.endswith("." + base)
+
+    @classmethod
+    def unsafe_host_reason(cls, host: str, overlay_domains: tuple[str, ...] = ()) -> str | None:
+        """Which rule a management or relay host name breaks (spec §4.1 step 2, R17 F1).
+
+        The client's join applies the same rules (`remote_join::unsafe_host_reason`).
+
+        Args:
+            host: The host name, any case, a trailing dot allowed; an IDN in either form.
+            overlay_domains: Overlay domains besides the default one.
+
+        Returns:
+            str | None: The rule, as a phrase for "<host> <rule>", or None for a safe name.
+        """
+        name = host.strip().lower().rstrip(".")
+        with contextlib.suppress(UnicodeError):
+            name = name.encode("idna").decode("ascii")
+        shape = cls._host_shape_reason(name)
+        if shape:
+            return shape
+        for domain in dict.fromkeys(
+            (OVERLAY_DOMAIN, *(d.strip().lower().rstrip(".") for d in overlay_domains if d))
+        ):
+            if name == domain:
+                return f"is the overlay domain {domain}"
+            if name.endswith("." + domain):
+                return f"lies under the overlay domain {domain}"
+            if domain.endswith("." + name):
+                return f"lies above the overlay domain {domain}"
+        return None
+
+    @classmethod
+    def _host_shape_reason(cls, name: str) -> str | None:
+        """The shape rules of `unsafe_host_reason`: an IP literal, a single label, a node prefix."""
+        if IPV6_COLON in name or name.startswith("[") or cls._is_ip(name):
+            return "is an IP address, not a DNS name"
+        if DOT not in name:
+            return "is a single label, not a fully qualified DNS name"
+        if name.startswith(NODE_PEER_PREFIXES):
+            return "starts with ragon- or mightling-, a name only a node's overlay name may have"
+        return None
+
+    @staticmethod
+    def _is_ip(name: str) -> bool:
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            return False
+        return True
 
     @classmethod
     def management_url(cls, dns_name: str) -> str:

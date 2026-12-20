@@ -5,6 +5,7 @@ carry is refused. ldd and patchelf are mocked.
 """
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -75,7 +76,9 @@ def test_a_build_points_the_copies_at_the_mounted_loader_and_libraries(host, mon
     ]
     patchelf = calls[-1]
     assert patchelf[:3] == ["patchelf", "--set-interpreter", "/opt/ragon/lib/ld-linux-aarch64.so.1"]
-    assert patchelf[3:5] == ["--set-rpath", "/opt/ragon/lib"] and patchelf[5].endswith("/bin/ragon")
+    assert patchelf[3:5] == ["--set-rpath", "/opt/ragon/lib"] and Path(
+        patchelf[5]
+    ).as_posix().endswith("/bin/ragon")
     assert (target / "bin" / "ragon").read_bytes() == b"\x7fELF ragon", (
         "the copy is patched, not the installed binary"
     )

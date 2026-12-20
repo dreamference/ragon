@@ -4,6 +4,7 @@ import argparse
 import io
 import json
 import shlex
+import shutil
 import sqlite3
 import sys
 import time
@@ -359,6 +360,10 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
                 platform="win32",
                 airgapped=False,
             )
+            if sys.platform == "win32":
+                # A real Windows host takes the fleet lock natively, so the tag action is answered.
+                assert tag_out["ok"] is True
+                continue
             assert (
                 tag_out["ok"] is False
                 and tag_out["greyed"] is True
@@ -568,7 +573,7 @@ def test_a_child_process_writing_to_fd_1_is_captured_and_scrubbed(monkeypatch, c
     import subprocess
 
     def command(namespace):
-        subprocess.run(["echo", "token hf_CHILDSECRET_1"], check=False)
+        subprocess.run([sys.executable, "-c", "print('token hf_CHILDSECRET_1')"], check=False)
 
     monkeypatch.setattr(AdminRunner, "_call_command", command)
     out = AdminRunner.run(
@@ -654,7 +659,10 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
     assert printed_secrets <= SECRET_OUTPUT
 
 
-@pytest.mark.skipif(EgressAudit is None, reason="POSIX fcntl required")
+@pytest.mark.skipif(
+    EgressAudit is None or sys.platform == "win32",
+    reason="the bridges are read from systemd units, which Windows has not",
+)
 def test_dashboard_summary_reads_enabled_primary_messengers(monkeypatch, tmp_path):
     from dreamference.node.node_settings import NodeSettings
 
@@ -2903,6 +2911,10 @@ def test_a44_host_check_and_root_helper_actions(monkeypatch):
     assert helper_status["fields"]["works"] is True
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="the host setup runs the Linux helper verbs, which a Darwin host does not have",
+)
 def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     import subprocess
 
@@ -3325,6 +3337,8 @@ def _setup_a53_node_fixture(tmp_path, monkeypatch):
     from dreamference.remote.remote_settings import RemoteSettings
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
+    if shutil.which("openssl") is None:
+        pytest.skip("RemoteCertificateAuthority shells out to openssl, absent on this machine")
     node_uuid = "7bf13a7f-0d54-4e56-9c46-50be82abfb5b"
     box_host = "box.example.test"
     planted_secret = "SYNTHETIC-ISSUER-SSH-SECRET-9911"
@@ -3449,6 +3463,7 @@ def test_a53_cert_list_fail_closed_and_mutations_stay_parked(tmp_path, monkeypat
     )
     with monkeypatch.context() as sec_ctx:
         sec_ctx.setenv("HOME", str(sec_home))
+        sec_ctx.setenv("USERPROFILE", str(sec_home))  # Windows resolves `~` from this
         sec_out = AdminRunner.run({"action": "cert.list", "inputs": {}}, platform="linux")
     assert sec_out["fields"]["nodeId"] == other_uuid
     assert (

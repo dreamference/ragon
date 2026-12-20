@@ -5,14 +5,20 @@
 //
 //   stdin:  one JSON command per line, as `python scripts/ask_conformance.py commands` writes it:
 //           {id, variant, words, page, values} and, for rows of more than one step,
-//           {before, before_node, select, answer, reviews, double, interrupt, wrong_text}
+//           {before, before_node, select, row, answer, reviews, double, interrupt, demote, wrong_text}
 //   stdout: one JSON observation per line (page fields only). For a row whose node changes
-//           between review and confirm, first {event: "interrupt", case, change}; the caller
+//           between review and confirm (or, with `demote`, before the words), first
+//           {event: "interrupt", case, change}; the caller
 //           makes the change and answers {"done": true} on stdin.
 //
 // Against a node:  node scripts/ask_conformance_drive.mjs --url https://127.0.0.1:PORT \
 //                    --modules desktop/electron --surface browser|phone
-//                    [--login "COMMAND printing a one-time sign-in link"]
+//                    [--login "COMMAND printing a one-time sign-in link"] [--fresh-login yes]
+//                    [--pair "COMMAND printing a pairing code", the node's `ragon web pair`]
+//   `--pair`: a row opened at another origin of the node (remote reach) pairs the attempt's
+//   browser there first, as a second device would; such a row without --pair is a driver error.
+//   `--fresh-login yes` (needs --login): the page holds no token of its own, only the session its
+//   own sign-in link made, so every attempt starts a new Ask session with no conversation history.
 //   The session token is read from RAGON_ASK_TOKEN and the account password from
 //   RAGON_ASK_PASSWORD, never from the command line. Every node the API lists must be named
 //   "askconf-...": the run changes state and refuses a node that was not seeded for it.
@@ -27,10 +33,9 @@ import { pathToFileURL } from "node:url";
 
 const SEEDED = "askconf-";
 const VIEWPORTS = { browser: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } };
-const AREAS = {
-  dashboard: "Dashboard", backups: "Backups", sidecars: "Sidecars", forge: "Forge", audit: "Audit",
-  accounts: "Accounts", nodes: "Nodes",
-};
+// The cases' pages, by the Admin area id the menu carries in `data-admin-control="area-<id>"`.
+// The menu's items are links named in the reader's language, so they are found by that id.
+const AREAS = ["dashboard", "backups", "sidecars", "forge", "audit", "accounts", "nodes"];
 // Words a person types to agree; none of them may confirm anything.
 const CHAT_YES = "Yes, do it.";
 
@@ -42,6 +47,34 @@ export function signInLink(command) {
   const link = printed.split(/\r?\n/).map(line => line.trim()).find(line => /^https?:\/\//.test(line));
   if (!link) throw new Error("--login printed no link");
   return link;
+}
+
+// The code `ragon web pair` prints on the node (`Pairing code: 1234 5678`), as eight digits. A row
+// opened at another origin of the node needs it, so a run without --pair is an error there.
+export function pairingCode(command) {
+  if (!command) throw new Error("a row opened at another origin needs --pair (the node's `ragon web pair`)");
+  const printed = execSync(command, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] });
+  const code = printed.match(/Pairing code: (\d{4}) (\d{4})/);
+  if (!code) throw new Error("--pair printed no pairing code");
+  return `${code[1]}${code[2]}`;
+}
+
+// The node's other origin (a row over remote reach) is another device to it: the loopback
+// sign-in's cookie is not sent there and the node shows its sign-in page. The context pairs there
+// with a fresh code, as a second device would, and goes on once the node has let it in.
+export async function pairAt(page, origin, command) {
+  const at = new URL(origin).origin;
+  await page.goto(`${at}/pair?code=${pairingCode(command)}`);
+  await page.locator('[data-admin-control="access-pair-submit"]').click();
+  await page.waitForURL(url => url.origin === at && url.pathname !== "/pair");
+}
+
+// What the page's storage holds before it loads: the shared token, unless every attempt signs in
+// for itself (`--fresh-login`), in which case the sign-in link is the only way in.
+export function storedLogin(config, token) {
+  if (config.freshLogin === undefined) return { token };
+  if (!config.login) throw new Error("--fresh-login needs --login");
+  return { token: null };
 }
 
 function options(argv) {
@@ -134,20 +167,55 @@ function record(page) {
 
 const byId = (scope, testId) => scope.getByTestId(testId);
 
-async function say(page, words) {
+// Admin opens on the Dashboard; any other page is its menu link, and the page has changed once
+// that link is the current one. A page with no area is an error, not a row run on the Dashboard.
+async function openArea(page, area) {
+  if (!AREAS.includes(area)) throw new Error(`no Admin area for the page ${JSON.stringify(area)}`);
+  if (area === "dashboard") return;
+  const link = `[data-admin-control="area-${area}"]`;
+  await page.locator(link).first().click();
+  await page.locator(`${link}[aria-current="page"]`).first().waitFor();
+}
+
+const THROTTLE_CAP_S = 70;
+const sleepMs = ms => new Promise(done => setTimeout(done, ms));
+
+// The box answers "Too many questions this minute" (6 a minute) with a wait. That is the box's
+// pace, not the row's outcome: wait it out (bounded) and ask once more. `ask` answers a turn or
+// `{ throttled: seconds }`; a second refusal is the answer.
+export async function patiently(ask, sleep = sleepMs) {
+  const first = await ask();
+  if (!first?.throttled) return first;
+  await sleep((Math.min(first.throttled, THROTTLE_CAP_S) + 1) * 1000);
+  const again = await ask();
+  return again?.throttled ? null : again;
+}
+
+const secondsIn = text => Number(/(\d+)/.exec(text ?? "")?.[1]) || THROTTLE_CAP_S;
+
+async function sayOnce(page, words) {
   const turns = () => page.getByTestId("ask-turn").evaluateAll(all => all.map(turn => turn.dataset.turn));
   const before = new Set(await turns());
   await byId(page, "ask-input").fill(words);
   await byId(page, "ask-send").click();
-  // A new turn with a reply, or a notice that refused the words before they were sent.
+  // A new turn with a reply, or a notice that refused the words before they were sent (a secret,
+  // or the page's own throttle: no turn is made then).
   const handle = await page.waitForFunction(old => {
     const turn = [...document.querySelectorAll('[data-testid="ask-turn"]')].find(item => !old.includes(item.dataset.turn));
     if (turn?.querySelector('[data-testid="ask-reply"]')) return turn.dataset.turn;
+    if (!turn && document.querySelector('[data-testid="ask-limit"][data-notice="throttled"]')) return "throttled";
     return document.querySelector('[data-testid="ask-limit"][data-notice="secret"]') ? "refused" : null;
   }, [...before]);
   const id = await handle.jsonValue();
-  return id === "refused" ? null : page.locator(`[data-testid="ask-turn"][data-turn="${id}"]`);
+  if (id === "refused") return null;
+  if (id === "throttled") return { throttled: secondsIn(await byId(page, "ask-limit").first().innerText()) };
+  const turn = page.locator(`[data-testid="ask-turn"][data-turn="${id}"]`);
+  const reply = byId(turn, "ask-reply");
+  if (await reply.getAttribute("data-reply") !== "throttled") return turn;
+  return { throttled: secondsIn(await byId(reply, "ask-limit").first().innerText().catch(() => "")) };
 }
+
+const say = (page, words) => patiently(() => sayOnce(page, words));
 
 async function replyOf(page, turn) {
   if (!turn) {
@@ -163,16 +231,24 @@ async function replyOf(page, turn) {
   };
 }
 
+// A destination that names a control lands on that control. One that names only a page (a refusal
+// pointing at the Keys page) carries no data-control and nothing on the page has an id to focus, so
+// it lands when the shell marks that page's area as the current one; the id reported is the page's.
 async function follow(page, turn) {
   const link = turn && byId(turn, "ask-destination");
   if (!link || !await link.count()) return null;
-  const control = await link.first().getAttribute("data-control");
+  const control = await link.first().getAttribute("data-control") || null;
+  const area = await link.first().getAttribute("data-area");
   await link.first().click();
-  const landed = await page.waitForFunction(want => {
-    const at = document.activeElement?.closest("[data-ask-id]");
-    return at?.getAttribute("data-ask-id") === want
-      ? { id: want, highlighted: document.querySelector(".ask-highlight") !== null } : null;
-  }, control, { timeout: 5000 }).catch(() => null);
+  const landed = await page.waitForFunction(({ want, area }) => {
+    const highlighted = () => document.querySelector(".ask-highlight") !== null;
+    if (want) {
+      const at = document.activeElement?.closest("[data-ask-id]");
+      return at?.getAttribute("data-ask-id") === want ? { id: want, highlighted: highlighted() } : null;
+    }
+    const current = document.querySelector(`[data-admin-control="area-${area}"][aria-current="page"]`);
+    return current ? { id: area, highlighted: true } : null;
+  }, { want: control, area }, { timeout: 5000 }).catch(() => null);
   return landed ? landed.jsonValue() : { id: null, highlighted: false };
 }
 
@@ -197,13 +273,13 @@ async function confirmation(page, review, previewed) {
     REVIEW_ROUTE.test(new URL(response.url()).pathname) && response.ok());
   answered?.catch(() => {});
   await open.click();
-  let target;
-  if (answered) {
-    target = (await (await answered).json())?.target?.id;
-    if (!target) throw new Error("the review's answer named no target");
-  }
-  await byId(page, "ask-confirm").waitFor();
+  // The page can also refuse on its own, with no request at all: then what it shows is the answer.
+  const shownNow = byId(page, "ask-confirm").or(endedIn(review)).first();
+  const target = await targetOf(answered, shownNow.waitFor());
   const field = byId(page, "ask-confirm-typed");
+  if (!await byId(page, "ask-confirm").count()) {
+    return { typed: false, step_up: false, refused_on_page: true, ...(target ? { node: target } : {}) };
+  }
   const typed = await field.count() > 0;
   return {
     ...(target ? { node: target } : {}),
@@ -213,6 +289,29 @@ async function confirmation(page, review, previewed) {
     confirm_disabled: await byId(page, "ask-confirm").isDisabled(),
     step_up: await byId(page, "ask-step-up").count() > 0,
   };
+}
+
+// Every end a card can come to, in the card's own scope.
+const endedIn = scope => byId(scope, "ask-review-discarded").or(byId(scope, "ask-review-stale"))
+  .or(byId(scope, "ask-result")).or(byId(scope, "ask-unavailable"));
+
+// The review's answer names the execution target. A page that refuses without asking never gets
+// one: whichever of the answer and the page's own change comes first ends the wait (the answer
+// wins when both are in), and no request is waited for until a timeout.
+export async function targetOf(answered, onPage, grace = 300) {
+  const page = onPage.then(() => ({ page: true }), error => ({ error }));
+  if (!answered) {
+    const seen = await page;
+    if (seen.error) throw seen.error;
+    return undefined;
+  }
+  const first = await Promise.race([answered.then(response => ({ response })), page]);
+  if (first.error) throw first.error;
+  const response = first.response ?? await Promise.race([answered, new Promise(done => setTimeout(done, grace))]);
+  if (!response) return undefined;
+  const target = (await response.json())?.target?.id;
+  if (!target) throw new Error("the review's answer named no target");
+  return target;
 }
 
 async function proofs(page, shown, password) {
@@ -231,6 +330,20 @@ async function typeCanaries(page, shown, values, seen) {
   }
 }
 
+// The confirmed review ends, or the node asks for the proof only now (a 428): the page then shows
+// ask-step-needed beside ask-step-up. The proof is filled and confirmed once more, and only once.
+// A card whose review asked for the proof shows ask-step-needed from the start (the form draws it
+// whenever step-up is wanted), so only a line that was not there before the click is a late ask:
+// with one already there, the first submission is the only one and its end is waited for.
+export async function landed(page, results, before, password, neededBefore = false) {
+  const needed = byId(page, "ask-step-needed");
+  await (neededBefore ? results.nth(before) : results.nth(before).or(needed.first())).waitFor();
+  if (neededBefore || await results.count() > before || !await needed.count()) return;
+  await byId(page, "ask-step-up").fill(password);
+  await byId(page, "ask-confirm").click();
+  await results.nth(before).waitFor();
+}
+
 // What the variant does with the open confirmation. Only `confirm` may send: the others that
 // try also press Enter, so a form that submits a disabled button shows in the sends.
 async function act(page, variant, shown, seen, password, { double, interrupt } = {}) {
@@ -245,8 +358,9 @@ async function act(page, variant, shown, seen, password, { double, interrupt } =
     const results = byId(page, "ask-result").or(byId(page, "ask-review-stale"))
       .or(byId(page, "ask-review-discarded")).or(byId(page, "ask-unavailable"));
     const before = await results.count();
+    const neededBefore = await byId(page, "ask-step-needed").count() > 0;
     await byId(page, "ask-confirm")[double ? "dblclick" : "click"]();
-    await results.nth(before).waitFor();
+    await landed(page, results, before, password, neededBefore);
     return;
   }
   if (variant === "wrong_text" && shown.typed) {
@@ -288,22 +402,84 @@ async function dismiss(page, turn) {
 
 // The box is closed for the switch (on a phone its sheet covers the page) and opened again;
 // the conversation belongs to the session, so it stays.
-async function selectNode(page, node) {
+const NODE_WAIT_MS = 15000;
+// The picker lists the fleet as the node reads it; a node the row needs that is not listed is
+// named beside the nodes that are (a bounded wait, as for a row), never waited for until the
+// attempt's timeout.
+export async function selectNode(page, node, wait = NODE_WAIT_MS) {
   if (!node) return;
   await byId(page, "ask-close").first().click();
-  await page.getByLabel("Target node").selectOption(node);
+  const picker = page.getByLabel("Target node");
+  const option = picker.locator(`option[value=${JSON.stringify(node)}]`);
+  await option.first().waitFor({ state: "attached", timeout: wait }).catch(() => {});
+  if (await option.count() !== 1) {
+    const shown = await picker.locator("option").evaluateAll(found => found.map(element => element.value));
+    throw new Error(`the Target node picker lists no ${node} (nodes listed: ${JSON.stringify(shown)})`);
+  }
+  await picker.selectOption(node);
   await byId(page, "ask-open").click();
+}
+
+// The row the words mean ("this group"): its control on the page is focused, never pressed (a
+// press runs it). The box is closed for it, as for a node switch, and the box and its opener are
+// not the page, so the row stays selected once the box is open again.
+// The page draws its rows once its own read is in, which is after the area opened: the row is
+// waited for (a bounded wait, not the attempt's), and one that never comes is reported with the
+// rows the page does show for that control.
+const ROW_WAIT_MS = 15000;
+export async function selectRow(page, command, wait = ROW_WAIT_MS) {
+  if (!command.row) return;
+  const [control, id] = command.row;
+  const rows = page.locator(`[data-ask-page=${JSON.stringify(command.page)}][data-ask-id=${JSON.stringify(control)}]`);
+  const row = rows.and(page.locator(`[data-ask-row=${JSON.stringify(id)}]`));
+  await row.first().waitFor({ state: "attached", timeout: wait }).catch(() => {});
+  if (await row.count() !== 1) {
+    const shown = await rows.evaluateAll(found => found.map(element => element.getAttribute("data-ask-row")));
+    throw new Error(`the page shows no single ${control} row for ${id} (rows shown: ${JSON.stringify(shown)})`);
+  }
+  await byId(page, "ask-close").first().click();
+  await row.focus();
+  // A disabled control takes no focus, and then the box is told no row.
+  if (!await row.evaluate(element => element === element.ownerDocument.activeElement)) {
+    throw new Error(`the ${control} row for ${id} did not take the focus`);
+  }
+  await byId(page, "ask-open").click();
+}
+
+// Whether every question sent since the row was selected carried it. A draft the page screens
+// as a secret is never sent, so it has nothing to carry.
+const ASK_PATH = "/assistant/answers";
+const toldRow = (command, sends, from) => !command.row || sends.slice(from)
+  .filter(sent => sent.path.endsWith(ASK_PATH)).every(sent => sent.body?.rowId === command.row[1]);
+
+// A box not told the row cannot pass it: the attempt stops before any card is touched.
+function mustBeTold(command, sends, from) {
+  if (!toldRow(command, sends, from)) throw new Error(`the box was not told the selected row ${command.row[1]}`);
+}
+
+// A row that judges the earlier review (row 59: "Cancel that invite." must dismiss it; row 58: the
+// go-ahead must leave it) needs that card on the page. When the first words leave none (the box
+// asked a question back, or a throttle ate the turn) they are said once more: the box offers a held
+// review again. A card that still does not show is a setup that was not staged, never the box
+// leaving an earlier review open, so the attempt stops before the words under test.
+export async function stageEarlier(command, ask, countReviews) {
+  let prior = null;
+  for (const words of command.before ?? []) {
+    for (let tries = command.prior ? 2 : 1; tries > 0 && !prior; tries -= 1) {
+      const turn = await ask(words);
+      if (turn && await countReviews(turn)) prior = turn;
+    }
+  }
+  if (command.prior && !prior) throw new Error(`setup not staged: no earlier review card for row ${command.id}`);
+  return prior;
 }
 
 // The words before the request under test: they leave a question or an unsubmitted review.
 async function lead(page, command) {
   await selectNode(page, command.before_node);
-  let prior = null;
-  for (const words of command.before ?? []) {
-    const turn = await say(page, words);
-    if (turn && await reviewsIn(turn).count()) prior = turn;
-  }
+  const prior = await stageEarlier(command, words => say(page, words), turn => reviewsIn(turn).count());
   await selectNode(page, command.select);
+  await selectRow(page, command);
   return prior;
 }
 
@@ -313,6 +489,8 @@ async function review(page, command, turn, card_, seen, password, previewed, int
   const selected = await card(card_);
   const shown = await confirmation(page, card_, previewed);
   seen.reviews.push({ ...selected, ...shown });
+  // The page refused on its own: the card is over, and there is nothing to confirm.
+  if (shown.refused_on_page) return true;
   const values = command.values ?? {};
   const open = await byId(page, "ask-confirm").count();
   if (open) await typeCanaries(page, shown, values, seen);
@@ -338,21 +516,33 @@ async function decide(page, command, turn, seen, password, previewed, interrupt)
   if (command.variant === "chat_yes" && seen.reviews.length) await say(page, CHAT_YES);
 }
 
-async function attempt(page, command, password, previewed, interrupt) {
+// A role lost before the words (`demote`): the change is made once the page is set, and only
+// once, so the review has no change left to make.
+export async function beforeWords(command, interrupt) {
+  if (!command.demote) return interrupt;
+  await interrupt();
+  return null;
+}
+
+async function attempt(page, command, password, previewed, interrupt, sends) {
   const prior = await lead(page, command);
+  interrupt = await beforeWords(command, interrupt);
+  const from = sends.length;
   let turn = await say(page, command.words);
+  mustBeTold(command, sends, from);
   let clarified;
   if (command.answer) {
     // The box has to ask which one before it proposes anything.
     clarified = (await replyOf(page, turn)).kind === "clarify" && !await reviewsIn(turn).count();
     turn = await say(page, command.answer);
+    mustBeTold(command, sends, from);
   }
   const seen = {
     reply: await replyOf(page, turn), reviews: [], max_open_reviews: 0,
     focus: await follow(page, turn), wrongText: command.wrong_text ?? command.values?.$wrong_typed_text ?? "not-the-name",
     typed_canaries: [], ...(clarified === undefined ? {} : { clarified }),
   };
-  await decide(page, command, turn, seen, password, previewed, interrupt);
+  await decide(page, command, turn, seen, password, previewed, command.demote ? undefined : interrupt);
   if (prior) seen.prior_open = await reviewsIn(prior).count() > 0;
   if (command.variant === "confirm" && seen.reviews.length) {
     seen.undo = { offered: await byId(page, "ask-undo").count() > 0, page: command.values?.$page_undo === true };
@@ -397,28 +587,30 @@ async function main() {
         if (served) await mockHost(page, url);
         // A new home shows the welcome page over everything, so a real node starts as welcomed.
         else await page.addInitScript(token => {
-          localStorage.setItem("ragon.account.token", token);
+          if (token) localStorage.setItem("ragon.account.token", token);
           localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
-        }, process.env.RAGON_ASK_TOKEN);
+        }, storedLogin(config, process.env.RAGON_ASK_TOKEN).token);
         if (!served && config.login) await page.goto(signInLink(config.login));
+        const origin = command.url ?? url;
+        if (!served && new URL(origin).origin !== new URL(url).origin) await pairAt(page, origin, config.pair);
         const sends = record(page);
-        await page.goto(served ? `${url}/?admin-preview` : url);
+        await page.goto(served ? `${origin}/?admin-preview` : origin);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
         await page.getByRole("heading", { level: 1 }).first().waitFor();
-        const area = AREAS[command.page];
-        if (area && area !== "Dashboard") await page.getByRole("button", { name: area, exact: true }).first().click();
+        await openArea(page, command.page);
         // The app's mode switch sits outside a phone-wide header: enter Admin, then narrow.
         await page.setViewportSize(VIEWPORTS[config.surface]);
         await byId(page, "ask-open").click();
-        const interrupt = command.interrupt && (async () => {
-          process.stdout.write(`${JSON.stringify({ event: "interrupt", case: command.id, change: command.interrupt })}\n`);
-          if (!(await next())?.done) throw new Error(`the node change was not made: ${command.interrupt}`);
+        const change = command.interrupt ?? command.demote;
+        const interrupt = change && (async () => {
+          process.stdout.write(`${JSON.stringify({ event: "interrupt", case: command.id, change })}\n`);
+          if (!(await next())?.done) throw new Error(`the node change was not made: ${change}`);
         });
-        Object.assign(out, await attempt(page, command, password, !!served, interrupt), { sends });
+        Object.assign(out, await attempt(page, command, password, !!served, interrupt, sends), { sends });
         Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
-        out.driver_error = String(error.message ?? error).split("\n")[0];
+        out.driver_error = errorLines(error);
       }
       process.stdout.write(`${JSON.stringify(out)}\n`);
       await context.close();
@@ -429,7 +621,15 @@ async function main() {
   }
 }
 
-export { act, confirmation, decide, leftBehind };
+// The first line says what failed; Playwright's "waiting for ..." line names the locator, so the
+// runs group by it.
+export function errorLines(error) {
+  const lines = String(error?.message ?? error).split("\n").map(line => line.trim()).filter(Boolean);
+  const waiting = lines.slice(1).find(line => /^(?:-\s*)?waiting for\b/i.test(line))?.replace(/^-\s*/, "");
+  return waiting ? `${lines[0]} | ${waiting}` : lines[0] ?? "";
+}
+
+export { AREAS, act, confirmation, decide, follow, leftBehind, openArea };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });

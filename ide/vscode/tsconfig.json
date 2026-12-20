@@ -13,6 +13,9 @@
     "isolatedModules": true,
     "resolveJsonModule": true,
     "esModuleInterop": true,
+    "paths": {
+      "smol-toml": ["./node_modules/smol-toml"]
+    },
     "types": ["node"]
   },
   "include": ["src"],

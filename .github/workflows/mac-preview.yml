@@ -182,6 +182,7 @@ jobs:
         working-directory: desktop/ui
         run: |
           npm ci
+          npm run typecheck
           npm test
       # As the Linux job, but `package` instead of `make`: the dmg is made below, after the checks.
       # Forge writes out/Ragon-darwin-<arch>/Ragon.app, flips the fuses and signs it ad hoc.

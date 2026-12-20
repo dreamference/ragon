@@ -28,13 +28,16 @@ CODEX_QUERY: Final[str] = "client_version="
 BACKEND_PREFIX: Final[str] = "/backend-api"
 
 # Sent by the launcher's provider only in the engine's own shape, so the gate drops them: the
-# engine keeps no responses, no store and no per-user state (§5.9).
+# engine keeps no responses, no store and no per-user state (§5.9). `prompt_cache_key` is NOT
+# among them: ragon-serve binds a conversation to its resident session by it and keeps that
+# session from eviction for --session-protect-seconds (M4 §1). Dropped, every request fell back
+# to least-recently-used placement, so on a node shared with agent tasks a phone thread lost its
+# cache between its own calls and re-read 16-21K prompt tokens each time (30-40 s a call).
 DROPPED_PARAMS: Final[tuple[str, ...]] = (
     "store",
     "metadata",
     "service_tier",
     "user",
-    "prompt_cache_key",
     "safety_identifier",
     "previous_response_id",
     "include",
@@ -69,9 +72,6 @@ EMPTY_LIST_TAILS: Final[tuple[str, ...]] = (
     "connectors",
     "connectors/directory/list",
     "plugins",
-    "plugins/list",
-    "plugins/featured",
-    "plugins/installed",
 )
 EMPTY_SETTINGS_TAILS: Final[tuple[str, ...]] = ("settings/user",)
 # The reset credits a usage reader lists (GET only; `.../consume` stays unknown): with unlimited

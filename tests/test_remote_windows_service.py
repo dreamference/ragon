@@ -228,3 +228,13 @@ def test_loopback_forms() -> None:
     assert not any(
         Service.is_loopback(a) for a in ("0.0.0.0", "::", "10.0.0.1", "garbage", "::1%1")
     )
+
+
+@pytest.mark.parametrize("digits", ["\u00b2", "\u0663\u0661\u0030\u0030", "\uff14\uff14\uff13"])
+def test_a_port_or_pid_of_non_ascii_digits_is_unreadable_not_a_crash(digits: str) -> None:
+    for line in (
+        f"  TCP    127.0.0.1:{digits}   0.0.0.0:0   LISTENING   4120",
+        f"  TCP    127.0.0.1:3100   0.0.0.0:0   LISTENING   {digits}",
+    ):
+        with pytest.raises(WindowsServiceError, match="unreadable netstat line"):
+            Service.listening_sockets(line)

@@ -29,6 +29,7 @@ pub mod keys;
 mod lock;
 pub mod openapi;
 mod operations;
+pub mod native_runner;
 pub mod placement;
 pub mod ratelimit;
 pub mod registry;
@@ -163,6 +164,13 @@ fn is_accounts_pick(list: &str) -> bool {
 fn authoritative_primary(fleet: &dyn Fleet) -> Option<String> {
     let primary = fleet.primary()?;
     fleet.nodes().into_iter().any(|known| known.id == primary).then_some(primary)
+}
+
+/// A value the node offered for a catalogue picker: a folder or repository may carry `/`, but
+/// never a control character, and it is bounded like every other pick value.
+fn picker_choice_ok(value: &str) -> bool {
+    (1..=256).contains(&value.chars().count())
+        && !value.chars().any(|ch| matches!(ch as u32, 0x00..=0x1f | 0x7f..=0x9f))
 }
 
 fn valid_pick_item(value: &str) -> bool {
@@ -730,6 +738,32 @@ fn answer_with_location(status: StatusCode, location: &str, body: Value) -> Resp
     response
 }
 
+/// The primary move's own answer (`MovePrimary.run`: ok, primary, steps, manual) as the Operation's
+/// `result.move`, or nothing when the record does not carry a whole one.
+fn move_answer(result: &Value) -> Option<Value> {
+    let ok = result.get("ok")?.as_bool()?;
+    let primary = result.get("primary")?.as_str()?;
+    let steps = result
+        .get("steps")?
+        .as_array()?
+        .iter()
+        .map(|line| {
+            Some(json!({
+                "step": line.get("step")?.as_str()?,
+                "ok": line.get("ok")?.as_bool()?,
+                "summary": line.get("summary").and_then(Value::as_str).unwrap_or_default(),
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let manual = result
+        .get("manual")?
+        .as_array()?
+        .iter()
+        .map(|line| line.as_str().map(|text| json!(text)))
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({ "ok": ok, "primary": primary, "steps": steps, "manual": manual }))
+}
+
 fn project_v1_operation(
     job_id: &str,
     target_node: &str,
@@ -805,7 +839,21 @@ fn project_v1_operation(
         if let Some(rr) = clean.get("restartRequired").and_then(Value::as_bool) {
             out["restartRequired"] = json!(rr);
         }
+        if effective_action == "node.primary"
+            && let Some(answer) = move_answer(&clean)
+        {
+            out["move"] = answer;
+        }
         out
+    } else if mapped_state == "failed"
+        && effective_action == "node.primary"
+        && let Some(raw) = record.get("result")
+        && let Some(answer) = move_answer(raw)
+    {
+        // A refused, rolled-back or half-done move finishes as failed (AdminJobs.execute) and still
+        // has its answer: the steps and the manual commands are what the admin needs next.
+        let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
+        json!({ "summary": summary, "changed": false, "move": answer })
     } else {
         Value::Null
     };
@@ -893,8 +941,13 @@ fn accounts_enabled(server: &Server) -> bool {
 /// Asks the accounts service who the token is, now: no cache, so a demotion, a removal or a
 /// revoked token takes effect on the next request (§3.2). The error says whether the service definitely refused the token (401, 403,
 /// 404) rather than being unreachable or answering something unreadable.
-async fn live_profile_checked(server: &Server, token: &str) -> Result<Profile, bool> {
-    let (status, profile) = server.login.as_user("GET", "/internal/admin/identity", token, None).await.map_err(|_| false)?;
+async fn live_profile_checked(server: &Server, token: &str, reach: Reach) -> Result<Profile, bool> {
+    let result = if reach == Reach::Public {
+        server.login.public_admin_identity(token).await
+    } else {
+        server.login.as_user("GET", "/internal/admin/identity", token, None).await
+    };
+    let (status, profile) = result.map_err(|_| false)?;
     if status != 200 {
         return Err(matches!(status, 401 | 403 | 404));
     }
@@ -1119,7 +1172,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     if server.is_owner_token(token) {
         return Err(refused(None, "owner token"));
     }
-    let profile = match live_profile_checked(server, token).await {
+    let profile = match live_profile_checked(server, token, reach).await {
         Ok(profile) => profile,
         Err(rejected) => {
             if rejected {
@@ -1231,7 +1284,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     let peer_addr: Option<SocketAddr> = head.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0);
     let peer: Option<IpAddr> = peer_addr.map(|addr| addr.ip());
     let interface = head.extensions.get::<Interface>().map(|interface| interface.0);
-    let reach = classify(peer, interface, server.through_proxy(&head.headers));
+    let reach = if head.extensions.get::<crate::public::FromPublic>().is_some() { Reach::Public } else { classify(peer, interface, server.through_proxy(&head.headers)) };
     // The live log's WebSocket carries no Authorization header (a browser cannot set one): its
     // single-use ticket is the credential, checked in `jobs::log_socket`.
     if head.method == Method::GET {
@@ -1350,7 +1403,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     }
     if let Some((op, _)) = &fixed {
         let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
-        let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation";
+        let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation" || operations::handles(&op.id);
         if caller.key.is_none() || key_reaches {
             let write = !matches!(method, Method::GET | Method::HEAD) && !discovery_read;
             if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
@@ -1649,7 +1702,7 @@ async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, o
 /// confirms it with its own typed confirmation. Nothing runs here.
 async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
     let deadline = tokio::time::Instant::now() + ask::ANSWER_BUDGET;
-    let (node, page, control, words) = match ask::question_of(bytes) {
+    let ask::Asked { node, page, focus: control, row, words } = match ask::question_of(bytes) {
         Ok(fields) => fields,
         Err(refused) => return refused,
     };
@@ -1661,7 +1714,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         .into_iter()
         .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
         .collect();
-    let mut question = ask::Question { node, page, control, words, fleet, facts: Vec::new() };
+    // The page's row stays out until the node finds it in its own list (below).
+    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), groups: Vec::new(), pending: None };
     let reference = ask::Reference::installed();
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
@@ -1680,7 +1734,36 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             return throttled;
         }
     };
-    question.facts = status_facts(server, caller, &question).await;
+    let checking = async {
+        let row = row.as_ref()?;
+        let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
+        Some(tokio::time::timeout_at(limit, row_list(server, caller, headers, &question.node, row)).await.ok().flatten())
+    };
+    let naming = async {
+        // A group named in the words is looked up in the primary's list, to give a short name its full one.
+        let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
+        // A selected group row's list is read by `checking` and serves the names too; no second read of it.
+        if !question.words.to_lowercase().contains("group") || row.as_ref().is_some_and(|row| row.kind == "group") {
+            return None;
+        }
+        let listed = ask::Row { kind: "group".to_string(), id: String::new() };
+        tokio::time::timeout_at(limit, row_list(server, caller, headers, &question.node, &listed)).await.ok().flatten()
+    };
+    let (facts, known, groups) = tokio::join!(status_facts(server, caller, &question), checking, naming);
+    question.facts = facts;
+    question.groups = match (&row, &known) {
+        (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
+        _ => groups.unwrap_or_default(),
+    };
+    question.pending = server.admin.conversations.open_review(&session, &caller.user_id, now);
+    if let (Some(row), Some(known)) = (row, known) {
+        match ask::row_checked(known.as_deref(), &row.id) {
+            ask::RowCheck::Found => question.row = Some(row),
+            // Deleted since the page drew it, another kind's id, or made up: never a target, never asked.
+            ask::RowCheck::Unknown => return ask::no_such_row(),
+            ask::RowCheck::Unread => {}
+        }
+    }
     let history = server.admin.conversations.history(&session);
     // The node's own model through its gate on loopback, as this administrator: their quotas apply,
     // nothing leaves the node. Never `accounts_url`: on a Windows node that is the forwarder to the primary.
@@ -1689,7 +1772,10 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
         deadline: Some(deadline),
     };
-    let mut reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    let (mut reply, kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
+        server.admin.conversations.drop_review(&session);
+    }
     if reply.status == 200 {
         let review = reply.proposal.clone().map(|proposed| ask::Review {
             id: format!("rv-{}", crate::auth::random_hex(16)),
@@ -1703,10 +1789,75 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         if let Some(review) = &review {
             reply.body["review"] = review.wire();
         }
-        let shown = reply.body.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
-        server.admin.conversations.remember(&session, &question.words, &shown, review);
+        // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
+        // A proposal the box dropped keeps no pair; like any new question it still ends the earlier review.
+        match kept {
+            Some(said) => server.admin.conversations.remember(&session, &question.words, &said, review),
+            None => server.admin.conversations.drop_review(&session),
+        }
     }
     reply
+}
+
+/// The node's own list for the kind of row the page named (`askAdmin` `rowKind`/`rowId`), with the ids
+/// the page's rows carry: accounts, invitations, groups, removed accounts and user keys read as this
+/// administrator on the primary as the page's pickers read them; admin keys as the Keys page lists them;
+/// a tag when a fleet node carries it. Accounts off (the owner) has none of the accounts' rows. `None`
+/// when the list could not be read.
+async fn row_list(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, node: &str, row: &ask::Row) -> Option<Vec<String>> {
+    let parts = server.admin.parts();
+    let list = match row.kind.as_str() {
+        "account" => "node.user.list",
+        "invitation" => "node.user.invites",
+        "group" => "node.group.list",
+        "removedAccount" => "node.user.removed",
+        "userKey" => "node.user.keys",
+        "adminKey" => {
+            let (keys, unavailable) = key_actions::inventory_for_admin(server, caller, headers).await;
+            return (!unavailable).then(|| keys.iter().filter_map(|key| key["id"].as_str().map(str::to_string)).collect());
+        }
+        "tag" => {
+            let holders = ask_actions::tag_holders(server, parts.fleet.as_ref(), &row.id)?;
+            let known = parts.fleet.nodes();
+            let carried = holders.iter().any(|holder| known.iter().any(|node| &node.id == holder));
+            return Some(if carried { vec![row.id.clone()] } else { Vec::new() });
+        }
+        _ => return None,
+    };
+    if caller.owner {
+        return Some(Vec::new());
+    }
+    let primary = authoritative_primary(parts.fleet.as_ref())?;
+    let (action, inputs) = match list {
+        "node.user.invites" | "node.group.list" => (list, json!({})),
+        _ => ("node.user.list", json!({ "sessions": true })),
+    };
+    let request = RunRequest {
+        node: primary,
+        action: action.to_string(),
+        inputs,
+        risk: "read".to_string(),
+        job: false,
+        step_up: false,
+        request_key: String::new(),
+        admin_id: caller.user_id.clone(),
+        admin_name: caller.username.clone(),
+    };
+    let mut known = match parts.runner.run(request.clone()).await {
+        RunAnswer::Done { result } if result["ok"] == true => extract_accounts_pick(list, &result["fields"])?,
+        _ => return None,
+    };
+    // The Sign-in page's denied people are account rows too (`node.sso.clear-deny`), read on its node.
+    if row.kind == "account" && !known.contains(&row.id) {
+        let denied = RunRequest { node: node.to_string(), action: "node.sso.denied".to_string(), inputs: json!({}), ..request };
+        if let RunAnswer::Done { result } = parts.runner.run(denied).await
+            && result["ok"] == true
+        {
+            let records = result["fields"]["records"].as_array().into_iter().flatten();
+            known.extend(records.filter_map(|record| record["username"].as_str()).filter(|name| valid_pick_item(name)).map(str::to_string));
+        }
+    }
+    Some(known)
 }
 
 /// The facts the box may cite, read on the node for this question through the ordinary runner as this
@@ -1885,7 +2036,14 @@ fn nodes(server: &Server) -> Response {
             json!({ "id": node.id, "name": node.name, "lock": lock })
         })
         .collect();
-    answer(StatusCode::OK, json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now) }))
+    let mut body = json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now) });
+    drop(state);
+    if let Some((folder, name)) = server.public_certificate.get() {
+        if let Some(warning) = crate::public_cert::banner(folder, name, now) {
+            body["publicCertificateWarning"] = Value::String(warning.text);
+        }
+    }
+    answer(StatusCode::OK, body)
 }
 
 fn catalogue(server: &Server) -> Response {
@@ -2550,7 +2708,19 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
     }
     let (collection, key) = match list.as_str() {
         "labs.list" => ("switches", "name"),
-        _ => return failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+        // Every other catalogue picker: the node's own `choices` operation. A source this node
+        // does not hold (a member, or a list it has no values for) is a structured empty list.
+        _ => {
+            let items: Vec<String> = parts
+                .runner
+                .choices(node, list)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|item| picker_choice_ok(item))
+                .collect();
+            return answer(StatusCode::OK, json!({ "items": items }));
+        }
     };
     let inputs = json!({});
     if catalogue.vet_inputs(&list, &inputs, &AdminLists::new()).is_err() {
@@ -2718,6 +2888,13 @@ fn is_destructive(action: &str, risk: &str) -> bool {
             .any(|op| op.binding == registry::Binding::Catalogue && op.destructive && op.id == action)
 }
 
+/// Whether the request needs the password again (step-up): every destructive action, and a risky
+/// one over the overlay. The run checks this and the Ask review card announces it, so the card never
+/// promises a confirmation that the node then refuses with `step-up required`.
+pub(crate) fn needs_step_up(action: &str, risk: &str, reach: Reach) -> bool {
+    is_destructive(action, risk) || (risk == "risky" && reach == Reach::Overlay)
+}
+
 /// `admin/run` and v1 named catalogue operations.
 async fn run(
     server: &Arc<Server>,
@@ -2874,7 +3051,7 @@ async fn run(
         }
     }
     let destructive = is_destructive(&action, &risk);
-    let needs_step_up = destructive || (risk == "risky" && caller.reach == Reach::Overlay);
+    let needs_step_up = needs_step_up(&action, &risk, caller.reach);
     let mut confirmed_key = false;
     if let Some(key) = caller.key.as_deref() {
         let scoped = submission.and_then(|_| parts.keys.scoped_grant(key, &caller.user_id, &caller.key_hash, &action));
@@ -3624,6 +3801,21 @@ async fn run(
                     }),
                 );
             }
+            // Any other read on a member that is off the network, unpaired or too old is an
+            // unavailable area, not a gateway fault: the page shows the reason in place.
+            if risk == "read"
+                && submission.is_none()
+                && known_unavailable_failure_code(&reason).is_some()
+            {
+                return answer(
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "risk": risk,
+                        "result": { "ok": false, "greyed": true, "reason": reason, "summary": reason },
+                    }),
+                );
+            }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
         RunAnswer::Unavailable => {
@@ -3673,5 +3865,50 @@ mod tests {
             known_unavailable_failure_code(&hop::text("hop.garbled", "node-beta")),
             None
         );
+    }
+
+    fn move_record(answer: Value) -> Value {
+        json!({"id": "job1", "node": "n1", "action": "node.primary", "state": if answer["ok"] == true { "done" } else { "failed" }, "started": "2026-01-01T00:00:00Z", "result": answer})
+    }
+
+    fn move_result(answer: Value) -> Value {
+        let record = move_record(answer);
+        project_v1_operation("job1", "n1", "node.primary", 0, Some(&record)).ok().expect("projects")["result"].clone()
+    }
+
+    #[test]
+    fn a_finished_move_carries_its_answer_moved() {
+        let step = json!({"step": "seal", "ok": true, "summary": "sealed"});
+        let result = move_result(json!({"ok": true, "summary": "Moved.", "primary": "n2", "steps": [step], "manual": []}));
+        assert_eq!(result["summary"], "Moved.");
+        assert_eq!(result["move"], json!({"ok": true, "primary": "n2", "steps": [step], "manual": []}));
+    }
+
+    #[test]
+    fn a_rolled_back_move_carries_its_steps() {
+        let steps = json!([{"step": "seal", "ok": false, "summary": "refused"}]);
+        let result = move_result(json!({"ok": false, "summary": "Rolled back.", "primary": "n1", "steps": steps, "manual": []}));
+        assert_eq!(result["summary"], "Rolled back.");
+        assert_eq!(result["move"]["ok"], false);
+        assert_eq!(result["move"]["primary"], "n1");
+        assert_eq!(result["move"]["steps"], steps);
+        assert_eq!(result["move"]["manual"], json!([]));
+    }
+
+    #[test]
+    fn a_move_that_needs_hands_carries_its_manual_commands() {
+        let manual = json!(["On n3: ragon-admin node primary n1"]);
+        let result = move_result(json!({"ok": false, "summary": "Not rolled back.", "primary": "n2", "steps": [], "manual": manual}));
+        assert_eq!(result["move"]["manual"], manual);
+    }
+
+    #[test]
+    fn only_a_move_and_only_a_whole_answer_gets_the_move_field() {
+        let whole = json!({"ok": true, "summary": "x", "primary": "n2", "steps": [], "manual": []});
+        let record = json!({"id": "j", "node": "n1", "action": "update.roll", "state": "done", "started": "2026-01-01T00:00:00Z", "result": whole});
+        let other = project_v1_operation("j", "n1", "update.roll", 0, Some(&record)).ok().expect("projects");
+        assert!(other["result"].get("move").is_none());
+        let partial = move_result(json!({"ok": true, "summary": "x", "primary": "n2"}));
+        assert!(partial.get("move").is_none());
     }
 }

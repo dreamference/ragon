@@ -3,7 +3,9 @@
 
 The slice is drawn from the committed list ``docs/dev/swe-bench/verified357-all.txt``. Each
 repository gets a share of the slice proportional to its size (largest remainder, at least one
-instance when the repository has any), and its instances are drawn with ``random.Random(seed)``
+instance when the repository has any). When the slice is smaller than the number of
+repositories, only the ``size`` repositories with the largest remainders get one instance each
+(ties by repository name) and the rest get none. Instances are drawn with ``random.Random(seed)``
 from the sorted ids. The output is sorted by id, so the same list, size and seed give the same
 bytes on every machine. The result is a ``--subset`` file for ``ragon-admin swe-bench run``::
 
@@ -46,6 +48,9 @@ def allocate(sizes: dict[str, int], total: int) -> dict[str, int]:
     if not 0 < total <= population:
         raise ValueError(f"slice size {total} must be between 1 and {population}")
     quota = {repo: total * n / population for repo, n in sizes.items()}
+    if total < len(sizes):
+        ranked = sorted(sizes, key=lambda r: (-(quota[r] - int(quota[r])), r))
+        return {repo: int(repo in ranked[:total]) for repo in sizes}
     share = {repo: min(sizes[repo], max(1, int(q))) for repo, q in quota.items()}
     order = sorted(sizes, key=lambda r: (-(quota[r] - int(quota[r])), r))
     while sum(share.values()) < total:
@@ -95,7 +100,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.out is None:
         sys.stdout.write(text)
     else:
-        args.out.write_text(text, encoding="utf-8")
+        with args.out.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
     return 0
 
 

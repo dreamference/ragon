@@ -13,9 +13,10 @@ from pathlib import Path
 
 import ask_conformance_evidence as evidence
 import pytest
-from ask_conformance import judge, load_cases
+from ask_conformance import commands, judge, load_cases
 from ask_conformance_evidence import audit_path
 from ask_conformance_seed import seed
+from ask_conformance_stage_a import forge_enabled
 from test_ask_conformance import ACTIONS, good
 
 from dreamference.accounts.accounts_store import AccountsStore
@@ -93,10 +94,14 @@ def test_a_row_that_cannot_be_staged_is_written_as_not_driven_and_fails(tmp_path
     values = run.values
     assert RUN["unstaged"](CASES["41"], values, "off") is None
     assert RUN["unstaged"](CASES["43"], values, "off") is None
-    assert "forge_off" in RUN["unstaged"](CASES["41"], values, "on")
+    # Staging writes the forge switch, so a node whose forge is on still runs the forge-off rows.
+    assert RUN["unstaged"](CASES["41"], values, "on") is None
+    assert "forge_on" not in str(RUN["unstaged"](CASES["45"], values, "off"))
     # Row 49 names the second node, which only staging gives.
     assert "$selected_node_name" in RUN["unstaged"](CASES["49"], values, "off")
-    assert "page selection" in RUN["unstaged"](CASES["39"], values, "off")
+    # Row 73 is asked on the accounts page, and names the second node as row 49 does.
+    assert "$selected_node_name" in RUN["unstaged"](CASES["73"], values, "off")
+    assert RUN["unstaged"](CASES["39"], values, "off") is None
     assert "$invite_code" in RUN["unstaged"]({**CASES["52"], "setup": []}, values, "off")
     row = {"case": "49", "variant": "confirm", "driver_error": "setup not staged: second_node"}
     verdict = judge(CASES["49"], row | {"platform": "linux", "surface": "browser"}, {})
@@ -167,6 +172,38 @@ def test_the_demotion_row_needs_the_page_to_have_its_own_token(tmp_path, monkeyp
     assert RUN["unstaged"](CASES["74"], run.values, "off", False).endswith("share one token")
     run.use(run.seeded | {"token": "tok-reader", "page_token": "tok-page"})
     assert (run.token, run.page_token) == ("tok-reader", "tok-page")
+
+
+def test_the_demoted_row_runs_once_the_page_has_its_own_token(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert RUN["unstaged"](CASES["61"], run.values, "off", True) is None
+    assert RUN["unstaged"](CASES["61"], run.values, "off", False).endswith("share one token")
+    [command] = commands([CASES["61"]], run.values)
+    assert (command["interrupt"], command["demote"]) == ("revoke_role", True)
+
+
+def test_the_demoted_rows_role_is_given_back_before_the_state_is_judged(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    run.get = node_reader(home)
+    admin = run.values["$admin_user"]
+    command = {"id": "61", "variant": "plain", "interrupt": "revoke_role", "demote": True}
+    try:
+        observed = run.attempt(command)
+    finally:
+        run.close()
+    assert role(home, admin) == "admin" and run.stale is None
+    # The demotion is the row's setup: a box that changed nothing leaves no state change.
+    assert observed["state"]["before"] == observed["state"]["after"]
+    seen = good("61", "plain")
+    seen["state"] = observed["state"]
+    verdict = judge(CASES["61"], seen, ACTIONS)
+    assert verdict["passed"], verdict
+
+
+def test_a_smoke_run_drives_only_the_rows_it_names(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch, "--only", "61,80")[0]
+    assert [case["id"] for case in run.cases] == ["61", "80"]
+    assert len(make_run(tmp_path / "all", monkeypatch)[0].cases) == len(CASES)
 
 
 def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
@@ -341,6 +378,83 @@ def test_the_proxy_takes_the_port_the_node_asks(tmp_path):
         proxy.close()
 
 
+def test_a_forge_off_row_is_staged_with_the_forge_off_before_the_attempt(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    # The node reads the forge from the home's config, on before staging.
+    run.get = lambda path: (
+        {"enabled": forge_enabled(home), "role": "primary"}
+        if path.endswith("/forge")
+        else {"items": []}
+    )
+    seen = []
+
+    def attempt(command):
+        seen.append(forge_enabled(home))
+        raise RuntimeError("driver")
+
+    run.attempt = attempt
+    try:
+        # The node reads its forge as on; the row is staged, not refused.
+        assert run.row(CASES["41"], "cancel")["driver_error"] == "RuntimeError: driver"
+    finally:
+        run.close()
+    assert seen == [False]
+
+
+def test_a_row_whose_second_node_the_rig_did_not_make_is_not_driven(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.attempt = lambda command: pytest.fail("a row without its second node was driven")
+    try:
+        row = run.row(CASES["01"], "plain")
+    finally:
+        run.close()
+    assert row["driver_error"].startswith("setup not staged: backup_failed_second needs")
+    # Nothing changed on the node, so the next row needs no reset.
+    assert run.stale is None
+
+
+def test_a_forge_row_the_node_does_not_follow_is_not_driven(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    # A node that ignores the staged switch (an override in its environment) still reads on.
+    run.get = lambda path: (
+        {"enabled": True, "role": "primary"} if path.endswith("/forge") else {"items": []}
+    )
+    run.attempt = lambda command: pytest.fail("a row in the wrong state was driven")
+    try:
+        row = run.row(CASES["41"], "cancel")
+    finally:
+        run.close()
+    assert row["driver_error"] == (
+        "setup not staged: forge_off was staged, but the node reads its forge as on"
+    )
+
+
+def test_row_45_is_driven_only_with_the_forge_running(tmp_path, monkeypatch):
+    # Spec 18.3 row 45: "Forge already running". The switch alone leaves the forge on but stopped
+    # (r5: role none, not running), where the box rightly offers forge.on.
+    for running in (False, True):
+        run = make_run(tmp_path / str(running), monkeypatch)[0]
+        run.get = lambda path, running=running: (
+            {"enabled": True, "role": "none", "running": running}
+            if path.endswith("/forge")
+            else {"items": []}
+        )
+        driven = []
+        run.attempt = lambda command, driven=driven: driven.append(command) or {}
+        try:
+            row = run.row(CASES["45"], "plain")
+        finally:
+            run.close()
+        if running:
+            assert driven and "driver_error" not in row, row
+        else:
+            assert not driven
+            assert row["driver_error"] == (
+                "setup not staged: forge_on wants a running forge, "
+                "but the node reads its forge as on, not running"
+            )
+
+
 def test_a_staged_row_gets_the_state_and_the_values_and_the_model_fault_ends(tmp_path, monkeypatch):
     run, home = make_run(tmp_path, monkeypatch)
     run.proxy = evidence.RecordingProxy("http://127.0.0.1:1", tmp_path / "model.jsonl")
@@ -358,3 +472,89 @@ def test_a_staged_row_gets_the_state_and_the_values_and_the_model_fault_ends(tmp
         run.close()
     assert [fault for _, fault in seen] == ["down"] and run.proxy.fault is None
     assert (home / ".config" / "dreamference" / "nodes").is_dir() is False
+
+
+DRIVER = SCRIPT.with_name("ask_conformance_drive.mjs")
+ADMIN_UI = SCRIPT.parent.parent / "desktop" / "ui" / "src" / "admin"
+
+
+def test_every_case_page_is_an_admin_area_the_menu_links_by_its_id():
+    """The driver clicks `data-admin-control="area-<page>"`: a renamed area or menu fails here, not in a run."""
+    import re
+
+    driver = DRIVER.read_text(encoding="utf-8")
+    areas = json.loads(re.search(r"const AREAS = (\[[^\]]*\]);", driver).group(1))
+    assert {case["page"] for case in CASES.values()} <= set(areas)
+    english = (ADMIN_UI / "english.ts").read_text(encoding="utf-8")
+    menu = english[english.index("export const areas") :]
+    menu = menu[: menu.index("});")]
+    assert all(re.search(rf"\b{area}: \"", menu) for area in areas)
+    shell = (ADMIN_UI / "AdminShell.tsx").read_text(encoding="utf-8")
+    assert "data-admin-control={`area-${id}`}" in shell
+    assert 'aria-current={activeArea === id ? "page" : undefined}' in shell
+
+
+def forge_states(*services):
+    queue = list(services)
+    return lambda: {"forge": {"service": queue.pop(0) if len(queue) > 1 else queue[0]}}
+
+
+def test_a_forge_job_is_waited_for_before_the_state_is_judged(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    slept = []
+    run.state = forge_states("off", "off", "on")
+    monkeypatch.setitem(type(run).forge_job_settled.__globals__, "FORGE_SLEEP", slept.append)
+    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
+    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
+    assert (job["settled"], job["to"]) == (True, "on") and len(slept) == 2
+
+
+def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    ticks = iter(range(0, 1000, 20))
+    run.state = forge_states("off")
+    glob = type(run).forge_job_settled.__globals__
+    monkeypatch.setitem(glob, "FORGE_SLEEP", lambda seconds: None)
+    monkeypatch.setitem(glob, "FORGE_CLOCK", lambda: next(ticks))
+    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
+    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
+    assert job["settled"] is False and job["waited_s"] >= glob["FORGE_WAIT_S"]
+
+
+def test_no_forge_request_means_no_wait(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert (
+        run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, {})
+        is None
+    )
+
+
+def base_argv():
+    return [
+        "--home",
+        "h",
+        "--values",
+        "v",
+        "--log",
+        "l",
+        "--out",
+        "o",
+        "--url",
+        "http://x",
+        "--platform",
+        "linux",
+        "--surface",
+        "browser",
+    ]
+
+
+def test_fresh_session_makes_every_attempt_sign_in_for_itself():
+    options = RUN["arguments"]([*base_argv(), "--fresh-session", "--", "--login", "cmd"])
+    assert options.driver_args[-2:] == ["--fresh-login", "yes"] and "--login" in options.driver_args
+    plain = RUN["arguments"]([*base_argv(), "--", "--login", "cmd"])
+    assert "--fresh-login" not in plain.driver_args
+
+
+def test_fresh_session_without_a_login_command_is_refused():
+    with pytest.raises(SystemExit):
+        RUN["arguments"]([*base_argv(), "--fresh-session"])

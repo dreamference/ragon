@@ -71,7 +71,7 @@ fn percent_decode(text: &str) -> Option<String> {
         match bytes[i] {
             b'%' => {
                 let pair = text.get(i + 1..i + 3)?;
-                out.push(u8::from_str_radix(pair, 16).ok()?);
+                out.push(u8::try_from(crate::ascii_hex_u64(pair)?).ok()?);
                 i += 3;
             }
             b'+' => {
@@ -439,7 +439,7 @@ fn init_data_stale_at(init_data: &str, now: u64) -> u64 {
         .filter(|pair| !pair.is_empty())
         .find_map(|pair| {
             let (key, value) = pair.split_once('=')?;
-            (percent_decode(key)? == "auth_date").then(|| percent_decode(value)?.parse::<u64>().ok())?
+            (percent_decode(key)? == "auth_date").then(|| crate::ascii_uint::<u64>(&percent_decode(value)?))?
         })
         .unwrap_or(now);
     signed_at.saturating_add(MAX_LAUNCH_AGE_SECS)
@@ -946,5 +946,18 @@ mod tests {
         assert!(create_pending_pair(&state, 42, &copy, 1006).is_err(), "a re-encoded copy pairs again once used");
 
         let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn percent_decode_refuses_a_sign_and_a_non_ascii_digit() {
+        assert_eq!(percent_decode("%41").as_deref(), Some("A"));
+        assert_eq!(percent_decode("%+F"), None);
+        assert_eq!(percent_decode("%\u{661}"), None);
+        assert_eq!(percent_decode("%\u{661}1"), None);
     }
 }

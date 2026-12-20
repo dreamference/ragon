@@ -990,6 +990,45 @@ async fn group_removal_node_wipe_account_purge_and_default_bools_follow_the_page
     let normalized = ask_run(N1, "node.remove", json!({ "wipe": false, "name": "attic" }), 6, &ticket(&remove_card), Some("attic")).with_step_up("good");
     assert_eq!(send(&env, &normalized).await.0, StatusCode::OK, "the page's explicit false matches an omitted bool");
     assert_eq!(runs(&env), 3);
+    // Rows 69, 70, 75, 81, 88 as the Ask box proposes them ("Wipe this node."): the node's name typed, its id is
+    // not the phrase, step-up, then one send on the primary.
+    env.server.admin.clock.advance(60);
+    let wipe = json!({ "name": "attic", "wipe": true });
+    let wipe_card = reviewed(&env, &review("Wipe this node.", N1, "node.remove", wipe.clone())).await;
+    assert_eq!((wipe_card["risk"].as_str(), wipe_card["stepUp"].as_bool()), (Some("danger"), Some(true)));
+    assert_eq!(wipe_card["confirm"], json!({ "kind": "object", "phrase": "attic" }));
+    assert_eq!(send(&env, &ask_run(N1, "node.remove", wipe.clone(), 7, &ticket(&wipe_card), Some(N2)).with_step_up("good")).await.0, StatusCode::PRECONDITION_REQUIRED, "the id is not the phrase");
+    assert_eq!(send(&env, &ask_run(N1, "node.remove", wipe.clone(), 8, &ticket(&wipe_card), Some("attic"))).await.0, StatusCode::PRECONDITION_REQUIRED, "no step-up");
+    assert_eq!(runs(&env), 3);
+    assert_eq!(send(&env, &ask_run(N1, "node.remove", wipe.clone(), 9, &ticket(&wipe_card), Some("attic")).with_step_up("good")).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 4);
+    let sent = &env.runs.lock().unwrap()[3];
+    assert_eq!((sent.node.as_str(), sent.action.as_str(), sent.step_up, &sent.inputs), (N1, "node.remove", true, &wipe));
+}
+
+// Rows 72, 76, 80: a destructive action classified `risky` (group removal) needs step-up at the node and
+// on the LAN too; the review card must say so, or its confirm ends as a refusal the card never asked for.
+
+#[tokio::test]
+async fn the_review_card_asks_step_up_wherever_the_node_requires_it() {
+    let env = env("destructive-step-up", true).await;
+    let inputs = json!({ "group": "Beta" });
+    let card = reviewed(&env, &review("Remove this group.", N1, "node.group.remove", inputs.clone())).await;
+    assert_eq!(
+        (card["risk"].as_str(), card["stepUp"].as_bool(), card["stepUpKind"].as_str()),
+        (Some("risky"), Some(true), Some("password")),
+        "a destructive action's card asks for the password the node will require"
+    );
+    // A confirm sent without the password (an old page) runs nothing and leaves the review usable.
+    let (status, body) = send(&env, &ask_run(N1, "node.group.remove", inputs.clone(), 1, &ticket(&card), Some("Beta"))).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert_eq!(json_of(&body)["stepUp"], "required");
+    assert_eq!(runs(&env), 0);
+    // The page then asks for the password in the same dialog and sends the same submission again.
+    let stepped = ask_run(N1, "node.group.remove", inputs, 1, &ticket(&card), Some("Beta")).with_step_up("good");
+    assert_eq!(send(&env, &stepped).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 1);
+    assert_eq!((last_audit(&env)["stepUp"].as_bool(), last_audit(&env)["result"].as_str()), (Some(true), Some("ok")));
 }
 
 // Conformance rows 85 & 89 and admin API key isolation.

@@ -28,6 +28,7 @@ def _seed_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     cfg.mkdir(parents=True)
     (cfg / "node-id").write_text("11111111-1111-4111-8111-111111111111\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     return home
 
 

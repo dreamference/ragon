@@ -63,7 +63,27 @@ pub fn public_reason(categories: &[String]) -> Option<String> {
     })
 }
 
-/// The connected networks' categories, as `Get-NetConnectionProfile` reports them.
+/// The overlay interface the remote-access service creates; Windows marks it Public, but it carries
+/// no LAN traffic, so it must not count when deciding whether the node may advertise on the LAN.
+pub const OVERLAY_INTERFACE: &str = "wt0";
+
+/// The categories of the `InterfaceAlias|NetworkCategory` lines `network_categories` reads, without
+/// the overlay interface's.
+pub fn lan_categories(lines: &str) -> Vec<String> {
+    lines
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .filter_map(|l| match l.rsplit_once('|') {
+            Some((alias, _)) if alias.trim().eq_ignore_ascii_case(OVERLAY_INTERFACE) => None,
+            Some((_, category)) => Some(category.trim().to_string()),
+            None => Some(l.to_string()),
+        })
+        .collect()
+}
+
+/// The connected networks' categories, as `Get-NetConnectionProfile` reports them, the overlay
+/// interface left out.
 #[cfg(windows)]
 pub fn network_categories() -> Result<Vec<String>, String> {
     let out = std::process::Command::new("powershell.exe")
@@ -71,14 +91,14 @@ pub fn network_categories() -> Result<Vec<String>, String> {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-NetConnectionProfile | ForEach-Object { [string]$_.NetworkCategory }",
+            "Get-NetConnectionProfile | ForEach-Object { [string]$_.InterfaceAlias + '|' + [string]$_.NetworkCategory }",
         ])
         .output()
         .map_err(|e| format!("powershell: {e}"))?;
     if !out.status.success() {
         return Err(format!("Get-NetConnectionProfile: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+    Ok(lan_categories(&String::from_utf8_lossy(&out.stdout)))
 }
 
 fn properties(records: &[(String, String)]) -> HashMap<String, String> {
@@ -255,6 +275,15 @@ mod tests {
         assert!(public_reason(&cats(&["Public"])).unwrap().contains("marked Public"));
         assert!(public_reason(&cats(&["Private", "Public"])).is_some());
         assert!(public_reason(&cats(&[])).unwrap().contains("no connected network"));
+    }
+
+    #[test]
+    fn the_overlay_interface_is_not_a_lan_network() {
+        let read = lan_categories("Ethernet|Private\r\nwt0|Public\r\n");
+        assert_eq!(read, vec!["Private".to_string()]);
+        assert_eq!(public_reason(&read), None);
+        assert!(public_reason(&lan_categories("Ethernet|Public\nwt0|Private")).is_some());
+        assert_eq!(lan_categories("Private"), vec!["Private".to_string()]);
     }
 
     #[test]

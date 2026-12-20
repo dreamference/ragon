@@ -11,6 +11,8 @@ import type { WindowsState } from "./windows";
 
 export interface Started {
   served_model: string | null;
+  /** The node's Slower mode label (older Mac), when the launcher left one. */
+  slower_mode?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in (`$CODEX_HOME/ask`), when the host knows it. */
   ask_root?: string | null;

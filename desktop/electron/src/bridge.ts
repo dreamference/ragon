@@ -106,6 +106,21 @@ export function servedModel(home: string): string | null {
   }
 }
 
+/** The Slower mode label the launcher leaves in `$CODEX_HOME/slower_mode.txt` for a node on an older Mac; null when absent. */
+export function slowerMode(home: string): string | null {
+  try {
+    const text = fs.readFileSync(path.join(home, "slower_mode.txt"), "utf8").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Removes the label of an earlier start: the launcher writes (or removes) it again once it knows this node. */
+export function clearSlowerMode(home: string): void {
+  fs.rmSync(path.join(home, "slower_mode.txt"), { force: true });
+}
+
 const isFile = (file: string) => {
   try {
     return fs.statSync(file).isFile();
@@ -137,4 +152,17 @@ export function findRagon(resourcesPath: string | null, env: NodeJS.ProcessEnv =
     ? (env.RAGON_INSTALL_DIR || (env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs", "Ragon", "bin") : null))
     : env.HOME ? path.join(env.HOME, ".local", "bin") : null;
   return local && isFile(path.join(local, name)) ? path.join(local, name) : null;
+}
+
+/**
+ * `ragon-admin` for the Scheduled view: `$RAGON_ADMIN`, then `onPath` (PATH), then
+ * `~/.local/bin/ragon-admin`: an app opened from `ragon.desktop` or the Start Menu carries no shell
+ * PATH, so the installer's own directory is looked in as `findRagon` does.
+ */
+export function findAdminTool(env: NodeJS.ProcessEnv, onPath: (name: string) => string | null): string | null {
+  if (env.RAGON_ADMIN) return env.RAGON_ADMIN;
+  const found = onPath("ragon-admin");
+  if (found) return found;
+  const local = env.HOME ? path.join(env.HOME, ".local", "bin", "ragon-admin") : null;
+  return local && isFile(local) ? local : null;
 }

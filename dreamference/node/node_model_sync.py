@@ -43,6 +43,8 @@ BLOBS: Final[str] = "blobs"
 SNAPSHOTS: Final[str] = "snapshots"
 PARENT: Final[str] = ".."
 _SLASH: Final[str] = "/"
+_BACKSLASH: Final[str] = "\\"
+WINDOWS_OS_NAME: Final[str] = "nt"
 
 
 def _say(text: str) -> None:
@@ -206,8 +208,13 @@ class NodeModelSync:
                 if member.name.endswith(".incomplete"):
                     continue
                 digest = held.get(member_name)
-                if not digest:
-                    archive.dereference = not path.is_symlink()
+                if not digest and path.is_symlink():
+                    info = tarfile.TarInfo(member_name)
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = str(path.readlink()).replace(_BACKSLASH, _SLASH)
+                    archive.addfile(info)
+                elif not digest:
+                    archive.dereference = True
                     archive.add(path, arcname=member_name, recursive=False)
                 elif member.parts[1] == SNAPSHOTS:
                     # Reuse a plain snapshot file via the cache link the receiver already understands.
@@ -502,6 +509,14 @@ class NodeModelSync:
                 return refusal
             # `data` also refuses devices and odd modes.
             archive.extract(member, staging, filter="data")
+            if os.name == WINDOWS_OS_NAME and member.issym() and _SLASH in member.linkname:
+                extracted = staging.joinpath(*PurePosixPath(member.name).parts)
+                target_rel = Path(member.linkname)
+                extracted.unlink()
+                extracted.symlink_to(
+                    target_rel,
+                    target_is_directory=(extracted.parent / target_rel).is_dir(),
+                )
         return None
 
     @classmethod

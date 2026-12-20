@@ -43,7 +43,9 @@ class AccountsMigrate:
             "primary", help="Show, pin (<node id>) or take (--self) the authentication primary"
         )
         primary.add_argument("primary_id", nargs="?", default=None, help="The primary's node id")
-        primary.add_argument("--self", dest="primary_self", action="store_true")
+        primary.add_argument(
+            "--self", dest="primary_self", action="store_true", help="Make this node the primary"
+        )
         migrate = node_subparsers.add_parser(
             "migrate",
             help="0.9.9 upgrade on the primary: take the role, register the service accounts",

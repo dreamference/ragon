@@ -56,6 +56,8 @@ ragon-desk = { path = "desk" }
 ragon-safegit = { path = "safegit" }
 # The loop guard's detector: three checks on streamed text (src/loop_guard.rs).
 ragon-loop-guard = { path = "loop-guard" }
+# `ragon advise`: the hooks that consult an advisor node (src/advise.rs).
+ragon-advise = { path = "advise" }
 # `ragon web`: the web server, a crate of its own so its tests run without the Codex workspace
 # (src/web.rs). On Windows it reaches the app-server over loopback with a capability token.
 ragon-web-server = { path = "web" }
@@ -99,7 +101,9 @@ serde_yaml = { workspace = true }
 # The repository slug a node names a task's job repository by (src/night_send.rs).
 sha1 = { workspace = true }
 sha2 = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+# `ragon relay-forward` and `--watch`: TLS to the primary under its pin (src/relay_forward.rs).
+tokio-rustls = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 
@@ -107,6 +111,8 @@ toml_edit = { workspace = true }
 # in a Job Object (src/supervisor_windows.rs) or a macOS LaunchDaemon with the engine in a guarded
 # process group (src/supervisor_macos.rs); both on the crate's shared neutral core. Built on every
 # target: src/mac_engine.rs reads the supervisor's options and its tests run everywhere.
+# `ragon node serve-job` on a Mac node: the job runner behind the forced command
+# (src/node_job_macos.rs).
 ragon-supervisor = { path = "supervisor" }
 # The node's signed sidecar archive (bar W13): staged with the engine zip by `ragon update` on a
 # node, its models kept for a rollback, every sidecar's health checked before the swap is kept.

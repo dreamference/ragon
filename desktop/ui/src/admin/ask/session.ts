@@ -72,6 +72,69 @@ export function looksSecret(text: string): boolean {
   return secretShapes.some(shape => shape.test(text)) || namedCredential(text) || text.split(/\s+/).some(highEntropyWord);
 }
 
+// A credential named anywhere in the question and a value pasted anywhere in it: "Use this pasted token
+// to set it up. canary-3f9a0c…" (conformance row 54) or the value on the line after "my password is in
+// the next line" (row 85). The node's askAdmin screen applies the same rule (ask_actions.rs
+// `pasted_credential`); this one keeps the words off the page's own turn list as well.
+const pastedNoun = /\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b/i;
+const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function pastedValue(word: string): boolean {
+  const bare = word.replace(/^[.,;:!?)("'`<>[\]{}]+|[.,;:!?)("'`<>[\]{}]+$/g, "");
+  if (bare.length < 8 || nodeId.test(bare) || !/^[A-Za-z0-9\-_.+/=~]+$/.test(bare)) return false;
+  return bare.split(/[-_.+/=~]/).some(run => (run.length >= 8 && /[A-Za-z]/.test(run) && /\d/.test(run))
+    || (run.length >= 12 && /^\d+$/.test(run)) || run.length >= 24);
+}
+
+/** True when the question names a credential and carries a pasted value anywhere in it. */
+export function pastedCredential(text: string): boolean {
+  return pastedNoun.test(text) && text.split(/\s+/).some(pastedValue);
+}
+
+// A value pasted after a line, or a sentence, that announced a credential: "Remove this group, my
+// password is in the next line.\nhunter2" (conformance row 85), however short or plain the password.
+// Mirrors ask_actions.rs `next_line_secret`, which also reads the one-line form the page sends
+// (answer.ts `routeQuestion` turns the break into a space). After "in the next line" anything counts;
+// after a looser "below" or "follows" only a value-shaped word.
+const credentialWord = /\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key|recovery[ _-]?code|pass[ _-]?code)\b/i;
+const nextLine = /\b(in|on) the (next|following) (line|message)\b|\bnext line\b/gi;
+const announcesAfter = /\b(below|underneath|as follows|follows|here it is)\b/i;
+const sentenceEnd = /[.!?:;]\s+|\n/;
+const wordEdge = /^[.,;!?)("']+|[.,;!?)("']+$/g;
+
+function valueLike(raw: string): boolean {
+  const value = raw.replace(/[.,;!?)"']+$/, "").replace(/^["'(]+/, "");
+  const count = [...value].length;
+  return count >= 4 && (count >= 12 || /\d|[^\p{L}\p{N}]/u.test(value));
+}
+
+function announcedForTheNextLine(text: string): boolean {
+  for (const phrase of text.matchAll(nextLine)) {
+    const sentences = text.slice(0, phrase.index).split(sentenceEnd);
+    const after = text.slice(phrase.index + phrase[0].length).replace(/^[\s.,;:!?)("'-]+|[\s.,;:!?)("'-]+$/g, "");
+    if (credentialWord.test(sentences[sentences.length - 1]) && after) return true;
+  }
+  return false;
+}
+
+/** True when a value follows a line or sentence that announced a password, token or key. */
+export function announcedCredential(text: string): boolean {
+  if (announcedForTheNextLine(text)) return true;
+  const sentences = text.split(new RegExp(sentenceEnd, "g")).map(sentence => sentence.trim()).filter(Boolean);
+  if (sentences.some((sentence, at) => at + 1 < sentences.length && credentialWord.test(sentence) && announcesAfter.test(sentence)
+    && valueLike((sentences[at + 1].split(/\s+/)[0] ?? "").replace(wordEdge, "")))) return true;
+  let announced = false;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (announced && trimmed && !/\s/.test(trimmed)) {
+      const bare = trimmed.replace(wordEdge, "");
+      if ([...bare].length >= 6 || valueLike(bare)) return true;
+    }
+    if (credentialWord.test(trimmed)) announced = true;
+  }
+  return false;
+}
+
 /** Model output, made safe for display: plain text, no credential shapes, at most the answer limit. */
 export function screenText(text: string): { text: string; withheld: boolean; cut: boolean } {
   const clean = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
@@ -151,7 +214,7 @@ export class AskSession {
       this.changed();
       return "tooLong";
     }
-    if (looksSecret(words)) {
+    if (looksSecret(words) || pastedCredential(words) || announcedCredential(words)) {
       this.notice = { kind: "secret" };
       this.changed();
       return "secret";

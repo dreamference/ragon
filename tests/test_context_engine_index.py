@@ -71,8 +71,8 @@ def test_binary_and_archive_extensions_are_skipped_even_when_their_bytes_look_li
 
 @pytest.mark.usefixtures("keyword_only")
 def test_a_file_of_exactly_one_mib_is_indexed_and_one_byte_more_is_skipped(tmp_path: Path) -> None:
-    (tmp_path / "edge.txt").write_text("a\n" * (ONE_MIB // 2))
-    (tmp_path / "over.txt").write_text("a\n" * (ONE_MIB // 2) + "a")
+    (tmp_path / "edge.txt").write_text("a\n" * (ONE_MIB // 2), encoding="utf-8", newline="\n")
+    (tmp_path / "over.txt").write_text("a\n" * (ONE_MIB // 2) + "a", encoding="utf-8", newline="\n")
     engine = ContextEngine(workspace_root=str(tmp_path))
     engine.index_workspace(force_reindex=True)
     assert set(engine.indexed_files) == {"edge.txt"}
