@@ -6,7 +6,7 @@
 # its own so `cargo test` alongside its sibling crates
 # needs no Codex workspace; versions are the Codex workspace's, so building inside it adds no
 # second copy of any crate. The Linux launcher uses the library through ragon-web-server.
-# The node monitor binary ships with the release (`ragon-node-monitor`, built by `codex build`).
+# The node monitor binary is shipped separately.
 [package]
 name = "ragon-node-monitor"
 version = "0.1.0"
