@@ -438,7 +438,7 @@ pub fn info_json(node: &str, name: &str, user: &str, version: &str, model_port: 
 }
 
 /// This node's id, or None when it is not a node (no id file, or an empty one).
-fn own_node_id() -> Option<String> {
+pub(crate) fn own_node_id() -> Option<String> {
     let text = std::fs::read_to_string(ragon_node_locator::node_id_file()?).ok()?;
     let id = text.trim().to_string();
     is_node_id(&id).then_some(id)
@@ -448,7 +448,7 @@ fn host_name() -> String {
     ragon_supervisor::host::host_name().unwrap_or_else(|| "node".into())
 }
 
-fn user_name() -> String {
+pub(crate) fn user_name() -> String {
     std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default()
 }
 

@@ -929,3 +929,45 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
     assert NodePairing.model_probe_addresses(["fixed-overlay"]) == {
         "fixed-overlay": [f"{overlay_fixed}:{DEFAULT_MODEL_PORT}"]
     }
+
+
+MAC_ADMIN = "/usr/local/lib/ragon/bin/ragon"
+
+
+class MacSession(Session):
+    """A Mac node: zsh does not find the Linux path; its `ragon` is not on the ssh PATH."""
+
+    def run(self, command, input_text=None):
+        self.commands.append((command, input_text))
+        if command.startswith("$HOME"):
+            return answer(127, "", "zsh:1: no such file or directory: /Users/o/.local/bin/ragon-admin")
+        if command == "uname -s":
+            return answer(0, "Darwin\n")
+        if command == f"{MAC_ADMIN} node id":
+            return self.id_answer
+        return self.authorize if command.endswith("authorize") else answer(1, "", "zsh: command not found")
+
+
+def test_a_mac_node_is_paired_through_its_own_ragon_command(pairing):
+    session = MacSession(answer(0, f"{NODE}\nMACNODE\n"))
+    record = NodePairing.pair_over_session(session)
+    assert record is not None and record["name"] == "MACNODE"
+    assert [c for c, _ in session.commands][-2:] == [
+        f"{MAC_ADMIN} node id",
+        f"{MAC_ADMIN} node authorize",
+    ]
+
+
+def test_authorising_over_a_password_asks_a_mac_node_by_its_own_command(monkeypatch):
+    calls = []
+
+    def ssh(argv, **_):
+        calls.append(argv[-1])
+        if argv[-1] == f"{MAC_ADMIN} node authorize":
+            return answer(0)
+        return answer(127, "", "zsh:1: no such file or directory: ragon-admin")
+
+    monkeypatch.setattr(subprocess, "run", ssh)
+    record = {"node": NODE, "address": "192.0.2.7", "user": "owner"}
+    assert NodePairing.authorize_on_node(record, "ssh-ed25519 AAAA", NodePairing.key_path())
+    assert calls[-1] == f"{MAC_ADMIN} node authorize"

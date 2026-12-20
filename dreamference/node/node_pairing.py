@@ -58,6 +58,12 @@ PERMISSION_DENIED: Final[str] = "permission denied"
 # A Windows node has no POSIX shell and no Python: its `ragon` is on the node account's PATH and
 # reads the same in cmd and PowerShell, which is how a pairing addresses it when the Linux path fails.
 WINDOWS_ADMIN: Final[str] = "ragon"
+# A Mac node: the installer puts `ragon` under the Mac prefix (install.sh MAC_PREFIX), which a
+# non-interactive ssh PATH does not hold, and there is no `ragon-admin`; its own `ragon node id` and
+# `ragon node authorize` do the node's half.
+MAC_ADMIN: Final[str] = "/usr/local/lib/ragon/bin/ragon"
+# What zsh (a Mac's login shell) prints for a command or path it cannot find.
+MAC_SHELL_ANSWERS: Final = ("zsh:1: no such file or directory", "zsh:1: command not found")
 
 # What cmd and PowerShell print for a command they cannot find (the Linux path, on a Windows node).
 NOT_A_COMMAND: Final[str] = "is not recognized as"
@@ -808,6 +814,10 @@ class NodePairing:
             windows = session.run(f"{WINDOWS_ADMIN} node id")
             if windows.returncode == 0:
                 answer, admin = windows, WINDOWS_ADMIN
+        elif answer.returncode != 0 and session.run("uname -s").stdout.strip() == "Darwin":
+            mac = session.run(f"{MAC_ADMIN} node id")
+            if mac.returncode == 0:
+                answer, admin = mac, MAC_ADMIN
         lines = answer.stdout.split()
         if (
             answer.returncode != 0
@@ -931,6 +941,7 @@ class NodePairing:
         for remote in (
             "$HOME/.local/bin/ragon-admin node authorize",
             f"{WINDOWS_ADMIN} node authorize",
+            f"{MAC_ADMIN} node authorize",
         ):
             try:
                 results.append(
@@ -944,7 +955,11 @@ class NodePairing:
                 )
             except OSError:
                 return False
-            if results[-1].returncode == 0 or not cls.windows_shell_answered(results[-1].stderr):
+            stderr = results[-1].stderr or ""
+            if results[-1].returncode == 0 or not (
+                cls.windows_shell_answered(stderr)
+                or any(marker in stderr for marker in MAC_SHELL_ANSWERS)
+            ):
                 break
         result = results[-1]
         sys.stderr.write(result.stderr + cls.permission_hint(result.stderr, record["user"]))

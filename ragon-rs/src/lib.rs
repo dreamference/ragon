@@ -91,7 +91,7 @@ pub mod model_registry;
 pub mod host_safety_macos;
 pub mod node_advertise_macos;
 pub mod node_advertise_windows;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub mod node_job_macos;
 pub mod node_command;
 mod node_model_transfer;

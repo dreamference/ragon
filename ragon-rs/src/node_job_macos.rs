@@ -8,7 +8,8 @@
 //!
 //! Served: `job-submit <base64 JSON>` (and its output), `job-logs <id> [offset]`, `job-list`,
 //! `job-fetched <id>`, `job-cancel <id>`. Anything else is refused with exit 2, as on Linux.
-//! Not served yet: `job-out` and the git services a job's push and fetch use.
+//! Also served: `info` (pairing's check through the new key) and `git-receive-pack` of
+//! `jobs/<name>.git` (the sender's push). Not served yet: `job-out` and `git-upload-pack`.
 //!
 //! The module compiles on every Unix so its tests run on Linux too; the launcher declares it on
 //! macOS only.
@@ -46,6 +47,10 @@ pub enum Operation {
     Fetched(String),
     Cancel(String),
     Logs(String, u64),
+    /// `info`: the node's id and name, what pairing reads back through the new key.
+    Info,
+    /// `git-receive-pack '<jobs/<slug>.git>'`: the sender's push of the job's commit.
+    ReceivePack(String),
     /// Part of the Linux protocol, not served by a Mac node yet.
     NotYet(String),
     Refused,
@@ -60,9 +65,13 @@ fn count(text: &str) -> Option<u64> {
 
 /// Reads `SSH_ORIGINAL_COMMAND`.
 pub fn parse_operation(original: &str) -> Operation {
-    let words: Vec<&str> = original.split_whitespace().collect();
+    // Split as a POSIX shell does: git quotes the repository path it asks for.
+    let Some(owned) = crate::node_pairing::split_request(original) else { return Operation::Refused };
+    let words: Vec<&str> = owned.iter().map(String::as_str).collect();
     let Some((op, args)) = words.split_first() else { return Operation::Refused };
     match (*op, args) {
+        ("info", []) => Operation::Info,
+        ("git-receive-pack", [path]) if job_cli::job_repo_slug(path).is_some() => Operation::ReceivePack((*path).to_string()),
         ("job-submit", [encoded]) => Operation::Submit((*encoded).to_string()),
         ("job-list", []) => Operation::List,
         ("job-fetched", [id]) if jobs::is_job_id(id) => Operation::Fetched((*id).to_string()),
@@ -72,7 +81,7 @@ pub fn parse_operation(original: &str) -> Operation {
             Some(o) => Operation::Logs((*id).to_string(), o),
             None => Operation::Refused,
         },
-        ("job-out", _) | ("git-receive-pack", _) | ("git-upload-pack", _) => Operation::NotYet((*op).to_string()),
+        ("job-out", _) | ("git-upload-pack", _) => Operation::NotYet((*op).to_string()),
         _ => Operation::Refused,
     }
 }
@@ -231,6 +240,26 @@ pub fn serve(original: &str, paths: &Paths, node_airgapped_on: bool, out: &mut d
                 Err(_) => refuse(err),
             }
         }
+        Operation::Info => match crate::node_pairing::own_node_id() {
+            Some(id) => {
+                let info = crate::node_pairing::info_json(
+                    &id,
+                    &hostname(),
+                    &crate::node_pairing::user_name(),
+                    env!("CARGO_PKG_VERSION"),
+                    ragon_node_locator::DEFAULT_MODEL_PORT,
+                );
+                let _ = writeln!(out, "{info}");
+                0
+            }
+            None => {
+                let _ = writeln!(err, "This machine is not a Ragon node (no node id).");
+                1
+            }
+        },
+        Operation::ReceivePack(path) => {
+            job_cli::serve(&jobs::Store::new(&paths.jobs_dir), "git-receive-pack", &[path]).unwrap_or_else(|| refuse(err))
+        }
         Operation::NotYet(op) => {
             let _ = writeln!(err, "{REFUSAL}");
             let _ = writeln!(err, "This Mac node does not serve `{op}` yet.");
@@ -305,6 +334,35 @@ mod tests {
         assert_eq!(parse_operation("git-upload-pack 'jobs/x.git'"), Operation::NotYet("git-upload-pack".into()));
         assert_eq!(parse_operation("bash -c id"), Operation::Refused);
         assert_eq!(parse_operation(""), Operation::Refused);
+    }
+
+    #[test]
+    fn pairing_info_and_the_job_push_are_served_and_nothing_wider() {
+        assert_eq!(parse_operation("info"), Operation::Info);
+        assert_eq!(parse_operation("info x"), Operation::Refused);
+        for path in ["'/jobs/demo-1a2b.git'", "'jobs/demo-1a2b.git'", "jobs/demo-1a2b.git"] {
+            assert_eq!(
+                parse_operation(&format!("git-receive-pack {path}")),
+                Operation::ReceivePack(path.trim_matches('\'').to_string()),
+                "{path}"
+            );
+        }
+        for request in [
+            "git-receive-pack",
+            "git-receive-pack '/etc/passwd'",
+            "git-receive-pack 'jobs/../x.git'",
+            "git-receive-pack 'jobs/a.git' 'jobs/b.git'",
+            "git-receive-pack 'jobs/a.git",
+            "git-receive-pack '/jobs/x.git'; id",
+            "unpair",
+            "status",
+        ] {
+            assert_eq!(parse_operation(request), Operation::Refused, "{request}");
+        }
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let paths = Paths { jobs_dir: std::env::temp_dir().join("ft15-none"), socket: PathBuf::from("/nonexistent") };
+        assert_eq!(serve("git-receive-pack '/etc/passwd'", &paths, false, &mut out, &mut err), 2);
+        assert!(!String::from_utf8_lossy(&err).contains("does not serve"));
     }
 
     #[test]

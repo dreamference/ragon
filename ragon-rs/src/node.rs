@@ -925,10 +925,11 @@ pub enum Request {
 
 impl Request {
     pub fn from_args(args: &[String]) -> Request {
-        Request::from_args_on(args, cfg!(windows), !crate::night::runner_present())
+        Request::from_args_on(args, cfg!(windows) || cfg!(target_os = "macos"), !crate::night::runner_present())
     }
 
-    /// [`Request::from_args`] with the machine given: `windows`, and `client` for a machine without
+    /// [`Request::from_args`] with the machine given: `windows` (a node whose own `ragon` does the
+    /// node's half of a pairing: Windows, and macOS, which has no ragon-admin either), and `client` for a machine without
     /// ragon-admin (whose `ragon-admin node pair` is the sender elsewhere).
     pub fn from_args_on(args: &[String], windows: bool, client: bool) -> Request {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -2284,6 +2285,11 @@ mod tests {
             // A macOS or Linux client (no ragon-admin) pairs; the node's own words stay the Windows node's.
             let client = if words[0] == "pair" { Request::Pairing(args(words)) } else { Request::Usage };
             assert_eq!(Request::from_args_on(&args(words), false, true), client, "{words:?}");
+        }
+        // A Mac node has no ragon-admin: its own `ragon node id` and `authorize` are the node's half.
+        #[cfg(target_os = "macos")]
+        for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"]] {
+            assert_eq!(Request::from_args(&args(words)), Request::Pairing(args(words)), "{words:?}");
         }
         assert!(!is_pairing_words(&["pair"]) && !is_pairing_words(&["list"]));
         assert_eq!(Request::from_args(&args(&["enable"])), Request::Usage);
