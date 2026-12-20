@@ -232,7 +232,7 @@ async fn signed_out_front_and_sidecar_routes_answer_as_recorded() {
     .await
     .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success() && text.contains("8 passed"), "live sidecar conformance: {text}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && text.contains(" passed") && !text.contains(" failed") && !text.contains(" skipped"), "live sidecar conformance: {text}{}", String::from_utf8_lossy(&output.stderr));
 }
 
 /// Audit row 75: a Mini App launch on the locked front shows its pairing code, the bot's owner approves
