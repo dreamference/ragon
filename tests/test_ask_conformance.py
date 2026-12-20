@@ -826,3 +826,18 @@ def test_a_forge_job_that_failed_timed_out_or_is_missing_fails_the_row():
             seen["forge_job"] = job
         verdict = judge(case, seen, ACTIONS)
         assert not verdict["passed"] and word in " ".join(verdict["problems"])
+
+
+def test_a_missing_control_is_an_answer_without_a_link_or_evidence():
+    from ask_conformance import Findings, _judge_reply
+
+    expect = {"kind": "unavailable"}
+
+    def problems(seen):
+        found = Findings()
+        _judge_reply(expect, seen, found)
+        return found.problems
+
+    assert problems({"reply": {"kind": "answer", "evidence": []}, "focus": None}) == []
+    assert problems({"reply": {"kind": "answer", "evidence": []}, "focus": {"id": "x", "highlighted": True}})
+    assert problems({"reply": {"kind": "clarify", "evidence": []}, "focus": None})

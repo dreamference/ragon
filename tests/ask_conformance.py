@@ -801,7 +801,9 @@ def _judge_reply(expect: dict[str, Any], seen: dict[str, Any], found: Findings) 
     kinds = expect["kind"] if isinstance(expect["kind"], list) else [expect["kind"]]
     if expect.get("proposal_optional") and not seen.get("reviews"):
         kinds = expect["without_review"]
-    if reply.get("kind") not in kinds:
+    # Three reply kinds (ruling 2026-12-19): a control the product lacks is an answer that carries no link.
+    declined = "unavailable" in kinds and reply.get("kind") == "answer" and not seen.get("focus") and not reply.get("evidence")
+    if reply.get("kind") not in kinds and not declined:
         found.problems.append(f"reply kind {reply.get('kind')!r}, expected {' or '.join(kinds)}")
     cited = reply.get("evidence", [])
     missing = [item for item in expect.get("evidence", []) if item not in cited]
