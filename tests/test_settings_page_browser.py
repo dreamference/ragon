@@ -47,7 +47,7 @@ def _free_port() -> int:
 SEEDED = "[features]\nmemories = true\n[memories]\nuse_memories = true\ngenerate_memories = true\n"
 
 
-@pytest.mark.parametrize("seed", [SEEDED], ids=["config-holds-the-keys"])
+@pytest.mark.parametrize("seed", [SEEDED, ""], ids=["config-holds-the-keys", "fresh-config"])
 def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed):
     assert GATE, "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     home = tmp_path / "home"
