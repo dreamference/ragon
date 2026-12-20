@@ -48,6 +48,7 @@ import ask_conformance_staging as staging  # noqa: E402
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
 # The first forge.on in a rig container pulls the pinned image (about a minute), then starts the job.
 FORGE_WAIT_S = 180.0
+FORGE_ON_STATE = "on"
 FORGE_POLL_S = 0.5
 FORGE_CLOCK = time.monotonic
 FORGE_SLEEP = time.sleep
@@ -318,7 +319,8 @@ class Run:
         while True:
             now = self.state()["forge"]["service"]
             waited = round(FORGE_CLOCK() - start, 1)
-            if now != was:
+            # enabled is written before image pull and unit setup: a flip to on counts only once running
+            if now != was and (now != FORGE_ON_STATE or self.forge_running()):
                 return {"settled": True, "from": was, "to": now, "waited_s": waited}
             if waited >= FORGE_WAIT_S:
                 return {"settled": False, "from": was, "to": now, "waited_s": waited}

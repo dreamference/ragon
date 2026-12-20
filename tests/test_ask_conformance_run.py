@@ -503,10 +503,24 @@ def test_a_forge_job_is_waited_for_before_the_state_is_judged(tmp_path, monkeypa
     run = make_run(tmp_path, monkeypatch)[0]
     slept = []
     run.state = forge_states("off", "off", "on")
+    run.forge_running = lambda: True
     monkeypatch.setitem(type(run).forge_job_settled.__globals__, "FORGE_SLEEP", slept.append)
     seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
     job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
     assert (job["settled"], job["to"]) == (True, "on") and len(slept) == 2
+
+
+def test_an_enabled_flip_whose_setup_fails_is_not_settled(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    ticks = iter(range(0, 1000, 20))
+    run.state = forge_states("off", "on")
+    run.forge_running = lambda: False
+    glob = type(run).forge_job_settled.__globals__
+    monkeypatch.setitem(glob, "FORGE_SLEEP", lambda seconds: None)
+    monkeypatch.setitem(glob, "FORGE_CLOCK", lambda: next(ticks))
+    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
+    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
+    assert job["settled"] is False and job["to"] == "on"
 
 
 def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, monkeypatch):
