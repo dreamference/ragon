@@ -303,6 +303,7 @@
 
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
+/desktop/ui/src/admin/restRequestEdges.test.ts    @dreamference/desktop
 /desktop/ui/src/admin/v1Send.ts                  @dreamference/desktop
 /desktop/ui/src/admin/v1Send.test.ts             @dreamference/desktop
 /desktop/ui/src/admin/stepUpHash.test.ts          @dreamference/desktop
