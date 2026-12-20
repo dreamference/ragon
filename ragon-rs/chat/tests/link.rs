@@ -298,12 +298,16 @@ async fn a_403_on_a_bound_link_is_reported_once_and_not_retried_in_a_loop() {
     assert!(request.contains("authorization: bearer key-other"), "{request}");
 }
 
-/// A stand-in accounts service for `GET /ragon/v1/users/me`: a binding key of account 7 (`ann`),
-/// a binding key of account 8, anything else unknown.
+const OWNER_KEY: &str = "sk-ragon-bk-owner";
+const OTHER_KEY: &str = "sk-ragon-bk-other";
+
+/// A stand-in accounts service for `GET /ragon/v1/users/me`: a binding key of the account this home
+/// serves (user 7), a binding key of another account (user 8), anything else unknown (401).
+/// Returns its address.
 async fn accounts_stand_in() -> String {
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
@@ -311,10 +315,10 @@ async fn accounts_stand_in() -> String {
                 let mut buffer = [0u8; 4096];
                 let n = stream.read(&mut buffer).await.unwrap_or(0);
                 let text = String::from_utf8_lossy(&buffer[..n]).into_owned();
-                let (status, body) = if text.starts_with("GET /ragon/v1/users/me ") && text.contains("Bearer sk-ragon-bk-ann") {
-                    ("200 OK", json!({ "username": "ann", "user_id": "7", "role": "user", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
-                } else if text.starts_with("GET /ragon/v1/users/me ") && text.contains("Bearer sk-ragon-bk-bea") {
-                    ("200 OK", json!({ "username": "bea", "user_id": "8", "role": "user", "key_name": "bridge-fedcba9876543210", "binding_verified": true }))
+                let (status, body) = if text.starts_with("GET /ragon/v1/users/me ") && text.contains(&format!("Bearer {OWNER_KEY}")) {
+                    ("200 OK", json!({ "username": "owner-user", "user_id": "7", "role": "user", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
+                } else if text.starts_with("GET /ragon/v1/users/me ") && text.contains(&format!("Bearer {OTHER_KEY}")) {
+                    ("200 OK", json!({ "username": "other-user", "user_id": "8", "role": "user", "key_name": "bridge-fedcba9876543210", "binding_verified": true }))
                 } else {
                     ("401 Unauthorized", json!({ "error": "invalid_token" }))
                 };
@@ -327,67 +331,220 @@ async fn accounts_stand_in() -> String {
     addr
 }
 
-/// Accounts on: a bound chat's `Bearer <binding_key>` is what opens `ragon web` for it. The link
-/// signs in with the key and reaches the app-server; the bridge's HTTP routes answer that key and
-/// refuse no key, another account's key and an unknown key. Dropping `/ws` or the Bearer check
-/// from the server's guard breaks the first half; accepting any verified key breaks the second.
+/// `ragon` stand-in: the composed prompt, and `night add` queueing.
+#[cfg(unix)]
+fn fake_ragon_with_night(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("ragon");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\nif [ \"$1 $2\" = \"night add\" ]; then echo \"Queued 20151021-1300-abc on branch night/20151021-1300-abc.\"; echo \"task $3\"; exit 0; fi\necho \"unexpected: $*\" >&2\nexit 7\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Accounts on, as `ragon chat` runs on an accounts node: a chat bound to the account this `ragon web`
+/// serves reaches it through `Hub::with_user_links` with `Authorization: Bearer <binding_key>`. An inbound
+/// message starts that account's turn and the reply comes back to the chat, and every bridge operation
+/// (upload, the files an agent made and one of them, Night Shift queueing, automations) succeeds with its
+/// real result. Dropping `/ws` from the guard's Bearer check, or any of the bridge paths, breaks it.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bound_chat_signs_in_to_ragon_web_with_its_binding_key_and_another_accounts_key_is_refused() {
+async fn a_bound_chat_message_becomes_the_accounts_turn_and_its_bridge_operations_succeed() {
     let scratch = scratch("bound");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
     let codex_home = scratch.dir.join("home");
     let state_dir = auth::state_dir(&codex_home);
     std::fs::create_dir_all(&state_dir).unwrap();
-    // The account this `ragon web` serves: ann, user 7.
-    std::fs::write(state_dir.join("served-account.json"), json!({ "user_id": "7", "username": "ann" }).to_string()).unwrap();
+    // The account this `ragon web` serves: user 7.
+    std::fs::write(state_dir.join("served-account.json"), json!({ "user_id": "7", "username": "owner-user" }).to_string()).unwrap();
+    // One checkout Night Shift may queue in from a phone.
+    let repo = scratch.dir.join("app");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let night = codex_home.join("night");
+    std::fs::create_dir_all(night.join("tasks")).unwrap();
+    std::fs::write(night.join("tasks/old.json"), json!({ "id": "old", "repo": repo.canonicalize().unwrap(), "status": "queued", "task": "Earlier task" }).to_string()).unwrap();
     let config = Config {
-        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        launch: Launch { ragon: fake_ragon_with_night(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
         accounts_addr: accounts_stand_in().await,
-        ..Config::for_test(&scratch.dir, codex_home.clone(), port)
+        ..Config::for_test(&scratch.dir, codex_home.clone(), address.port())
     };
     let mut app_server = fake_app_server(&config.socket).await;
     let server = Server::new(config).unwrap();
-    std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+    server.automations.install(std::sync::Arc::new(|method, path, _query, _body| {
+        path.starts_with("/api/automations").then(|| (200, json!({ "handled": format!("{method} {path}") })))
+    }));
+    std::fs::write(state_dir.join("server.json"), json!({ "port": address.port() }).to_string()).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
         let _ = stopped.await;
     }));
 
-    // The wrong account's key never gets a socket: 401 on the upgrade, same on the HTTP routes.
-    let http = reqwest::Client::new();
-    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
-    for path in ["/api/ask/files", "/api/night/status", "/api/automations"] {
-        let none = http.get(url(path)).send().await.unwrap().status();
-        assert_eq!(none.as_u16(), 401, "{path} without a key");
-        let other = http.get(url(path)).bearer_auth("sk-ragon-bk-bea").send().await.unwrap().status();
-        assert_eq!(other.as_u16(), 401, "{path} with another account's binding key");
-        let unknown = http.get(url(path)).bearer_auth("sk-ragon-nobody").send().await.unwrap().status();
-        assert_eq!(unknown.as_u16(), 401, "{path} with an unknown key");
-        let own = http.get(url(path)).bearer_auth("sk-ragon-bk-ann").send().await.unwrap().status();
-        assert_ne!(own.as_u16(), 401, "{path} with the bound account's key");
-        assert_ne!(own.as_u16(), 403, "{path} with the bound account's key");
-    }
-
-    // The bound account's key signs the link in over `/ws`: the app-server hears `initialize`.
-    let (agent, commands) = AgentHandle::channel();
-    let (events_tx, events) = mpsc::unbounded_channel();
-    tokio::spawn(ragon_chat::agent::run_link(
-        WebTarget { state: state_dir.clone(), ragon: None, key: Some("sk-ragon-bk-ann".into()) },
-        commands,
-        events_tx,
-    ));
-    let mut hub = Hub::new(HubConfig::new(scratch.dir.join("chat")), agent, Box::new(|| false));
-    let (out_tx, _out) = mpsc::unbounded_channel();
-    hub.add_adapter("telegram", out_tx);
-    let (_inbound, inbound_rx) = mpsc::unbounded_channel::<Inbound>();
-    tokio::spawn(hub.run(inbound_rx, events));
+    // The hub, wired as `ragon chat` wires it with accounts on: one link per binding key.
+    let chat_dir = scratch.dir.join("chat");
+    std::fs::create_dir_all(&chat_dir).unwrap();
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("matrix", "@owner:example", ragon_chat::bindings::Binding { username: "owner-user".into(), key: OWNER_KEY.into(), chat: "matrix:!room:example".into() });
+    bindings.save(&chat_dir).unwrap();
+    let (events_tx, events) = mpsc::unbounded_channel::<Value>();
+    let (owner_agent, _owner_commands) = AgentHandle::channel();
+    // The bound account's link, opened before the first message so that the hub has taken its
+    // `connected` by then (a `connected` taken after the message resumes the thread it just started).
+    let (bridge, commands) = AgentHandle::channel();
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: Some(OWNER_KEY.into()) }, commands, events_tx.clone()));
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialize");
-    assert_eq!(frame["params"]["clientInfo"]["name"], "ragon-chat");
     reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
     let (frame, _) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialized");
+    let linked = bridge.clone();
+    let hub = Hub::new(HubConfig::new(chat_dir), owner_agent, Box::new(|| false))
+        .with_owner_account(Box::new(|| Some("owner-user".to_string())))
+        .with_user_links(Box::new(move |key| {
+            // The hub asks for the link of the chat's binding key, and of no other.
+            assert_eq!(key, OWNER_KEY);
+            linked.clone()
+        }));
+    let mut hub = hub;
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // An inbound message from the bound chat: the bound link signs in with the key, and the account's
+    // turn starts under the bridge policy.
+    inbound.send(Inbound::Text { chat: "matrix:!room:example".into(), text: "Make the report".into() }).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/start");
+    assert_eq!(frame["params"]["baseInstructions"], "COMPOSED:chat");
+    reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "thr-1" } } })).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/name/set");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "turn/start");
+    assert_eq!(frame["params"]["input"][0]["text"], "Make the report");
+    reply.send(json!({ "id": frame["id"], "result": { "turn": { "id": "turn-1" } } })).unwrap();
+    // The agent writes a file into the thread's Ask folder and answers.
+    let folder = ragon_web_server::ask::folder_of(&server.ask_root(), "thr-1").expect("the policy linked the thread to an Ask folder");
+    std::fs::write(folder.join("report.md"), "# Report").unwrap();
+    // The hub registers the turn when it has taken the `turn/start` answer: events sent at once can beat it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    reply.send(json!({ "method": "item/agentMessage/delta", "params": { "threadId": "thr-1", "turnId": "turn-1", "itemId": "m", "delta": "Done." } })).unwrap();
+    reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } } })).unwrap();
+    assert_eq!(next_out(&mut out).await, Outbound::TurnEnded { chat: "matrix:!room:example".into() });
+    assert_eq!(next_out(&mut out).await, Outbound::Message { chat: "matrix:!room:example".into(), markdown: "Done.".into() });
+
+    // The bridge's other calls, each as the chat's binding key, each with its real result.
+    // SAFETY: the other tests in this file never read the air-gap variable.
+    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
+    let saved = bridge.upload("thr-1", "notes.txt", false, b"hello".to_vec()).await.unwrap();
+    assert_eq!(PathBuf::from(&saved.path), folder.join("notes.txt"));
+    assert_eq!(std::fs::read(folder.join("notes.txt")).unwrap(), b"hello");
+    let made = bridge.made_files("thr-1", 0).await.unwrap();
+    assert!(made.iter().any(|file| file.name == "report.md" && file.bytes == 8), "{made:?}");
+    assert_eq!(bridge.made_file("thr-1", "report.md").await.unwrap(), b"# Report");
+    let repos = bridge.web("/api/night/repos", None).await.unwrap();
+    assert_eq!(repos["repos"][0]["name"], "app", "{repos}");
+    let path = repos["repos"][0]["path"].as_str().unwrap().to_string();
+    let added = bridge.web("/api/night/add", Some(json!({ "repo": path, "task": "Fix the parser" }))).await.unwrap();
+    assert_eq!(added["queued"], true, "{added}");
+    assert_eq!(added["lines"][1], "task Fix the parser", "{added}");
+    let status = bridge.web("/api/night/status", None).await.unwrap();
+    assert_eq!(status["tasks"][0]["task"], "Earlier task", "{status}");
+    let automations = bridge.web_request("GET", "/api/automations", None).await.unwrap();
+    assert_eq!(automations["handled"], "GET /api/automations", "{automations}");
+    // A refusal stays a refusal for a bound key: a repository Night Shift may not queue in.
+    assert!(bridge.web("/api/night/add", Some(json!({ "repo": "/", "task": "x" }))).await.is_err());
+
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
+/// Accounts on: another account's binding key at the socket is refused with 403 (the link reports it
+/// once, fails its requests and its chat is told), which is not the 401 of an unknown key (the link then
+/// only retries). The same key opens none of the bridge's HTTP routes either.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_told_once() {
+    let scratch = scratch("wrong");
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(state_dir.join("served-account.json"), json!({ "user_id": "7", "username": "owner-user" }).to_string()).unwrap();
+    let config = Config {
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        accounts_addr: accounts_stand_in().await,
+        ..Config::for_test(&scratch.dir, codex_home.clone(), address.port())
+    };
+    let server = Server::new(config).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": address.port() }).to_string()).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    // The refused account's chat, through the hub: the link is refused, the chat is told once.
+    let chat_dir = scratch.dir.join("chat");
+    std::fs::create_dir_all(&chat_dir).unwrap();
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("matrix", "@other:example", ragon_chat::bindings::Binding { username: "other-user".into(), key: OTHER_KEY.into(), chat: "matrix:!other:example".into() });
+    bindings.save(&chat_dir).unwrap();
+    let (events_tx, events) = mpsc::unbounded_channel::<Value>();
+    let (owner_agent, _owner_commands) = AgentHandle::channel();
+    let factory_state = state_dir.clone();
+    let factory_events = events_tx.clone();
+    let mut hub = Hub::new(HubConfig::new(chat_dir), owner_agent, Box::new(|| false))
+        .with_owner_account(Box::new(|| Some("owner-user".to_string())))
+        .with_user_links(Box::new(move |key| {
+            let (handle, commands) = AgentHandle::channel();
+            let target = WebTarget { state: factory_state.clone(), ragon: None, key: Some(key.to_string()) };
+            tokio::spawn(ragon_chat::agent::run_link(target, commands, factory_events.clone()));
+            handle
+        }));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+    inbound.send(Inbound::Text { chat: "matrix:!other:example".into(), text: "hello".into() }).unwrap();
+    let mut told = None;
+    for _ in 0..10 {
+        if let Outbound::Notice { chat, text } = next_out(&mut out).await {
+            told = Some((chat, text));
+            break;
+        }
+    }
+    assert_eq!(told, Some(("matrix:!other:example".to_string(), ragon_chat::hub::OTHER_ACCOUNT.to_string())));
+
+    // The link itself: 403 is reported once, as an event naming the key, and requests fail with the
+    // refusal; an unknown key is not a 403, so no such event, only a retry.
+    let (agent, commands) = AgentHandle::channel();
+    let (forbidden_tx, mut forbidden) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: Some(OTHER_KEY.into()) }, commands, forbidden_tx));
+    let event = tokio::time::timeout(Duration::from_secs(10), forbidden.recv()).await.expect("no event").unwrap();
+    assert_eq!(event["method"], ragon_chat::agent::FORBIDDEN_EVENT);
+    assert_eq!(event["params"]["key"], OTHER_KEY);
+    let error = agent.request("thread/start", json!({})).await.unwrap_err();
+    assert!(error.contains(ragon_chat::agent::FORBIDDEN_ERROR), "{error}");
+
+    let (unknown, commands) = AgentHandle::channel();
+    let (unknown_tx, mut unknown_events) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: Some("sk-ragon-nobody".into()) }, commands, unknown_tx));
+    let error = unknown.request("thread/start", json!({})).await.unwrap_err();
+    assert!(!error.contains(ragon_chat::agent::FORBIDDEN_ERROR) && error.contains("401"), "{error}");
+    assert!(unknown_events.try_recv().is_err(), "an unknown key is no 403");
+
+    // Another account's key opens no HTTP route of the bridge: 401 as for any credential `ragon web` does not serve.
+    let http = reqwest::Client::new();
+    for path in ["/api/ask/files?thread=thr-1", "/api/night/status", "/api/automations"] {
+        let status = http.get(format!("http://{address}{path}")).bearer_auth(OTHER_KEY).send().await.unwrap().status();
+        assert_eq!(status.as_u16(), 401, "{path} with another account's key");
+    }
 
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
