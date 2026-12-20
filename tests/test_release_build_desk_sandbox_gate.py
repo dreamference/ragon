@@ -18,9 +18,10 @@ def test_the_release_build_runs_sandbox_shell_against_the_built_ragon_with_the_g
     assert "--test sandbox_shell" in step
 
 
-
 def test_sandbox_shell_fails_instead_of_skipping_under_the_gate() -> None:
-    source = (WORKFLOW.parent.parent.parent / "ragon-rs" / "desk" / "tests" / "sandbox_shell.rs").read_text()
+    source = (
+        WORKFLOW.parent.parent.parent / "ragon-rs" / "desk" / "tests" / "sandbox_shell.rs"
+    ).read_text()
     assert "assert!(ragon.is_some() || !gate" in source
     assert "RAGON_RELEASE_GATE=1 but no python3" in source
 
@@ -42,8 +43,10 @@ def _named_step(workflow: str, name: str) -> str:
 
 
 def test_no_client_build_step_runs_the_sandbox_shell_test_yet() -> None:
-    """Known gap (row 155): native macOS and Windows runs are not wired; the macOS login shell puts
-    /usr/bin before the desk bin, so a step there would fail every client build."""
+    """Known gap (row 155): no native macOS or Windows step.
+
+    The macOS login shell puts /usr/bin before the desk bin, so a step there would fail every client build.
+    """
     for name in ("build-clients.yml", "windows.yml"):
         assert "sandbox_shell" not in (WORKFLOW.parent / name).read_text()
 
@@ -51,7 +54,9 @@ def test_no_client_build_step_runs_the_sandbox_shell_test_yet() -> None:
 def test_sandbox_shell_is_compiled_on_macos_and_windows_and_asserts_the_desk_python_first() -> None:
     source = (ROOT / "ragon-rs" / "desk" / "tests" / "sandbox_shell.rs").read_text()
     assert source.count("#![cfg(") == 1 and "macos" in source[:900] and "windows" in source[:900]
-    assert "fn a_sandboxed_windows_shell_finds_the_desk_python_first_in_a_desk_folder_only" in source
+    assert (
+        "fn a_sandboxed_windows_shell_finds_the_desk_python_first_in_a_desk_folder_only" in source
+    )
     assert "where python3" in source
     assert "assert_eq!(in_desk, [wanted.clone(), wanted.clone()]" in source
     assert 'cfg!(target_os = "macos")' in source and '&["bash", "-lc"]' in source
