@@ -27,9 +27,19 @@ pub fn parse_url(url: &str, token: Option<String>) -> Option<Endpoint> {
     };
     let authority = rest.split('/').next()?;
     let default_port = if https { 443 } else { 80 };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h.trim_matches(['[', ']']), p.parse().ok()?),
-        _ => (authority, default_port),
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        // An IPv6 literal: the host is what sits inside the brackets, a port may follow them.
+        let (host, after) = bracketed.split_once(']')?;
+        match after.strip_prefix(':') {
+            Some(port) => (host, port.parse().ok()?),
+            None if after.is_empty() => (host, default_port),
+            None => return None,
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse().ok()?),
+            None => (authority, default_port),
+        }
     };
     (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None })
 }
@@ -216,5 +226,48 @@ mod tests {
         assert_eq!((https.https, https.port), (true, 443));
         assert!(check(&https).is_err(), "https without a pinned CA is refused");
         assert!(parse_url("ftp://10.0.0.2", None).is_none());
+    }
+
+    #[test]
+    fn a_bracketed_address_is_read_with_and_without_a_port() {
+        let with = parse_url("http://[::1]:8000/v1", None).unwrap();
+        assert_eq!((with.host.as_str(), with.port), ("::1", 8000));
+        let without = parse_url("http://[::1]", None).unwrap();
+        assert_eq!((without.host.as_str(), without.port), ("::1", 80));
+        assert!(check(&without).is_ok(), "the IPv6 loopback literal is this machine");
+        let tls = parse_url("https://[fd00::2]/x", None).unwrap();
+        assert_eq!((tls.host.as_str(), tls.port, tls.https), ("fd00::2", 443, true));
+    }
+
+    #[test]
+    fn an_address_with_no_host_or_a_bad_port_is_refused() {
+        for url in ["http://", "http://:8000", "https:///x", "http://host:", "http://host:99999", "http://host:abc", "HTTP://host", "10.0.0.2:8000"] {
+            assert!(parse_url(url, None).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_response_without_a_header_end_or_a_status_is_an_error() {
+        assert!(parse_response(b"").is_err());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n").is_err(), "no blank line yet: the read was cut");
+        assert!(parse_response(b"garbage\r\n\r\nbody").is_err(), "no status code");
+        assert!(parse_response(b"HTTP/1.1 abc OK\r\n\r\n").is_err());
+        let plain = parse_response(b"HTTP/1.1 429 Too Many\r\n\r\nwait").unwrap();
+        assert_eq!((plain.status, plain.body.as_str()), (429, "wait"));
+    }
+
+    #[test]
+    fn a_chunked_body_is_joined_and_a_cut_one_keeps_what_arrived_whole() {
+        let head = "HTTP/1.1 200 OK\r\nTRANSFER-ENCODING: Chunked\r\n\r\n";
+        let joined = parse_response(format!("{head}3;ext=1\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n").as_bytes()).unwrap();
+        assert_eq!(joined.body, "abc0123456789", "an extension is ignored and the size is hex, either case");
+        let lower = parse_response(format!("{head}a\r\n0123456789\r\n0\r\n\r\n").as_bytes()).unwrap();
+        assert_eq!(lower.body, "0123456789");
+        let cut = parse_response(format!("{head}3\r\nabc\r\nc\r\nonly-part").as_bytes()).unwrap();
+        assert_eq!(cut.body, "abc", "a chunk that did not arrive in full is not used");
+        let junk = parse_response(format!("{head}zz\r\nabc\r\n0\r\n\r\n").as_bytes()).unwrap();
+        assert_eq!(junk.body, "", "a size that is not hex ends the body");
+        let no_end = parse_response(format!("{head}3\r\nabc").as_bytes()).unwrap();
+        assert_eq!(no_end.body, "abc", "the last chunk lacking its CRLF is still read");
     }
 }
