@@ -54,7 +54,11 @@ class AccountsLimitRoutes:
         wait = limiter.password_wait(source, username)
         if wait:
             return None, wait
-        user = self.oauth.store.verify_password(username, password, client="ragon", may_set=True)
+        store = self.oauth.store
+        # A first password is set only from this machine, as in the browser check.
+        user = store.verify_password(
+            username, password, client="ragon", may_set=store.loopback_source(source)
+        )
         if user is None:
             limiter.password_failed(source, username)
         else:
