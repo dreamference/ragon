@@ -323,3 +323,12 @@ def test_a_wsl_tarball_in_a_without_windows_release_fails(check, tmp_path, capsy
     ]
     assert check.main(args) == 1
     assert "ragon-wsl-amd64.tar.gz" in capsys.readouterr().out
+
+
+def test_without_deb_drops_only_that_architectures_previous_deb(check, tmp_path):
+    args = _setup(
+        tmp_path, ["ragon_0.9.2_arm64.deb", "ragon_0.9.2_amd64.deb"], ["ragon_0.9.3_amd64.deb"]
+    )
+    assert check.main(args) == 1
+    assert check.main([*args, "--without-deb", "arm64"]) == 0
+    assert check.main([*args, "--without-deb", "arm64", "--without-deb", "amd64"]) == 0
