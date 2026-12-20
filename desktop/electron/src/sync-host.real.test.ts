@@ -98,6 +98,9 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     server.start();
     cleanups.push(() => server.stop());
     await server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "test", version: "0" } } });
+    // The handshake is complete only once the app-server has answered `initialize`; then `initialized`.
+    const answered = await until(async () => delivered.some((message) => (message.payload as { id?: unknown; result?: unknown })?.id === 1 && (message.payload as { result?: unknown }).result !== undefined), 30_000);
+    expect(answered, "the app-server never answered initialize").toBe(true);
     await server.send({ method: "initialized" });
     const host = new SyncHost(server, { env: { ...process.env }, waitSeconds: 1, batchMs: 20, refreshMs: 300, configMs: 50, backoffMs: 50, backoffMaxMs: 200, idleMs: 20, requestMs: 3000 });
     cleanups.push(() => host.stop());

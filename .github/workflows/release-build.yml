@@ -295,6 +295,12 @@ jobs:
           gunzip -c "dist/ragon-$target.gz" > desktop/electron/resources/ragon
           gunzip -c "dist/codex-code-mode-host-$target.gz" > desktop/electron/resources/codex-code-mode-host
           chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host
+          # The launcher's `automations show|list` dispatch to this companion: stage the one this build made
+          # (outside resources/, which the app ships) so a test never falls back to a published copy.
+          mkdir -p "$RUNNER_TEMP/companions"
+          gunzip -c "dist/ragon-automations-$target.gz" > "$RUNNER_TEMP/companions/ragon-automations"
+          chmod 755 "$RUNNER_TEMP/companions/ragon-automations"
+          echo "RAGON_AUTOMATIONS_BIN=$RUNNER_TEMP/companions/ragon-automations" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
