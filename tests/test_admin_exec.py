@@ -3962,3 +3962,24 @@ def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkey
     assert degraded_out["ok"] is True
     assert "s06-run" in degraded_out["fields"]["runs"]
     assert "phone-slice.txt" in degraded_out["fields"]["lists"]
+
+
+@pytest.mark.parametrize(
+    ("action", "inputs"),
+    [
+        ("signal.pair-code", {"user": "ana", "ttl": "1h"}),
+        ("chat.telegram.pair", {}),
+    ],
+)
+def test_the_messenger_pair_code_actions_are_greyed_on_a_real_node_not_run(action, inputs):
+    """The real `AdminRunner` has no handler for these: it greys them with the secret-output
+    reason and runs nothing. The Rust Admin tests answer 200 for `signal.pair-code` only to test
+    the step-up and confirm gates with a stand-in runner; this is the node's real answer."""
+    from dreamference.admin.runner import SECRET_OUTPUT, AdminRunner
+
+    assert action in SECRET_OUTPUT
+    out = AdminRunner.run({"action": action, "inputs": inputs}, platform="linux")
+    assert out["ok"] is False
+    assert out.get("greyed") is True
+    assert "prints a secret" in out["reason"]
+    assert out["once"] == {}

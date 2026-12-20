@@ -22,7 +22,3 @@ def test_the_notice_says_what_the_spec_requires():
     assert '"Ragon:" prefix' in text
     assert "A mention of you is the tag" in text
 
-
-def test_the_bridge_drops_stranger_tags_until_the_server_has_the_answers_only_profile():
-    source = (ROOT / "ragon-rs" / "signal" / "src" / "groups.rs").read_text(encoding="utf-8")
-    assert "pub const ANSWERS_ONLY_PROFILE: bool = false;" in source

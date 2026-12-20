@@ -1,0 +1,11 @@
+[
+  {"action": "signal.setup", "inputs": {"name": "work", "dryRun": true}, "argv": ["setup", "--name", "work", "--dry-run"]},
+  {"action": "signal.setup", "inputs": {"refresh": true}, "argv": ["setup", "--refresh"]},
+  {"action": "signal.setup", "inputs": {"name": "work", "number": "+15550100", "voice": true}, "argv": ["setup", "--name", "work", "--number", "+15550100", "--voice"]},
+  {"action": "signal.start", "inputs": {"name": "work"}, "argv": ["start", "--name", "work"]},
+  {"action": "signal.stop", "inputs": {}, "argv": ["stop"]},
+  {"action": "signal.trust", "inputs": {"name": "default", "identity": "owner-aci-1"}, "argv": ["trust", "--name", "default"]},
+  {"action": "signal.remove", "inputs": {"name": "work"}, "argv": ["remove", "--name", "work"]},
+  {"action": "signal.delivery", "inputs": {"name": "work", "mode": "edit"}, "argv": ["delivery", "edit", "--name", "work"]},
+  {"action": "signal.delivery", "inputs": {"mode": "messages"}, "argv": ["delivery", "messages"]}
+]

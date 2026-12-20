@@ -437,6 +437,7 @@ def _refuse_real_docker(monkeypatch, request):
                 and _changes_something(argv)
                 and not _throwaway_forge(request, argv)
                 and not _throwaway_keycloak(request, argv)
+                and not _throwaway_matrix(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -539,8 +540,25 @@ def _throwaway_forge(request, argv) -> bool:
 # The throwaway Keycloak of tests/test_accounts_enterprise_keycloak.py: a test marked
 # `keycloak_container`, run only when RAGON_KEYCLOAK_CONTAINER_TESTS=1, may start, remove and exec into
 # containers (and make networks) of its own name, never pulling.
+MATRIX_CONTAINER_MARK: str = "matrix_container"
+THROWAWAY_MATRIX_PREFIX: str = "ragon-matrix-live-"
 KEYCLOAK_CONTAINER_MARK: str = "keycloak_container"
 THROWAWAY_KEYCLOAK_PREFIX: str = "ragon-keycloak-test-"
+
+
+def _throwaway_matrix(request, argv) -> bool:
+    """A marked test may run and remove one container named `ragon-matrix-live-*`, nothing else."""
+    if not request.node.get_closest_marker(MATRIX_CONTAINER_MARK) or not isinstance(
+        argv, (list, tuple)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    return (
+        any(w.startswith(THROWAWAY_MATRIX_PREFIX) for w in words)
+        and words[1:2] in (["run"], ["rm"])
+        and "--privileged" not in words
+        and "--network" not in words
+    )
 
 
 def _throwaway_keycloak(request, argv) -> bool:
