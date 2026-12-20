@@ -262,6 +262,30 @@ def run(cmd: list[str], cwd: Path | None = None) -> str:
     return done.stdout
 
 
+MACHO_MAGICS = (
+    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+)  # fmt: skip
+
+
+def is_macho(path: Path) -> bool:
+    """True for a real Mach-O file (thin or universal): the only members otool and codesign can
+    check. Sidecar data (Python sources, JSON, text) is not."""
+    try:
+        with path.open("rb") as f:
+            magic = f.read(4)
+    except OSError:
+        return False
+    if magic == b"\xca\xfe\xba\xbe":
+        # A universal binary and a Java class file share this magic; a class file's next word
+        # (the version) is above 30, a fat header's architecture count is small.
+        with path.open("rb") as f:
+            f.seek(4)
+            count = int.from_bytes(f.read(4), "big")
+        return 0 < count < 30
+    return magic in MACHO_MAGICS
+
+
 def otool_deps(path: Path, is_dylib: bool) -> list[str]:
     return parse_otool_l(run(["otool", "-L", str(path)]), is_dylib)
 
@@ -324,8 +348,8 @@ def verify(tarball: Path, sums_text: str | None = None) -> None:
             roots = (str(root), os.path.realpath(root))
             for name in names:
                 path = root / name
-                if not path.is_file() or name.startswith(SIDECARS_DIR + "/"):
-                    continue  # the sidecar runtime is Python, not Mach-O the dyld check covers
+                if not path.is_file() or not is_macho(path):
+                    continue
                 for dep in otool_deps(path, name.startswith(LIB_DIR + "/")):
                     if is_system(dep):
                         continue

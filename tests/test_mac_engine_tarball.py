@@ -261,3 +261,23 @@ def test_the_tarball_carries_sidecars_and_verification_requires_them(tmp_path):
     met.check_members(members)
     with pytest.raises(SystemExit, match="sidecars"):
         met.check_members(["bin/ragon-serve", "lib/libx.dylib"])
+
+
+def test_only_real_macho_files_are_checked_with_otool_and_codesign(tmp_path):
+    # Sidecar data files (sources, JSON, text) are in the tarball but are no Mach-O binaries.
+    thin = tmp_path / "thin.so"
+    thin.write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 12)
+    fat = tmp_path / "fat"
+    fat.write_bytes(b"\xca\xfe\xba\xbe" + (2).to_bytes(4, "big") + b"\0" * 8)
+    klass = tmp_path / "A.class"
+    klass.write_bytes(b"\xca\xfe\xba\xbe" + (65).to_bytes(4, "big"))
+    assert met.is_macho(thin) and met.is_macho(fat)
+    for name, body in {
+        "x.py": b"import os\n",
+        "p.json": b"{}",
+        "e": b"",
+        "s.sh": b"#!/bin/sh\n",
+    }.items():
+        (tmp_path / name).write_bytes(body)
+        assert not met.is_macho(tmp_path / name)
+    assert not met.is_macho(klass) and not met.is_macho(tmp_path / "missing")
