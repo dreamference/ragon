@@ -52,6 +52,12 @@ def _start(tmp_path, users):
     threading.Thread(target=service.serve_forever, daemon=True).start()
     home = tmp_path / "home"
     home.mkdir()
+    if users:
+        # A node serves one account: without this its root page does not offer the password form.
+        (home / ".ragon" / "web").mkdir(parents=True)
+        (home / ".ragon" / "web" / "served-account.json").write_text(
+            json.dumps({"user_id": store.user_by_name(users[0])["user_id"], "username": users[0]})
+        )
     port = _free_port()
     accounts_url = f"http://127.0.0.1:{service.server_address[1]}"
     env = dict(os.environ, HOME=str(home), RAGON_ACCOUNTS_URL=accounts_url)
@@ -134,13 +140,14 @@ def _form(url, fields):
 
 def test_the_signin_form_opens_a_session_the_service_honours_and_a_wrong_password_opens_none(stack):
     store = stack["store"]
+    # The right password first: the service backs off a name after a wrong one.
+    ok = drive(stack, "signin")
+    assert ok["visible"] == ["done"], ok
+    session = json.loads(ok["storage"]["ragon.session"])
+    assert store.refresh_token_valid(session["refresh_token"])  # a real session at the service
     refused = drive(stack, "signin", password="not-the-password-at-all")
     assert refused["visible"] == ["signin"] and refused["message"]
     assert not any("session" in key for key in refused["storage"])
-    ok = drive(stack, "signin")
-    assert ok["visible"] == ["done"]
-    session = json.loads(ok["storage"]["ragon.session"])
-    assert store.refresh_token_valid(session["refresh_token"])  # a real session at the service
     assert store.user_by_name("alice")["username"] == "alice"
 
 
