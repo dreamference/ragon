@@ -816,3 +816,4 @@
 /tests/test_login_home_company_handoff.py   @dreamference/quality
 /tests/test_release_windows_sidecars_required.py  @dreamference/release
 /tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
+/tests/test_accounts_cli_binary.py  @dreamference/nodes @dreamference/security

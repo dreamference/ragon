@@ -27,6 +27,8 @@ def test_every_documented_switch_belongs_to_a_suite() -> None:
         "RAGON_KEYCLOAK_CONTAINER_TESTS",
         "RAGON_FORGE_CONTAINER_TESTS",
         "RAGON_T9_BINARY",
+        "RAGON_E2E_RAGON",
+        "RAGON_E2E_REQUIRE",
         "RAGON_TEST_MAKENSIS",
         "RAGON_SIDECAR_WEB_URL",
         "RAGON_SIDECAR_FORGE_SSH",
@@ -237,3 +239,12 @@ def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
         "reason = run(suite, dict(os.environ))" in source
         and "sys.exit(main(sys.argv[1:]))" in source
     )
+
+
+def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_fails_on_skips(tmp_path: Path) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "launcher-accounts")
+    assert suite.targets == ("tests/test_accounts_cli_binary.py",)
+    assert rcs.unarmed(suite, {}) == ["RAGON_E2E_RAGON"]
+    assert suite.sets["RAGON_E2E_REQUIRE"] == "1"
+    assert "RAGON_E2E_RAGON" in rcs.CANDIDATE_BINARIES
+    assert "skipped" in (rcs.verdict(suite, [], _counts(tmp_path, 4, 4, 0), 0) or "")
