@@ -2,6 +2,7 @@
 
 import os
 import pathlib
+from pathlib import PureWindowsPath
 
 import pytest
 from test_adapter_serving import ORIGINAL, image_file, install, patch_for  # noqa: F401
@@ -41,13 +42,18 @@ def test_a_patched_file_is_written_with_unix_newlines(image_file, monkeypatch): 
 
 
 def test_the_library_links_are_made_the_windows_way_too(monkeypatch):
+    # Windows path semantics on any host: backslashes in the target, and a directory link.
     monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name)
-    entry = install()
-    hub = ModelDownloader.get_hf_cache_dir()
+    monkeypatch.setattr(adapter_serving, "Path", PureWindowsPath)
+    calls = []
+
+    def record(self, target, target_is_directory=False):
+        calls.append((self.name, target, target_is_directory))
+
+    monkeypatch.setattr(pathlib.Path, "symlink_to", record)
+    entry = {"name": "win", "snapshot": "models--x/snapshots/abc"}
     AdapterServing.link_library([entry])
-    link = hub / AdapterServing.library_name(entry)
-    assert link.is_symlink() and link.is_dir()
-    assert (link / "adapter_model.safetensors").is_file()
+    assert calls == [(AdapterServing.library_name(entry), "models--x\\snapshots\\abc", True)]
 
 
 def test_a_dangling_old_link_is_removed_and_a_real_folder_with_the_prefix_is_kept():
@@ -62,7 +68,9 @@ def test_a_dangling_old_link_is_removed_and_a_real_folder_with_the_prefix_is_kep
     assert real.is_dir()
 
 
-def test_a_posix_absolute_snapshot_is_refused_on_every_platform():
-    # PurePosixPath catches "/x" even where Path would call it relative (Windows).
+def test_a_posix_absolute_snapshot_is_refused_on_every_platform(monkeypatch):
+    # With Windows semantics `/x` has no drive, so Path calls it relative: only the POSIX guard refuses.
+    monkeypatch.setattr(adapter_serving, "Path", PureWindowsPath)
+    assert not PureWindowsPath("/elsewhere/far").is_absolute()
     with pytest.raises(OSError, match="outside the hub"):
         AdapterServing.link_library([{"name": "far", "snapshot": "/elsewhere/far"}])
