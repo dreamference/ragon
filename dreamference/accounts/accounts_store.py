@@ -7,9 +7,9 @@ line never carries a password, a token or a key.
 
 import base64
 import contextlib
-import math
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -28,6 +28,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
+from dreamference.accounts.accounts_limiter import PASSWORD_BLOCK_S, PASSWORD_FAILURES
 from dreamference.accounts.accounts_password_policy import AccountsPasswordPolicy
 
 # What `password_state` answers.
@@ -83,6 +84,13 @@ CREATE INDEX IF NOT EXISTS browser_attempt_expiry ON browser_password_attempts(u
 CREATE TABLE IF NOT EXISTS browser_devices (
     cookie_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL UNIQUE, user_id TEXT NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS forget_deleted_browser AFTER DELETE ON tokens BEGIN
+    DELETE FROM browser_devices WHERE session_id = OLD.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS forget_revoked_browser AFTER UPDATE OF revoked ON tokens
+WHEN NEW.revoked IS NOT NULL BEGIN
+    DELETE FROM browser_devices WHERE session_id = NEW.rowid;
+END;
 CREATE TABLE IF NOT EXISTS keys (
     key_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, key_name TEXT NOT NULL,
     created REAL NOT NULL, last_use REAL, revoked REAL
@@ -353,24 +361,29 @@ class AccountsStore:
         Returns:
             dict[str, Any] | None: The user, or None when the sign-in fails.
         """
+        user = self._checked_password(name, password, keep_empty=keep_empty)
+        self.audit("signin", name, client, "ok" if user else "invalid_grant")
+        return user
+
+    def _checked_password(
+        self, name: str, password: str, *, keep_empty: bool = False
+    ) -> dict[str, Any] | None:
+        """Verifies the password before the caller audits the final outcome."""
         row = self.db.execute(
             "SELECT * FROM users WHERE username_lower = ? AND removed IS NULL", (name.lower(),)
         ).fetchone()
         if row is None or row["service"]:
-            self.audit("signin", name, client, "invalid_grant")
             return None
         try:
             self._hasher.verify(row["password_hash"], password)
         except (VerificationError, InvalidHashError):
-            self.audit("signin", name, client, "invalid_grant")
             return None
         if self.policy.active():
             if not password and not keep_empty:
-                self.audit("signin", name, client, "invalid_grant")
                 return None
             if self.policy.signed_in(row, password):
                 row = self._row(name)
-        self.audit("signin", name, client, "ok")
+
         return self._public(row)
 
     def password_state(self, name: str, password: str) -> str:
@@ -543,15 +556,15 @@ class AccountsStore:
         now = time.time()
         account = username.lower()
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             self.db.execute("DELETE FROM browser_password_attempts WHERE until < ?", (now - 86400,))
             row = self.db.execute(
                 "SELECT failures, until FROM browser_password_attempts WHERE account = ? AND source = ?",
                 (account, source),
             ).fetchone()
             if row and row["until"] > now:
-                self.audit("signin", username, "web", "rate-limited")
                 return None, math.ceil(row["until"] - now)
-            user = self.verify_password(username, password, client="web")
+            user = self._checked_password(username, password)
             if user:
                 self.db.execute(
                     "DELETE FROM browser_password_attempts WHERE account = ? AND source = ?",
@@ -559,10 +572,10 @@ class AccountsStore:
                 )
                 return user, 0
             failures = (row["failures"] if row else 0) + 1
-            delay = 900 if failures == 10 else 2 ** (failures - 1)
+            delay = PASSWORD_BLOCK_S if failures == PASSWORD_FAILURES else 2 ** (failures - 1)
             self.db.execute(
                 "INSERT OR REPLACE INTO browser_password_attempts VALUES (?, ?, ?, ?)",
-                (account, source, failures % 10, time.time() + delay),
+                (account, source, failures % PASSWORD_FAILURES, time.time() + delay),
             )
             return None, delay
 
@@ -576,15 +589,17 @@ class AccountsStore:
             )
         return cookie
 
-    def browser_account(self, cookie: str) -> str | None:
+    def browser_account(self, cookie: str, *, revoke: bool = False) -> str | None:
         """Returns the bound account only while the original browser session is live."""
         row = self.db.execute(
-            "SELECT d.user_id FROM browser_devices d JOIN tokens t ON t.rowid = d.session_id"
+            "SELECT d.user_id, d.session_id FROM browser_devices d JOIN tokens t ON t.rowid = d.session_id"
             " AND t.user_id = d.user_id JOIN users u ON u.user_id = t.user_id"
             " WHERE d.cookie_hash = ? AND t.revoked IS NULL AND u.removed IS NULL AND t.created > ?",
             (self._hash(cookie), time.time() - 400 * 86400),
         ).fetchone()
-        return str(row[0]) if row else None
+        if row and revoke:
+            self.revoke_sessions(row["user_id"], row["session_id"])
+        return str(row["user_id"]) if row else None
 
     def session_for_refresh(self, token: str) -> dict[str, Any] | None:
         """Finds the live session of a refresh token and records its use.
