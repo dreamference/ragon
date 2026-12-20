@@ -22,3 +22,28 @@ pub fn set_source(source: DeskPathSource) {
 pub fn path_for(codex_home: &Path, cwd: &str, view: Option<&str>) -> Option<String> {
     SOURCE.get().and_then(|source| source(codex_home, cwd, view))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(_home: &Path, cwd: &str, view: Option<&str>) -> Option<String> {
+        cwd.starts_with("/desk").then(|| format!("first:{}", view.unwrap_or("-")))
+    }
+
+    fn second(_home: &Path, _cwd: &str, _view: Option<&str>) -> Option<String> {
+        Some("second".to_string())
+    }
+
+    // One test: the source is process-wide and the first registration stands.
+    #[test]
+    fn no_source_means_no_desk_folder_and_the_first_registration_stands() {
+        let home = Path::new("/nonexistent-home");
+        assert_eq!(path_for(home, "/desk/a", None), None);
+        set_source(first);
+        set_source(second);
+        assert_eq!(path_for(home, "/desk/a", Some("tree")).as_deref(), Some("first:tree"));
+        assert_eq!(path_for(home, "/desk/a", None).as_deref(), Some("first:-"));
+        assert_eq!(path_for(home, "/code/project", None), None);
+    }
+}
