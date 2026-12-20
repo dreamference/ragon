@@ -3,7 +3,8 @@
 The fault (0.9.10.1): a trusted home holds plain Codex's own `.codex/config.toml`, whose
 `model_catalog_json` names a catalog with an old model A. Codex reads that file as a project layer
 over Ragon's `config.toml`, so the app-server listed A alone and the page's picker offered it; a
-turn sent with the picked A ended in "404 The model `A` does not exist". The launcher now names its own catalog on the command line for every prompt
+turn sent with the picked A ended in "404 The model `A` does not exist".
+The launcher now names its own catalog on the command line for every prompt
 (ragon-rs/src/lib.rs), which a project layer cannot replace.
 
 Nothing here is mocked: the model server is an HTTP server on a loopback port that answers
