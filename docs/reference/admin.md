@@ -976,7 +976,7 @@ Show, pin (<node id>) or take (--self) the authentication primary.
 
 #### `ragon-admin node migrate`
 
-0.9.9 upgrade on the primary: take the role, register the service accounts.
+Upgrade step on the primary: take the role, register the service accounts.
 
 | Option | Description |
 |---|---|
