@@ -1012,6 +1012,7 @@ mod tests {
     }
 
     #[test]
+
     fn wechat_state_update_merges_onto_the_file_and_skips_the_write_when_nothing_changed() {
         let dir = scratch("wechat-state");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1103,4 +1104,5 @@ mod tests {
         assert!(WechatConfig::load_unchecked(&dir).is_none(), "an empty token is none");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
 }

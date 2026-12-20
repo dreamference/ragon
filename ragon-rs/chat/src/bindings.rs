@@ -872,6 +872,7 @@ mod tests {
     }
 
     #[test]
+
     fn try_load_tells_a_missing_file_from_a_corrupt_one_while_load_fails_open() {
         let dir = dir();
         assert!(Bindings::try_load(&dir).unwrap().is_empty(), "no file is an empty set, not an error");
@@ -929,4 +930,5 @@ mod tests {
         assert_eq!(std::fs::read(path(&dir)).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
 }
