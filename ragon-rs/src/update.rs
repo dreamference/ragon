@@ -99,6 +99,11 @@ pub const DOCS_COMMAND: &str = "ragon-docs";
 /// `ragon signal …`.
 pub const SIGNAL_COMMAND: &str = "ragon-signal";
 
+/// The node monitor (`ragon-rs/node-monitor/`, Linux only). `ragon-node-monitor.service` runs the
+/// installed copy, and `ragon-admin monitor`, `ragon web` and the public-web notices run it from
+/// `~/.local/bin`, so it is linked onto PATH.
+pub const MONITOR_COMMAND: &str = "ragon-node-monitor";
+
 /// Scheduled automations' standalone runner (`ragon-rs/automations-runner/`, Linux only until
 /// phase 12). The scheduler in `ragon web` and `ragon automations serve` starts it beside `ragon`
 /// (`automations_sched::host::HostMachine::new`). Never linked onto PATH: the user commands are
@@ -112,13 +117,14 @@ pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 7] {
+pub fn optional_commands() -> [&'static str; 8] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
         CODE_COMMAND,
         DOCS_COMMAND,
         SIGNAL_COMMAND,
+        MONITOR_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
     ]
@@ -2485,6 +2491,8 @@ mod tests {
         assert!(optional_commands().contains(&"ragon-automations"));
         assert!(!linked_onto_path("ragon-signal") && linked_onto_path("ragon-code"));
         assert!(!linked_onto_path("ragon-automation-run-one"));
+        assert!(optional_commands().contains(&"ragon-node-monitor"));
+        assert!(linked_onto_path("ragon-node-monitor"));
         assert!(!linked_onto_path("ragon-automations"));
         // The launcher finds the router and the file index by these names beside `ragon`
         // (code_index::binary, docs_index::binary).

@@ -38,6 +38,7 @@ OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-docs",
     "ragon-signal",
     "ragon-delegate",
+    "ragon-node-monitor",
     "ragon-automation-run-one",
     "ragon-automations",
 )
