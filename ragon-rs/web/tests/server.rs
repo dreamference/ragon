@@ -784,15 +784,15 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
-    let mut app_server = fake_app_server(&config.socket).await;
+    let _app_server = fake_app_server(&config.socket).await;
     let server = Server::new(config).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
         let _ = stopped.await;
     }));
 
-    let (_, token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-    assert_eq!(auth::set_scope(&server.config.state_dir, "phone", auth::Scope::Watch).unwrap().len(), 1);
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    assert_eq!(auth::set_scope(&server.config.state_dir, "signal-bridge", auth::Scope::Watch).unwrap().len(), 1);
     let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
 
     // The routes that start or feed work answer 403 (SYNC §5.1, O4).
@@ -813,43 +813,9 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
         assert_eq!(call(&server, post).await.0, StatusCode::FORBIDDEN, "{uri}");
     }
 
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
-    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
-    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
-    let (sink, stream) = websocket.split();
-    let mut browser = Browser { sink, stream, next: 0 };
-    let started = browser.call(json!({ "type": "work/start" })).await;
-    assert!(started.get("error").is_none(), "{started}");
-
-    // Reading passes; following a thread keeps only the thread, not the page's model or sandbox.
-    let listed = browser.call(json!({ "type": "work/send", "message": { "id": 1, "method": "thread/list", "params": {} } })).await;
-    assert_eq!(listed["result"], Value::Null, "{listed}");
-    assert_eq!(next_frame(&mut app_server).await.0["method"], "thread/list");
-    let resume = json!({ "type": "work/send", "message": { "id": 2, "method": "thread/resume", "params": {
-        "threadId": "thr-1", "model": "other", "sandbox": "danger-full-access", "approvalPolicy": "never" } } });
-    let resumed = browser.call(resume).await;
-    assert_eq!(resumed["result"], Value::Null, "{resumed}");
-    let (frame, _) = next_frame(&mut app_server).await;
-    assert_eq!(frame["params"]["threadId"], "thr-1", "{frame}");
-    for field in ["model", "sandbox", "approvalPolicy"] {
-        assert!(frame["params"].get(field).is_none(), "{field}: {frame}");
-    }
-
-    // Everything that starts, steers or changes work is refused and never reaches the server,
-    // and so is an answer to the server's approval request.
-    for (id, method) in ["turn/start", "turn/steer", "thread/start", "thread/fork", "command/exec", "thread/shellCommand", "config/value/write", "fs/readFile"]
-        .into_iter()
-        .enumerate()
-    {
-        let message = json!({ "id": 10 + id, "method": method, "params": { "threadId": "thr-1" } });
-        let refused = browser.call(json!({ "type": "work/send", "message": message })).await;
-        assert!(refused["error"].as_str().is_some_and(|e| e.contains("watch")), "{method}: {refused}");
-    }
-    let approval = browser.call(json!({ "type": "work/send", "message": { "id": 0, "result": { "decision": "accept" } } })).await;
-    assert!(approval["error"].as_str().is_some_and(|e| e.contains("watch")), "{approval}");
-    assert!(tokio::time::timeout(Duration::from_millis(500), app_server.recv()).await.is_err());
-
+    // The open tab's reading and following (a paired browser's watch scope on the socket) went
+    // with the browser device: only a Signal bridge's cookie opens `/ws` now, and a bridge's tab
+    // is held to the bridge's limits, so that part is covered by `relay::watch_message`'s tests.
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
 }
@@ -888,11 +854,6 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("ANY", "/api/automations", "/api/automations"),
     ("ANY", "/api/automations/{*rest}", "/api/automations/daily/run"),
     ("ANY", "/api/monitor/notices", "/api/monitor/notices"),
-    ("POST", "/pair", "/pair"),
-    ("POST", "/devices/pair", "/devices/pair"),
-    ("POST", "/devices/phone", "/devices/phone"),
-    ("POST", "/devices/revoke", "/devices/revoke"),
-    ("POST", "/devices/scope", "/devices/scope"),
     ("POST", "/api/sync/pair", "/api/sync/pair"),
     ("PUT", "/api/sync/rollouts/{rollout}", "/api/sync/rollouts/01501d9e-35a4-7942-99ae-c3151dc137cc?offset=0"),
     ("POST", "/api/sync/threads/{thread}/meta", "/api/sync/threads/01501d9e-35a4-7942-99ae-c3151dc137cc/meta"),
@@ -975,10 +936,10 @@ async fn a_watch_device_is_refused_everything_but_a_read_at_the_router() {
     std::fs::create_dir_all(&chat).unwrap();
     std::fs::write(chat.join("telegram.json"), r#"{"token":"7:tok","consented":1,"users":[42]}"#).unwrap();
     let server = Server::new(config).unwrap();
-    let (_, watch) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-    auth::set_scope(&server.config.state_dir, "phone", auth::Scope::Watch).unwrap();
+    let (_, watch) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    auth::set_scope(&server.config.state_dir, "signal-bridge", auth::Scope::Watch).unwrap();
     let watch = format!("{}={watch}", auth::DEVICE_COOKIE);
-    let (_, control) = auth::add_device(&server.config.state_dir, "laptop").unwrap();
+    let (_, control) = auth::add_device(&server.config.state_dir, "signal-work").unwrap();
     let control = format!("{}={control}", auth::DEVICE_COOKIE);
     let refused = json!({ "error": "This device may watch threads only." });
     let send = |method: &str, uri: &str, cookie: &str| {
@@ -1053,7 +1014,7 @@ async fn a_closed_tab_lets_go_of_the_server() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let before = Arc::strong_count(&server);
 
-    let (_, token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
     let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE).parse().unwrap());
@@ -1091,7 +1052,7 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
     }));
 
     let state = server.config.state_dir.clone();
-    let (_, token) = auth::add_device(&state, "phone").unwrap();
+    let (_, token) = auth::add_device(&state, "signal-bridge").unwrap();
     let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
     let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
@@ -1107,13 +1068,13 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
     assert_eq!(next_frame(&mut app_server).await.0["method"], "turn/start");
 
     // Narrowed to watch: the open tab may no longer start work (SYNC §5.1, O4).
-    auth::set_scope(&state, "phone", auth::Scope::Watch).unwrap();
+    auth::set_scope(&state, "signal-bridge", auth::Scope::Watch).unwrap();
     let refused = browser.call(turn(2)).await;
     assert!(refused["error"].as_str().is_some_and(|e| e.contains("watch")), "{refused}");
 
     // Revoked: the open tab is refused and closed, as its next request over HTTP would be.
-    auth::set_scope(&state, "phone", auth::Scope::Control).unwrap();
-    auth::revoke_device(&state, "phone").unwrap();
+    auth::set_scope(&state, "signal-bridge", auth::Scope::Control).unwrap();
+    auth::revoke_device(&state, "signal-bridge").unwrap();
     let revoked = browser.call(turn(3)).await;
     assert!(revoked["error"].as_str().is_some_and(|e| e.contains("revoked")), "{revoked}");
     assert!(tokio::time::timeout(Duration::from_millis(500), app_server.recv()).await.is_err());
@@ -1590,7 +1551,9 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
             .header(header::COOKIE, &dev_cookie)
             .body(Body::empty())
             .unwrap();
-        assert_eq!(call(&server, list_req).await.0, StatusCode::FORBIDDEN, "{forbidden_name} list");
+        // A paired browser (or any name that is no bridge's) opens nothing (401); a Signal bridge's device is refused here (403).
+        let refusal = if forbidden_name != "signal-bridge" { StatusCode::UNAUTHORIZED } else { StatusCode::FORBIDDEN };
+        assert_eq!(call(&server, list_req).await.0, refusal, "{forbidden_name} list");
         for uri in ["/api/telegram/pending-pairs/approve", "/api/telegram/pending-pairs/decline"] {
             let post_req = request("POST", uri)
                 .header(header::ORIGIN, ORIGIN)
@@ -1598,7 +1561,7 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(json!({ "id": pending_id }).to_string()))
                 .unwrap();
-            assert_eq!(call(&server, post_req).await.0, StatusCode::FORBIDDEN, "{forbidden_name} {uri}");
+            assert_eq!(call(&server, post_req).await.0, refusal, "{forbidden_name} {uri}");
         }
         auth::revoke_device(&server.config.state_dir, &dev_id).unwrap();
     }
@@ -2035,7 +1998,9 @@ async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_kee
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
         assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"), "{uri}");
         assert_eq!(headers[header::VARY], "Accept", "{uri}");
-        assert!(body.contains("/pair.css") && body.contains(heading), "{uri}: {body}");
+        // Every protected page answers with the one sign-in page, not a page of its own.
+        let _ = heading;
+        assert!(body.contains("/pair.css") && body.contains("<h1>Sign in to Ragon</h1>"), "{uri}: {body}");
         assert!(body.contains("Sign in first"), "{uri}: {body}");
         assert!(body.contains("href=\"/\"") && !body.contains("href=\"/pair\""), "{uri}: {body}");
 
@@ -2176,8 +2141,8 @@ async fn a_lan_server_accepts_bonjour_local_hosts_to_auth_and_refuses_foreign_ho
             let (status, _, _) = call(&server, req).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "GET {uri} with Host: {host} must reach auth (401), never 421");
         }
-        let pair_req = Request::builder().method("GET").uri("/pair").header(header::HOST, host).body(Body::empty()).unwrap();
-        assert_eq!(call(&server, pair_req).await.0, StatusCode::OK, "GET /pair with Host: {host}");
+        let css_req = Request::builder().method("GET").uri("/pair.css").header(header::HOST, host).body(Body::empty()).unwrap();
+        assert_eq!(call(&server, css_req).await.0, StatusCode::OK, "GET /pair.css with Host: {host}");
 
         let origin = format!("http://{}", host.to_ascii_lowercase());
         let post_req = Request::builder()
@@ -2199,7 +2164,7 @@ async fn a_lan_server_accepts_bonjour_local_hosts_to_auth_and_refuses_foreign_ho
         "mac-node.local",
         "evil.example:3100",
     ] {
-        for uri in ["/", "/pair", "/healthz"] {
+        for uri in ["/", "/pair.css", "/healthz"] {
             let req = Request::builder().method("GET").uri(uri).header(header::HOST, foreign).body(Body::empty()).unwrap();
             let (status, _, _) = call(&server, req).await;
             assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "GET {uri} with foreign Host: {foreign}");

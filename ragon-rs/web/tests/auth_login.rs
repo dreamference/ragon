@@ -578,12 +578,7 @@ async fn a_home_with_no_account_takes_the_first_sign_in_from_this_machine_only()
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(server.served_account(), None);
     // From this machine's own session (`ragon web open`), the first sign-in names the account.
-    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
-    let response = server::router(server.clone())
-        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let cookie = format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, server.mint_internal_session());
     let request = req("POST", "/api/auth/session")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, "Bearer at1")
@@ -854,12 +849,7 @@ async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_in
     assert!(body.contains(">Sign in</h1>") && body.contains("data-app-session=\"1\""), "{body}");
 
     // Paired/owner cookie without served account also carries data-app-session="1".
-    let code = ragon_web_server::auth::issue_login_code(&unpaired.config.state_dir).unwrap();
-    let login_res = server::router(unpaired.clone())
-        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let cookie = login_res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let cookie = format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, unpaired.mint_internal_session());
 
     let (status, body) = call(&unpaired, req("GET", "/signin").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
@@ -920,12 +910,7 @@ async fn the_device_and_authorize_routes_say_why_when_the_accounts_service_is_do
 }
 
 async fn machine_cookie(server: &Arc<Server>) -> String {
-    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
-    let response = server::router(server.clone())
-        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string()
+    format!("{}={}", ragon_web_server::auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 fn browser_session(cookie: Option<&str>, fetch_site: Option<&str>, origin: Option<&str>) -> Request<Body> {

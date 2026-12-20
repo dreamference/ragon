@@ -51,11 +51,7 @@ async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, axum
 }
 
 async fn cookie(server: &Arc<Server>) -> String {
-    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST);
-    let (status, headers, _) = call(server, login.body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
+    format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 fn get(path: &str, cookie: &str) -> Request<Body> {
@@ -204,7 +200,7 @@ async fn a_password_sign_in_names_the_browser_or_the_proxys_client() {
     for (peer, forwarded, named) in [
         (Some(phone), Some("203.0.113.9"), "x-ragon-peer: 192.168.1.30"),
         (Some(front), None, "x-ragon-peer: 127.0.0.1"),
-        (Some(front), Some("198.51.100.1, 203.0.113.9"), ""),
+        (Some(front), Some("198.51.100.1, 203.0.113.9"), "x-ragon-peer: 203.0.113.9"),
         (Some(front), Some("nonsense"), ""),
         (None, None, ""),
     ] {
@@ -224,8 +220,11 @@ async fn a_password_sign_in_names_the_browser_or_the_proxys_client() {
         }
         let (status, _, _) = call(&server, request).await;
         if named.is_empty() {
-            assert_eq!(status, StatusCode::FORBIDDEN);
-            assert!(seen.lock().unwrap().is_empty());
+            // A client the node cannot name is passed on as `unknown` for the accounts service to
+            // count and refuse.
+            assert_eq!(status, StatusCode::CREATED);
+            let sent = seen.lock().unwrap().pop().unwrap().to_ascii_lowercase();
+            assert!(sent.contains("x-ragon-peer: unknown"), "{sent}");
             continue;
         }
         let sent = seen.lock().unwrap().pop().unwrap().to_ascii_lowercase();
@@ -265,13 +264,13 @@ async fn every_password_and_device_code_route_names_the_browser_and_keeps_retry_
             .header(header::COOKIE, &cookie)
             .header(header::AUTHORIZATION, "Bearer abc")
             .header(header::CONTENT_TYPE, "application/json")
-            .header("x-forwarded-for", "100.64.1.15")
+            .header("x-forwarded-for", "100.101.102.103")
             .body(Body::from(body))
             .unwrap();
         request.extensions_mut().insert(axum::extract::ConnectInfo(front));
         let (status, headers, _) = call(&server, request).await;
         let sent = seen.lock().unwrap().pop().unwrap_or_default().to_ascii_lowercase();
-        if !sent.contains("x-ragon-peer: 100.64.1.15") || headers.get(header::RETRY_AFTER).map(|value| value.as_bytes()) != Some(b"900") {
+        if !sent.contains("x-ragon-peer: 100.101.102.103") || headers.get(header::RETRY_AFTER).map(|value| value.as_bytes()) != Some(b"900") {
             wrong.push(format!("{uri} {status} peer={} retry={:?}", sent.lines().find(|line| line.starts_with("x-ragon-peer")).unwrap_or("none"), headers.get(header::RETRY_AFTER)));
         }
     }

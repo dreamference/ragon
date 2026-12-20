@@ -265,16 +265,20 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
     ));
     assert!(install_automations(&primary, &primary_home, primary_api));
 
-    let (_client_dev_id, client_token) =
-        auth::add_device(&primary.config.state_dir, "laptop-client").unwrap();
-    let client_cookie = format!("ragon_device={client_token}");
+    // The browser's own credential on the primary: the node's owner session (a paired browser
+    // device opens nothing now).
+    let client_cookie = format!("{}={}", auth::SESSION_COOKIE, primary.mint_internal_session());
+    // What the primary would send a member as its own credential: a device cookie the member
+    // never paired.
+    let (_client_dev_id, client_token) = auth::add_device(&primary.config.state_dir, "laptop-client").unwrap();
+    let client_device_cookie = format!("ragon_device={client_token}");
 
     // Client credential must NOT authenticate directly against `node-member`.
     let wrong_hop = OwnerPairing {
         owner: "node-member".into(),
         node_id: Some(MEMBER_NODE_ID.into()),
         url: format!("https://localhost:{}", owner.port),
-        device_cookie: client_cookie.clone(),
+        device_cookie: client_device_cookie,
         ca_pem: Some(owner.ca_pem.clone()),
         account_id: None,
         require_node_pairing: Some(true),
