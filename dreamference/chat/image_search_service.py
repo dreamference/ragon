@@ -96,6 +96,9 @@ SEARXNG_URL_ENV: Final[str] = "RAGON_SEARXNG_URL"
 SIGLIP_URL_ENV: Final[str] = "RAGON_SIGLIP_URL"
 VISION_URL_ENV: Final[str] = "RAGON_VISION_URL"
 VISION_MODEL_ENV: Final[str] = "RAGON_VISION_MODEL"
+# The bearer and the CA file for a model gate that has accounts (AUTH §6, §13).
+VISION_KEY_ENV: Final[str] = "RAGON_VISION_KEY"
+VISION_CA_ENV: Final[str] = "RAGON_VISION_CA"
 DATA_DIR_ENV: Final[str] = "RAGON_DATA_DIR"
 SECRET_ENV: Final[str] = "RAGON_IMAGE_SECRET"
 
@@ -666,15 +669,20 @@ class SiglipClient:
 class VisionRanker:
     """Re-ranks the shortlist with the served multimodal model."""
 
-    def __init__(self, base_url: str, model: str):
+    def __init__(self, base_url: str, model: str, api_key: str = "", ca_file: str = ""):
         """Stores the configuration.
 
         Args:
             base_url (str): OpenAI-compatible base URL including ``/v1``.
             model (str): Served model id.
+            api_key (str): The node's service key, sent as a bearer; the Model Gate refuses a
+                model request without one once the node has accounts.
+            ca_file (str): The node's CA, trusted for an ``https`` gate.
         """
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.api_key = api_key
+        self.ca_file = ca_file
 
     def rank(self, query: str, thumbnails: list[bytes]) -> list[int]:
         """Asks the model to order thumbnails by relevance.
@@ -720,11 +728,15 @@ class VisionRanker:
                     "temperature": 0,
                 }
             ).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}),
+            },
         )
         fallback = list(range(len(thumbnails)))
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            context = ssl.create_default_context(cafile=self.ca_file or None)
+            with urllib.request.urlopen(request, timeout=120, context=context) as response:
                 data = json.loads(response.read().decode())
             text = data["choices"][0]["message"]["content"]
             match = re.search(r"\[[\d,\s]*\]", text)
@@ -1129,7 +1141,16 @@ def build_service() -> ImageSearchService:
         store=ImageStore(data_dir),
         searxng=searxng,
         siglip=SiglipClient(siglip_url) if siglip_url else None,
-        ranker=VisionRanker(vision_url, vision_model) if vision_url and vision_model else None,
+        ranker=(
+            VisionRanker(
+                vision_url,
+                vision_model,
+                os.environ.get(VISION_KEY_ENV, ""),
+                os.environ.get(VISION_CA_ENV, ""),
+            )
+            if vision_url and vision_model
+            else None
+        ),
     )
 
 
