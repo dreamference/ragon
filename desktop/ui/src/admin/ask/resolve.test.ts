@@ -75,7 +75,7 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     for (const target of invalid) expect(resolveTarget(transport, target, primaryNode, known)).toBeNull();
   });
 
-  it("validates proposals, defaults required booleans, redirects account actions to primary, and computes risk", () => {
+  it("validates proposals, never fills in a required boolean left out, redirects account actions to primary, and computes risk", () => {
     const pickCalls: [string, string][] = [];
     const transport = makeTransport({ [primaryNode.id]: [stopServer, inviteAccount], [workerNode.id]: [] }, {
       picks: (node, list) => { pickCalls.push([node, list]); return node === primaryNode.id && list === "accounts.list" ? ["acct-alpha"] : []; },
@@ -86,8 +86,11 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     expect(resolveProposal(transport, { node: primaryNode.id, action: "account.invite", inputs: { account: "acct-alpha", role: "member" } }))
       .toMatchObject({ ok: true, risk: "change" });
     const note = "é".repeat(512);
-    expect(resolveProposal(transport, { node: primaryNode.id, action: "server.stop", inputs: { port: 1024, grace: -5, note } }))
+    expect(resolveProposal(transport, { node: primaryNode.id, action: "server.stop", inputs: { port: 1024, grace: -5, note, force: false } }))
       .toEqual({ ok: true, action: stopServer, node: primaryNode, inputs: { port: 1024, grace: -5, note, force: false }, risk: "risky" });
+    // Left out, a required switch is no card: the node's answer names every switch it binds.
+    expect(resolveProposal(transport, { node: primaryNode.id, action: "server.stop", inputs: { port: 1024, grace: -5, note } }))
+      .toEqual({ ok: false, reason: "inputs", node: primaryNode, action: stopServer });
     expect(resolveProposal(transport, { node: workerNode.id, action: "server.stop", inputs: {} })).toEqual({ ok: false, reason: "action", node: workerNode });
     const offlinePrimary = makeTransport({ [offlineNode.id]: [inviteAccount], [workerNode.id]: [] }, { primary: offlineNode.id });
     expect(resolveProposal(offlinePrimary, { node: workerNode.id, action: "account.invite", inputs: { account: "acct-alpha", role: "member" } }))
