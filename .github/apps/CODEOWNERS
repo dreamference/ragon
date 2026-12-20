@@ -898,3 +898,4 @@
 /desktop/electron/src/advisor.test.ts           @dreamference/desktop
 /desktop/ui/src/advisor.ts                      @dreamference/desktop
 /desktop/ui/src/advisor.test.ts                 @dreamference/desktop
+/tests/test_chat_mac_gaps_0911.py               @dreamference/quality
