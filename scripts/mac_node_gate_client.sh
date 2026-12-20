@@ -56,6 +56,7 @@ esac
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/mac-node-gate-client.XXXXXX")" || exit 2
 trap 'rm -rf "$work"' EXIT
+node_gate_prepare
 failed=0
 
 line() {
