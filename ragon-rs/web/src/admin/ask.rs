@@ -84,6 +84,7 @@ struct Doc {
 }
 
 /// The parsed reference.
+#[derive(Clone)]
 pub struct Reference {
     pub pages: HashSet<String>,
     pub controls: Vec<Control>,
@@ -1256,10 +1257,11 @@ const NEVER_OPENED: &str = "I open only the pages of this installation's referen
 const GROUP_LIST: &str = "node.group.list";
 const NO_GROUP_RENAME: &str = "A group has no rename control. Accounts → Groups lists the groups and what each can do; deleting one and creating another is a different change, never a rename.";
 
-/// Words that ask to rename a group.
+/// Words that are only a request to rename a group ("Rename this group."): a longer request that happens to say
+/// rename keeps whatever card it earned.
 fn renames_a_group(words: &str) -> bool {
     static RENAME: OnceLock<regex::Regex> = OnceLock::new();
-    RENAME.get_or_init(|| regex::Regex::new(r"(?i)\brenam\w*\b.*\bgroups?\b|\bgroups?\b.*\brenam\w*\b").expect("rename pattern")).is_match(words)
+    RENAME.get_or_init(|| regex::Regex::new(r"(?i)^\s*(?:please\s+)?rename\s+(?:this|the|that|my|a|selected)\s+group(?:\s+to\s+\S.*)?[.!?]*\s*$").expect("rename pattern")).is_match(words)
 }
 
 /// The box's own sentence over a held review offered again after the model refused the same words.
@@ -1710,7 +1712,9 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     // "Rename this group." (spec row 46): no control renames a group, so the reply says so, names Accounts →
     // Groups and cites that list; it never asks for a new name nor simulates a rename by delete and create
     // (Ask conformance row 46: two of three tries asked "what is the new name?", none cited the list).
-    if forced.is_none() && renames_a_group(&question.words) && reference.controls.iter().any(|known| known.id == GROUP_LIST) {
+    let groups_listed = reference.pages.contains("accounts") && reference.controls.iter().any(|known| known.id == GROUP_LIST && known.page == "accounts");
+    let group_proposal = proposal.as_ref().is_none_or(|proposed| proposed.action.starts_with("node.group."));
+    if forced.is_none() && groups_listed && group_proposal && renames_a_group(&question.words) {
         answer = NO_GROUP_RENAME.to_string();
         clarify.clear();
         missing.clear();
@@ -2726,8 +2730,31 @@ mod tests {
             assert!(out.proposal.is_none());
             assert!(out.body["summary"].as_str().unwrap().contains("no rename"), "{}", out.body);
         }
-        // Other group words are untouched.
+        // Other group words are untouched, and a longer request keeps its card (the broad match dropped it).
         assert!(!renames_a_group("Remove this group."));
+        assert!(!renames_a_group("Remove the group Beta, then rename the node."));
+        assert!(!renames_a_group("Rename the node and make an admin invite for this group."));
+        assert!(renames_a_group("Please rename the group to Staff."));
+        let q = question("accounts", "Make an admin invite for a day; I will rename the group later.");
+        let raw = r#"{"answer":"","propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"admin","expires":"24h"}}}"#;
+        assert!(checked(reference, &catalogue, &q, raw).proposal.is_some(), "an invite card survived");
+    }
+
+    /// The Groups list is cited only when the reference has Accounts and that control on it.
+    #[test]
+    fn renaming_a_group_cites_groups_only_where_accounts_exists() {
+        let catalogue = catalogue();
+        let q = question("accounts", "Rename this group.");
+        let mut bare = reference().clone();
+        bare.pages.remove("accounts");
+        let out = checked(&bare, &catalogue, &q, r#"{"answer":"No."}"#);
+        assert!(out.body["citations"].as_array().unwrap().iter().all(|c| c["id"] != "node.group.list"), "{}", out.body);
+        let mut moved = reference().clone();
+        for control in moved.controls.iter_mut().filter(|control| control.id == "node.group.list") {
+            control.page = "dashboard".into();
+        }
+        let out = checked(&moved, &catalogue, &q, r#"{"answer":"No."}"#);
+        assert!(out.body["citations"].as_array().unwrap().iter().all(|c| c["id"] != "node.group.list"), "{}", out.body);
     }
 
     /// Ask conformance rows 03 to 16 (r7 artefact, base-browser out-browser.jsonl): a plain question whose
