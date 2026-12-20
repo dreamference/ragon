@@ -7,7 +7,6 @@ import pytest
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_feedback_store import (
-    FEEDBACK_DAYS,
     FEEDBACK_FILE,
     FEEDBACK_LIMIT,
     FEEDBACK_MAX_ENTRIES,
@@ -65,11 +64,14 @@ def test_submit_limit_counts_bytes_not_characters(tmp_path: Path) -> None:
         store.submit("u1", "ann", "é" * (FEEDBACK_LIMIT // 2 + 1))
 
 
+THIRTY_DAYS = 30 * 86400  # Q2 of the remote-sessions spec, not read from production
+
+
 def test_entries_older_than_the_horizon_are_hidden_and_purged(tmp_path: Path) -> None:
     clock = Clock()
     store = FeedbackStore(tmp_path, clock)
     store.submit("u1", "ann", "old")
-    clock.now += FEEDBACK_DAYS * 86400 - 1
+    clock.now += THIRTY_DAYS - 1
     store.submit("u2", "bob", "mid")
     assert len(store.list(ADMIN)) == 2
     clock.now += 2
