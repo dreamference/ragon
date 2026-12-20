@@ -2,6 +2,8 @@
 
 import sys
 
+import pytest
+
 from dreamference.remote import cloud_task_egress as egress
 from dreamference.remote.cloud_task_egress import parse_ruleset, subprocess_runner
 
@@ -74,6 +76,7 @@ def test_runner_missing_command_is_127() -> None:
     assert subprocess_runner(["/nonexistent/ragon-test-command"]) == (127, "")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="select() on a pipe is POSIX-only")
 def test_runner_returns_output_and_passes_stdin() -> None:
     code, out = subprocess_runner(
         [sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"], "abc"
@@ -81,12 +84,14 @@ def test_runner_returns_output_and_passes_stdin() -> None:
     assert (code, out.strip()) == (0, "ABC")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="select() on a pipe is POSIX-only")
 def test_runner_times_out_with_124(monkeypatch) -> None:
     monkeypatch.setattr(egress, "COMMAND_TIMEOUT_S", 0.3)
     code, out = subprocess_runner([sys.executable, "-c", "import time; time.sleep(30)"])
     assert (code, out) == (124, "")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="select() on a pipe is POSIX-only")
 def test_runner_output_over_the_limit_is_124(monkeypatch) -> None:
     monkeypatch.setattr(egress, "OUTPUT_LIMIT", 1000)
     code, out = subprocess_runner([sys.executable, "-c", "print('x' * 100000)"])

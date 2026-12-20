@@ -48,8 +48,12 @@ def test_write_refuses_a_name_that_is_not_a_host_name(tmp_path: Path) -> None:
 
 def test_restart_permission_is_spent_once_disabled_page_grants_nothing(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
+    resume = settings.path.with_suffix(".resume")
+    settings.write("node.example.org", staging=False, enabled=True)
+    assert resume.read_bytes() != b""  # an enabled page leaves a restart grant
     settings.write("node.example.org", staging=False, enabled=False)
     assert settings.read() is None
+    assert resume.read_bytes() == b""  # disabling clears the grant
     settings.write("node.example.org", staging=False, enabled=True)
     assert settings.read() == ("node.example.org", False)
     # A service that consumed the grant (emptied the permission file) leaves the page off.
