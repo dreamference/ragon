@@ -1478,9 +1478,9 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// problem's kind ("backup failed" for `backup-failed`) or its detail, each of two words or more. Ask
 /// conformance row 01: "Why is the second node red?" was answered with the second node's failed backup and
 /// a `cite` that named no fact of it, so the page showed no evidence.
-fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
+fn stated_facts(question: &Question, answer: &str) -> Vec<Fact> {
     let said = value_words(answer);
-    let mut out: Vec<&Fact> = question
+    let mut out: Vec<Fact> = question
         .facts
         .iter()
         .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
@@ -1488,6 +1488,7 @@ fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
             let words = value_words(&fact.value);
             (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
         })
+        .cloned()
         .collect();
     let others: Vec<&str> = question
         .fleet
@@ -1496,22 +1497,53 @@ fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
         .map(|node| node.id.as_str())
         .collect();
     if let [other] = others[..] {
-        out.extend(question.facts.iter().filter(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some(other) && states_a_problem(&said, &fact.value)));
+        // Only when the administrator's own request resolves that same node, and only the stated problems.
+        if requested_other(question).as_deref() == Some(other) {
+            out.extend(question.facts.iter().filter(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some(other)).filter_map(|fact| {
+                let value = stated_problems(&said, &fact.value)?;
+                Some(Fact { value, ..fact.clone() })
+            }));
+        }
     }
     out
 }
 
-/// Whether the answer's words state one problem of a problems fact (`problems: kind (detail); ...`): the
-/// kind or one detail, two words or more, as `states` compares them.
-fn states_a_problem(said: &[String], value: &str) -> bool {
-    let Some(listed) = value.strip_prefix("problems: ") else { return false };
-    listed.split("; ").any(|problem| {
-        let (kind, details) = problem.split_once(" (").unwrap_or((problem, ""));
-        std::iter::once(kind).chain(details.split(" (").map(|detail| detail.trim_end_matches(')'))).any(|part| {
-            let words = value_words(part);
-            words.len() >= 2 && states(said, &words)
+/// The problems of a problems fact (`problems: kind (detail); ...`) that the answer's words state, as a
+/// problems value of their own: the kind or one detail, two words or more, as `states` compares them.
+fn stated_problems(said: &[String], value: &str) -> Option<String> {
+    let listed = value.strip_prefix("problems: ")?;
+    let kept: Vec<&str> = listed
+        .split("; ")
+        .filter(|problem| {
+            let (kind, details) = problem.split_once(" (").unwrap_or((problem, ""));
+            std::iter::once(kind).chain(details.split(" (").map(|detail| detail.trim_end_matches(')'))).any(|part| {
+                let words = value_words(part);
+                words.len() >= 2 && states(said, &words)
+            })
         })
-    })
+        .collect();
+    (!kept.is_empty()).then(|| format!("problems: {}", kept.join("; ")))
+}
+
+/// The one other node the administrator's own request resolves: named by id or name, or by an ordinal in
+/// the fleet's order ("the second node"), or "the other node" of a fleet of two. None when the request
+/// resolves no other node or more than one: the model's answer never chooses it.
+fn requested_other(question: &Question) -> Option<String> {
+    let mut found: Vec<&str> = named_nodes(question).into_iter().filter(|id| *id != question.node).collect();
+    let words = value_words(&question.words);
+    for (at, ordinal) in ["first", "second", "third", "fourth", "fifth"].iter().enumerate() {
+        if words.windows(2).any(|pair| pair[0] == *ordinal && pair[1] == "node") {
+            if let Some(node) = question.fleet.get(at).filter(|node| node.id != question.node) {
+                found.push(node.id.as_str());
+            }
+        }
+    }
+    if question.fleet.len() == 2 && words.windows(2).any(|pair| pair[0] == "other" && pair[1] == "node") {
+        found.extend(question.fleet.iter().filter(|node| node.id != question.node).map(|node| node.id.as_str()));
+    }
+    found.sort_unstable();
+    found.dedup();
+    if let [one] = found[..] { Some(one.to_string()) } else { None }
 }
 
 /// A fact as the reply's citation lists it.
@@ -1566,9 +1598,9 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter_map(|cited| cited_fact(question, cited))
+        .filter_map(|cited| cited_fact(question, cited).cloned())
         .chain(stated_facts(question, &answer))
-        .map(citation_of)
+        .map(|fact| citation_of(&fact))
         .fold(Vec::new(), |mut citations, citation| {
             if !citations.contains(&citation) {
                 citations.push(citation);
@@ -3144,6 +3176,44 @@ mod tests {
         // Naming the node in view beside it still names one other node.
         let raw = r#"{"answer":"askconf-node is fine; askconf-second is red because its last backup failed."}"#;
         assert!(ids(raw).iter().any(|cited| *cited == problems), "{:?}", ids(raw));
+    }
+
+    #[test]
+    fn an_inferred_cross_node_citation_needs_the_request_to_name_the_node_and_cites_only_the_stated_problem() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let (here, second) = ("25edbe45-202f-46d5-807b-53fb929ffb29", "ab1409cf-0eae-4f99-8dc0-b5e0bb9abde9");
+        let fleet = vec![
+            FleetNode { id: here.into(), name: "askconf-node".into(), primary: true },
+            FleetNode { id: second.into(), name: "askconf-second".into(), primary: false },
+        ];
+        let at = "2026-12-20T08:06:20Z";
+        let summary = |problems: Value| Read::Answer(json!({ "ok": true, "fields": { "version": "0.9.11", "up": true, "problems": problems } }));
+        let mut facts = status_facts(here, FLEET_READ, &summary(json!([])), at);
+        facts.extend(status_facts(
+            second,
+            FLEET_READ,
+            &summary(json!([{ "kind": "backup-failed", "detail": "the share did not answer" }, { "kind": "disk-full", "detail": "the data volume is nearly full" }])),
+            at,
+        ));
+        let ask = |words: &str, answer: &str| -> Vec<Value> {
+            let q = Question { node: here.into(), page: "dashboard".into(), control: None, row: None, words: words.into(), fleet: fleet.clone(), facts: facts.clone(), groups: Vec::new(), pending: None };
+            checked(reference, &catalogue, &q, &format!(r#"{{"answer":{}}}"#, json!(answer))).body["citations"].as_array().unwrap().clone()
+        };
+        let answer = "askconf-second is red because its last backup failed.";
+        // A request about the node in view, or naming no node: the model's drift to the other node cites nothing of it.
+        for words in ["Is this node healthy?", "Why is askconf-node red?", "Why is the first node red?"] {
+            assert!(ask(words, answer).iter().all(|c| c["node"] != second), "{words}");
+        }
+        // The request names the node: its id, its name, an ordinal, or "the other node" of two.
+        for words in ["Why is askconf-second red?", "Why is the second node red?", "Why is the other node red?", &format!("Why is {second} red?")] {
+            let cited = ask(words, answer);
+            let problems: Vec<&Value> = cited.iter().filter(|c| c["id"] == "fact.dashboard.problems" && c["node"] == second).collect();
+            assert_eq!(problems.len(), 1, "{words}");
+            // Only the stated problem is published, not the other one on the node.
+            let value = problems[0]["value"].as_str().unwrap();
+            assert!(value.contains("backup-failed") && !value.contains("disk-full") && !value.contains("nearly full"), "{value}");
+        }
     }
 
     #[test]
