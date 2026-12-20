@@ -6,5 +6,7 @@
   "hero.demo_pill": "عرض مباشر",
   "hero.requirements": "تحقق مما إذا كان جهازك يستطيع تشغيل Ragon",
   "hero.intro": "يشغّل Ragon الذكاء الاصطناعي على جهازك الخاص، دون حساب سحابي.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "محرك ذكاء اصطناعي محلي جاهز للاستخدام.",
+  "hero.platforms": "يعمل بالكامل على جهاز DGX Spark الخاص بك أو Mac بمعالج Apple silicon أو حاسوب AMD Ryzen AI Max."
 }

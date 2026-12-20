@@ -8,7 +8,7 @@ LONG_DESCRIPTION = (Path(__file__).parent / "README.md").read_text(encoding="utf
 setup(
     name="dreamference",
     version="0.9.0",
-    description="Ragon by Dreamference: An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC (the ragon-admin CLI)",
+    description="Ragon by Dreamference: A turnkey local AI engine. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC (the ragon-admin CLI)",
     long_description=LONG_DESCRIPTION,
     long_description_content_type="text/markdown",
     url="https://github.com/dreamference/ragon",

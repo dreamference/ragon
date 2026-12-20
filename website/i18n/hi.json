@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — अपने हार्डवेयर पर Anthropic और OpenAI की बराबरी",
- "meta.description": "Claude और Codex के साथ पूरी तरह संगत। Ragon एक कोडिंग एजेंट, चैट सहायक और डेस्कटॉप ऐप है जो आपके DGX Spark, AMD Ryzen AI Max (Linux या Windows 11) या Apple silicon Mac पर चलता है। क्लाउड पर कुछ नहीं जाता: न क्लाउड खाता, न प्रति-टोकन बिल, न ट्रैकिंग।",
+ "meta.description": "तुरंत इस्तेमाल के लिए तैयार लोकल AI इंजन। अपने हार्डवेयर पर Anthropic और OpenAI की बराबरी। पूरी तरह आपके अपने DGX Spark, Apple silicon Mac या AMD Ryzen AI Max PC पर चलता है। Claude और Codex के साथ पूरी तरह संगत।",
  "meta.og_title": "Ragon — अपने हार्डवेयर पर Anthropic और OpenAI की बराबरी। Claude और Codex के साथ पूरी तरह संगत।",
- "meta.og_description": "Claude और Codex के साथ पूरी तरह संगत। Ragon एक कोडिंग एजेंट, चैट सहायक और डेस्कटॉप ऐप है जो आपके DGX Spark, AMD Ryzen AI Max (Linux या Windows 11) या Apple silicon Mac पर चलता है। क्लाउड पर कुछ नहीं जाता: न क्लाउड खाता, न प्रति-टोकन बिल, न ट्रैकिंग।",
+ "meta.og_description": "तुरंत इस्तेमाल के लिए तैयार लोकल AI इंजन। अपने हार्डवेयर पर Anthropic और OpenAI की बराबरी। पूरी तरह आपके अपने DGX Spark, Apple silicon Mac या AMD Ryzen AI Max PC पर चलता है। Claude और Codex के साथ पूरी तरह संगत।",
  "ui.language": "भाषा",
  "ui.theme": "थीम",
  "ui.theme_system": "सिस्टम",

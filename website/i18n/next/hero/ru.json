@@ -6,5 +6,7 @@
   "hero.demo_pill": "Живая демонстрация",
   "hero.requirements": "Проверьте, сможет ли ваш компьютер запустить Ragon",
   "hero.intro": "Ragon запускает ИИ на вашей собственной машине, без облачной учётной записи.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "Готовый к работе локальный ИИ-движок.",
+  "hero.platforms": "Целиком работает на вашем DGX Spark, Mac с Apple silicon или ПК с AMD Ryzen AI Max."
 }

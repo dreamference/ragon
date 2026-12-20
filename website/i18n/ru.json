@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — На уровне Anthropic и OpenAI, на вашем собственном оборудовании",
- "meta.description": "Полная совместимость с Claude и Codex. Ragon — агент программирования, чат-помощник и настольное приложение на вашем DGX Spark, AMD Ryzen AI Max (Linux или Windows 11) или Mac с Apple silicon. Ничего не уходит в облако: без облачного аккаунта, оплаты за токены и слежки.",
+ "meta.description": "Готовый к работе локальный ИИ-движок. На уровне Anthropic и OpenAI, на вашем собственном оборудовании. Целиком работает на вашем DGX Spark, Mac с Apple silicon или ПК с AMD Ryzen AI Max. Полная совместимость с Claude и Codex.",
  "meta.og_title": "Ragon — На уровне Anthropic и OpenAI, на вашем собственном оборудовании. Полная совместимость с Claude и Codex.",
- "meta.og_description": "Полная совместимость с Claude и Codex. Ragon — агент программирования, чат-помощник и настольное приложение на вашем DGX Spark, AMD Ryzen AI Max (Linux или Windows 11) или Mac с Apple silicon. Ничего не уходит в облако: без облачного аккаунта, оплаты за токены и слежки.",
+ "meta.og_description": "Готовый к работе локальный ИИ-движок. На уровне Anthropic и OpenAI, на вашем собственном оборудовании. Целиком работает на вашем DGX Spark, Mac с Apple silicon или ПК с AMD Ryzen AI Max. Полная совместимость с Claude и Codex.",
  "ui.language": "Язык",
  "ui.theme": "Тема",
  "ui.theme_system": "Системная",

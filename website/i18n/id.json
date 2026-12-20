@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — Setara Anthropic dan OpenAI di perangkat milik Anda sendiri",
- "meta.description": "Sepenuhnya kompatibel dengan Claude dan Codex. Ragon adalah agen pemrograman, asisten obrolan, dan aplikasi desktop yang berjalan di DGX Spark milik Anda, AMD Ryzen AI Max (Linux atau Windows 11), atau Mac Apple silicon. Tidak ada yang dikirim ke cloud: tanpa akun cloud, tanpa tagihan per token, dan tanpa pelacakan.",
+ "meta.description": "Mesin AI lokal yang siap pakai. Setara Anthropic dan OpenAI di perangkat milik Anda sendiri. Berjalan sepenuhnya di DGX Spark, Mac Apple silicon, atau PC AMD Ryzen AI Max milik Anda. Sepenuhnya kompatibel dengan Claude dan Codex.",
  "meta.og_title": "Ragon — Setara Anthropic dan OpenAI di perangkat milik Anda sendiri. Sepenuhnya kompatibel dengan Claude dan Codex.",
- "meta.og_description": "Sepenuhnya kompatibel dengan Claude dan Codex. Ragon adalah agen pemrograman, asisten obrolan, dan aplikasi desktop yang berjalan di DGX Spark milik Anda, AMD Ryzen AI Max (Linux atau Windows 11), atau Mac Apple silicon. Tidak ada yang dikirim ke cloud: tanpa akun cloud, tanpa tagihan per token, dan tanpa pelacakan.",
+ "meta.og_description": "Mesin AI lokal yang siap pakai. Setara Anthropic dan OpenAI di perangkat milik Anda sendiri. Berjalan sepenuhnya di DGX Spark, Mac Apple silicon, atau PC AMD Ryzen AI Max milik Anda. Sepenuhnya kompatibel dengan Claude dan Codex.",
  "ui.language": "Bahasa",
  "ui.theme": "Tema",
  "ui.theme_system": "Sistem",

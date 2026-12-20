@@ -6,5 +6,7 @@
   "hero.demo_pill": "Live-Vorführung",
   "hero.requirements": "Prüfen, ob Ragon auf deinem Gerät läuft",
   "hero.intro": "Ragon führt KI auf deinem eigenen Rechner aus, ohne Cloud-Konto.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "Eine lokale KI-Engine, sofort einsatzbereit.",
+  "hero.platforms": "Läuft vollständig auf Ihrem DGX Spark, Apple-silicon-Mac oder AMD-Ryzen-AI-Max-PC."
 }

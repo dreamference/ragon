@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — Kendi donanımınızda Anthropic ve OpenAI ile aynı seviyede",
- "meta.description": "Claude ve Codex ile tam uyumlu. Ragon, kendi DGX Spark'ınızda, AMD Ryzen AI Max (Linux veya Windows 11) veya Apple silicon Mac üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.",
+ "meta.description": "Hemen kullanıma hazır, yerel bir yapay zekâ motoru. Kendi donanımınızda Anthropic ve OpenAI ile aynı seviyede. Tamamen kendi DGX Spark’ınızda, Apple silicon Mac’inizde veya AMD Ryzen AI Max PC’nizde çalışır. Claude ve Codex ile tam uyumlu.",
  "meta.og_title": "Ragon — Kendi donanımınızda Anthropic ve OpenAI ile aynı seviyede. Claude ve Codex ile tam uyumlu.",
- "meta.og_description": "Claude ve Codex ile tam uyumlu. Ragon, kendi DGX Spark'ınızda, AMD Ryzen AI Max (Linux veya Windows 11) veya Apple silicon Mac üzerinde çalışan bir kodlama ajanı, sohbet yardımcısı ve masaüstü uygulamasıdır. Buluta hiçbir şey gitmez: bulut hesabı, jeton faturası ve izleme yoktur.",
+ "meta.og_description": "Hemen kullanıma hazır, yerel bir yapay zekâ motoru. Kendi donanımınızda Anthropic ve OpenAI ile aynı seviyede. Tamamen kendi DGX Spark’ınızda, Apple silicon Mac’inizde veya AMD Ryzen AI Max PC’nizde çalışır. Claude ve Codex ile tam uyumlu.",
  "ui.language": "Dil",
  "ui.theme": "Tema",
  "ui.theme_system": "Sistem",

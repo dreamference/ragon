@@ -6,5 +6,7 @@
   "hero.demo_pill": "ప్రత్యక్ష డెమో",
   "hero.requirements": "మీ కంప్యూటర్‌లో Ragon నడుస్తుందో లేదో చూడండి",
   "hero.intro": "Ragon మీ స్వంత మెషీన్‌లోనే AI ని నడుపుతుంది, క్లౌడ్ ఖాతా అవసరం లేదు.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "వెంటనే ఉపయోగించగల లోకల్ AI ఇంజిన్.",
+  "hero.platforms": "పూర్తిగా మీ స్వంత DGX Spark, Apple silicon Mac లేదా AMD Ryzen AI Max PC పై నడుస్తుంది."
 }

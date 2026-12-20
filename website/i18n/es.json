@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — Iguala a Anthropic y OpenAI en tu propio hardware",
- "meta.description": "Totalmente compatible con Claude y Codex. Ragon es un agente de programación, asistente de chat y aplicación de escritorio que funciona en tu propio DGX Spark, AMD Ryzen AI Max (Linux o Windows 11) o Mac con Apple silicon. Nada sale a la nube: sin cuenta en la nube, sin cobro por token y sin rastreo.",
+ "meta.description": "Un motor de IA local, listo para usar. Iguale a Anthropic y OpenAI en hardware que usted posee. Se ejecuta íntegramente en su DGX Spark, su Mac con Apple silicon o su PC con AMD Ryzen AI Max. Totalmente compatible con Claude y Codex.",
  "meta.og_title": "Ragon — Iguala a Anthropic y OpenAI en tu propio hardware. Totalmente compatible con Claude y Codex.",
- "meta.og_description": "Totalmente compatible con Claude y Codex. Ragon es un agente de programación, asistente de chat y aplicación de escritorio que funciona en tu propio DGX Spark, AMD Ryzen AI Max (Linux o Windows 11) o Mac con Apple silicon. Nada sale a la nube: sin cuenta en la nube, sin cobro por token y sin rastreo.",
+ "meta.og_description": "Un motor de IA local, listo para usar. Iguale a Anthropic y OpenAI en hardware que usted posee. Se ejecuta íntegramente en su DGX Spark, su Mac con Apple silicon o su PC con AMD Ryzen AI Max. Totalmente compatible con Claude y Codex.",
  "ui.language": "Idioma",
  "ui.theme": "Tema",
  "ui.theme_system": "Sistema",

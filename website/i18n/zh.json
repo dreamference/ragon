@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — 在你自己的硬件上，比肩 Anthropic 和 OpenAI",
- "meta.description": "与 Claude 和 Codex 完全兼容。Ragon 是在你自己的 DGX Spark、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 上运行的编程智能体、聊天助手与桌面应用。不向云端发送任何内容：无需云账户、无按词元计费、无追踪。",
+ "meta.description": "开箱即用的本地 AI 引擎。在你自己的硬件上，比肩 Anthropic 和 OpenAI。完全在你自己的 DGX Spark、Apple silicon Mac 或 AMD Ryzen AI Max PC 上运行。与 Claude 和 Codex 完全兼容。",
  "meta.og_title": "Ragon — 在你自己的硬件上，比肩 Anthropic 和 OpenAI。与 Claude 和 Codex 完全兼容。",
- "meta.og_description": "与 Claude 和 Codex 完全兼容。Ragon 是在你自己的 DGX Spark、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 上运行的编程智能体、聊天助手与桌面应用。不向云端发送任何内容：无需云账户、无按词元计费、无追踪。",
+ "meta.og_description": "开箱即用的本地 AI 引擎。在你自己的硬件上，比肩 Anthropic 和 OpenAI。完全在你自己的 DGX Spark、Apple silicon Mac 或 AMD Ryzen AI Max PC 上运行。与 Claude 和 Codex 完全兼容。",
  "ui.language": "语言",
  "ui.theme": "主题",
  "ui.theme_system": "跟随系统",

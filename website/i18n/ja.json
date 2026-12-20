@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — Anthropic や OpenAI に並ぶ AI を、自分のハードウェアで",
- "meta.description": "Claude と Codex に完全対応。Ragon は自分の DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。",
+ "meta.description": "届いてすぐ使える、ローカル AI エンジン。Anthropic や OpenAI に並ぶ AI を、自分のハードウェアで。お手元の DGX Spark、Apple silicon Mac、AMD Ryzen AI Max PC 上だけで動作します。Claude と Codex に完全対応。",
  "meta.og_title": "Ragon — Anthropic や OpenAI に並ぶ AI を、自分のハードウェアで。Claude と Codex に完全対応。",
- "meta.og_description": "Claude と Codex に完全対応。Ragon は自分の DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。",
+ "meta.og_description": "届いてすぐ使える、ローカル AI エンジン。Anthropic や OpenAI に並ぶ AI を、自分のハードウェアで。お手元の DGX Spark、Apple silicon Mac、AMD Ryzen AI Max PC 上だけで動作します。Claude と Codex に完全対応。",
  "ui.language": "言語",
  "ui.theme": "テーマ",
  "ui.theme_system": "システム",

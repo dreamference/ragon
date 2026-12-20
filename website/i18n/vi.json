@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — Sánh ngang Anthropic và OpenAI trên phần cứng của chính bạn",
- "meta.description": "Tương thích hoàn toàn với Claude và Codex. Ragon là tác nhân lập trình, trợ lý trò chuyện và ứng dụng máy tính chạy ngay trên DGX Spark của bạn, AMD Ryzen AI Max (Linux hoặc Windows 11) hoặc Mac dùng Apple silicon. Không gì rời lên đám mây: không tài khoản đám mây, không tính phí theo token và không theo dõi.",
+ "meta.description": "Engine AI chạy cục bộ, dùng ngay không cần lắp ráp. Sánh ngang Anthropic và OpenAI trên phần cứng của chính bạn. Chạy hoàn toàn trên DGX Spark, máy Mac Apple silicon hoặc PC AMD Ryzen AI Max của bạn. Tương thích hoàn toàn với Claude và Codex.",
  "meta.og_title": "Ragon — Sánh ngang Anthropic và OpenAI trên phần cứng của chính bạn. Tương thích hoàn toàn với Claude và Codex.",
- "meta.og_description": "Tương thích hoàn toàn với Claude và Codex. Ragon là tác nhân lập trình, trợ lý trò chuyện và ứng dụng máy tính chạy ngay trên DGX Spark của bạn, AMD Ryzen AI Max (Linux hoặc Windows 11) hoặc Mac dùng Apple silicon. Không gì rời lên đám mây: không tài khoản đám mây, không tính phí theo token và không theo dõi.",
+ "meta.og_description": "Engine AI chạy cục bộ, dùng ngay không cần lắp ráp. Sánh ngang Anthropic và OpenAI trên phần cứng của chính bạn. Chạy hoàn toàn trên DGX Spark, máy Mac Apple silicon hoặc PC AMD Ryzen AI Max của bạn. Tương thích hoàn toàn với Claude và Codex.",
  "ui.language": "Ngôn ngữ",
  "ui.theme": "Giao diện",
  "ui.theme_system": "Hệ thống",
