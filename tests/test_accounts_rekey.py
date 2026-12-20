@@ -29,8 +29,9 @@ def _legacy_node(tmp_path, kind="signal", identity=NUMBER):
 class _Host:
     """Scripts `sudo -n -u <account> ragon-signal …` and `sudo -n systemctl …`."""
 
-    def __init__(self, number=NUMBER, fail_bind=False, fail=()):
+    def __init__(self, number=NUMBER, fail_bind=False, fail=(), active=True, enabled=True):
         self.number, self.fail_bind, self.fail = number, fail_bind, fail
+        self.active, self.enabled = active, enabled
         self.calls: list[list[str]] = []
         self.bound: list[dict] = []
 
@@ -39,6 +40,9 @@ class _Host:
         code, out = 0, ""
         if command[:3] == ["sudo", "-n", "systemctl"] and command[3] in self.fail:
             return subprocess.CompletedProcess(command, 5, "", "")
+        if command[:3] == ["sudo", "-n", "systemctl"] and command[3] in ("is-active", "is-enabled"):
+            up = self.active if command[3] == "is-active" else self.enabled
+            return subprocess.CompletedProcess(command, 0 if up else 3, "", "")
         if "credential" in command:
             out = json.dumps({"account": self.number, "port": 1}) + "\n"
         elif "account-bind" in command:
@@ -241,13 +245,36 @@ def test_a_unit_that_will_not_stop_is_not_touched(tmp_path):
     assert len(AccountsBindings(store).legacy()) == 1
 
 
-def test_a_unit_that_does_not_start_again_is_a_failure_and_the_binding_stays_legacy(tmp_path):
-    store, _, old = _legacy_node(tmp_path)
+def test_a_unit_that_does_not_start_again_keeps_the_handed_over_key_and_says_so(tmp_path):
+    store, user, old = _legacy_node(tmp_path)
     host = _Host(fail=("start",))
     lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all()
     assert lines[0].startswith("❌") and "did not start again" in lines[0]
+    assert "systemctl start ragon-signal.service" in lines[0]
+    new = host.bound[0]["key"]  # the bridge holds it, so the primary records it
+    assert store.verify_key(old) is None and store.verify_key(new)["user_id"] == user["user_id"]
+    assert AccountsBindings(store).legacy() == []
+
+
+def test_a_retry_starts_a_unit_a_failed_run_left_stopped(tmp_path):
+    store, _, old = _legacy_node(tmp_path)
+    host = _Host(fail_bind=True, active=False)
+    root = _tree(tmp_path, "ragon-signal")
+    assert AccountsRekey(store, root=root, run=host).rekey_all()[0].startswith("❌")
+    assert any(c[3:] == ["start", "ragon-signal.service"] for c in host.calls)  # restarted
+    stopped = _Host(active=False)
+    lines = AccountsRekey(store, root=root, run=stopped).rekey_all()
+    assert lines[0].startswith("✅")
+    assert any(c[3:] == ["start", "ragon-signal.service"] for c in stopped.calls)
+    assert store.verify_key(old) is None
+
+
+def test_a_failed_bind_and_a_failed_restart_are_both_reported(tmp_path):
+    store, _, old = _legacy_node(tmp_path)
+    host = _Host(fail_bind=True, fail=("start",))
+    lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all()
+    assert "account-bind failed" in lines[0] and "did not start again" in lines[0]
     assert store.verify_key(old) is not None and len(AccountsBindings(store).legacy()) == 1
-    assert not any(line.startswith("✅") for line in lines)
 
 
 def test_the_chat_file_is_changed_only_under_the_adapters_lock(tmp_path):
