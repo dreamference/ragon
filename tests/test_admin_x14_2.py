@@ -248,3 +248,58 @@ def test_accounts_node_pairings_are_read_and_removed_from_bindings_json(
     assert _run("chat.discord.off", {})["ok"] is True
     kept = json.loads((cdir / "bindings.json").read_text())["bindings"]
     assert sorted(kept) == ["matrix:@a:b"]
+
+
+def test_discord_setup_again_in_accounts_mode_keeps_legacy_users_clean(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "bindings.v2").write_text("accounts\n")
+    app = "987654321098765432"
+    (cdir / "discord.json").write_text(
+        json.dumps({"token": "d" * 30, "application_id": app, "consented": 1, "users": {}})
+    )
+    (cdir / "bindings.json").write_text(
+        json.dumps({"bindings": {"discord:77": {"username": "ada", "key": "k", "chat": "x"}}})
+    )
+
+    def fake_discord(
+        _root: str, _tok: str, endpoint: str, _body: DiscordPayload | None
+    ) -> DiscordPayload:
+        if endpoint == "GET /users/@me":
+            return {"username": "ragon_dc"}
+        return {"id": app, "bot_public": True}
+
+    monkeypatch.setattr(AdminChatActions, "DISCORD_REQUEST", fake_discord)
+    token = "MTIzNDU2Nzg5MDEyMzQ1Njc4.GhIjKl.MnOpQrStUvWxYz123456"
+    assert _run("chat.discord.setup", {"botToken": token})["ok"] is True
+    assert json.loads((cdir / "discord.json").read_text())["users"] == {}
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]"])
+def test_off_and_remove_fail_retryably_when_the_bindings_store_is_unreadable(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "bindings.v2").write_text("accounts\n")
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
+    (cdir / "discord.json").write_text(json.dumps({"token": "d" * 30, "consented": 1}))
+    (cdir / "bindings.json").write_text(content)
+    monkeypatch.setattr(AdminChatActions, "DISCORD_REQUEST", lambda *_a: [])
+    for action, inputs in (
+        ("chat.telegram.off", {}),
+        ("chat.discord.off", {}),
+    ):
+        res = _run(action, inputs)
+        assert res["ok"] is False and res.get("refused") == "busy", res
+    assert (cdir / "telegram.json").is_file() and (cdir / "discord.json").is_file()
+    assert (cdir / "bindings.json").read_text() == content
+
+
+def test_off_with_no_bindings_file_still_succeeds(chat_home: Path) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
+    assert _run("chat.telegram.off", {})["ok"] is True
