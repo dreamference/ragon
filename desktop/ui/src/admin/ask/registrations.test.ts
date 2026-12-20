@@ -56,6 +56,10 @@ describe("the Ask reference's page side", () => {
     expect(remove).toMatchObject({ proposable: true, scope: "primary" });
   });
 
+  it("registers the Models area's main-model form, so Ask can point at the model control (row 33)", () => {
+    for (const id of ["models/main-model.set", "models/main-model.set.modelName"]) expect(registered).toContain(id);
+  });
+
   it("anchors every form control of every mounted page", () => {
     expect(mounted()).toContain("../pages/accounts/AccountsPage.tsx");
     expect(unregisteredControls(mountedSources(), SHELL_CONTROLS), "register each control with askAnchor(page, id), or data-ask-part for a piece of one")
