@@ -42,6 +42,7 @@ mod text;
 pub mod warm_worker;
 mod wire_json;
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -307,6 +308,8 @@ enum ClaimPhase {
 /// the confirmation names, and the member the review was made from.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct AskBinding {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    picked_nodes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2987,6 +2990,17 @@ async fn run(
     let shown = audit::redact(catalogue, &action, &inputs);
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
     let Some(node) = parts.fleet.nodes().into_iter().find(|known| known.id == raw_node).map(|known| known.id) else {
+        if let Some(id) = ask_id.as_deref() {
+            let mut desk = admin.ask();
+            if matches!(desk.lookup(&caller.user_id, &session, id), ask_actions::Lookup::Found(ticket)
+                if (ticket.node == raw_node || ticket.target == raw_node) && ticket.action == action)
+                && desk.burn(&caller.user_id, id)
+            {
+                drop(desk);
+                admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: ask: stale review".into(), job: None });
+                return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+            }
+        }
         admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: unknown_node".to_string(), job: None });
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
     };
@@ -3218,8 +3232,8 @@ async fn run(
                             }
                         }
                         let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
-                        let picks = ask_actions::picked_nodes(catalogue, &action, &inputs, &nodes);
-                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name || picks.as_ref() != Some(&ticket.picked_nodes) {
+                        let stale_picks = ask_actions::live_picks(catalogue, &action, &inputs, parts.fleet.as_ref()).as_ref() != Some(&ticket.picked_nodes);
+                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name || stale_picks {
                             admin.ask().burn(&caller.user_id, id);
                             return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
                         }
@@ -3267,11 +3281,16 @@ async fn run(
     }
     // A ticket lost by a restart is replaced by what its claim kept (the intent digest proves the same
     // ticket, inputs, target and typed confirmation): pinned members, snapshot and the selected member.
-    let exec_inputs = match (&ask, &recovered) {
+    let mut exec_inputs = match (&ask, &recovered) {
         (Some((_, ticket)), _) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &ticket.members),
         (None, Some(binding)) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &binding.members()),
         _ => inputs.clone(),
     };
+    if let Some(picks) = ask.as_ref().map(|(_, ticket)| &ticket.picked_nodes).or_else(|| recovered.as_ref().map(|binding| &binding.picked_nodes)) {
+        for (field, id) in picks {
+            exec_inputs[field] = json!(id);
+        }
+    }
     let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: exec_inputs, risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let mut claimed = if remember {
         admin.state().peek_for(&receipt_actor, &nonce, &node, &intent, request.job, now, keep)
@@ -3464,6 +3483,7 @@ async fn run(
     let mut prior_phase = ClaimPhase::Reserved;
     if v1_durable {
         let binding = ask.as_ref().map(|(_, ticket)| AskBinding {
+            picked_nodes: ticket.picked_nodes.clone(),
             selected: selected_owned.clone(),
             members: if action == "fleet.run" {
                 ticket.members.iter().map(|member| (member.id.clone(), member.name.clone(), member.revision.clone())).collect()
@@ -3536,6 +3556,17 @@ async fn run(
             state.release(each, None);
         }
     };
+    if let Some((id, ticket)) = &ask
+        && !ticket.picked_nodes.is_empty()
+        && ask_actions::live_picks(catalogue, &action, &inputs, parts.fleet.as_ref()).as_ref() != Some(&ticket.picked_nodes)
+    {
+        admin.ask().burn(&caller.user_id, id);
+        release();
+        if remember {
+            admin.state().forget(&receipt_actor, &nonce);
+        }
+        return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
+    }
     // On disk before anything is handed to the runner: this key (and, for the box, this ticket) may have run.
     let ticket_key = ask.as_ref().map(|(id, _)| ticket_digest(&caller.user_id, id));
     let mut ticket_inserted = false;

@@ -821,6 +821,46 @@ async fn ambiguous_node_picks_require_a_new_review() {
     assert_eq!(runs(&env), 0);
 }
 
+#[tokio::test]
+async fn a_disappearing_execution_node_burns_its_ticket() {
+    let env = env("missing-execution-node", true).await;
+    let card = reviewed(&env, &review("Stop the chat bridge here.", N1, "chat.stop", json!({}))).await;
+    env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Nodes(vec![], N1.into())));
+    let attempt = |nonce| ask_run(N1, "chat.stop", json!({}), nonce, &ticket(&card), Some("studio"));
+    let (status, body) = send(&env, &attempt(1)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert!(audit_text(&env).contains("refused: ask: stale review"));
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", N1));
+    let (_, body) = send(&env, &attempt(2)).await;
+    assert_eq!(refused(&body), "ask_unknown");
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn incomplete_inventory_at_spend_refuses_and_burns_the_review() {
+    struct InterruptedInventory(std::sync::atomic::AtomicBool);
+    impl Fleet for InterruptedInventory {
+        fn nodes(&self) -> Vec<NodeInfo> { fleet("studio", "attic", N1).nodes() }
+        fn primary(&self) -> Option<String> { Some(N1.into()) }
+        fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
+            self.0.swap(false, std::sync::atomic::Ordering::SeqCst).then(|| self.nodes())
+        }
+    }
+    let env = env("incomplete-inventory", true).await;
+    let inputs = json!({ "name": "attic" });
+    let spec = review("Remove node attic without wiping.", N1, "node.remove", inputs.clone());
+    let card = reviewed(&env, &spec).await;
+    env.server.admin.set_parts(|parts| parts.fleet = Arc::new(InterruptedInventory(true.into())));
+    let attempt = |nonce| ask_run(N1, "node.remove", inputs.clone(), nonce, &ticket(&card), Some("attic")).with_step_up("good");
+    let (status, body) = send(&env, &attempt(1)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    let (_, body) = send(&env, &attempt(2)).await;
+    assert_eq!(refused(&body), "ask_unknown");
+    let (status, body) = send(&env, &spec).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
 // Administrators only, live; the accounts-off owner at the node itself keeps the node-name rule.
 
 #[tokio::test]
@@ -1032,7 +1072,7 @@ async fn group_removal_node_wipe_account_purge_and_default_bools_follow_the_page
     assert_eq!(send(&env, &ask_run(N1, "node.remove", wipe.clone(), 9, &ticket(&wipe_card), Some("attic")).with_step_up("good")).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 4);
     let sent = &env.runs.lock().unwrap()[3];
-    assert_eq!((sent.node.as_str(), sent.action.as_str(), sent.step_up, &sent.inputs), (N1, "node.remove", true, &wipe));
+    assert_eq!((sent.node.as_str(), sent.action.as_str(), sent.step_up, &sent.inputs), (N1, "node.remove", true, &json!({ "name": N2, "wipe": true })));
 }
 
 // Rows 72, 76, 80: a destructive action classified `risky` (group removal) needs step-up at the node and
