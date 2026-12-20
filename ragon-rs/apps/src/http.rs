@@ -231,6 +231,21 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn a_download_with_a_bad_length_or_chunk_is_refused_with_its_reason() {
+        let reply = |length: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nabc").into_bytes();
+        for bad in ["", "3x", "-1", "0x3", " +3"] {
+            assert_eq!(parse_download(&reply(bad)).err().as_deref(), Some("bad content length"), "{bad:?}");
+        }
+        assert!(parse_download(&reply("3")).unwrap().body == b"abc");
+        assert_eq!(parse_download(&reply("10")).err().as_deref(), Some("the reply was cut short (3 of 10 bytes)"));
+        assert_eq!(dechunk(b"\r\nabc").err().as_deref(), Some("bad chunk size"));
+        assert_eq!(dechunk(b"zz\r\n").err().as_deref(), Some("bad chunk size"));
+        assert_eq!(dechunk(b"3;ext=1\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        assert_eq!(dechunk(b"5\r\nab").err().as_deref(), Some("truncated chunk"));
+        assert_eq!(dechunk(b"3").err().as_deref(), Some("bad chunk"));
+    }
+
+    #[test]
     fn a_download_keeps_its_bytes_name_and_type() {
         let raw = b"HTTP/1.0 200 OK\r\nX-Ragon-File-Name: a%20b.pdf\r\nX-Ragon-File-Type: application/pdf\r\n\r\n\x00\xff%PDF";
         let got = parse_download(raw).expect("parsed");
