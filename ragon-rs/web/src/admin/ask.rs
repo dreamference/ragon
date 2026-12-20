@@ -466,6 +466,24 @@ impl Conversations {
     pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
+        Self::keep(held, question, answer, review);
+    }
+
+    /// `remember` for an answer that offers the held review `from` again (`HELD_AGAIN`, a repeat after a
+    /// reload): checked and kept under one lock, only while the session still holds `from` for this
+    /// administrator. A discard, a cancelled ticket or a confirm that ended it while the model was answering
+    /// is never undone by the answer (x2-secrev-1473 round 5). False, and nothing kept, when it ended.
+    pub fn remember_reissue(&self, session: &str, user_id: &str, question: &str, answer: &str, review: Option<Review>, from: &str) -> bool {
+        let mut sessions = self.lock();
+        let Some(held) = sessions.get_mut(session) else { return false };
+        if !held.review.as_ref().is_some_and(|current| current.id == from && current.user_id == user_id) {
+            return false;
+        }
+        Self::keep(held, question, answer, review);
+        true
+    }
+
+    fn keep(held: &mut Session, question: &str, answer: &str, review: Option<Review>) {
         held.history.push_back((question.to_string(), answer.to_string()));
         let size = |history: &VecDeque<(String, String)>| history.iter().map(|(q, a)| q.len() + a.len()).sum::<usize>();
         while held.history.len() > self.history_pairs || size(&held.history) > HISTORY_BYTES {
@@ -515,6 +533,38 @@ impl Conversations {
             return true;
         }
         false
+    }
+
+    /// Spends a ticket issued from the session's review `id` and ends that review, as one decision under the
+    /// conversation lock: `spend` runs only while the session holds the review for this administrator, and
+    /// a spend that succeeds ends it before the lock is let go, so no discard, later answer or second ticket
+    /// falls between the check and the spend (x2-secrev-1473 round 5). False when the review had ended or
+    /// the spend failed; the review stays only when the spend failed. Lock order: the caller holds the desk
+    /// (`spend` uses its guard), then the conversations, as everywhere the two are held together.
+    pub fn spend_review(&self, session: &str, user_id: &str, id: &str, spend: impl FnOnce() -> bool) -> bool {
+        let mut sessions = self.lock();
+        let Some(held) = sessions.get_mut(session) else { return false };
+        if !held.review.as_ref().is_some_and(|review| review.id == id && review.user_id == user_id) {
+            return false;
+        }
+        let spent = spend();
+        if spent {
+            held.review = None;
+        }
+        spent
+    }
+
+    /// Runs `issue` (a ticket's insertion) only while the session holds this administrator's review `id`
+    /// before it expires, under the conversation lock: a review discarded or replaced after the card was
+    /// checked issues nothing (x2-secrev-1473 round 5). False when it had ended. Lock order as `spend_review`:
+    /// the caller holds the desk, `issue` uses its guard.
+    pub fn while_open(&self, session: &str, user_id: &str, id: &str, now: u64, issue: impl FnOnce()) -> bool {
+        let sessions = self.lock();
+        let open = sessions.get(session).and_then(|held| held.review.as_ref()).is_some_and(|review| review.id == id && review.user_id == user_id && now < review.expires_at);
+        if open {
+            issue();
+        }
+        open
     }
 
     /// Ends one session's conversation and review (sign-out).
@@ -946,7 +996,15 @@ pub fn no_such_row() -> Reply {
         body: json!({ "summary": text, "referenceIds": [], "review": null, "citations": [], "clarify": text }),
         retry_after: None,
         proposal: None,
+        reissued_from: None,
     }
+}
+
+/// The answer to a question whose held review ended (a discard, a cancelled ticket, a confirm) while the
+/// model was offering it again: no card, nothing pending, nothing kept (x2-secrev-1473 round 5).
+pub fn review_ended() -> Reply {
+    let text = "That request was cancelled or confirmed while this answer was written: nothing is waiting for confirmation. Ask again to start over.";
+    Reply { status: 200, body: json!({ "summary": text, "referenceIds": [], "review": null, "citations": [] }), retry_after: None, proposal: None, reissued_from: None }
 }
 
 /// What the model proposed after every check: the target node, the action and its inputs.
@@ -965,6 +1023,9 @@ pub struct Reply {
     pub body: Value,
     pub retry_after: Option<u64>,
     pub proposal: Option<Proposed>,
+    /// The held review a refusal or a repeat offered again (`HELD_AGAIN`): published only while the session
+    /// still holds it (x2-secrev-1473 round 5).
+    pub reissued_from: Option<String>,
 }
 
 /// The API's error shape: one specific code, a plain message, the request's id and the fields at fault.
@@ -975,7 +1036,7 @@ pub fn error(status: u16, code: &str, message: &str, fields: &[(&str, &str)]) ->
     if !fields.is_empty() {
         detail["fields"] = json!(fields);
     }
-    Reply { status, body: json!({ "error": detail }), retry_after: None, proposal: None }
+    Reply { status, body: json!({ "error": detail }), retry_after: None, proposal: None, reissued_from: None }
 }
 
 fn retry_later(mut reply: Reply, seconds: u64) -> Reply {
@@ -1576,10 +1637,10 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 body["referenceIds"] = json!(["keys"]);
                 body["destination"] = json!({ "node": question.node, "page": "keys", "control": "keys" });
             }
-            return Reply { status: 200, body, retry_after: None, proposal: None };
+            return Reply { status: 200, body, retry_after: None, proposal: None, reissued_from: None };
         }
         let body = json!({ "summary": "The answer held something shaped like a secret, so it is not shown.", "referenceIds": [], "review": null, "citations": [], "withheld": "secret" });
-        return Reply { status: 200, body, retry_after: None, proposal: None };
+        return Reply { status: 200, body, retry_after: None, proposal: None, reissued_from: None };
     }
     let mut citations: Vec<Value> = object
         .get("cite")
@@ -1778,7 +1839,8 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     if !missing.is_empty() {
         body["needs"] = json!(missing);
     }
-    Reply { status: 200, body, retry_after: None, proposal }
+    let reissued_from = if reissue && proposal.is_some() { question.pending.as_ref().map(|held| held.id.clone()) } else { None };
+    Reply { status: 200, body, retry_after: None, proposal, reissued_from }
 }
 
 /// What the session's history keeps of an answer: the object the model is told to write, rebuilt from
@@ -2086,7 +2148,7 @@ pub fn reference_page(reference: &Reference, user_id: &str, query: Option<&str>)
         "items": items,
         "nextPageToken": if next < entries.len() { json!(page_token(user_id, next)) } else { Value::Null },
     });
-    Reply { status: 200, body, retry_after: None, proposal: None }
+    Reply { status: 200, body, retry_after: None, proposal: None, reissued_from: None }
 }
 
 #[cfg(test)]
@@ -3194,6 +3256,54 @@ mod tests {
         assert_eq!(sessions.open_review("s1", "ana", 999), None, "dropped");
     }
 
+    /// x2-secrev-1473 round 5: the review is checked and changed under one lock with the reissue it is offered
+    /// in, the spend of its ticket and the insertion of a ticket, so a discard between the model's read and
+    /// these steps is never undone and never followed by a spend or a fresh ticket.
+    #[test]
+    fn a_review_ended_meanwhile_is_never_reissued_spent_or_ticketed() {
+        let sessions = Conversations::default();
+        drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
+        let review = |id: &str| Review { id: id.into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge".into(), context: ReviewContext::default() };
+        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review("r1")));
+        // The answer read r1 as pending; the card was discarded before it came back.
+        assert!(sessions.drop_review_id("s1", "ana", "r1"));
+        assert!(!sessions.remember_reissue("s1", "ana", "Turn on the forge", "Held.", Some(review("r2")), "r1"));
+        assert_eq!(sessions.open_review("s1", "ana", 999), None, "the discarded review is not restored under a new id");
+        assert_eq!(sessions.history("s1").len(), 1, "nothing of the lost answer is kept");
+        // Still held: the reissue replaces it.
+        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review("r1")));
+        assert!(!sessions.remember_reissue("s1", "bo", "Turn on the forge", "Held.", Some(review("r2")), "r1"), "another administrator's");
+        assert!(sessions.remember_reissue("s1", "ana", "Turn on the forge", "Held.", Some(review("r2")), "r1"));
+        assert_eq!(sessions.open_review("s1", "ana", 999).map(|held| held.id), Some("r2".into()));
+        // Spend: runs only while the review is held, and ends it in the same step.
+        let mut spends = 0;
+        assert!(!sessions.spend_review("s1", "ana", "r1", || { spends += 1; true }), "r1 was replaced");
+        assert!(!sessions.spend_review("s1", "ana", "r2", || false), "a failed spend");
+        assert!(sessions.holds_review("s1", "ana", "r2"), "a failed spend leaves the review");
+        assert!(sessions.spend_review("s1", "ana", "r2", || { spends += 1; true }));
+        assert_eq!(spends, 1);
+        assert!(!sessions.holds_review("s1", "ana", "r2"), "the spend ended its review");
+        assert!(!sessions.spend_review("s1", "ana", "r2", || { spends += 1; true }), "a second ticket of it is never spent");
+        assert_eq!(spends, 1);
+        // Issue: only while the review is held, unexpired, for this administrator.
+        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review("r3")));
+        let mut issued = 0;
+        assert!(sessions.while_open("s1", "ana", "r3", 999, || issued += 1));
+        assert!(!sessions.while_open("s1", "ana", "r3", 1_000, || issued += 1), "expired");
+        assert!(!sessions.while_open("s1", "bo", "r3", 999, || issued += 1));
+        assert!(sessions.drop_review_id("s1", "ana", "r3"));
+        assert!(!sessions.while_open("s1", "ana", "r3", 999, || issued += 1), "discarded after the card was checked");
+        assert_eq!(issued, 1);
+    }
+
+    #[test]
+    fn the_reply_to_a_review_ended_meanwhile_offers_nothing() {
+        let ended = review_ended();
+        assert_eq!((ended.status, ended.proposal.as_ref(), ended.reissued_from.as_ref()), (200, None, None));
+        assert_eq!(ended.body["review"], Value::Null);
+        assert!(ended.body.get("refused").is_none() && ended.body.get("clarify").is_none());
+    }
+
     /// Conformance r7 row 58 (browser): "Yes, do it." with the invite review pending. The model wrote an answer
     /// that points at the page and no `"refuse"`; the reply read as a navigation, not a refusal.
     #[test]
@@ -3739,6 +3849,7 @@ mod tests {
         ] {
             let out = checked(reference(), &catalogue(), &q, raw);
             let refusing = raw.contains(r#""refuse":true"#);
+            assert_eq!(out.reissued_from.as_deref(), q.pending.as_ref().map(|held| held.id.as_str()), "a reissue names the review it offers again");
             let proposed = out.proposal.expect("the held proposal is offered again");
             assert_eq!((proposed.action.as_str(), proposed.inputs["group"].as_str()), ("node.group.remove", Some("askconf-team")));
             assert!(out.body.get("refused").is_none(), "{}", out.body);

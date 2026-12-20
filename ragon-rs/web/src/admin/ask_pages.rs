@@ -226,6 +226,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     let mut reply = checked_object(reference, catalogue, question, kept_to(pick, raw));
     if reply.proposal.as_ref().is_some_and(|proposed| !matches!(pick, Pick::Propose { action } if proposed.action == action)) {
         reply.proposal = None;
+        reply.reissued_from = None;
         if reply.body["summary"].as_str().is_some_and(str::is_empty) {
             reply.body["summary"] = Value::from(NOT_ANSWERED);
         }
