@@ -28,7 +28,9 @@ def _sign(tmp_path: Path, *extra: str) -> tuple[Path, Path]:
     assets.mkdir()
     (assets / "ragon-x86_64-pc-windows-msvc.gz").write_bytes(b"binary")
     (assets / "ragon-x86_64-pc-windows-msvc.sha256sums").write_text("sums\n")
-    subprocess.run([sys.executable, str(HELPER), str(assets), str(tmp_path / "work"), *extra], check=True)
+    subprocess.run(
+        [sys.executable, str(HELPER), str(assets), str(tmp_path / "work"), *extra], check=True
+    )
     return assets, tmp_path / "work"
 
 
@@ -39,9 +41,21 @@ def _verify(assets: Path, work: Path, namespace: str = "ragon-release") -> int:
     signers.write_text(f"ragon-release {key}\n")
     with (assets / "SHA256SUMS").open("rb") as message:
         return subprocess.run(
-            ["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "ragon-release", "-n", namespace,
-             "-s", str(assets / "SHA256SUMS.sig")],
-            stdin=message, capture_output=True,
+            [
+                "ssh-keygen",
+                "-Y",
+                "verify",
+                "-f",
+                str(signers),
+                "-I",
+                "ragon-release",
+                "-n",
+                namespace,
+                "-s",
+                str(assets / "SHA256SUMS.sig"),
+            ],
+            stdin=message,
+            capture_output=True,
         ).returncode
 
 
@@ -68,7 +82,9 @@ def test_a_sha256sums_changed_after_signing_does_not_verify(tmp_path):
 def test_windows_yml_installs_a_signed_release_and_refuses_a_tampered_one():
     data = yaml.safe_load(WINDOWS_YML.read_text())
     found = [
-        s for job in data["jobs"].values() for s in job.get("steps", [])
+        s
+        for job in data["jobs"].values()
+        for s in job.get("steps", [])
         if "sign_fake_release.py" in s.get("run", "")
     ]
     assert len(found) == 1
@@ -76,6 +92,6 @@ def test_windows_yml_installs_a_signed_release_and_refuses_a_tampered_one():
     assert step["shell"] == "powershell"
     run = step["run"]
     assert '"signed", "tampered"' in run and "--tamper" in run
-    assert "-File (Join-Path $work \"$case-keys\\install.ps1\")" in run
+    assert '-File (Join-Path $work "$case-keys\\install.ps1")' in run
     assert 'throw "a correctly signed release did not install"' in run
     assert 'throw "a release whose SHA256SUMS changed after signing installed"' in run

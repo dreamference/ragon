@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -340,6 +341,7 @@ exit 1
     # the one FAKE_ADMIN_HANGUP names; FAKE_NO_VENV is a python3
     # without ensurepip until python3-venv is installed.
     "python3": r"""
+[ -n "$REAL_PYTHON3" ] && exec "$REAL_PYTHON3" "$@"
 if [ "$1 $2" = "-m venv" ]; then
     if [ -n "$FAKE_NO_VENV" ] && [ ! -f "$HOME/venv-installed" ]; then
         mkdir -p "$3";
@@ -1500,6 +1502,98 @@ def test_a_node_reinstalls_a_wheel_of_the_same_version(tmp_path, release_server)
     wheel = [args for args in pip if args[-1].endswith("/dreamference-9.9.9-py3-none-any.whl")]
     assert any("--upgrade" in args and "--no-deps" not in args for args in wheel), pip
     assert any("--force-reinstall" in args and "--no-deps" in args for args in wheel), pip
+
+
+def _real_wheel(folder):
+    """The repository's real wheel, built by setuptools from setup.py (its dependencies not fetched)."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            "--no-deps",
+            "--no-build-isolation",
+            "-q",
+            "--disable-pip-version-check",
+            "-w",
+            str(folder),
+            str(INSTALL_SH.parent),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return next(folder.glob("dreamference-*.whl"))
+
+
+def _installed_satisfies(metadata, requirement):
+    try:
+        return requirement.specifier.contains(metadata.version(requirement.name), prereleases=True)
+    except metadata.PackageNotFoundError:
+        return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh is POSIX")
+def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(tmp_path, release_server):
+    wheel = _real_wheel(tmp_path / "wheel")
+    # The venv install.sh would make, made by the real python; a .pth hands it this interpreter's
+    # packages as the offline wheelhouse of a release bundle would hand it the dependencies.
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    site = next((venv / "lib").glob("python*/site-packages"))
+    (site / "deps.pth").write_text(
+        "\n".join(p for p in sys.path if p.endswith("site-packages")) + "\n"
+    )
+    # Every dependency the wheel declares must exist: it is installed in the test's own environment
+    # (the dev install), at a version that satisfies the wheel's specifier.
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+
+    with zipfile.ZipFile(wheel) as archive:
+        meta = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
+        declared = [
+            Requirement(line.split(":", 1)[1].strip())
+            for line in archive.read(meta).decode().splitlines()
+            if line.startswith("Requires-Dist:")
+        ]
+    unmet = [
+        str(r)
+        for r in declared
+        if r.marker is None or r.marker.evaluate({"extra": ""})
+        if not _installed_satisfies(metadata, r)
+    ]
+    assert not unmet, f"the wheel declares dependencies this environment lacks: {unmet}"
+    assets = binaries(signed=False, node_fit=True)
+    assets[wheel.name] = wheel.read_bytes()
+    bundle = tmp_path / "bundle"
+    (bundle / "wheelhouse").mkdir(parents=True)
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        "--role",
+        "node",
+        "--no-advertise",
+        "--no-host-setup",
+        "--no-model",
+        "--no-app",
+        env_extra={
+            "REAL_PYTHON3": sys.executable,
+            "RAGON_VENV": str(venv),
+            "PIP_NO_INDEX": "1",
+            "PIP_NO_DEPS": "1",
+            "PIP_FIND_LINKS": str(bundle / "wheelhouse"),
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    admin = tmp_path / ".local/bin/ragon-admin"
+    assert admin.is_symlink() and admin.resolve() == (venv / "bin/ragon-admin").resolve()
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    for argv in (["--help"], ["host", "check", "--help"], ["node", "id"]):
+        done = subprocess.run(
+            [str(admin), *argv], env=env, capture_output=True, text=True, cwd=tmp_path
+        )
+        assert done.returncode == 0, (argv, done.stdout[-300:], done.stderr[-600:])
 
 
 def test_node_package_upgrade_runs_guarded_migration_after_installing_the_wheel(
@@ -2721,12 +2815,18 @@ def _real_deb(tmp_path):
     The executable's name and the package's folder under /usr/lib come from desktop/electron/app.json
     (`executable`, `packageName`), the file the Forge config reads them from.
     """
-    app = json.loads((INSTALL_SH.parent / "desktop" / "electron" / "app.json").read_text(encoding="utf-8"))
+    app = json.loads(
+        (INSTALL_SH.parent / "desktop" / "electron" / "app.json").read_text(encoding="utf-8")
+    )
     tree = tmp_path / "debtree"
     folder = tree / "usr" / "lib" / app["packageName"]
     folder.mkdir(parents=True)
-    (folder / app["executable"]).write_text('#!/bin/sh\n[ "$1" = --version ] && echo "Ragon 9.9.9"\n')
-    (folder / "install-sandbox-profile.sh").write_text('#!/bin/sh\necho "profile for $0" >> "$HOME/sandbox.log"\n')
+    (folder / app["executable"]).write_text(
+        '#!/bin/sh\n[ "$1" = --version ] && echo "Ragon 9.9.9"\n'
+    )
+    (folder / "install-sandbox-profile.sh").write_text(
+        '#!/bin/sh\necho "profile for $0" >> "$HOME/sandbox.log"\n'
+    )
     for name in (app["executable"], "install-sandbox-profile.sh"):
         (folder / name).chmod(0o755)
     icons = tree / "usr/share/icons/hicolor/256x256/apps"
@@ -2738,7 +2838,11 @@ def _real_deb(tmp_path):
         "Description: test\n"
     )
     deb = tmp_path / "ragon_9.9.9_arm64.deb"
-    subprocess.run(["dpkg-deb", "--build", "--root-owner-group", str(tree), str(deb)], check=True, capture_output=True)
+    subprocess.run(
+        ["dpkg-deb", "--build", "--root-owner-group", str(tree), str(deb)],
+        check=True,
+        capture_output=True,
+    )
     return deb.read_bytes()
 
 
