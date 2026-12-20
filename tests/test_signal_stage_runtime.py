@@ -3,15 +3,16 @@
 import hashlib
 import importlib.util
 import io
-import stat
-import sys
+import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parent.parent / "ragon-rs" / "signal" / "windows" / "stage_runtime.py"
+SCRIPT = (
+    Path(__file__).resolve().parent.parent / "ragon-rs" / "signal" / "windows" / "stage_runtime.py"
+)
 spec = importlib.util.spec_from_file_location("signal_stage_runtime", SCRIPT)
 stage_runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stage_runtime)
@@ -38,18 +39,31 @@ def make_downloads(root: Path, java=True, dll=True) -> Path:
     return downloads
 
 
-def verifier(root: Path, code: int) -> Path:
-    script = root / "verifier.py"
-    script.write_text(f"#!{sys.executable}\nimport sys\nsys.exit({code})\n")
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
-    return script
+def verifier(root: Path) -> Path:
+    return root / "verifier.exe"
+
+
+def stub_verifier(monkeypatch, code=0):
+    """Replace the signature verifier run; return the recorded calls."""
+    calls = []
+
+    def run(cmd, check=False):
+        calls.append(cmd)
+        if code and check:
+            raise subprocess.CalledProcessError(code, cmd)
+        return subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setattr(stage_runtime.subprocess, "run", run)
+    return calls
 
 
 @pytest.fixture
 def pinned(monkeypatch, tmp_path):
     def build(**kw):
         downloads = make_downloads(tmp_path, **kw)
-        monkeypatch.setattr(stage_runtime, "SIGNAL_SHA", sha(downloads / f"{stage_runtime.SIGNAL}.tar.gz"))
+        monkeypatch.setattr(
+            stage_runtime, "SIGNAL_SHA", sha(downloads / f"{stage_runtime.SIGNAL}.tar.gz")
+        )
         monkeypatch.setattr(stage_runtime, "JRE_SHA", sha(downloads / stage_runtime.JRE))
         install = tmp_path / "install"
         install.mkdir()
@@ -62,17 +76,22 @@ def test_check_accepts_the_pinned_digest_and_rejects_any_other(tmp_path):
     f = tmp_path / "a.bin"
     f.write_bytes(b"abc")
     stage_runtime.check(f, sha(f))
-    with pytest.raises(ValueError, match="a.bin does not match the release pin"):
+    with pytest.raises(ValueError, match=r"a\.bin does not match the release pin"):
         stage_runtime.check(f, "0" * 64)
 
 
-def test_stage_publishes_the_runtime_and_leaves_no_temporary_directory(pinned, tmp_path):
+def test_stage_publishes_the_runtime_and_leaves_no_temporary_directory(
+    pinned, tmp_path, monkeypatch
+):
     install, downloads = pinned()
-    stage_runtime.stage(install, verifier(tmp_path, 0), downloads)
+    calls = stub_verifier(monkeypatch)
+    stage_runtime.stage(install, verifier(tmp_path), downloads)
     runtime = install / "signal-runtime"
     assert (runtime / "jre/bin/java.exe").is_file()
     assert (runtime / "signal-cli/lib/libsignal-client-0.103.0.jar").is_file()
     assert [p.name for p in install.iterdir()] == ["signal-runtime"]
+    assert len(calls) == 1
+    assert calls[0][1] == "verify-signal-cli"
 
 
 def test_stage_refuses_an_existing_runtime_before_touching_the_downloads(tmp_path):
@@ -85,29 +104,31 @@ def test_stage_refuses_an_existing_runtime_before_touching_the_downloads(tmp_pat
 def test_stage_rejects_a_tampered_archive_and_publishes_nothing(pinned, tmp_path, monkeypatch):
     install, downloads = pinned()
     monkeypatch.setattr(stage_runtime, "JRE_SHA", "0" * 64)
+    stub_verifier(monkeypatch)
     with pytest.raises(ValueError, match="does not match the release pin"):
-        stage_runtime.stage(install, verifier(tmp_path, 0), downloads)
+        stage_runtime.stage(install, verifier(tmp_path), downloads)
     assert list(install.iterdir()) == []
 
 
-def test_stage_stops_when_the_signature_verifier_fails(pinned, tmp_path):
-    import subprocess
-
+def test_stage_stops_when_the_signature_verifier_fails(pinned, tmp_path, monkeypatch):
     install, downloads = pinned()
+    stub_verifier(monkeypatch, 1)
     with pytest.raises(subprocess.CalledProcessError):
-        stage_runtime.stage(install, verifier(tmp_path, 1), downloads)
+        stage_runtime.stage(install, verifier(tmp_path), downloads)
     assert list(install.iterdir()) == []
 
 
-def test_stage_requires_the_windows_java_launcher(pinned, tmp_path):
+def test_stage_requires_the_windows_java_launcher(pinned, tmp_path, monkeypatch):
     install, downloads = pinned(java=False)
+    stub_verifier(monkeypatch)
     with pytest.raises(ValueError, match="no Windows Java launcher"):
-        stage_runtime.stage(install, verifier(tmp_path, 0), downloads)
+        stage_runtime.stage(install, verifier(tmp_path), downloads)
     assert list(install.iterdir()) == []
 
 
-def test_stage_requires_the_windows_jni_library(pinned, tmp_path):
+def test_stage_requires_the_windows_jni_library(pinned, tmp_path, monkeypatch):
     install, downloads = pinned(dll=False)
+    stub_verifier(monkeypatch)
     with pytest.raises(ValueError, match="no Windows x64 JNI library"):
-        stage_runtime.stage(install, verifier(tmp_path, 0), downloads)
+        stage_runtime.stage(install, verifier(tmp_path), downloads)
     assert list(install.iterdir()) == []
