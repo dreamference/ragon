@@ -19,7 +19,13 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
   if (!nodeId || !node) throw new Error("set RAGON_GATE_NODE_ID and RAGON_GATE_NODE");
   const exe = packagedApp();
   expect(appVersionLine(exe)).toBe(`Ragon ${process.env.RAGON_GATE_VERSION}`);
-  const env = { RAGON_NODE: node, DREAMFERENCE_VLLM_HOST: node };
+  const env: Record<string, string> = { RAGON_NODE: node, DREAMFERENCE_VLLM_HOST: node };
+  const localHome = process.env.RAGON_GATE_LOCAL_HOME;
+  if (mode === "local") {
+    if (!localHome) throw new Error("set RAGON_GATE_LOCAL_HOME to the disposable web server's home");
+    env.CODEX_HOME = path.join(localHome, ".ragon");
+    expect(fs.existsSync(path.join(env.CODEX_HOME, "web", "server.json")), "local web server state").toBe(true);
+  }
   const login = mode === "local" ? null : credentials(process.env.RAGON_GATE_ADMIN_DIR!);
   let app: DrivenApp | null = null;
   try {
@@ -27,7 +33,14 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
       if (mode === "local") {
         const config = path.join(home, ".config", "dreamference");
         fs.mkdirSync(config, { recursive: true });
-        fs.writeFileSync(path.join(config, "node-id"), nodeId + "\n");
+        const source = path.join(localHome!, ".config", "dreamference");
+        expect(fs.readFileSync(path.join(source, "node-id"), "utf8").trim()).toBe(nodeId);
+        for (const file of ["node-id", "config.toml"]) {
+          fs.copyFileSync(path.join(source, file), path.join(config, file));
+        }
+        const tls = path.join(".local", "share", "dreamference", "tls");
+        fs.mkdirSync(path.join(home, tls), { recursive: true });
+        fs.copyFileSync(path.join(localHome!, tls, "ca.pem"), path.join(home, tls, "ca.pem"));
       }
       if (mode === "cli") {
         const binary = process.env.RAGON_E2E_RAGON;
@@ -35,7 +48,7 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         const codex = path.join(home, ".ragon");
         fs.mkdirSync(codex, { recursive: true });
         const result = spawnSync(binary, ["login", "--username", login!.user, "--password-stdin"], {
-          cwd: home, env: { ...process.env, ...homeEnv(home), ...env, CODEX_HOME: codex },
+          cwd: home, env: { PATH: process.env.PATH, ...homeEnv(home), ...env, CODEX_HOME: codex, XDG_CONFIG_HOME: path.join(home, ".config") },
           input: login!.password + "\n", stdio: ["pipe", "ignore", "ignore"], timeout: 60_000,
         });
         expect(result.status, "candidate CLI sign-in").toBe(0);
