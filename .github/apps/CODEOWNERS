@@ -767,3 +767,5 @@
 /tests/test_accounts_enterprise_recheck_runner_live.py  @dreamference/nodes @dreamference/security
 /tests/test_admin_enterprise_settings.py       @dreamference/nodes
 /tests/test_node_api_command_report.py         @dreamference/nodes
+/tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
+/tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
