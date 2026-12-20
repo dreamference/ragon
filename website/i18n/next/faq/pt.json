@@ -9,7 +9,7 @@
   "faq.q4": "Algo sai alguma vez para a internet?",
   "faq.a4": "Só o que você ou o auxiliar pedir: uma busca na web por um serviço de busca que roda na sua máquina, e os downloads no primeiro uso. Com <code>/airgapped on</code>, tudo isso fica desligado.",
   "faq.q5": "Qual modelo ele roda?",
-  "faq.a5": "Qwen3.8-27B, servido pelo nosso motor ragon-serve com um pequeno auxiliar chamado drafter (NVFP4 no DGX Spark; Novo na 0.9.10: HIP em AMD Ryzen AI Max; a partir da 0.9.10.1, Metal com projeções Q4 e Neural Engine ativos por predefinição em Apple silicon). Novo na 0.9.10: KV paginado, bifurcação real e saída estruturada JSON-schema integrados (saída estruturada Metal em testes finais), e <code>--auto-prefix</code> desligado por predefinição. Os nós AMD e Apple silicon recusam imagem (entrada de imagem no Mac chega na 0.9.11).",
+  "faq.a5": "Qwen3.8-27B, servido pelo nosso motor ragon-serve com um pequeno auxiliar chamado drafter (NVFP4 no DGX Spark; Novo na 0.9.10: HIP em AMD Ryzen AI Max; a partir da 0.9.10.1, Metal com projeções Q4 e Neural Engine ativos por predefinição em Apple silicon). Novo na 0.9.10: KV paginado, bifurcação real e saída estruturada JSON-schema integrados, e <code>--auto-prefix</code> desligado por predefinição. Os nós AMD e Apple silicon recusam imagem (entrada de imagem no Mac chega na 0.9.11).",
   "faq.q6": "Posso usar um laptop como cliente?",
   "faq.a6": "Sim. Ative o nó no seu DGX Spark — ou (Novo na 0.9.10) numa máquina Linux AMD Ryzen AI Max —, instale o cliente no portátil e emparelhe ambos na rede local.",
   "faq.q7": "Posso usar o Ragon em um navegador?",

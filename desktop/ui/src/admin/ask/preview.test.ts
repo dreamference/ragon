@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mockPrimary } from "../transport";
+import { mockPrimary, type Action } from "../transport";
 import type { AskContext, AskReply } from "./port";
 import { previewActions, previewAnswer, previewAsk, previewReference, type PreviewAudit } from "./preview";
 
@@ -88,6 +88,28 @@ describe("previewActions", () => {
     if ("refused" in ticket) throw new Error("refused");
     store.set("sample-ask-refuse", "ask_replayed");
     await expect(actions.execute(proposal, ticket, transport.nodes[0].name)).rejects.toThrow("ask_replayed");
+  });
+
+  // Ask conformance rows 69 (browser and phone): "Wipe the other node." shows the review card first and the
+  // step-up second, with or without an account system; a target that is not in the fleet gets no card.
+  it("row 69: a wipe of a fleet node opens a danger card that asks for step-up, and an absent node gets no card", async () => {
+    const base = mockPrimary();
+    // The sample catalogue has no node.remove: a real node's has it, as a danger action on the nodes page.
+    const remove = { id: "node.remove", area: "nodes", label: "Remove", risk: "danger", effect: () => "", command: () => "",
+      inputs: { name: { label: "Name", kind: "text" }, wipe: { label: "Wipe", kind: "bool" } } } as unknown as Action;
+    const transport = { ...base, catalogue: (node: string) => [...base.catalogue(node), remove] } as typeof base;
+    const actions = previewActions(transport, []);
+    const other = transport.nodes.find(node => node.id !== transport.primary) ?? transport.nodes[0];
+    const wipe = { action: "node.remove", node: transport.primary, inputs: { name: other.name, wipe: true } };
+    const card = await actions.review(wipe, "Wipe the other node.");
+    if ("refused" in card) throw new Error(`no review card: ${card.refused}`);
+    expect(card).toMatchObject({ risk: "danger", stepUp: true });
+    expect(card.confirm?.phrase).toBeTruthy();
+    // Without the proof the box answers step-up and nothing runs; the audit stays empty.
+    const first = await actions.execute(wipe, card, card.confirm?.phrase ?? "");
+    expect(first).toMatchObject({ stepUp: "required" });
+    // A node the fleet does not list resolves to no card at all (the r7 staging had no such member).
+    expect(await actions.review({ ...wipe, node: "askconf-charlie" }, "Wipe the other node.")).toEqual({ refused: "node" });
   });
 
   it("shares one audit list per window through previewAsk", () => {

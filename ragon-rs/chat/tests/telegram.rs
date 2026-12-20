@@ -800,7 +800,7 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     use ragon_chat::hub::{Hub, HubConfig};
     use ragon_chat::matrix::MatrixApi;
     use ragon_web_server::app_server::Launch;
-    use ragon_web_server::auth::{self, DeviceKind};
+    use ragon_web_server::auth;
     use ragon_web_server::server::{self, Config, Server};
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -1285,10 +1285,9 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     tokio::time::timeout(Duration::from_secs(10), connected.recv()).await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // Issue a browser device cookie for the page tab.
-    let (_dev_id, dev_token) =
-        auth::add_device_of(&state_dir, "page", DeviceKind::Browser).unwrap();
-    let page_cookie = format!("{}={dev_token}", auth::DEVICE_COOKIE);
+    // The page tab's credential: the node's own session, as a signed-in browser presents it (a
+    // paired browser's device cookie opens nothing since sign-in replaced pairing).
+    let page_cookie = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
     let origin = format!("http://127.0.0.1:{port}");
     let web_root = format!("http://127.0.0.1:{port}");
     let http = reqwest::Client::new();

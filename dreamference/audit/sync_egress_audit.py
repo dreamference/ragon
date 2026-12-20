@@ -161,6 +161,7 @@ class SyncEgressAudit:
         home = Path(work_dir) / name
         run = Path(work_dir) / f"{name}-run"
         home.mkdir(parents=True, exist_ok=True)
+        (home / ".ragon").mkdir(exist_ok=True)
         run.mkdir(mode=0o700, parents=True, exist_ok=True)
         dropped = ("CODEX_HOME", "DREAMFERENCE_CONFIG_PATH", "DREAMFERENCE_VLLM_HOST")
         env = {key: value for key, value in os.environ.items() if key not in dropped}

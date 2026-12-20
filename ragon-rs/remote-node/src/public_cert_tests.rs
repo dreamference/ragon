@@ -606,3 +606,14 @@ fn on_windows_lego_and_the_served_pair_need_the_installers_folders() {
         result.unwrap();
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn system_run_does_not_wait_for_a_process_left_holding_the_pipes() {
+    let argv = vec!["/bin/sh".to_string(), "-c".to_string(), "echo done; sleep 30 & exit 0".to_string()];
+    let started = Instant::now();
+    let output = SystemRun.run(&argv, &[], Duration::from_secs(60));
+    assert_eq!(output.code, 0);
+    assert_eq!(output.stdout, "done\n");
+    assert!(started.elapsed() < Duration::from_secs(15), "waited {:?}", started.elapsed());
+}

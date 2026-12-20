@@ -175,12 +175,12 @@ fn event(channel: &str, payload: Value) -> Value {
 }
 
 pub async fn run_tab(socket: WebSocket, server: Arc<Server>) {
-    run_tab_with_bridge(socket, server, None, false, false, false).await;
+    run_tab_with_bridge(socket, server, None, None, false, false, false).await;
 }
 
 pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_name: Option<String>) {
     let bridge = device_name.as_deref().is_some_and(ask::is_bridge_device);
-    run_tab_with_bridge(socket, server, None, bridge, false, false).await;
+    run_tab_with_bridge(socket, server, None, None, bridge, false, false).await;
 }
 
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
@@ -190,18 +190,28 @@ pub async fn run_tab_with_bridge(
     socket: WebSocket,
     server: Arc<Server>,
     device_token: Option<String>,
+    browser_device: Option<String>,
     bridge: bool,
     answers: bool,
     watch: bool,
 ) {
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
+    let writer_device = browser_device.clone();
+    let writer_server = server.clone();
+    let (closed, mut writer_closed) = tokio::sync::oneshot::channel::<()>();
     let writer = tokio::spawn(async move {
         while let Some(value) = outgoing.recv().await {
+            if let Some(cookie) = &writer_device
+                && !writer_server.browser_device_alive(cookie).await
+            {
+                break;
+            }
             if to_browser.send(Message::Text(value.to_string().into())).await.is_err() {
                 break;
             }
         }
+        let _ = closed.send(());
     });
     // The launcher's lines while a server this process started gets going.
     let mut stderr = server.app_server.stderr();
@@ -231,7 +241,18 @@ pub async fn run_tab_with_bridge(
         answers,
         watch,
     };
-    while let Some(Ok(frame)) = from_browser.next().await {
+    let mut check_device = tokio::time::interval(Duration::from_secs(30));
+    check_device.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        let frame = tokio::select! {
+            _ = &mut writer_closed => break,
+            _ = check_device.tick(), if browser_device.is_some() => {
+                if let Some(cookie) = &browser_device && !tab.server.browser_device_alive(cookie).await { break; }
+                continue;
+            }
+            frame = from_browser.next() => frame,
+        };
+        let Some(Ok(frame)) = frame else { break };
         let text = match frame {
             Message::Text(text) => text,
             Message::Close(_) => break,
@@ -239,6 +260,11 @@ pub async fn run_tab_with_bridge(
         };
         let Ok(call) = serde_json::from_str::<Value>(text.as_str()) else { continue };
         let id = call.get("call").cloned().unwrap_or(Value::Null);
+        if let Some(cookie) = &browser_device
+            && !tab.server.browser_device_alive(cookie).await
+        {
+            break;
+        }
         if let Some(token) = device_token.as_deref() {
             let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
                 let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));

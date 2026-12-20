@@ -66,10 +66,32 @@ fn read_head(r: &mut BufReader<TcpStream>) -> Result<(u16, bool, Option<usize>),
         if let Some(v) = l.strip_prefix("transfer-encoding:") {
             chunked = v.contains("chunked");
         } else if let Some(v) = l.strip_prefix("content-length:") {
-            len = v.trim().parse().ok();
+            len = Some(v.trim()).filter(|t| t.bytes().all(|b| b.is_ascii_digit())).and_then(|t| t.parse().ok());
         }
     }
     Ok((status, chunked, len))
+}
+
+/// The size on a chunk line; `from_str_radix` takes a leading `+`, so only hex digits count.
+fn chunk_size(line: &str) -> Result<usize, String> {
+    let hex = line.trim().split(';').next().unwrap_or("0");
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad chunk size".into());
+    }
+    usize::from_str_radix(hex, 16).map_err(|_| "bad chunk size".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chunk_size;
+
+    #[test]
+    fn a_chunk_size_is_hex_digits_only() {
+        assert_eq!(chunk_size("1a;ext\r\n"), Ok(26));
+        for bad in ["+5", "-1", "", "\u{661}", "+"] {
+            assert!(chunk_size(bad).is_err(), "{bad:?}");
+        }
+    }
 }
 
 /// Feeds the body to `on_bytes` as it arrives, decoding chunked transfer.
@@ -88,8 +110,7 @@ fn read_body(
             {
                 return Ok(());
             }
-            let n = usize::from_str_radix(size.trim().split(';').next().unwrap_or("0"), 16)
-                .map_err(|_| "bad chunk size")?;
+            let n = chunk_size(&size)?;
             if n == 0 {
                 return Ok(());
             }

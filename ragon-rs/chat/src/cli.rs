@@ -702,9 +702,9 @@ pub async fn run_cli_with_browse_supervised(
         },
         Some("wechat") => match args.get(1).map(String::as_str) {
             Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
-            Some("users") => wechat_users(&dir),
+            Some("users") => wechat_users(&dir, dirs.accounts_mode_for(&environment)),
             Some("remove") => match args.get(2) {
-                Some(which) => wechat_remove(&dir, which),
+                Some(which) => wechat_remove(&dir, which, dirs.accounts_mode_for(&environment)),
                 None => {
                     eprintln!("{USAGE}");
                     2
@@ -1188,8 +1188,17 @@ async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
     }
 }
 
-fn wechat_users(dir: &Path) -> i32 {
+fn wechat_users(dir: &Path, accounts: bool) -> i32 {
     match WechatConfig::load(dir) {
+        // With accounts a user is paired only by a binding; `users` of wechat.json does not count there.
+        Some(_) if accounts => {
+            let users = crate::bindings::Bindings::load(dir).identities("wechat");
+            if users.is_empty() {
+                println!("No paired users: run `ragon chat wechat setup` again.");
+            }
+            users.iter().for_each(|user| println!("{user}"));
+            0
+        }
         Some(config) if !config.users.is_empty() => {
             config.users.iter().for_each(|user| println!("{user}"));
             0
@@ -1205,11 +1214,28 @@ fn wechat_users(dir: &Path) -> i32 {
     }
 }
 
-fn wechat_remove(dir: &Path, which: &str) -> i32 {
+fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
     let Some(mut config) = WechatConfig::load(dir) else {
         eprintln!("WeChat is off.");
         return 1;
     };
+    if accounts {
+        // The poller reads the bindings, not `users`, on a node with accounts: drop the binding.
+        let mut bindings = match crate::bindings::Bindings::try_load(dir) {
+            Ok(bindings) => bindings,
+            Err(err) => { eprintln!("Could not read the pairings: {err}"); return 1; }
+        };
+        if !bindings.remove("wechat", which) {
+            eprintln!("{which} is not paired.");
+            return 1;
+        }
+        if let Err(err) = bindings.save(dir) {
+            eprintln!("{err}");
+            return 1;
+        }
+        println!("{which} can no longer use the bot.");
+        return 0;
+    }
     let before = config.users.len();
     config.users.retain(|user| user != which);
     if config.users.len() == before {
@@ -2269,6 +2295,23 @@ approval_timeout_s = 81
     }
 
     #[test]
+    fn wechat_remove_and_users_follow_the_bindings_on_a_node_with_accounts() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wechat-acc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec!["u@im.wechat".into()] }.save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("wechat", "u@im.wechat", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "wechat:u".into() });
+        bindings.save(&dir).unwrap();
+        // The poller reads the bindings on such a node, so a removal that leaves the binding removes nobody.
+        assert_eq!(wechat_remove(&dir, "u@im.wechat", true), 0);
+        assert!(crate::bindings::Bindings::load(&dir).identities("wechat").is_empty(), "the binding is gone");
+        assert_eq!(wechat_remove(&dir, "u@im.wechat", true), 1, "no longer paired");
+        assert_eq!(wechat_users(&dir, true), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_language_setting_names_one_of_the_three_languages() {
         assert_eq!(chat_language("[chat]\nlanguage = \"ko\"\n"), Some(wechat_ilink::Lang::Ko));
         assert_eq!(chat_language("[chat]\nlanguage = zh\n"), Some(wechat_ilink::Lang::Zh));
@@ -2728,5 +2771,27 @@ approval_timeout_s = 81
         let _ = serve_task.await;
         bot_srv.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_hooks_host_is_read_from_name_or_host_and_only_if_it_is_a_dns_name() {
+        let home = std::env::temp_dir().join(format!("ragon-chat-hooks-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(hooks_host(&home), None, "no file, no host");
+        let folder = crate::hooks::folder(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(crate::hooks::SETTINGS_FILE);
+        let host = |json: &str| {
+            std::fs::write(&file, json).unwrap();
+            hooks_host(&home)
+        };
+        assert_eq!(host(r#"{"host":"bot.example.com"}"#), Some("bot.example.com".to_string()));
+        assert_eq!(host(r#"{"name":"a.example.org","host":"b.example.org"}"#), Some("a.example.org".to_string()), "name wins over host");
+        assert_eq!(host(r#"{"name":5,"host":"b.example.org"}"#), None, "a name that is no string does not fall back");
+        assert_eq!(host(r#"{"host":"localhost"}"#), None, "a bare label is no DNS name");
+        assert_eq!(host(r#"{"host":"-bad.example.com"}"#), None);
+        assert_eq!(host(r#"{"host":"1.2.3.4:80"}"#), None);
+        assert_eq!(host("not json"), None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
