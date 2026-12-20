@@ -803,6 +803,7 @@
 /desktop/ui/src/admin/pages/dashboard/dashboardControls.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/pages/placement/placementReserve.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/pages/placement/placementBody.test.tsx  @dreamference/desktop
+/desktop/ui/src/admin/pages/placement/PlacementBody.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
 /ide/vscode/test/ide-link/                        @dreamference/desktop
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
@@ -849,7 +850,6 @@
 /tests/login_home_driver.js   @dreamference/quality
 /tests/test_login_home_company_handoff.py   @dreamference/quality
 /tests/test_release_windows_sidecars_required.py  @dreamference/release
-/tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
 /tests/test_accounts_cli_binary.py  @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_browser.py  @dreamference/nodes @dreamference/security
 /tests/enterprise_signin_driver.js  @dreamference/nodes @dreamference/security
