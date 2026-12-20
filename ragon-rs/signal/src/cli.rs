@@ -1751,6 +1751,25 @@ fn run_trust_owner(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    /// The argv `ragon web`'s Admin actions run (`dreamference/admin/signal_server_actions.py`; its
+    /// Python test asserts the same fixture), parsed by the real `ragon signal` parser: every command
+    /// is known (a bogus flag is refused only for a command with an argument table) and every flag is
+    /// one that command takes.
+    #[test]
+    fn admin_argv_is_accepted_by_the_real_parser() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/admin_argv.json")).unwrap();
+        let cases = cases.as_array().unwrap();
+        assert!(cases.len() >= 6);
+        for case in cases {
+            let argv: Vec<String> = case["argv"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect();
+            let (command, rest) = (argv[0].as_str(), &argv[1..]);
+            assert_eq!(unexpected_argument(command, rest), None, "{argv:?}");
+            let mut probe = rest.to_vec();
+            probe.push("--no-such-flag".to_string());
+            assert!(unexpected_argument(command, &probe).is_some(), "`{command}` is not a command of `ragon signal`");
+        }
+    }
+
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
     }
