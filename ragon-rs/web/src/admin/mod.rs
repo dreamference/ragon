@@ -1779,7 +1779,11 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
     if reply.status == 200 {
         let review = reply.proposal.clone().map(|proposed| ask::Review {
             id: format!("rv-{}", crate::auth::random_hex(16)),
-            expires_at: now + ask::REVIEW_LIFETIME_S,
+            expires_at: if reply.reissued_from.is_some() {
+                question.pending.as_ref().map_or(now, |source| source.expires_at)
+            } else {
+                now + ask::REVIEW_LIFETIME_S
+            },
             user_id: caller.user_id.clone(),
             node: proposed.node,
             action: proposed.action,
@@ -1795,7 +1799,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         let kept = match (kept, reply.reissued_from.clone()) {
             (said, Some(from)) => {
                 let said = said.unwrap_or_else(|| ask::history_turn(&reply));
-                server.admin.conversations.remember_reissue(&session, &caller.user_id, &question.words, &said, review, &from)
+                server.admin.conversations.remember_reissue(&session, &caller.user_id, &question.words, &said, review, &from, || server.admin.clock.now())
             }
             (Some(said), None) => {
                 server.admin.conversations.remember(&session, &question.words, &said, review);
@@ -3577,9 +3581,9 @@ async fn run(
             match ticket.review.as_deref() {
                 Some(from) => {
                     let mut desk = admin.ask();
-                    admin.conversations.spend_review(&session, &caller.user_id, from, || desk.spend(&caller.user_id, id, &nonce))
+                    admin.conversations.spend_review(&session, &caller.user_id, from, || desk.spend(&caller.user_id, id, &nonce, || admin.clock.now()))
                 }
-                None => admin.ask().spend(&caller.user_id, id, &nonce),
+                None => admin.ask().spend(&caller.user_id, id, &nonce, || admin.clock.now()),
             }
         }
         None => true,
@@ -3595,6 +3599,9 @@ async fn run(
             if admin.set_v1_phase(state_dir, &request.request_key, prior_phase, None, ticket, now).is_err() {
                 eprintln!("ragon web: a refused submission's claim could not be written back");
             }
+        }
+        if ask.as_ref().is_some_and(|(_, ticket)| admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME) {
+            return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
         }
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
     }
