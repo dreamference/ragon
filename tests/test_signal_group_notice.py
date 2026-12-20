@@ -21,4 +21,3 @@ def test_the_notice_says_what_the_spec_requires():
     assert "without storing or forwarding it, but it has read it" in text
     assert '"Ragon:" prefix' in text
     assert "A mention of you is the tag" in text
-
