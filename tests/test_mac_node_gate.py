@@ -591,7 +591,12 @@ def test_client_g3_pairs_with_the_ragon_cli_not_ragon_admin(tmp_path: Path) -> N
     out.mkdir()
     proc = subprocess.run(
         ["bash", str(TWIN), "--node", "gate-box", "--checks", "G3", "--evidence", str(out)],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
     assert "RAGON node pair gate-box" in _ran(tmp_path), proc.stdout + proc.stderr
     assert "command not found" not in proc.stderr and "ragon-admin" not in proc.stdout
