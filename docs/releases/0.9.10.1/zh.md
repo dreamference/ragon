@@ -4,7 +4,7 @@
 
 ### 你将获得什么
 
-- **Windows 节点：** `install.ps1 -Role node` 将节点安装为 Windows 服务，随 PC 启动，无需任何人登录。客户端在专用网络上发现它、与它配对、在其上运行作业，并向它提交夜间任务（Night Shift）；DGX Spark 节点可以把自己的模型复制给它（`sync-model`，中断后按哈希续传）。当 PC 内存不足时，该服务会停止引擎，内存恢复后再重新启动它。
+- **Windows 节点：** `install.ps1 -Role node` 将节点安装为 Windows 服务，随 PC 启动，无需任何人登录。客户端在专用网络上发现它、与它配对、在其上运行作业，并向它提交夜间任务（Night Shift）；DGX Spark 节点可以把自己的模型复制给它（`node sync-model`，中断后按哈希续传）。当 PC 内存不足时，该服务会停止引擎，内存恢复后再重新启动它。
 - **Apple silicon Mac 节点：** 在 `macOS 27.2` 或更高版本上，`install.sh --role node` 将节点安装为系统服务，随 Mac 启动，无需任何人登录，并在端口 `8000` 上向你的本地网络提供模型。
 - **从每个客户端配对和使用夜间任务（Night Shift）：** Linux、macOS 和 Windows 客户端只用 `ragon` 即可与节点配对并向它提交夜间任务，无需 `ragon-admin`。
 
