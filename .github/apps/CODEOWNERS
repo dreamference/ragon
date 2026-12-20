@@ -770,3 +770,5 @@
 /tests/test_node_api_command_report.py         @dreamference/nodes
 /tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
 /tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
+/tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
+/tests/signin_page_driver.js  @dreamference/nodes @dreamference/security
