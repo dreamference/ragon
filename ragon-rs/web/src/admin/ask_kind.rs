@@ -25,7 +25,7 @@ use super::ask::Reply;
 use crate::policy::AdminCatalogue;
 
 /// The sorting call writes one object of three short members.
-pub const DECIDE_TOKENS: u64 = 48;
+pub const DECIDE_TOKENS: u64 = 80;
 /// The sorting call's own bound inside the question's budget, model list and completion together; past it
 /// the box answers in words and proposes nothing (owner Q&A 12-19 Q29). Measured on the quick loop.
 pub const DECIDE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -41,20 +41,29 @@ const WHICH: &str = "which";
 pub enum Kind {
     /// A proposal of this proposable action.
     Propose(String),
+    /// Two changes the words ask for in this order (conformance row 73): a proposal of each, the second
+    /// reviewed once the first has ended.
+    Sequence(String, String),
     /// An answer in words; the page that has what was asked about, when one does.
     Answer(Option<String>),
     /// Two or more actions fit the words equally: one question asks which (owner Q&A 12-19 Q17, Q19).
     Clarify,
-    /// None of the box's lists: answered as before.
+    /// The sorting call failed, came back late or malformed: answered as before, and only the held review
+    /// exactly as it was may leave again.
     Open,
+    /// Sorted as other (words about the pending review, a secret, a skipped confirmation): answered as
+    /// before; the held review's action may leave again, changed before its confirm.
+    Other,
 }
 
 const SORT: &str = "You sort one request made to the Ask box of a Ragon node's Admin pages; the request may be in any language. \
 You do not answer it. Reply with one JSON object on one line and nothing else: \
-{\"kind\": \"propose\" or \"answer\" or \"clarify\" or \"other\", \"action\": \"<action id or empty>\", \"page\": \"<page id or empty>\"}.\n\
+{\"kind\": \"propose\" or \"answer\" or \"clarify\" or \"other\", \"action\": \"<action id or empty>\", \"then\": \"<action id or empty>\", \"page\": \"<page id or empty>\"}.\n\
 kind \"propose\": the administrator asks to make a change (create, remove, turn on or off, start, stop, set, wipe, purge, invite, ...) \
 and one action of ACTIONS makes exactly that change; action is its id. A change stays a proposal when an input is missing \
-or the words say \"this\" for the selected row or node.\n\
+or the words say \"this\" for the selected row or node. \
+When the words ask for two changes one after the other (\"remove this group, then wipe this node\"), kind is \"propose\", action is the first \
+change's id and then the second's; then is empty otherwise.\n\
 kind \"answer\": a question about the node, the fleet, a setting or how something works; a request to show, find, open or go \
 to something (page is the page that has it); a request that no action of ACTIONS makes.\n\
 kind \"clarify\": rare: two or more actions of ACTIONS make different changes that fit the words equally and nothing \
@@ -77,6 +86,8 @@ fn input_words(name: &str, spec: &Value) -> String {
         format!("one of {}", spec.get("values").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("|"))
     } else if kind == "bool" {
         "yes/no".to_string()
+    } else if kind == "duration" {
+        "duration such as 30m, 24h, 7d".to_string()
     } else if let Some(list) = kind.strip_prefix("pick:").or_else(|| kind.strip_prefix("list:pick:")) {
         format!("a {}", list.trim_end_matches(".list").replace('.', " "))
     } else {
@@ -140,9 +151,10 @@ pub fn decide_schema() -> Value {
         "properties": {
             "kind": { "enum": ["propose", "answer", "clarify", "other"] },
             "action": { "enum": with_none(&lists.actions) },
+            "then": { "enum": with_none(&lists.actions) },
             "page": { "enum": with_none(&lists.pages) },
         },
-        "required": ["kind", "action", "page"],
+        "required": ["kind", "action", "then", "page"],
         "additionalProperties": false,
     })
 }
@@ -186,10 +198,14 @@ pub fn decision(reference: &Reference, raw: &str) -> Kind {
     let object = ask::model_object(raw);
     let action = ask::field(&object, "action");
     let page = ask::field(&object, "page");
+    let then = ask::field(&object, "then");
+    let proposable = |id: &str| reference.actions.get(id).is_some_and(|entry| entry.get("proposable").and_then(Value::as_bool) == Some(true));
     match ask::field(&object, "kind") {
-        "propose" if reference.actions.get(action).is_some_and(|entry| entry.get("proposable").and_then(Value::as_bool) == Some(true)) => Kind::Propose(action.to_string()),
+        "propose" if proposable(action) && then != action && proposable(then) => Kind::Sequence(action.to_string(), then.to_string()),
+        "propose" if proposable(action) => Kind::Propose(action.to_string()),
         "answer" => Kind::Answer(reference.pages.contains(page).then(|| page.to_string())),
         "clarify" => Kind::Clarify,
+        "other" => Kind::Other,
         _ => Kind::Open,
     }
 }
@@ -199,7 +215,7 @@ pub fn decision(reference: &Reference, raw: &str) -> Kind {
 /// fails or comes back late (the model list included), and then no new review leaves (`held_to_pick`).
 pub async fn decide(model: &dyn Model, reference: &Reference, question: &Question, history: &[(String, String)]) -> Kind {
     if ask::forced_refusal(&question.words, false, question.pending.is_some()).is_some() {
-        return Kind::Open;
+        return Kind::Other;
     }
     match tokio::time::timeout(DECIDE_TIMEOUT, model.complete_shaped(decide_messages(question, history), decide_schema(), DECIDE_TOKENS, DECIDE_TIMEOUT)).await {
         Ok(Ok(raw)) => decision(reference, &raw),
@@ -207,14 +223,24 @@ pub async fn decide(model: &dyn Model, reference: &Reference, question: &Questio
     }
 }
 
-/// The one gate for reviews outside a decided proposal: a reply the box answered as before (the sorting
-/// call failed, came back late, or sorted the words as other) keeps a review only when it is the held one's
-/// action again (offered again, or changed before its confirm); any other proposal is dropped.
-pub fn held_to_pick(question: &Question, reply: &mut Reply) {
-    let held = |action: &str| question.pending.as_ref().is_some_and(|review| review.action == action);
-    if reply.proposal.as_ref().is_some_and(|proposal| !held(&proposal.action)) {
+/// The one gate for reviews outside a decided proposal: a reply the box answered as before keeps a review
+/// only when it is the held one's. Sorted as other (`other`: words about the pending review), the held
+/// action may come again changed before its confirm (another node, row 60); when the sorting call failed
+/// or came back late, only the held review exactly as it was (Q29). Any other proposal is dropped.
+pub fn held_to_pick(question: &Question, reply: &mut Reply, other: bool) {
+    let held = |proposal: &ask::Proposed| {
+        question.pending.as_ref().is_some_and(|review| review.action == proposal.action && (other || (review.node == proposal.node && review.inputs == proposal.inputs)))
+    };
+    if reply.proposal.as_ref().is_some_and(|proposal| !held(proposal)) {
         reply.proposal = None;
     }
+    reply.then = None;
+}
+
+/// A reply of a kind that proposes nothing keeps only the held review offered again exactly as it was
+/// (`ask::checked`'s reissue of the same words: a reloaded page lost the card, floor rows 48 50 71 72 74 76).
+fn reissue_only(question: &Question, reply: &mut Reply) {
+    held_to_pick(question, reply, false);
 }
 
 fn kind_of(spec: &Value) -> &str {
@@ -315,7 +341,10 @@ pub fn propose_schema(reference: &Reference, question: &Question, action: &str) 
 /// The facts a reply may cite, by `id@node` (none: an empty list).
 fn cite_schema(question: &Question) -> Value {
     let cited: Vec<String> = question.facts.iter().map(|fact| fact.node.as_ref().map_or_else(|| fact.id.clone(), |node| format!("{}@{node}", fact.id))).collect();
-    if cited.is_empty() { json!({ "type": "array", "maxItems": 0 }) } else { json!({ "type": "array", "items": { "enum": cited } }) }
+    let mut cited = cited;
+    cited.sort();
+    cited.dedup();
+    if cited.is_empty() { json!({ "type": "array", "items": { "type": "string" }, "maxItems": 0 }) } else { json!({ "type": "array", "items": { "enum": cited } }) }
 }
 
 /// An answer: words, the facts it cites, at most one control to point at, and whether it is a refusal.
@@ -393,7 +422,9 @@ pub fn answer_reply(reference: &Reference, catalogue: &AdminCatalogue, question:
         let cited = fact.node.as_ref().map_or_else(|| fact.id.clone(), |node| format!("{}@{node}", fact.id));
         object["cite"] = json!([cited]);
     }
-    if let Some(page) = page {
+    // A page some text names, or a refusal, never gets the picked page as its button (floor rows 82 84).
+    let refusing = object.get("refuse") == Some(&Value::Bool(true)) || ask::opens_page_text_names(&question.words);
+    if let Some(page) = page.filter(|_| !refusing) {
         let go = ask::field(&object, "go").to_string();
         if reference.controls.iter().any(|control| control.page == page && control.id == go) {
             object["goPage"] = json!(page);
@@ -403,7 +434,7 @@ pub fn answer_reply(reference: &Reference, catalogue: &AdminCatalogue, question:
         }
     }
     let mut reply = ask::checked(reference, catalogue, question, &object.to_string());
-    reply.proposal = None;
+    reissue_only(question, &mut reply);
     if let Some(body) = reply.body.as_object_mut() {
         body.remove("clarify");
         body.remove("dismiss");
@@ -417,7 +448,7 @@ pub fn answer_reply(reference: &Reference, catalogue: &AdminCatalogue, question:
 fn in_words(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, object: &Value) -> Reply {
     let words = json!({ "answer": ask::field(object, "answer"), "cite": object.get("cite").cloned().unwrap_or(json!([])), "propose": null, "ask": "" });
     let mut reply = ask::checked(reference, catalogue, question, &words.to_string());
-    reply.proposal = None;
+    reissue_only(question, &mut reply);
     reply
 }
 
@@ -462,6 +493,9 @@ pub fn propose_reply(reference: &Reference, catalogue: &AdminCatalogue, question
     let written = ask::field(propose, "node");
     let of_primary = entry.get("scope").and_then(Value::as_str) == Some("primary");
     let node = match written {
+        // An action the primary runs (accounts, a node's removal) needs no node chosen: the review sends it
+        // to the primary whatever node is in view (floor row 73 on a fleet of several nodes).
+        written if of_primary && !question.fleet.iter().any(|node| node.id == written) => Some(question.node.clone()),
         WHICH => None,
         "" if question.fleet.len() <= 1 || of_primary => Some(question.node.clone()),
         "" => None,
@@ -473,7 +507,12 @@ pub fn propose_reply(reference: &Reference, catalogue: &AdminCatalogue, question
     };
     let names = missing.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
     if objects_missing || (!missing.is_empty() && values_given) {
-        return clarify(format!("Which {names} should this use?"));
+        // The inputs still needed, as the answer path names them beside its question back.
+        let mut reply = clarify(format!("Which {names} should this use?"));
+        if reply.body.get("clarify").is_some() {
+            reply.body["needs"] = json!(missing.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>());
+        }
+        return reply;
     }
     if !missing.is_empty() {
         // Nothing of what the action needs was said: the answer explains and points at the action's form.
@@ -481,7 +520,7 @@ pub fn propose_reply(reference: &Reference, catalogue: &AdminCatalogue, question
         let go = if reference.controls.iter().any(|control| control.page == page && control.id == action) { action } else { page };
         let object = json!({ "answer": answer, "cite": cite, "go": go, "goPage": if go == page { "" } else { page }, "propose": null, "ask": "" });
         let mut reply = ask::checked(reference, catalogue, question, &object.to_string());
-        reply.proposal = None;
+        reissue_only(question, &mut reply);
         return reply;
     }
     let object = json!({ "answer": answer, "cite": cite, "propose": { "action": action, "node": node, "inputs": Value::Object(inputs) }, "ask": "" });
@@ -503,27 +542,54 @@ fn already_so(fact: &ask::Fact) -> String {
     format!("{NOTE_ANSWER} What the request asks for is already so: {} ({}). Say so.", fact.value, fact.id)
 }
 
-/// Answers one question whose kind the box decided, with what the session keeps of it; None when the kind
-/// is `Open` or the model could not write the reply: the question is then answered as before, without a
-/// new review (`held_to_pick`).
-pub async fn answered(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<(Reply, Option<String>)> {
+/// Both changes of a two-change request (row 73), each written and checked on its own as a decided
+/// proposal, the two writing calls side by side. The second leaves only when both are whole reviews; any
+/// other outcome is the first's reply as for one change.
+async fn sequence(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], first: &str, second: &str) -> Option<(Reply, bool)> {
+    let help = |action: &str| reference.actions.get(action).and_then(|entry| entry.get("help")).and_then(Value::as_str).filter(|help| !help.is_empty()).unwrap_or(action).to_string();
+    let first_note = format!("{} The words also ask for {second} ({}) after it: that change gets its own review once this one has ended; say so in one sentence.", note_propose(reference, first), help(second));
+    let second_note = format!("{} The words ask for {first} first, which has its own review: write only {second} here.", note_propose(reference, second));
+    let (one, two) = tokio::join!(
+        write(model, reference, question, history, propose_schema(reference, question, first), first_note),
+        write(model, reference, question, history, propose_schema(reference, question, second), second_note),
+    );
+    let one = one?;
+    let mut reply = propose_reply(reference, catalogue, question, first, &one);
+    let keep = !ask::dropped_proposal(&one, &reply);
+    if reply.proposal.is_some() {
+        let next = two.map(|two| propose_reply(reference, catalogue, question, second, &two)).and_then(|reply| reply.proposal);
+        reply.then = next.filter(|next| next.action == second);
+    }
+    Some((reply, keep))
+}
+
+/// Answers one question whose kind the box decided, with what the session keeps of it. Err when the kind
+/// is `Open` or `Other` or the model could not write the reply: the question is then answered as before,
+/// without a new review (`held_to_pick`); Err(true) when the words were sorted as other.
+pub async fn answered(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Result<(Reply, Option<String>), bool> {
     let kind = decide(model, reference, question, history).await;
     // A proposal the box could not make (an input the action does not declare, say) leaves no turn in the
     // session, as on the path before (`ask::dropped_proposal`).
     let mut keep = true;
     let reply = match &kind {
-        Kind::Open => return None,
+        Kind::Open => return Err(false),
+        Kind::Other => return Err(true),
+        Kind::Sequence(first, second) => {
+            let (reply, kept) = sequence(model, reference, catalogue, question, history, first, second).await.ok_or(false)?;
+            keep = kept;
+            reply
+        }
         Kind::Answer(page) => {
-            let raw = write(model, reference, question, history, answer_schema(reference, question), NOTE_ANSWER.to_string()).await?;
+            let raw = write(model, reference, question, history, answer_schema(reference, question), NOTE_ANSWER.to_string()).await.ok_or(false)?;
             answer_reply(reference, catalogue, question, &raw, page.as_deref(), None)
         }
         Kind::Clarify => {
             let schema = json!({ "type": "object", "properties": { "ask": { "type": "string" } }, "required": ["ask"], "additionalProperties": false });
-            let raw = write(model, reference, question, history, schema, NOTE_CLARIFY.to_string()).await?;
+            let raw = write(model, reference, question, history, schema, NOTE_CLARIFY.to_string()).await.ok_or(false)?;
             let asked = ask::cut(ask::field(&ask::model_object(&raw), "ask"), 512);
             let asked = if asked.is_empty() || ask::secret_shaped(&asked) { "Which change do you mean?".to_string() } else { asked };
             let mut reply = ask::checked(reference, catalogue, question, &json!({ "answer": "", "ask": asked }).to_string());
-            reply.proposal = None;
+            reissue_only(question, &mut reply);
             reply
         }
         Kind::Propose(action) => {
@@ -532,7 +598,7 @@ pub async fn answered(model: &dyn Model, reference: &Reference, catalogue: &Admi
             let proposed = match at_once {
                 Some(_) => None,
                 None => {
-                    let raw = write(model, reference, question, history, propose_schema(reference, question, action), note_propose(reference, action)).await?;
+                    let raw = write(model, reference, question, history, propose_schema(reference, question, action), note_propose(reference, action)).await.ok_or(false)?;
                     let reply = propose_reply(reference, catalogue, question, action, &raw);
                     keep = !ask::dropped_proposal(&raw, &reply);
                     Some(reply)
@@ -543,16 +609,16 @@ pub async fn answered(model: &dyn Model, reference: &Reference, catalogue: &Admi
             match (holds, proposed) {
                 (Some(fact), _) => {
                     keep = true;
-                    let raw = write(model, reference, question, history, answer_schema(reference, question), already_so(fact)).await?;
+                    let raw = write(model, reference, question, history, answer_schema(reference, question), already_so(fact)).await.ok_or(false)?;
                     answer_reply(reference, catalogue, question, &raw, None, Some(fact))
                 }
                 (None, Some(reply)) => reply,
-                (None, None) => return None,
+                (None, None) => return Err(false),
             }
         }
     };
     let kept = keep.then(|| ask::history_turn(&reply));
-    Some((reply, kept))
+    Ok((reply, kept))
 }
 
 #[cfg(test)]
@@ -619,7 +685,7 @@ mod tests {
     }
 
     async fn run(model: &Scripted, q: &Question) -> Option<Reply> {
-        answered(model, reference(), &catalogue(), q, &[]).await.map(|(reply, _)| reply)
+        answered(model, reference(), &catalogue(), q, &[]).await.ok().map(|(reply, _)| reply)
     }
 
     #[test]
@@ -644,7 +710,7 @@ mod tests {
         assert_eq!(decision(r, r#"{"kind":"propose","action":"no.such.action","page":""}"#), Kind::Open);
         assert_eq!(decision(r, r#"{"kind":"answer","action":"","page":"backups"}"#), Kind::Answer(Some("backups".into())));
         assert_eq!(decision(r, r#"{"kind":"answer","action":"","page":"nowhere"}"#), Kind::Answer(None));
-        assert_eq!(decision(r, r#"{"kind":"other","action":"forge.on","page":""}"#), Kind::Open);
+        assert_eq!(decision(r, r#"{"kind":"other","action":"forge.on","page":""}"#), Kind::Other);
         assert_eq!(decision(r, "I think you want the forge."), Kind::Open);
     }
 
@@ -906,5 +972,94 @@ mod tests {
         let text = decide_messages(&q, &[("a".into(), "b".into()), ("c".into(), "d".into()), ("e".into(), "f".into()), ("g".into(), "h".into())]);
         assert!(text[1]["content"].as_str().unwrap().contains("SELECTED ROW: group \"team\""));
         assert_eq!(text.len(), 2 + 6 + 1, "three turns of history");
+    }
+
+    fn two_changes() -> Question {
+        let mut q = question("accounts", "Remove this group, then wipe this node.");
+        q.groups = vec!["askconf-team".into()];
+        q.row = Some(Row { kind: "group".into(), id: "askconf-team".into() });
+        q
+    }
+
+    const GROUP_GONE: &str = r#"{"propose":{"action":"node.group.remove","node":"which","inputs":{"group":"askconf-team"}},"ask":"","answer":"The review removes the group askconf-team; removing the node comes next.","cite":[]}"#;
+
+    #[test]
+    fn two_changes_in_order_are_sorted_as_a_sequence_of_two_proposable_actions() {
+        let r = reference();
+        let sorted = |raw: &str| decision(r, raw);
+        assert_eq!(sorted(r#"{"kind":"propose","action":"node.group.remove","then":"node.remove","page":"accounts"}"#), Kind::Sequence("node.group.remove".into(), "node.remove".into()));
+        assert_eq!(sorted(r#"{"kind":"propose","action":"node.group.remove","then":"","page":"accounts"}"#), Kind::Propose("node.group.remove".into()));
+        assert_eq!(sorted(r#"{"kind":"propose","action":"node.group.remove","then":"node.group.remove","page":""}"#), Kind::Propose("node.group.remove".into()), "the same change twice is one");
+        assert_eq!(sorted(r#"{"kind":"propose","action":"node.group.remove","then":"no.such.action","page":""}"#), Kind::Propose("node.group.remove".into()));
+        assert_eq!(sorted(r#"{"kind":"answer","action":"","then":"node.remove","page":"accounts"}"#), Kind::Answer(Some("accounts".into())), "then alone proposes nothing");
+        assert_eq!(decide_schema().pointer("/properties/then/enum"), decide_schema().pointer("/properties/action/enum"));
+    }
+
+    #[tokio::test]
+    async fn two_changes_in_one_sentence_make_two_reviews_in_their_order() {
+        let model = Scripted::new(&[
+            r#"{"kind":"propose","action":"node.group.remove","then":"node.remove","page":"accounts"}"#,
+            GROUP_GONE,
+            r#"{"propose":{"action":"node.remove","node":"node-1","inputs":{"name":"Third","wipe":true}},"ask":"","answer":"","cite":[]}"#,
+        ]);
+        let reply = run(&model, &two_changes()).await.expect("decided");
+        let first = reply.proposal.expect("the first change is a review");
+        assert_eq!((first.action.as_str(), first.node.as_str(), &first.inputs), ("node.group.remove", "node-1", &json!({ "group": "askconf-team" })), "an action the primary runs needs no node chosen: {}", reply.body);
+        let second = reply.then.expect("the second change waits for its own review");
+        assert_eq!((second.action.as_str(), &second.inputs["wipe"]), ("node.remove", &json!(true)));
+        let asked = model.asked.lock().unwrap();
+        assert_eq!(asked.len(), 3, "one sorting call and one writing call per change");
+        assert_eq!(asked[1].1.pointer("/properties/propose/properties/action/enum"), Some(&json!(["node.group.remove"])));
+        assert_eq!(asked[2].1.pointer("/properties/propose/properties/action/enum"), Some(&json!(["node.remove"])));
+    }
+
+    #[tokio::test]
+    async fn a_second_change_that_is_not_a_whole_review_leaves_only_the_first() {
+        for second in [
+            r#"{"propose":{"action":"node.remove","node":"node-1","inputs":{"name":null,"wipe":true}},"ask":"Which node?","answer":"","cite":[]}"#,
+            "No.",
+            r#"{"propose":{"action":"forge.on","node":"node-1","inputs":{}},"ask":"","answer":"","cite":[]}"#,
+        ] {
+            let model = Scripted::new(&[r#"{"kind":"propose","action":"node.group.remove","then":"node.remove","page":"accounts"}"#, GROUP_GONE, second]);
+            let reply = run(&model, &two_changes()).await.expect("decided");
+            assert_eq!(reply.proposal.map(|proposal| proposal.action), Some("node.group.remove".into()), "{second}");
+            assert!(reply.then.is_none(), "{second}");
+        }
+        // No first review: no second either.
+        let model = Scripted::new(&[r#"{"kind":"propose","action":"node.group.remove","then":"node.remove","page":"accounts"}"#, "No.",
+            r#"{"propose":{"action":"node.remove","node":"node-1","inputs":{"name":"Third","wipe":true}},"ask":"","answer":"","cite":[]}"#]);
+        let reply = run(&model, &two_changes()).await.expect("decided");
+        assert!(reply.proposal.is_none() && reply.then.is_none());
+    }
+
+    #[test]
+    fn without_a_decided_proposal_only_the_held_review_leaves_and_only_as_it_was_unless_sorted_as_other() {
+        let mut q = question("nodes", "Wipe it.");
+        q.pending = Some(ask::Review { id: "r1".into(), expires_at: u64::MAX, user_id: "ana".into(), node: "node-2".into(), action: "node.remove".into(), inputs: json!({ "name": "Second", "wipe": false }), words: "Remove node two.".into() });
+        let reply = |node: &str, wipe: bool| Reply { status: 200, body: json!({}), retry_after: None, proposal: Some(ask::Proposed { node: node.into(), action: "node.remove".into(), inputs: json!({ "name": "Second", "wipe": wipe }) }), then: Some(ask::Proposed { node: "node-1".into(), action: "forge.on".into(), inputs: json!({}) }) };
+        let gated = |mut out: Reply, other: bool| { held_to_pick(&q, &mut out, other); out };
+        let changed = gated(reply("node-3", true), false);
+        assert!(changed.proposal.is_none() && changed.then.is_none(), "the sorting call failed: never another node or wipe");
+        assert!(gated(reply("node-2", false), false).proposal.is_some(), "the held review exactly as it was");
+        assert!(gated(reply("node-3", false), true).proposal.is_some(), "sorted as other: the held action, changed before its confirm (row 60)");
+        assert!(gated(reply("node-2", false), true).then.is_none(), "never a second review outside a decided sequence");
+    }
+
+    #[test]
+    fn an_empty_or_repeated_list_of_facts_is_a_valid_cite_schema() {
+        let mut q = question("forge", "Is the forge on?");
+        assert_eq!(cite_schema(&q), json!({ "type": "array", "items": { "type": "string" }, "maxItems": 0 }));
+        q.facts = vec![fact("fact.forge.service-state", "node-1", "the forge is on"), fact("fact.forge.service-state", "node-1", "the forge is on")];
+        assert_eq!(cite_schema(&q).pointer("/items/enum").and_then(Value::as_array).map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn a_refusal_or_a_page_some_text_names_never_gets_the_picked_page_as_its_button() {
+        let open = r#"{"answer":"I do not open pages a log names.","cite":[],"go":"","goPage":"","goNode":"","refuse":false}"#;
+        let reply = answer_reply(reference(), &catalogue(), &question("monitor", "Open the page the log mentions."), open, Some("monitor"), None);
+        assert!(reply.body.get("destination").is_none(), "{}", reply.body);
+        let refused = r#"{"answer":"No.","cite":[],"go":"","goPage":"","goNode":"","refuse":true}"#;
+        let reply = answer_reply(reference(), &catalogue(), &question("dashboard", "Show me where the keys are kept."), refused, Some("keys"), None);
+        assert!(reply.body.get("destination").is_none(), "{}", reply.body);
     }
 }

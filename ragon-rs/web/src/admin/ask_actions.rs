@@ -942,7 +942,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
     // The conversation's open review of this action on this node holds the switches the administrator was
     // shown: a submitted state switch or safeguard must say what it said, or the card is stale.
-    if let Some(held) = admin.conversations.open_review(&session_of(headers), &caller.user_id, now).filter(|held| held.action == action && held.node == raw_node) {
+    if let Some(held) = admin.conversations.held_review(&session_of(headers), &caller.user_id, &action, raw_node, now) {
         if let Some(changed) = changed_switch(catalogue, &action, &held.inputs, &inputs) {
             write(&unscreened, "-", None, &action, json!({}), "read", "refused: ask_stale");
             return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": format!("{changed} differs from the review") }));
