@@ -387,16 +387,19 @@ async function runFlow(req, nextLine) {
     await page.locator("#signin:not([hidden])").waitFor({ state: "visible", timeout: 20_000 });
     await page.locator("#username").fill(req.username);
     await page.locator("#password").fill(req.password);
+    // login.js (ragon-rs/web/static) POSTs the credentials to /api/admin/v1/access/logins, then, in
+    // app-session mode, the tokens to /api/admin/v1/access/session; "#done" shows when both succeed.
     const [sessionApiResp] = await Promise.all([
       page.waitForResponse(
-        (resp) => resp.url().endsWith("/api/auth/session") && resp.request().method() === "POST",
+        (resp) =>
+          resp.url().endsWith("/api/admin/v1/access/logins") && resp.request().method() === "POST",
         { timeout: 30_000 },
       ),
       page.locator("#do-signin").click(),
     ]);
     if (sessionApiResp.status() !== 200) {
       const errBody = await sessionApiResp.text().catch(() => "");
-      throw new Error(`/api/auth/session failed with ${sessionApiResp.status()}: ${errBody.slice(0, 160)}`);
+      throw new Error(`/api/admin/v1/access/logins failed with ${sessionApiResp.status()}: ${errBody.slice(0, 160)}`);
     }
     await page.locator("#done:not([hidden])").waitFor({ state: "visible", timeout: 20_000 });
 
