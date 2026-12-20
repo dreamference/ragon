@@ -4,7 +4,7 @@
 
 ### Neler ediniyorsunuz
 
-- **Windows düğümü:** `install.ps1 -Role node`, düğümü PC ile birlikte, kimse oturum açmamışken bile başlayan bir Windows hizmeti olarak kurar. İstemciler onu özel bir ağda bulur, onunla eşleşir, üzerinde işler çalıştırır ve ona Night Shift görevleri verir; bir DGX Spark düğümü modelini ona kopyalayabilir (`sync-model`, bir kesintiden sonra hash ile kaldığı yerden devam eder). Hizmet, PC'nin belleği azaldığında motoru durdurur ve bellek geri geldiğinde yeniden başlatır.
+- **Windows düğümü:** `install.ps1 -Role node`, düğümü PC ile birlikte, kimse oturum açmamışken bile başlayan bir Windows hizmeti olarak kurar. İstemciler onu özel bir ağda bulur, onunla eşleşir, üzerinde işler çalıştırır ve ona Night Shift görevleri verir; bir DGX Spark düğümü modelini ona kopyalayabilir (`node sync-model`, bir kesintiden sonra hash ile kaldığı yerden devam eder). Hizmet, PC'nin belleği azaldığında motoru durdurur ve bellek geri geldiğinde yeniden başlatır.
 - **Apple silicon Mac düğümü:** macOS 27.2 veya sonrasında `install.sh --role node`, düğümü Mac ile birlikte, kimse oturum açmamışken bile başlayan bir sistem hizmeti olarak kurar ve modeli yerel ağınıza 8000 numaralı bağlantı noktasından sunar.
 - **Her istemciden eşleştirme ve Night Shift:** Linux, macOS ve Windows istemcileri, `ragon-admin` olmadan yalnızca `ragon` ile bir düğümle eşleşir ve ona Night Shift görevleri verir.
 
