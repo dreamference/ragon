@@ -716,6 +716,15 @@ mod tests {
         assert_eq!(parse(&["now".into()]), None);
     }
 
+    #[test]
+    fn the_documented_node_uninstall_flag_is_accepted() {
+        // Audit row 122: specs/DREAMFERENCE_WINDOWS_NODE.md section 6 and
+        // specs/DREAMFERENCE_MAC_NODE.md section 4.2 tell the owner of a node to run
+        // `ragon uninstall --node`; the parser must not answer it with the usage line.
+        assert!(parse(&["--node".into()]).is_some(), "`ragon uninstall --node` is refused: {USAGE}");
+        assert!(parse(&["--node".into(), "--purge".into(), "--yes".into()]).is_some());
+    }
+
     const BIN: &str = r"C:\Users\Jane\AppData\Local\Programs\Ragon\bin";
 
     fn lookup(name: &str) -> Option<String> {
