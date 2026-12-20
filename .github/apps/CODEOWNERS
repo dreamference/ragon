@@ -802,3 +802,5 @@
 /tests/test_vllm_server_0911_gaps_third.py      @dreamference/quality
 /tests/test_remote_public_web_settings_file.py  @dreamference/quality
 /tests/test_cloud_task_egress_ruleset_parse.py  @dreamference/quality
+/tests/login_home_driver.js   @dreamference/quality
+/tests/test_login_home_company_handoff.py   @dreamference/quality
