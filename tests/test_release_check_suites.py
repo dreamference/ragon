@@ -261,9 +261,18 @@ def test_the_browser_suite_is_armed_by_the_workflow_with_the_candidate_and_a_run
     steps = _workflow_steps()
     names = [s.get("name", "") for s in steps]
     unpack = next(s for s in steps if s.get("name") == "Unpack the candidate")
-    assert 'echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"' in unpack["run"]
+    block = unpack["run"].split("{", 1)[1].split('} >> "$GITHUB_ENV"', 1)[0]
+    assert 'echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"' in block
     runner = next(s for s in steps if "RAGON_E2E_PLAYWRIGHT_DIR=" in s.get("run", ""))
-    assert "npm ci" in runner["run"] and "playwright install" in runner["run"]
+    run = runner["run"]
+    assert "npm ci" in run and "playwright install" in run
+    # the dir and the absolute browser cache both reach the gate through GITHUB_ENV
+    env_block = run.split("{", 1)[1].split('} >> "$GITHUB_ENV"', 1)[0]
+    assert 'echo "RAGON_E2E_PLAYWRIGHT_DIR=$PWD"' in env_block
+    assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"' in env_block
+    # the install runs with that absolute path, never under the per-test HOME cache
+    export = 'export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"'
+    assert export in run and run.index(export) < run.index("playwright install")
     assert runner["working-directory"] == "desktop/electron"
     assert (ROOT / "desktop" / "electron" / "package-lock.json").is_file()
     # both are exported before the suites run, or the suite meets an unarmed switch
@@ -277,10 +286,7 @@ def test_the_browser_suite_needs_both_switches_and_the_binary_is_checked_as_the_
     suite = next(s for s in rcs.SUITES if s.name == "keycloak-browser")
     assert {"RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"} <= set(suite.needs)
     assert "RAGON_E2E_RAGON" in rcs.CANDIDATE_BINARIES
-    binary = tmp_path / "ragon"
-    binary.write_text("#!/bin/sh\necho ragon 1.2.3\n")
-    binary.chmod(0o755)
-    armed = {"RAGON_E2E_RAGON": str(binary), "RAGON_E2E_PLAYWRIGHT_DIR": str(tmp_path)}
+    armed = {"RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"), "RAGON_E2E_PLAYWRIGHT_DIR": str(tmp_path)}
     assert rcs.unarmed(suite, armed) == []
     # the binary is a file switch: a path that is no file is not armed
     assert rcs.unarmed(suite, {**armed, "RAGON_E2E_RAGON": str(tmp_path / "none")}) == [
