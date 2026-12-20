@@ -756,26 +756,28 @@ mod tests {
 
     #[test]
     fn a_supervised_node_keeps_its_bot_in_the_node_folder() {
-        let _env = NODE_DIR_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        const CHILD: &str = "RAGON_TEST_TG_NODE_CHILD";
         let home = std::env::temp_dir().join(format!("ragon-web-tg-node-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
         let node = home.join("node");
+        if std::env::var_os(CHILD).is_some() {
+            // Child process: its environment came from `Command::env`, nothing here mutates it.
+            assert_eq!(bot(&home), Some(("9:node".to_string(), vec![5])));
+            return;
+        }
+        let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(node.join("bridge-telegram")).unwrap();
         std::fs::create_dir_all(node.join("secrets")).unwrap();
         std::fs::write(node.join("bridge-telegram").join("telegram.json"), r#"{"consented":1,"users":[5]}"#).unwrap();
         std::fs::write(node.join("secrets").join("telegram-bot-token"), "9:node\n").unwrap();
         // The codex home has no chat folder at all.
-        let before = std::env::var_os("RAGON_NODE_DIR");
-        unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
-        let found = bot(&home);
-        unsafe {
-            match before {
-                Some(value) => std::env::set_var("RAGON_NODE_DIR", value),
-                None => std::env::remove_var("RAGON_NODE_DIR"),
-            }
-        }
-        assert_eq!(found, Some(("9:node".to_string(), vec![5])));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "telegram_app::tests::a_supervised_node_keeps_its_bot_in_the_node_folder", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env(crate::node_sidecars::NODE_DIR_VAR, &node)
+            .output()
+            .unwrap();
         let _ = std::fs::remove_dir_all(&home);
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }
 
     #[test]
