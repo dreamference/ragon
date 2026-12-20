@@ -9,6 +9,7 @@ import urllib.request
 
 import pytest
 
+from dreamference.chat import siglip_onnx_server
 from dreamference.chat.image_search_service import SiglipClient
 from dreamference.chat.siglip_onnx_server import (
     CPU_PROVIDER,
@@ -287,3 +288,56 @@ def test_text_budget_precedes_tokenization(monkeypatch):
     with pytest.raises(EmbedderError, match="text"):
         embeddings_response(backend, {"input": ["ok", "long"]})
     backend.embed_texts.assert_not_called()
+
+
+def test_main_accepts_the_shipped_model_file_names(tmp_path, monkeypatch) -> None:
+    """Row 30: ragon-rs/image-search/model.json ships text_model.onnx and vision_model.onnx."""
+    import json
+    from pathlib import Path
+
+    manifest = json.loads(
+        (Path(__file__).parent.parent / "ragon-rs/image-search/model.json").read_text()
+    )
+    for entry in manifest["files"]:
+        (tmp_path / entry["name"]).write_bytes(b"x")
+    loaded = []
+    monkeypatch.setattr(
+        siglip_onnx_server.OnnxSiglipBackend, "load", lambda *a: loaded.append(a) or object()
+    )
+
+    class _Stop:
+        def serve_forever(self):
+            return None
+
+        def server_close(self):
+            return None
+
+    monkeypatch.setattr(siglip_onnx_server, "serve", lambda *a: _Stop())
+    assert siglip_onnx_server.main(["--model-dir", str(tmp_path)]) == 0
+    assert [Path(p).name for p in loaded[0][:3]] == [
+        "text_model.onnx",
+        "vision_model.onnx",
+        "tokenizer.json",
+    ]
+
+
+def test_image_search_port_option_starts_the_8768_service(tmp_path, monkeypatch) -> None:
+    from dreamference.chat import image_search_service
+
+    for name in ("text_model.onnx", "vision_model.onnx", "tokenizer.json"):
+        (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(siglip_onnx_server.OnnxSiglipBackend, "load", lambda *a: object())
+
+    class _Stop:
+        def serve_forever(self):
+            return None
+
+        def server_close(self):
+            return None
+
+    monkeypatch.setattr(siglip_onnx_server, "serve", lambda *a: _Stop())
+    ports = []
+    monkeypatch.setattr(image_search_service, "serve", lambda port=0, **kw: ports.append(port))
+    argv = ["--model-dir", str(tmp_path), "--image-search-port", "8768"]
+    assert siglip_onnx_server.main(argv) == 0
+    assert ports == [8768]

@@ -14,6 +14,7 @@ only on the node. The server binds loopback only and sends nothing out.
 import json
 import socket
 import sys
+import threading
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedIOBase
@@ -44,6 +45,13 @@ __all__ = [
 DEFAULT_HOST: Final[str] = "127.0.0.1"
 IPV6_LOOPBACK: Final[str] = "::1"
 DEFAULT_PORT: Final[int] = 9100
+IMAGE_SEARCH_OPTION: Final[str] = "--image-search-port"
+# The shipped names (ragon-rs/image-search/model.json) first, then the older short names.
+MODEL_FILE_NAMES: Final[tuple[tuple[str, ...], ...]] = (
+    ("text_model.onnx", "text.onnx"),
+    ("vision_model.onnx", "vision.onnx"),
+    ("tokenizer.json",),
+)
 MAX_BODY_BYTES: Final[int] = 64 * 1024 * 1024
 MAX_TEXT_CHARS: Final[int] = 16_384
 MAX_INPUTS: Final[int] = 64
@@ -190,12 +198,18 @@ def serve(
     return SidecarHTTPServer((host, port), make_handler(backend))
 
 
+def _first_file(folder: Path, names: tuple[str, ...]) -> Path:
+    """The first of `names` present in `folder` (the shipped name first), else the first name."""
+    return next((folder / n for n in names if (folder / n).is_file()), folder / names[0])
+
+
 def main(argv: list[str]) -> int:
     """Runs the embedder from a model folder until stopped (the LaunchDaemon's entry).
 
     Args:
-        argv (list[str]): `--model-dir DIR` (holds `text.onnx`, `vision.onnx`, `tokenizer.json`),
-            optional `--port N`.
+        argv (list[str]): `--model-dir DIR` (holds `text_model.onnx`, `vision_model.onnx`,
+            `tokenizer.json`), optional `--port N`, optional `--image-search-port N` (also runs the
+            image-search service there).
 
     Returns:
         int: The exit status; 2 for a missing, relative or incomplete model folder.
@@ -206,12 +220,26 @@ def main(argv: list[str]) -> int:
         sys.stderr.write("--model-dir must be an absolute path\n")
         return 2
     folder = Path(model_dir)
-    files = [folder / name for name in ("text.onnx", "vision.onnx", "tokenizer.json")]
+    files = [_first_file(folder, names) for names in MODEL_FILE_NAMES]
     if not all(path.is_file() for path in files):
-        sys.stderr.write("the model folder lacks text.onnx, vision.onnx or tokenizer.json\n")
+        sys.stderr.write(
+            "the model folder lacks text_model.onnx, vision_model.onnx or tokenizer.json\n"
+        )
         return 2
     backend = OnnxSiglipBackend.load(str(files[0]), str(files[1]), str(files[2]), "siglip")
     server = serve(backend, DEFAULT_HOST, int(options.get("--port", DEFAULT_PORT)))
+    if IMAGE_SEARCH_OPTION in options:
+        # One LaunchDaemon, two ports: the embedder runs beside the 8768 service it feeds.
+        from dreamference.chat import image_search_service
+
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            image_search_service.serve(int(options[IMAGE_SEARCH_OPTION]))
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+        return 0
     try:
         server.serve_forever()
     except KeyboardInterrupt:

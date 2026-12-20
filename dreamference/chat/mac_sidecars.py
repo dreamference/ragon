@@ -14,11 +14,14 @@ import secrets
 import stat
 import sys
 import tempfile
+import urllib.error
+import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 from xml.parsers.expat import ExpatError
 
-from dreamference.chat import searxng_macos, speech_native
+from dreamference.chat import image_search_service, searxng_macos, speech_native
 from dreamference.chat.mac_cap_error import CapError
 from dreamference.chat.mac_platform_caps import (
     DARWIN,
@@ -60,6 +63,18 @@ ENTRY_OPTION: Final[str] = "--entry"
 RUNNING_MARKER: Final[str] = "running"
 
 
+def _answers(port: int) -> bool:
+    """True when the service on the loopback `port` answers its health route with any status."""
+    url = f"http://127.0.0.1:{port}{image_search_service.HEALTH_PATH}"
+    try:
+        with urllib.request.urlopen(url, timeout=3):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except OSError:
+        return False
+
+
 def _label(name: str) -> str:
     return {
         SEARXNG: searxng_macos.LABEL,
@@ -94,7 +109,14 @@ def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: 
                 "dreamference.chat.siglip_onnx_server",
                 "--model-dir",
                 model_dir,
+                "--image-search-port",
+                str(image_search_service.SERVICE_PORT),
             ],
+            "EnvironmentVariables": {
+                image_search_service.SIGLIP_URL_ENV: f"http://127.0.0.1:{IMAGES_PORT}",
+                image_search_service.SEARXNG_URL_ENV: f"http://127.0.0.1:{searxng_macos.PORT}",
+                image_search_service.DATA_DIR_ENV: f"{Path(model_dir).parent}/images-data",
+            },
             "RunAtLoad": True,
             "KeepAlive": True,
             "ThrottleInterval": searxng_macos.THROTTLE_SECONDS,
@@ -262,7 +284,11 @@ class MacSidecars:
 
     @classmethod
     def status_lines(
-        cls, run: Runner, caps: PlatformCaps | None = None, only: str | None = None
+        cls,
+        run: Runner,
+        caps: PlatformCaps | None = None,
+        only: str | None = None,
+        probe: Callable[[int], bool] | None = None,
     ) -> list[str]:
         """The `ragon node status` lines, one per daemon plus the cap total.
 
@@ -279,6 +305,8 @@ class MacSidecars:
                 text = "absent"
             elif state.running:
                 text = f"running (pid {state.pid})" if state.pid else "running"
+                if name == IMAGES and not (probe or _answers)(image_search_service.SERVICE_PORT):
+                    text += f", port {image_search_service.SERVICE_PORT} not answering"
             else:
                 text = "stopped"
             if state.loaded and state.last_exit not in (None, 0):
