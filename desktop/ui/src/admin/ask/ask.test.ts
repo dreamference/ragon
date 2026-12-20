@@ -267,6 +267,32 @@ describe("Ask session limits (18.2)", () => {
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
+  it("clears the next card when ordinary chat is sent even if the answer fails", async () => {
+    const ask = vi.fn(async (words: string) => {
+      if (words !== "Prepare both cards.") throw new Error("offline");
+      return { kind: "proposal" as const, proposal: {
+        action: "node.group.remove", node: context.node, inputs: { group: "eng" },
+        review: { id: "rv-group", expiresAt: "2099-01-01T00:00:00Z", hasNext: true },
+      } };
+    });
+    const session = new AskSession({ ask });
+    session.send("Prepare both cards.", context);
+    await session.idle();
+    const card = session.snapshot().turns[0].id;
+    session.send("How is this node doing?", context);
+    session.setProposal(card, "done", undefined, context);
+    await session.idle();
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves the exact ID when the server dismisses an open wipe", () => {
+    expect(askReply({
+      status: 200,
+      body: { summary: "The node wipe was withdrawn.", referenceIds: [], review: null,
+        dismiss: true, withdrawnFollowUp: "rv-wipe" },
+    }, { ...context, history: [] })).toMatchObject({ kind: "answer", dismiss: true, withdrawnFollowUp: "rv-wipe" });
+  });
+
   it("keeps an older card actionable while only recent pairs accompany the next question", async () => {
     const proposal = { action: "forge.on", node: "primary", inputs: {}, review: { id: "rv-forge", expiresAt: "2099-01-01T00:00:00Z" } };
     const { port: answer, ask } = port(words => words === "prepare" ? { kind: "proposal", text: "Prepared", proposal } : { kind: "answer", text: words });

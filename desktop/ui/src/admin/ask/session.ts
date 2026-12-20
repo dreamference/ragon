@@ -157,6 +157,7 @@ export interface Turn {
   withheld?: boolean;
   cut?: boolean;
   proposal?: ProposalState;
+  cancelledByServer?: boolean;
   outcome?: string;
   /** Where the question was asked: a proposal is valid only for this area and node. */
   area: AskContext["area"];
@@ -243,7 +244,11 @@ export class AskSession {
     const turn: Turn = { id: this.nextId++, words, area: context.area, node: context.node };
     const history = this.history();
     const card = this.turns.find(item => item.proposal === "open");
-    const pendingReview = card?.reply?.kind === "proposal" ? card.reply.proposal.review?.id : undefined;
+    const review = card?.reply?.kind === "proposal" ? card.reply.proposal.review : undefined;
+    // A chat turn interrupts the sequence even if its response is lost.
+    this.nextReview = undefined;
+    if (review?.hasNext) review.hasNext = false;
+    const pendingReview = review?.id;
     this.start(turn, { ...context, history, pendingReview: pendingReview ?? "none" });
     return "sent";
   }
@@ -307,17 +312,22 @@ export class AskSession {
     // Only a newer proposal supersedes it (one review confirmable at a time), or the administrator's request to
     // drop it, which the answering route marks `dismiss` (row 59).
     const supersedes = turn.reply.kind === "proposal" && !turn.withheld;
-    const dismisses = turn.reply.kind === "answer" && turn.reply.dismiss === true;
-    if (supersedes || dismisses) {
+    const answer = turn.reply.kind === "answer" ? turn.reply : undefined;
+    const withdrawn = answer?.withdrawnFollowUp;
+    if (supersedes || (answer?.dismiss && !withdrawn)) {
       for (const other of this.turns) if (other !== turn && other.proposal === "open") other.proposal = "discarded";
     }
-    if (turn.reply.kind === "answer" && turn.reply.withdrawnFollowUp) {
-      const id = turn.reply.withdrawnFollowUp;
+    if (withdrawn) {
       for (const other of this.turns) {
         const review = other.reply?.kind === "proposal" ? other.reply.proposal.review : undefined;
-        if (review?.id === id) review.hasNext = false;
+        if (review?.id !== withdrawn) continue;
+        review.hasNext = false;
+        if (answer?.dismiss && (other.proposal === "open" || other.proposal === "stale")) {
+          other.cancelledByServer = true;
+          other.proposal = "discarded";
+        }
       }
-      if (this.nextReview?.context.afterReview === id) this.nextReview = undefined;
+      if (this.nextReview?.context.afterReview === withdrawn) this.nextReview = undefined;
     }
     if (turn.reply.kind === "proposal") turn.proposal = turn.withheld ? "discarded" : "open";
   }

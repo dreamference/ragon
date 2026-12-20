@@ -472,6 +472,7 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
     case "proposal":
       return <>{said}{notes}
         <AskReview proposal={reply.proposal} state={turn.proposal ?? "discarded"} outcome={turn.outcome} words={turn.words}
+          cancelledByServer={turn.cancelledByServer}
           {...{ transport, session, actions, t, openJob, openArea }}
           onState={(next, outcome, advance) => store.setProposal(turn.id, next, outcome, advance ? { locale, nodeName: node.name } : undefined)} /></>;
     case "busy":

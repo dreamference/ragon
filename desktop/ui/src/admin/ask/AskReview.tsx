@@ -40,8 +40,9 @@ export function TargetLine({ ticket, node, selected = node.id, t }: { ticket?: A
   </div>;
 }
 
-export function AskReview({ proposal, state, outcome, words, transport, session, actions, t, onState, openArea, openJob }: {
+export function AskReview({ proposal, state, outcome, words, transport, session, actions, t, onState, openArea, openJob, cancelledByServer }: {
   proposal: AskProposal; state: ProposalState; outcome?: string; words: string; transport: AdminTransport; session: Session;
+  cancelledByServer?: boolean;
   actions?: AskActionPort; t: AskT; onState(next: "discarded" | "done", outcome?: string, advance?: boolean): void;
   openArea(area: string, node: string): void; openJob(id: string): void;
 }) {
@@ -77,9 +78,9 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     if ((state === "discarded" || state === "stale") && open.current && !running.current) {
       const held = open.current;
       setTicket(undefined);
-      void release.current?.(held);
+      if (!cancelledByServer) void release.current?.(held);
     }
-  }, [state, actions]);
+  }, [state, actions, cancelledByServer]);
 
   if (undo) {
     return <AskReview proposal={undo} state="open" words={words} {...{ transport, session, actions, t, openArea, openJob }}

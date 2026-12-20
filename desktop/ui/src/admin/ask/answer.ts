@@ -145,11 +145,11 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
   // The node's answering route adds checked fields beside Proposal (rel11-ask-ref): a withheld reply, a question
   // back, a destination with its node and page, and fact citations. Each is read as ids and re-checked here.
   if (fields.withheld !== undefined) return { kind: "answer", text: "", withheld: true };
-  // The administrator asked to drop the pending review (row 59); it never proposes anything itself.
-  if (fields.dismiss === true) return { kind: "answer", text: summary, dismiss: true };
   const withdrawnFollowUp = text(fields.withdrawnFollowUp);
   if (withdrawnFollowUp && reviewId.test(withdrawnFollowUp))
-    return { kind: "answer", text: summary, withdrawnFollowUp };
+    return { kind: "answer", text: summary, withdrawnFollowUp, ...(fields.dismiss === true && { dismiss: true }) };
+  // The administrator asked to drop the pending review (row 59); it never proposes anything itself.
+  if (fields.dismiss === true) return { kind: "answer", text: summary, dismiss: true };
   // The facts the answer rests on are shown whatever else the reply does (a question back, a destination):
   // r7 rows 01 02 40 46 87 and 03-16 cited facts the page then dropped.
   const cites = citations(fields.citations, entries, context.node);
