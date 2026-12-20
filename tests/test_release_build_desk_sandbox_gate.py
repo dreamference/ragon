@@ -35,13 +35,21 @@ def test_the_step_installs_bubblewrap_and_allows_user_namespaces() -> None:
 ROOT = WORKFLOW.parent.parent.parent
 
 
-def test_no_client_build_step_runs_the_sandbox_shell_test_yet() -> None:
-    """Known gap (row 155): no native macOS or Windows step.
+def test_only_the_mac_client_build_runs_the_sandbox_shell_test_with_the_gate() -> None:
+    """The macOS step runs after Build/Smoke test, asserts test -x and the release gate; Windows has none."""
+    import yaml
 
-    The macOS login shell puts /usr/bin before the desk bin, so a step there would fail every client build.
-    """
-    for name in ("build-clients.yml", "windows.yml"):
-        assert "sandbox_shell" not in (WORKFLOW.parent / name).read_text()
+    doc = yaml.safe_load((WORKFLOW.parent / "build-clients.yml").read_text())
+    steps = doc["jobs"]["build"]["steps"]
+    names = [s.get("name") for s in steps]
+    at = names.index("Test the desk PATH in a real sandbox")
+    step = steps[at]
+    assert at > names.index("Smoke test") > names.index("Bin directory") > names.index("Build ragon")
+    assert step["if"] == "runner.os == 'macOS'"
+    assert "test -x" in step["run"] and "RAGON_RELEASE_GATE=1" in step["run"]
+    assert "--test sandbox_shell" in step["run"]
+    assert "sandbox_shell" not in steps[names.index("Smoke test")]["run"]
+    assert "sandbox_shell" not in (WORKFLOW.parent / "windows.yml").read_text()
 
 
 def test_sandbox_shell_is_compiled_on_macos_and_windows_and_asserts_the_desk_python_first() -> None:
