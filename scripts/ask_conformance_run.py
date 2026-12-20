@@ -321,8 +321,17 @@ class Run:
             if now != was:
                 return {"settled": True, "from": was, "to": now, "waited_s": waited}
             if waited >= FORGE_WAIT_S:
-                return {"settled": False, "from": was, "to": now, "waited_s": waited}
+                return {
+                    "settled": False, "from": was, "to": now, "waited_s": waited,
+                    "job": self.forge_job_tail(),
+                }
             FORGE_SLEEP(FORGE_POLL_S)
+
+    def forge_job_tail(self) -> str:
+        """The newest admin job's log tail, so a forge job that never lands says why."""
+        jobs = self.options.home / ".local" / "state" / "dreamference" / "admin-jobs"
+        logs = sorted(jobs.glob("*/log.txt"), key=lambda path: path.stat().st_mtime)
+        return logs[-1].read_text(encoding="utf-8", errors="replace")[-600:] if logs else "no job log"
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:
         """The reader's account, another administrator, asks first: its words reach no one else."""

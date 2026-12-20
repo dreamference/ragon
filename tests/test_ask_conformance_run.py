@@ -519,6 +519,16 @@ def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, 
     seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
     job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
     assert job["settled"] is False and job["waited_s"] >= glob["FORGE_WAIT_S"]
+    assert job["job"] == "no job log"
+
+
+def test_an_unsettled_forge_job_carries_its_log_tail(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    folder = run.options.home / ".local" / "state" / "dreamference" / "admin-jobs" / "j1"
+    folder.mkdir(parents=True)
+    (folder / "log.txt").write_text("x" * 900 + "Could not start Forge", encoding="utf-8")
+    tail = run.forge_job_tail()
+    assert tail.endswith("Could not start Forge") and len(tail) == 600
 
 
 def test_no_forge_request_means_no_wait(tmp_path, monkeypatch):
