@@ -280,7 +280,7 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert run.index("RAGON_E2E_CHROME") < run.index("npm run e2e")
     exempt = re.search(r"grep -vE '([^']+)'", run)
     assert exempt is not None
-    fixture_specs = {"gate-signin", "node-pieces", "node-chat", "admin-entry"}
+    fixture_specs = {"gate-signin", "gate-forge", "node-pieces", "node-chat", "admin-entry"}
     assert set(exempt.group(1).split("|")) == fixture_specs
     e2e = ROOT / "desktop" / "electron" / "e2e"
     admin = (e2e / "admin-entry.e2e.ts").read_text()
