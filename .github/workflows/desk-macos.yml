@@ -4,6 +4,11 @@
 name: Desk on macOS
 
 on:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        required: true
   pull_request:
   push:
     branches: [main]
@@ -19,14 +24,8 @@ jobs:
   select:
     uses: ./.github/workflows/amd-linux-platform.yml
     with:
-      paths: |
-        ragon-rs/Cargo.toml
-        ragon-rs/desk/**
-        ragon-rs/safegit/**
-        ragon-rs/airgapped/**
-        codex-patches/Cargo.lock
-        .github/workflows/desk-macos.yml
-        desktop/ui/src/desk.ts
+      full: ${{ inputs.full || false }}
+      selector_only: true
 
   desk:
     needs: select

@@ -14,9 +14,10 @@ on:
   # Other checks reuse the same conservative comparison before allocating their runners.
   workflow_call:
     inputs:
-      paths:
-        type: string
-        description: Newline-delimited file patterns for a caller. Empty selects the AMD tests.
+      selector_only:
+        type: boolean
+        default: false
+        description: Return the decision without running the AMD suite.
       full:
         type: boolean
         default: false
@@ -40,26 +41,6 @@ jobs:
           FULL: ${{ inputs.full || github.event_name == 'workflow_dispatch' }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          PATTERNS: ${{ inputs.paths }}
-          AMD_PATHS: |
-            dreamference/**
-            tests/test_*amd*.py
-            tests/test_*strix*.py
-            tests/test_ragon_serve_engine.py
-            tests/node_gate_provenance.py
-            tests/conftest.py
-            scripts/amd_linux_*
-            scripts/node_gate_evidence.sh
-            scripts/node_gate_probes/**
-            scripts/package_ragon.sh
-            scripts/pin_ragon_serve_image.py
-            .github/workflows/amd-linux-platform.yml
-            .github/workflows/build-clients.yml
-            .github/workflows/release-build.yml
-            install.sh
-            setup.py
-            pyproject.toml
-            README.md
         shell: python
         run: |
           import fnmatch
@@ -83,9 +64,11 @@ jobs:
                       statuses = ("ahead", "diverged") if env["GITHUB_EVENT_NAME"] == "pull_request" else ("ahead",)
                       if diff["status"] in statuses and isinstance(files, list) and 0 < len(files) < 300:
                           names = [name for f in files for name in (f["filename"], f.get("previous_filename", f["filename"]))]
-                          patterns = (env["PATTERNS"] or env["AMD_PATHS"]).split()
-                          patterns.append(".github/workflows/amd-linux-platform.yml")
-                          run = any(fnmatch.fnmatchcase(name, pattern) for name in names for pattern in patterns)
+                          # Only published comparison prose and localized privacy pages are independent
+                          # of all six suites. Treat every other path, including new inputs, as code.
+                          ignored = ("docs/compare/*.md", "website/*/privacy/index.html")
+                          run = any(not any(fnmatch.fnmatchcase(name, pattern) for pattern in ignored)
+                                    for name in names)
                   except (KeyError, TypeError, ValueError):
                       pass  # An incomplete comparison must run the check.
           with open(env["GITHUB_OUTPUT"], "a") as output:
@@ -93,7 +76,7 @@ jobs:
 
   platform-tests:
     needs: select
-    if: needs.select.outputs.run == 'true' && !inputs.paths
+    if: needs.select.outputs.run == 'true' && !inputs.selector_only
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

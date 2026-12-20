@@ -20,14 +20,7 @@ jobs:
   select:
     uses: ./.github/workflows/amd-linux-platform.yml
     with:
-      paths: |
-        ragon-rs/supervisor/**
-        ragon-rs/node-package/**
-        ragon-rs/search-service/**
-        ragon-rs/airgapped/**
-        ragon-rs/Cargo.toml
-        .cargo/**
-        .github/workflows/rel11-windows-sidecars.yml
+      selector_only: true
 
   sidecars:
     needs: select
