@@ -1094,6 +1094,22 @@ async function signInLocalWeb(codexHome: string, port: number): Promise<string |
   }
 }
 
+/**
+ * A signed-in session with this machine's `ragon web`: the port it serves on (`server.json`) and
+ * a cookie from a one-time login code. `fresh` drops the cached cookie first (after a 401).
+ */
+export async function localWebSession(codexHome: string, fresh = false): Promise<{ port: number; cookie: string } | null> {
+  const port = runningWebPort(codexHome);
+  if (fresh) cachedSession = null;
+  if (cachedSession && cachedSession.codexHome === codexHome && cachedSession.port === port) {
+    return { port, cookie: cachedSession.cookie };
+  }
+  const cookie = await signInLocalWeb(codexHome, port);
+  if (!cookie) return null;
+  cachedSession = { codexHome, port, cookie };
+  return { port, cookie };
+}
+
 function allowedRoute(method: unknown, routePath: unknown): { method: AutomationHttpMethod; routePath: string } {
   if (method !== "GET" && method !== "POST" && method !== "PATCH" && method !== "DELETE") {
     throw new Error("unsupported automations method");
