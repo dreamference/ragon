@@ -10445,6 +10445,73 @@ mod tests {
             .to_string()
     }
 
+    /// What the phone's `/push` does at the keyboard's side: the chat bridge's binding key (no cookie;
+    /// the guard's own marker stands for it here) takes the checkout's nonce and pushes the commit to
+    /// the bare remote, and a request without the marker or any cookie gets nothing.
+    #[tokio::test]
+    async fn a_binding_caller_pushes_a_checkout_to_the_bare_remote_and_a_bare_request_does_not() {
+        let s = scratch("binding-push");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let (forge_url, _forge, _forge_task) = start_fake_forge_with_state(json!([{
+            "full_name": "org/widget",
+            "default_branch": "main",
+            "private": false,
+            "archived": false,
+            "mirror": false,
+            "updated_at": "2015-10-20T12:00:00Z",
+            "permissions": { "push": true },
+            "clone_url": format!("file://{}", bare.display())
+        }]))
+        .await;
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        std::fs::write(s.dir.join("user/.gitconfig"), "[user]\n\tname = owner\n\temail = owner@example.invalid\n").unwrap();
+        let cookie = owner_cookie(&server).await;
+        let (_, open, _) = post_json(&server, &cookie, "/api/repos/open", json!({ "repo": "org/widget", "bridge": "telegram", "chat": "c1" })).await;
+        let thread = open["thread"].as_str().unwrap().to_string();
+        let wt = PathBuf::from(open["cwd"].as_str().unwrap());
+        std::fs::write(wt.join("phone.txt"), "from the phone\n").unwrap();
+        let nonce = get_nonce(&server, &cookie, &thread, "commit").await;
+        let (st, _, body) = post_json(&server, &cookie, "/api/repos/commit", json!({ "thread": thread, "message": "phone change", "confirm": nonce })).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+
+        // The handlers alone, as they run behind the guard: the guard sets the marker for a verified
+        // binding key (auth_login.rs covers that half); here the marker is set by hand.
+        async fn hcall(server: &Arc<Server>, req: Request<Body>) -> (StatusCode, String) {
+            let response = routes().with_state(server.clone()).oneshot(req).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+        let mark = crate::server::binding_caller_mark();
+        let binding = |method: &str, uri: &str, marked: bool, body: Option<Value>| {
+            let mut b = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1");
+            if marked {
+                b = b.header(crate::server::BINDING_CALLER_HEADER, mark);
+            }
+            b.body(body.map_or_else(Body::empty, |v| Body::from(v.to_string()))).unwrap()
+        };
+        // Neither marker nor cookie: refused, nothing reaches the remote.
+        let (st, _) = hcall(&server, binding("GET", &format!("/api/repos/state?thread={thread}&intent=push"), false, None)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let before = git_stdout(&bare, &["show-ref"]);
+        // The binding caller asks for the nonce and pushes.
+        let (st, body) = hcall(&server, binding("GET", &format!("/api/repos/state?thread={thread}&intent=push"), true, None)).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let confirm = serde_json::from_str::<Value>(&body).unwrap()["confirm"].as_str().unwrap().to_string();
+        let (st, body) = hcall(&server, binding("POST", "/api/repos/push", true, Some(json!({ "thread": thread, "confirm": confirm })))).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let pushed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(pushed["pushed"], 1);
+        let after = git_stdout(&bare, &["show-ref"]);
+        assert_ne!(before, after);
+        assert!(after.contains(&format!("refs/heads/phone/{thread}")), "{after}");
+    }
+
     #[tokio::test]
     async fn g14_drain_route_auth_and_signal_matrix_exclusion() {
         let s = scratch("g14-drain-auth");

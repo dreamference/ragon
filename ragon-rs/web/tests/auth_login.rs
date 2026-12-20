@@ -516,9 +516,6 @@ async fn a_binding_key_opens_the_four_checkout_routes_of_push_and_merge_and_no_o
     let (server, _dir) = server_for("binding-repos").await;
     let send = |method: &str, path: &str, auth: &str, forged: bool| {
         let mut builder = req(method, path).header(header::AUTHORIZATION, auth);
-        if method != "GET" {
-            builder = builder.header(header::ORIGIN, "http://127.0.0.1:3100");
-        }
         if forged {
             builder = builder.header("x-ragon-binding-caller", "guess");
         }
@@ -541,6 +538,8 @@ async fn a_binding_key_opens_the_four_checkout_routes_of_push_and_merge_and_no_o
         ("POST", "/api/repos/commit"),
         ("POST", "/api/repos/update"),
         ("POST", "/api/repos/pr"),
+        ("GET", "/api/repos/notices"),
+        ("GET", "/api/repos/log"),
         ("POST", "/api/repos/main"),
         ("POST", "/api/repos/budget"),
         ("POST", "/api/repos/access"),
