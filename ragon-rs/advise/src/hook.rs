@@ -86,17 +86,29 @@ impl Env {
     }
 
     pub fn from_process() -> Env {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let setup = crate::setup::state_dir().map(|dir| crate::setup::read(&dir));
+        Env::from_vars(setup, &|name: &str| std::env::var(name).ok())
+    }
+
+    /// The environment from the verified setup state and a variable lookup. The advisor is set up
+    /// only when the state is installed and its pairing binding verifies AND the address and CA in
+    /// the variables are the very ones the state records (a destination edited or exported by hand
+    /// is not the paired node's; AD1 F1). `paired` is the launcher's flag honoured only then.
+    pub fn from_vars(setup: Option<crate::setup::Setup>, lookup: &dyn Fn(&str) -> Option<String>) -> Env {
+        let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
         let home = var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
             let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
             codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
         });
         let mut env = Env::new(&home);
-        env.set_up = crate::setup::state_dir().map(|dir| crate::setup::read(&dir)).is_some_and(|s| s.installed && s.paired);
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
         env.ca_file = var("RAGON_ADVISOR_CA").map(PathBuf::from);
-        env.paired = var("RAGON_ADVISOR_PAIRED").as_deref() == Some("1");
+        env.set_up = setup.is_some_and(|s| {
+            let ca = (!s.ca_file.is_empty()).then(|| PathBuf::from(&s.ca_file));
+            s.installed && s.paired && env.url.as_deref() == Some(s.url.as_str()) && env.ca_file == ca
+        });
+        env.paired = env.set_up && var("RAGON_ADVISOR_PAIRED").as_deref() == Some("1");
         env.level = match var("RAGON_ADVISOR_LEVEL").as_deref() {
             Some("off") => Level::Off,
             Some("verdict") => Level::Verdict,

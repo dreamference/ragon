@@ -432,6 +432,88 @@ fn ad1_f2_an_https_address_without_the_paired_nodes_pinned_ca_is_refused() {
     assert!(ragon_advise::ask(&b.env, "why?", &b.dir).is_err());
 }
 
+// ---- AD1 F2: the node's identity is its pinned CA, nothing else ------------------------------------
+
+struct Ca {
+    cert: rcgen::Certificate,
+    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+}
+
+fn new_ca(name: &str) -> Ca {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec![]).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.distinguished_name.push(rcgen::DnType::CommonName, name);
+    let cert = params.self_signed(&key).unwrap();
+    Ca { cert, issuer: rcgen::Issuer::new(params, key) }
+}
+
+/// A one-purpose TLS node on loopback with a certificate `ca` issued for 127.0.0.1; answers
+/// `GET /v1/models` as a ready advisor. Serves until the process ends.
+fn tls_node(ca: &Ca) -> u16 {
+    use std::io::{Read, Write};
+    let key = rcgen::KeyPair::generate().unwrap();
+    let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().signed_by(&key, &ca.issuer).unwrap();
+    let chain = vec![leaf.der().clone()];
+    let private = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+    let config = std::sync::Arc::new(
+        rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, private)
+            .unwrap(),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let Ok(conn) = rustls::ServerConnection::new(config) else { return };
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 512];
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match tls.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => seen.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let body = r#"{"data":[{"id":"advisor-model","state":"ready"}]}"#;
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = tls.write_all(reply.as_bytes());
+                let _ = tls.flush();
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn ad1_f2_a_node_is_trusted_only_through_the_ca_that_issued_its_certificate() {
+    use ragon_advise::client::{self, Probe};
+    let (pinned, other) = (new_ca("the paired node's CA"), new_ca("some other CA"));
+    let port = tls_node(&pinned);
+    let endpoint = |ca: &Ca| {
+        let mut ep = client::parse_url(&format!("https://127.0.0.1:{port}"), None).unwrap();
+        ep.ca_pem = Some(ca.cert.pem());
+        ep
+    };
+    // the control: the CA that issued the node's certificate
+    match client::probe(&endpoint(&pinned), Duration::from_secs(5)) {
+        Probe::Ready(model) => assert_eq!(model, "advisor-model"),
+        other => panic!("the issuing CA must be trusted: {other:?}"),
+    }
+    // a different, perfectly valid CA is not the node's identity
+    match client::probe(&endpoint(&other), Duration::from_secs(5)) {
+        Probe::Down(why) => assert!(!why.is_empty()),
+        other => panic!("a certificate from another CA must be refused: {other:?}"),
+    }
+}
+
 // ---- AD1 F4: what the advisor keeps is owner-only, an existing folder or file included ------------
 
 #[cfg(unix)]

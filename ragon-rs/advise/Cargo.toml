@@ -21,3 +21,9 @@ path = "src/bin/stub.rs"
 serde_json = { workspace = true }
 # https to a paired node, trusting only that node's pinned CA (AD1 F2); the same client the launcher uses.
 reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+# A local TLS node with certificates from two different CAs, for the identity test (AD1 F2).
+rcgen = { workspace = true }
+rustls = { workspace = true }
