@@ -816,7 +816,7 @@ const BRIDGE_REPO_PATHS_MERGE: &str = "/api/repos/merge";
 /// The header only `guard` sets, to a per-process secret, on a request whose Bearer is a binding
 /// key the accounts service attested for the account this `ragon web` serves. A client's own copy
 /// is removed first.
-const BINDING_CALLER_HEADER: &str = "x-ragon-binding-caller";
+const BINDING_CALLER_HEADER: header::HeaderName = header::HeaderName::from_static("x-ragon-binding-caller");
 
 fn binding_caller_mark() -> &'static str {
     static MARK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
