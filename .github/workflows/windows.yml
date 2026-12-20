@@ -735,6 +735,8 @@ jobs:
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
           npm run typecheck
           npm run package
+          # The built bundles hold no credential: fails, never skips, when one is missing.
+          npm run test:bundles
       # The main process's unit tests on Windows (paths compared as the file system
       # has them, `.cmd` stand-ins for ragon, cmd.exe for tasks): they gate the job again.
       - name: Main process unit tests

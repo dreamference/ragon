@@ -319,7 +319,7 @@ jobs:
           npm test
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
-          npx vitest run src/credentials.test.ts
+          npm run test:bundles
       # The fresh-machine check of the app install: unpack the .deb the way install.sh does (per
       # user, `dpkg-deb -x`, nothing system-wide), put `ragon-app` on PATH as the installer's link
       # does, and have it answer `--version` with the version this build carries.

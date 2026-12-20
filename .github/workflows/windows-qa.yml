@@ -198,6 +198,9 @@ jobs:
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
           npm run typecheck
           npm test
+          # The bundles the unit tests cannot see: built, then scanned for credentials (fails when one is missing).
+          npm run package
+          npm run test:bundles
       - name: End-to-end tests
         shell: pwsh
         run: |
