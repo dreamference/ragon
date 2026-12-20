@@ -3871,6 +3871,22 @@ mod tests {
             assert!(wintun_fits(&dll, arch), "{arch}");
         }
     }
+
+    /// The answer a Python node sent over HTTP (`tests/test_remote_enrolment_wire.py` makes the file
+    /// with a real CA and checks its proof with an independent HMAC): this client must accept it.
+    #[test]
+    fn python_nodes_enrolment_answer_verifies() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/enrol_answer.json")).unwrap();
+        let text = |key: &str| vector[key].as_str().unwrap().to_string();
+        let bundle = verify(&text("code"), &text("nonce"), &vector["answer"], &text("node_id")).expect("the node's own answer is refused");
+        assert_eq!(bundle.node, text("node_id"));
+        assert_eq!(bundle.setup_key, "SETUPKEY-0001");
+        assert!(!bundle.ca.is_empty() && !bundle.gate_ca.is_empty());
+        assert!(bundle.management_url.starts_with("https://"));
+        let mut wrong = vector["answer"].clone();
+        wrong["mac"] = serde_json::Value::String("0".repeat(64));
+        assert!(verify(&text("code"), &text("nonce"), &wrong, &text("node_id")).is_err());
+    }
 }
 
 #[cfg(all(test, windows))]
