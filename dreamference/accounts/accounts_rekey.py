@@ -8,6 +8,7 @@ key travels on a pipe or into a 0600 file, never on a command line or in the out
 could not be handed over keeps its old key and is tried again on the next run.
 """
 
+import fcntl
 import json
 import os
 import sqlite3
@@ -156,15 +157,17 @@ class AccountsRekey:
                 else (f"ragon-signal@{account.removeprefix(SIGNAL_ACCOUNT + '-')}.service")
             )
             was_active = self.systemctl("is-active", "--quiet", unit) == 0
-            self.systemctl("stop", unit)
+            if self.systemctl("stop", unit) != 0:
+                raise AccountsError(f"{unit} could not be stopped, so its key was not replaced")
+            payload = json.dumps({"username": username, "key": key, "identity": identity})
             try:
-                payload = json.dumps({"username": username, "key": key, "identity": identity})
                 self.as_account(
                     account, "account-bind", "--state", self.on_host(state), stdin=payload
                 )
             finally:
-                if was_active:
-                    self.systemctl("start", unit)
+                restarted = not was_active or self.systemctl("start", unit) == 0
+            if not restarted:
+                raise AccountsError(f"{unit} did not start again after its key was replaced")
             return
         raise AccountsError(f"no Signal bridge on this node serves {identity}")
 
@@ -189,7 +192,20 @@ class AccountsRekey:
 
     def to_chat_file(self, kind: str, username: str, key: str, identity: str) -> None:
         """Replaces the key of `<kind>:<identity>` in the chat bridges' `bindings.json` (0600)."""
-        path = self.chat_folder() / "bindings.json"
+        folder = self.chat_folder()
+        path = folder / "bindings.json"
+        # The chat adapters' own lock (`bindings.lock`): a read-modify-write here must not race
+        # an adapter's save, or a stale replace restores a binding that was removed meanwhile.
+        lock = os.open(folder / "bindings.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.replace_chat_key(path, kind, username, key, identity)
+        finally:
+            os.close(lock)
+
+    @staticmethod
+    def replace_chat_key(path: Path, kind: str, username: str, key: str, identity: str) -> None:
+        """The read-modify-write of `to_chat_file`, with the lock held."""
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:

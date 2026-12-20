@@ -1,8 +1,10 @@
 """`ragon-admin node user rekey-bridges`: bridges bound by 0.9.9.2 get tracked keys (AUTH §14.1)."""
 
 import argparse
+import fcntl
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -27,14 +29,16 @@ def _legacy_node(tmp_path, kind="signal", identity=NUMBER):
 class _Host:
     """Scripts `sudo -n -u <account> ragon-signal …` and `sudo -n systemctl …`."""
 
-    def __init__(self, number=NUMBER, fail_bind=False):
-        self.number, self.fail_bind = number, fail_bind
+    def __init__(self, number=NUMBER, fail_bind=False, fail=()):
+        self.number, self.fail_bind, self.fail = number, fail_bind, fail
         self.calls: list[list[str]] = []
         self.bound: list[dict] = []
 
     def __call__(self, command, **kwargs):
         self.calls.append(command)
         code, out = 0, ""
+        if command[:3] == ["sudo", "-n", "systemctl"] and command[3] in self.fail:
+            return subprocess.CompletedProcess(command, 5, "", "")
         if "credential" in command:
             out = json.dumps({"account": self.number, "port": 1}) + "\n"
         elif "account-bind" in command:
@@ -225,4 +229,45 @@ def test_a_chat_file_that_holds_the_identity_for_another_user_is_refused(tmp_pat
     lines = AccountsRekey(store, chat_dir=chat).rekey_all()
     assert lines[0].startswith("❌") and "holds no binding" in lines[0]
     assert json.loads((chat / "bindings.json").read_text())["bindings"]["telegram:42"] == entry
+    assert store.verify_key(old) is not None
+
+
+def test_a_unit_that_will_not_stop_is_not_touched(tmp_path):
+    store, _, old = _legacy_node(tmp_path)
+    host = _Host(fail=("stop",))
+    lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all()
+    assert lines[0].startswith("❌") and "could not be stopped" in lines[0]
+    assert host.bound == [] and store.verify_key(old) is not None
+    assert len(AccountsBindings(store).legacy()) == 1
+
+
+def test_a_unit_that_does_not_start_again_is_a_failure_and_the_binding_stays_legacy(tmp_path):
+    store, _, old = _legacy_node(tmp_path)
+    host = _Host(fail=("start",))
+    lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all()
+    assert lines[0].startswith("❌") and "did not start again" in lines[0]
+    assert store.verify_key(old) is not None and len(AccountsBindings(store).legacy()) == 1
+    assert not any(line.startswith("✅") for line in lines)
+
+
+def test_the_chat_file_is_changed_only_under_the_adapters_lock(tmp_path):
+    store, _, old = _legacy_node(tmp_path, "telegram", "42")
+    chat = tmp_path / "chat"
+    chat.mkdir()
+    file = chat / "bindings.json"
+    entry = {"username": "test-owner", "key": old, "chat": "telegram:42"}
+    file.write_text(json.dumps({"bindings": {"telegram:42": entry}}))
+    result: list[list[str]] = []
+    with Path(chat / "bindings.lock").open("w", encoding="utf-8") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)  # an adapter is saving
+        worker = threading.Thread(
+            target=lambda: result.append(AccountsRekey(store, chat_dir=chat).rekey_all())
+        )
+        worker.start()
+        worker.join(0.5)
+        assert worker.is_alive(), "the re-key wrote while an adapter held the lock"
+        file.write_text(json.dumps({"bindings": {}}))  # the adapter removed the binding
+    worker.join(10)
+    assert result and result[0][0].startswith("❌") and "holds no binding" in result[0][0]
+    assert json.loads(file.read_text()) == {"bindings": {}}
     assert store.verify_key(old) is not None
