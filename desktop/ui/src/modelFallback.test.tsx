@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ModelPicker } from "./ComposerView";
 import { isServed, modelFallbackLine, servedModels, turnErrorText, turnModel } from "./composer";
 import type { Model } from "./protocol/v2/Model";
+import type { Thread } from "./protocol/v2/Thread";
+import { initialState, pauseLine, reduce } from "./store";
 
 const OLD = "old-org/model-a";
 const SERVED = "new-org/model-b";
@@ -85,7 +87,7 @@ describe("a turn runs on the served model", () => {
   });
 
   it("says once, quietly, that an old thread now uses the served model", () => {
-    expect(modelFallbackLine(OLD, servedList, SERVED)).toBe(`This thread was started with ${OLD}; it now uses ${SERVED}.`);
+    expect(modelFallbackLine(OLD, servedList, SERVED)).toBe(`This chat was started with ${OLD}; it now uses ${SERVED}.`);
     expect(modelFallbackLine(SERVED, servedList, SERVED)).toBeNull();
     expect(modelFallbackLine(null, servedList, SERVED)).toBeNull();
   });
@@ -105,5 +107,21 @@ describe("a 404 for a missing model", () => {
   it("leaves any other error as it is", () => {
     expect(turnErrorText("unexpected status 500 Internal Server Error: boom")).toBe("unexpected status 500 Internal Server Error: boom");
     expect(turnErrorText("unexpected status 404 Not Found: no route")).toBe("unexpected status 404 Not Found: no route");
+  });
+});
+
+describe("the error notification of a 404 for a missing model", () => {
+  const raw = `unexpected status 404 Not Found: The model \`${OLD}\` does not exist or you do not have access to it., url: http://127.0.0.1:8000/v1/responses`;
+  const opened = (status: string) => reduce(initialState, { type: "opened", thread: { id: "t1", status: { type: status }, turns: [], model: OLD } as unknown as Thread });
+  const error = (state: ReturnType<typeof opened>, willRetry: boolean) => reduce(state, {
+    type: "notification", notification: { method: "error", params: { threadId: "t1", turnId: "", error: { message: raw }, willRetry } } as never,
+  });
+
+  it("is said plainly in the notices and in a stopped thread's line, never as the raw status", () => {
+    const notices = error(opened("idle"), false).notices;
+    expect(notices.at(-1)).toBe(`The model server does not serve ${OLD}. Send again: the next message uses the model it serves.`);
+    expect(notices.join("\n")).not.toContain("unexpected status");
+    const stopped = error(opened("systemError"), false);
+    expect(pauseLine(stopped.threads.t1)?.message).toContain(`does not serve ${OLD}.`);
   });
 });
