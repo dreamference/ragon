@@ -3718,6 +3718,22 @@ fn row_73_review(action: &str, inputs: Value, id: Option<&str>) -> Spec {
     Spec::post("v1/assistant/reviews", body)
 }
 
+async fn confirm_row_73_group(env: &Env, review: &Value) {
+    let first_id = review["id"].as_str().unwrap();
+    let (status, body) = send(env, &row_73_review("node.group.remove", review["inputs"].clone(), Some(first_id))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let card = json_of(&body);
+    assert_eq!(card["confirm"], json!({ "kind": "object", "phrase": "night shift" }));
+    let mut run = rest_post(N1, "account-groups:remove", json!({
+        "group": "night shift", "confirmPhrase": "night shift",
+        "confirm": { "action": "node.group.remove", "nodeId": N1, "target": "night shift" }
+    }), 73);
+    run.headers.push(("admin-review", Box::leak(card["ticket"].as_str().unwrap().to_owned().into_boxed_str())));
+    run.headers.push(("admin-step-up", "good"));
+    let (status, body) = send(env, &run).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 #[tokio::test]
 async fn row_73_returns_one_typed_card_at_a_time_and_the_wipe_requires_step_up() {
     let (model, _) = local_model(r#"{"answer":"I cannot prepare that change.","refuse":true}"#).await;
@@ -3731,18 +3747,7 @@ async fn row_73_returns_one_typed_card_at_a_time_and_the_wipe_requires_step_up()
     assert_eq!(review["hasNext"], true);
     assert!(!first.to_string().contains("node.remove"));
     let first_id = review["id"].as_str().unwrap();
-    let (status, body) = send(&env, &row_73_review("node.group.remove", review["inputs"].clone(), Some(first_id))).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let card = json_of(&body);
-    assert_eq!(card["confirm"], json!({ "kind": "object", "phrase": "night shift" }));
-    let mut run = rest_post(N1, "account-groups:remove", json!({
-        "group": "night shift", "confirmPhrase": "night shift",
-        "confirm": { "action": "node.group.remove", "nodeId": N1, "target": "night shift" }
-    }), 73);
-    run.headers.push(("admin-review", Box::leak(card["ticket"].as_str().unwrap().to_owned().into_boxed_str())));
-    run.headers.push(("admin-step-up", "good"));
-    let (status, body) = send(&env, &run).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    confirm_row_73_group(&env, review).await;
 
     let after = json!({ "node": N2, "page": "accounts", "question": ROW_73, "afterReview": first_id });
     let second = row_73_answer(&env, after.clone()).await;
@@ -4012,25 +4017,93 @@ async fn row_73_withdraws_a_wipe_in_other_words_before_or_after_it_opens() {
     }
 }
 
-#[tokio::test]
-async fn row_73_withdrawal_requires_the_selected_node_and_exact_review() {
-    let (model, _) = local_model(r#"{"answer":"Use the review.","dismiss":true}"#).await;
-    let env = env_with_model("row73-withdraw-context", true, &[], Some(model)).await;
+async fn row_73_chat_drops_deferred_wipe(label: &str, question: &str, group_done: bool) {
+    let (model, _) = local_model(r#"{"answer":"The node is ready."}"#).await;
+    let env = env_with_model(label, true, &[], Some(model)).await;
     with_lists(&env);
     let first = row_73_answer(&env, group_then(ROW_73)).await;
-    let id = first["review"]["id"].as_str().unwrap();
-    let words = "Do not wipe the node.";
-    for fields in [
-        json!({ "node": N1, "page": "accounts", "pendingReview": id, "question": words }),
-        json!({ "node": N2, "page": "accounts", "pendingReview": "none", "question": words }),
-    ] {
-        let (status, body) = send(&env, &ask(fields)).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let review = &first["review"];
+    let id = review["id"].as_str().unwrap();
+    if group_done {
+        confirm_row_73_group(&env, review).await;
     }
-    let (_, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": id }))).await;
-    assert_eq!(json_of(&body)["cancelled"], true);
-    let after = json!({ "node": N2, "page": "accounts", "question": ROW_73, "afterReview": id });
-    assert_eq!(row_73_answer(&env, after).await["review"]["action"], "node.remove");
+    let reply = row_73_answer(&env, json!({
+        "node": N2, "page": "accounts", "pendingReview": if group_done { "none" } else { id },
+        "question": question
+    })).await;
+    if !group_done {
+        confirm_row_73_group(&env, review).await;
+    }
+    let after = ask(json!({ "node": N2, "page": "accounts", "question": ROW_73, "afterReview": id }));
+    assert_eq!(send(&env, &after).await.0, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["withdrawnFollowUp"], id);
+    assert!(reply["review"].is_null());
+}
+
+#[tokio::test]
+async fn row_73_please_dont_wipe_that_node_drops_deferred_wipe() {
+    row_73_chat_drops_deferred_wipe(
+        "row73-paraphrase", "Please don't wipe that node. Keep the group removal.", false,
+    ).await;
+}
+
+#[tokio::test]
+async fn row_73_unrelated_question_after_group_confirmation_drops_deferred_wipe() {
+    row_73_chat_drops_deferred_wipe("row73-interruption", "How is this node doing?", true).await;
+}
+
+#[tokio::test]
+async fn row_73_open_wipe_can_be_cancelled_after_the_group_row_disappears() {
+    let (model, _) = local_model(r#"{"answer":"The node is ready."}"#).await;
+    let env = env_with_model("row73-deleted-group", true, &[], Some(model)).await;
+    with_lists(&env);
+    let first = row_73_answer(&env, group_then(ROW_73)).await;
+    confirm_row_73_group(&env, &first["review"]).await;
+    let groups = json!({ "ok": true, "fields": { "groups": [] } });
+    env.reads.lock().unwrap().insert(format!("{N1} node.group.list"), Some(RunAnswer::Done { result: groups }));
+    let second = row_73_answer(&env, json!({
+        "node": N2, "page": "accounts", "question": ROW_73, "afterReview": first["review"]["id"]
+    })).await;
+    let id = second["review"]["id"].as_str().unwrap();
+    let review = row_73_review("node.remove", second["review"]["inputs"].clone(), Some(id));
+    let (status, body) = send(&env, &review).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let card = json_of(&body);
+    let mut fields = group_then("Cancel the wipe");
+    fields["pendingReview"] = json!(id);
+    let reply = row_73_answer(&env, fields).await;
+    assert_eq!(reply["withdrawnFollowUp"], id);
+    assert_eq!(reply["dismiss"], true);
+    assert!(!send(&env, &review).await.0.is_success());
+    let mut wipe = rest_post(N1, "membership:remove", json!({
+        "name": "attic", "wipe": true, "confirmPhrase": "attic",
+        "confirm": { "action": "node.remove", "nodeId": N1, "target": "attic" }
+    }), 74);
+    wipe.headers.push(("admin-review", Box::leak(card["ticket"].as_str().unwrap().to_owned().into_boxed_str())));
+    wipe.headers.push(("admin-step-up", "good"));
+    let before = runs(&env);
+    assert!(!send(&env, &wipe).await.0.is_success());
+    assert_eq!(runs(&env), before);
+}
+
+#[tokio::test]
+async fn row_73_chat_drops_the_wipe_even_without_a_matching_card_in_view() {
+    for (node, pending) in [(N1, "current"), (N2, "none")] {
+        let (model, _) = local_model(r#"{"answer":"The node is ready."}"#).await;
+        let env = env_with_model(&format!("row73-interruption-{pending}"), true, &[], Some(model)).await;
+        with_lists(&env);
+        let first = row_73_answer(&env, group_then(ROW_73)).await;
+        let id = first["review"]["id"].as_str().unwrap();
+        let reply = row_73_answer(&env, json!({
+            "node": node, "page": "accounts", "pendingReview": if pending == "current" { id } else { pending },
+            "question": "Do not wipe the node."
+        })).await;
+        assert_eq!(reply["withdrawnFollowUp"], id);
+        let (_, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": id }))).await;
+        assert_eq!(json_of(&body)["cancelled"], true);
+        let after = ask(json!({ "node": N2, "page": "accounts", "question": ROW_73, "afterReview": id }));
+        assert_eq!(send(&env, &after).await.0, StatusCode::CONFLICT);
+    }
 }
 
 #[tokio::test]

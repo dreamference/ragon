@@ -1727,6 +1727,24 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         Ok(fields) => fields,
         Err(refused) => return refused,
     };
+    let session = ask::session_of(headers);
+    let continuation = after_review.filter(|_| ask::group_then(&words) == Some(ask::GroupFollowUp::Wipe));
+    // Free text interrupts the sequence before screening, throttling or reading a possibly stale row.
+    if continuation.is_none() {
+        let mut desk = server.admin.ask();
+        if let Some((id, open)) = desk.withdraw_wipe(&session, &caller.user_id, server.admin.clock.now()) {
+            if open {
+                server.admin.conversations.drop_review_if(&session, &caller.user_id, &id);
+            }
+            return ask::Reply {
+                status: 200,
+                body: json!({ "summary": "The node wipe was withdrawn. Ask again to prepare a new wipe.",
+                    "referenceIds": [], "citations": [], "review": null, "withdrawnFollowUp": id, "dismiss": open }),
+                retry_after: None,
+                proposal: None,
+            };
+        }
+    }
     let now = server.admin.clock.now();
     let fleet = server.admin.parts().fleet;
     let primary = fleet.primary();
@@ -1741,12 +1759,12 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
     }
-    let session = ask::session_of(headers);
-    if let Some(id) = after_review {
-        let available = question.page == "accounts" && ask::group_then(&question.words) == Some(ask::GroupFollowUp::Wipe)
+    if let Some(id) = continuation {
+        let mut desk = server.admin.ask();
+        let available = question.page == "accounts"
             && server.admin.conversations.review(&session, &caller.user_id, &id, now).is_some();
         let review = available.then(|| {
-            server.admin.ask().advance_group_then_wipe(&session, &caller.user_id, &id, &question, now)
+            desk.advance_group_then_wipe(&session, &caller.user_id, &id, &question, now)
         }).flatten();
         let Some(review) = review else {
             return ask::error(409, "ask_order", "The first review must finish or be discarded before the next.", &[]);
@@ -1806,28 +1824,6 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             // Deleted since the page drew it, another kind's id, or made up: never a target, never asked.
             ask::RowCheck::Unknown => return ask::no_such_row(),
             ask::RowCheck::Unread => {}
-        }
-    }
-    if ask::withdraws_wipe(&question.words) {
-        let now = server.admin.clock.now();
-        let mut desk = server.admin.ask();
-        if desk.holds_group_then_wipe(&session, &caller.user_id, now) {
-            let Some((id, open)) = pending_review.as_deref()
-                .and_then(|id| desk.withdraw_wipe(&session, &caller.user_id, &question, id, now))
-            else {
-                return ask::error(409, "ask_order", "The wipe could not be withdrawn from this review.", &[]);
-            };
-            drop(desk);
-            if open {
-                server.admin.conversations.drop_review_if(&session, &caller.user_id, &id);
-            }
-            return ask::Reply {
-                status: 200,
-                body: json!({ "summary": "The node wipe was withdrawn. The group removal review is unchanged.",
-                    "referenceIds": [], "citations": [], "review": null, "withdrawnFollowUp": id, "dismiss": open }),
-                retry_after: None,
-                proposal: None,
-            };
         }
     }
     let history = server.admin.conversations.history(&session);

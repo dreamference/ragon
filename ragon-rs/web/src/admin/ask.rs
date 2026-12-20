@@ -1917,24 +1917,6 @@ pub(super) enum GroupFollowUp {
     Ambiguous,
 }
 
-/// A short withdrawal targets the wipe in the session's active sequence.
-pub(super) fn withdraws_wipe(words: &str) -> bool {
-    if words.trim_end().ends_with('?') {
-        return false;
-    }
-    let words = normal_words(words).replace('’', "'");
-    let command = words.strip_suffix(". keep only the group removal review")
-        .or_else(|| words.strip_suffix(". keep the group removal"))
-        .unwrap_or(&words);
-    let command = command.strip_prefix("please ").unwrap_or(command);
-    if let Some(target) = command.strip_prefix("skip ").or_else(|| command.strip_prefix("cancel ")) {
-        return matches!(target, "the wipe" | "the node wipe" | "wiping the node" | "wiping this node");
-    }
-    matches!(command,
-        "do not wipe the node" | "do not wipe this node" | "don't wipe the node" | "don't wipe this node"
-        | "leave the node alone" | "leave this node alone")
-}
-
 pub(super) fn review_carries_credential(values: &Value) -> bool {
     super::ask_actions::value_carries_credential(values, |text| {
         credential_redactor().masks_secret(text) || handed_secret(text)
