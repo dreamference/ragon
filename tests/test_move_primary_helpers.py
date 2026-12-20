@@ -8,6 +8,7 @@ restore that skips an unchanged file, the JWT public half and the forced command
 from __future__ import annotations
 
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,10 @@ import pytest
 from dreamference.node import move_primary as mp
 from dreamference.node.fleet_hub_fetch import FleetHubFetch
 from dreamference.node.move_primary import MovePrimary
+
+
+# NTFS has no POSIX mode bits (chmod only toggles read-only), so mode asserts are POSIX-only.
+POSIX = sys.platform != "win32"
 
 
 def test_large_request_gate_checks_size_ascii_and_structure() -> None:
@@ -53,7 +58,8 @@ def test_sqlite_copy_keeps_the_targets_inode_and_sets_its_mode(tmp_path: Path) -
     inode = target.stat().st_ino
     MovePrimary.sqlite_copy(src, target, 0o600)
     assert target.stat().st_ino == inode
-    assert target.stat().st_mode & 0o777 == 0o600
+    if POSIX:
+        assert target.stat().st_mode & 0o777 == 0o600
     with sqlite3.connect(target) as db:
         assert db.execute("select v from t").fetchall() == [(7,)]
 
@@ -64,7 +70,8 @@ def test_sqlite_copy_creates_missing_parent_folders(tmp_path: Path) -> None:
     target = tmp_path / "a" / "b" / "dst.db"
     MovePrimary.sqlite_copy(src, target, 0o640)
     assert target.exists()
-    assert target.stat().st_mode & 0o777 == 0o640
+    if POSIX:
+        assert target.stat().st_mode & 0o777 == 0o640
 
 
 def test_restore_file_leaves_an_equal_file_alone_and_rewrites_a_changed_one(
@@ -86,7 +93,8 @@ def test_restore_file_leaves_an_equal_file_alone_and_rewrites_a_changed_one(
     assert path.read_bytes() == b"new"
     path.chmod(0o644)
     MovePrimary.restore_file("note", path, folder)
-    assert path.stat().st_mode & 0o777 == 0o600
+    if POSIX:
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_restore_file_defaults_an_empty_mode_file_to_600(tmp_path: Path) -> None:
@@ -97,7 +105,8 @@ def test_restore_file_defaults_an_empty_mode_file_to_600(tmp_path: Path) -> None
     path = tmp_path / "out" / "note"
     MovePrimary.restore_file("note", path, folder)
     assert path.read_bytes() == b"x"
-    assert path.stat().st_mode & 0o777 == 0o600
+    if POSIX:
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_jwt_public_is_empty_without_a_key_and_pem_with_one(tmp_path: Path) -> None:
