@@ -854,7 +854,12 @@ def cmd_web(run: Run) -> None:
         "GET", f"{WEB}/ragon/v1/users/me/keys", bearer=str(token), headers={"Cookie": cookie}
     )
     check(status == 200, "the Account page's key list answers 200")
-    status, _, _ = run.http("GET", f"{WEB}/ragon/v1/users/me", bearer=tampered(str(token)))
+    # The same signed-in browser context as the positive control above: without the cookie the outer
+    # web guard answers 401 before the request reaches the accounts service (server.rs), so a bare
+    # request would pass whatever the accounts service does with the bearer.
+    status, _, _ = run.http(
+        "GET", f"{WEB}/ragon/v1/users/me", bearer=tampered(str(token)), headers={"Cookie": cookie}
+    )
     check(status == 401, f"the Account API refuses a tampered token ({status})")
 
 

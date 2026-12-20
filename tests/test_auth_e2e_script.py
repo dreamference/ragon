@@ -595,6 +595,10 @@ def test_e8_sends_the_session_cookie_with_the_bearer_on_ragon_web(
         "ragon_session=abc",
     ]
     assert api[0]["bearer"] == "tok" and api[1]["bearer"] == "tok"
+    # The refusal check runs in the same signed-in context: a request without the cookie is
+    # refused by ragon web whatever the bearer is, so it proves nothing about the accounts service.
+    refused = api[-1]
+    assert refused["bearer"] != "tok" and refused["headers"].get("Cookie") == "ragon_session=abc"
 
 
 # --- E7 driven on a test client, E11 by the Discord test bot -------------------------------------
