@@ -53,3 +53,30 @@ def test_the_run_is_headless_one_spec(check):
     run = check.command(Path(), display=True)
     assert run[-1] == "web-signin.e2e.ts" and run[:3] == ["npx", "playwright", "test"]
     assert os.fspath(SPEC).endswith("web-signin.e2e.ts") and SPEC.is_file()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:1@evil.example/",
+        "http://localhost:80@evil.example/",
+        "https://admin:pw@node.example:3100/",
+        "http://127.0.0.1.evil.example:3100/",
+        "http://localhost.evil.example/",
+        "http://127.0.0.1:99999/",
+    ],
+)
+def test_an_address_that_only_starts_like_a_loopback_or_carries_userinfo_is_refused(
+    check, creds, url
+):
+    assert check.refusal(url, creds)
+
+
+def test_a_timed_out_spec_is_a_failure_not_a_traceback(check, creds, monkeypatch, capsys):
+    def slow(*args, **kwargs):
+        raise check.subprocess.TimeoutExpired("npx", 1)
+
+    monkeypatch.setattr(check.subprocess, "run", slow)
+    code = check.main(["--url", "http://localhost:3100/", "--creds", str(creds)])
+    assert code == 1
+    assert "FAILED" in capsys.readouterr().out
