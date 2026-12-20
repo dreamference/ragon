@@ -294,7 +294,7 @@ class AccountsAdmin:
             # password, and that sign-in must set their own.
             password = secrets.token_urlsafe(32)
         else:
-            password = getpass.getpass("Password (may be empty): ")
+            password = getpass.getpass("Password: ")
             if password != getpass.getpass("Again: "):
                 raise AccountsError("The two passwords differ.")
         first = store.first_account_open()

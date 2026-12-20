@@ -472,8 +472,6 @@ class AccountsOauth:
             fields["surface"] = "web"
             if headers[PASSWORD_SURFACE] != WEB_SURFACE:
                 source = "unknown"
-        if not AccountsSource.password_network(headers.get("x-ragon-interface", LOCAL_SOURCE)):
-            source = "unknown"
         if grant == GRANT_PASSWORD and self.is_true(fields.get("create")):
             refused = self.first_account_refused(headers)
             if refused is not None:
@@ -520,9 +518,6 @@ class AccountsOauth:
             "desktop",
             "web",
         )
-        if browser_or_desktop and not AccountsSource.password_network(source):
-            self.store.audit("signin", username, "web", "network_refused")
-            return self.oauth_error(403, "access_denied", SIGNIN_FAILED)
         answer = self._password_session(
             fields, source, username, password, client_id, browser_or_desktop
         )
@@ -565,27 +560,40 @@ class AccountsOauth:
         ):
             return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
         if user["must_change"]:
-            new_password = fields.get("new_password")
-            if not isinstance(new_password, str):
-                return (
-                    400,
-                    {},
-                    {
-                        "error": "password_change_required",
-                        "error_description": "Choose a new password to sign in.",
-                    },
-                )
-            try:
-                self.store.set_password(user["username"], new_password)
-            except AccountsError as error:
-                return self.oauth_error(400, "invalid_request", str(error))
-            user = {**user, "must_change": False}
+            changed = self.change_required(user, fields.get("new_password"))
+            if isinstance(changed, tuple):
+                return changed
+            user = changed
         if enrolling:
             refresh, sid = self.store.open_session(username, client_id, "Browser")
             tokens = self.token_set(user, client_id, "Browser", sid, refresh)
             tokens["browser_cookie"] = self.store.remember_browser(sid, user["user_id"])
             return 200, {}, tokens
         return 200, {}, self.new_session(user, client_id, machine)
+
+    def change_required(
+        self, user: dict[str, Any], new_password: object
+    ) -> "Answer | dict[str, Any]":
+        """The new-password step of a must-change account (reset, below policy or empty password).
+
+        Returns:
+            The 400 `password_change_required` answer while no `new_password` came, an error answer
+            when it is refused, else the user with the flag cleared.
+        """
+        if not isinstance(new_password, str):
+            return (
+                400,
+                {},
+                {
+                    "error": "password_change_required",
+                    "error_description": "Choose a new password to sign in.",
+                },
+            )
+        try:
+            self.store.set_password(user["username"], new_password)
+        except AccountsError as error:
+            return self.oauth_error(400, "invalid_request", str(error))
+        return {**user, "must_change": False}
 
     def create_for_grant(self, source: str, username: str, password: str) -> Answer | None:
         """The account a password grant with `create` makes first; None once it exists."""
@@ -957,9 +965,6 @@ class AccountsOauth:
                 400, "invalid_request", "username and password are required (JSON)."
             )
         username, password = values
-        if fields.get("surface") == "desktop" and not self.password_available(headers):
-            self.store.audit("signin", username, "desktop", "network_refused")
-            return self.api_error(HTTPStatus.FORBIDDEN, "access_denied", SIGNIN_FAILED)
         refused = self.first_account_refused(headers)
         if refused is not None:
             return self.api_error(403, "first_account_on_node", refused)
@@ -988,13 +993,6 @@ class AccountsOauth:
         """Whether the gate marked the request as coming from the node's own loopback."""
         return headers.get(LOCAL_HEADER, "").strip() == LOCAL_MARK
 
-    @staticmethod
-    def password_available(headers: dict[str, str]) -> bool:
-        """Checks both socket addresses supplied by the node gate."""
-        return AccountsSource.password_network(headers.get(":source", LOCAL_SOURCE)) and AccountsSource.password_network(
-            headers.get("x-ragon-interface", LOCAL_SOURCE)
-        )
-
     def setup(self, headers: dict[str, str]) -> dict[str, Any]:
         """`GET /ragon/v1/setup`: whether the node still needs its first account.
 
@@ -1005,7 +1003,7 @@ class AccountsOauth:
             # This service is the accounts gate: a caller of /setup is always on a node with accounts.
             # `local` only says the caller is the node's own loopback, whatever the accounts state.
             "accounts": True,
-            "password_login": self.password_available(headers),
+            "password_login": True,
             "local": self.is_local(headers),
             "node": self.store.primary_name,
             # The desktop and the terminal show the company choice only when it can be started.
@@ -1242,7 +1240,7 @@ class AccountsOauth:
         if not self.step_up.has_credential(user["username"]):
             return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
         if (
-            self.store.verify_password(user["username"], current, client="ragon", keep_empty=True)
+            self.store.verify_password(user["username"], current, client="ragon", may_set=True)
             is None
         ):
             return self.api_error(403, "invalid_password", "The current password is wrong.")
