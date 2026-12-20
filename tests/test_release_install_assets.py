@@ -188,10 +188,14 @@ def _run_the_gate(tmp_path, built: list[str], flags: list[str]) -> subprocess.Co
         [
             sys.executable,
             str(ROOT / "scripts" / "release_asset_check.py"),
-            "--version", "0.9.11",
-            "--previous-version", "0.9.10.1",
-            "--previous-assets", str(prev),
-            "--files", str(files),
+            "--version",
+            "0.9.11",
+            "--previous-version",
+            "0.9.10.1",
+            "--previous-assets",
+            str(prev),
+            "--files",
+            str(files),
             *flags,
         ],
         capture_output=True,
@@ -217,8 +221,7 @@ ARM_DEB, X86_DEB = "ragon_0.9.11_arm64.deb", "ragon_0.9.11_amd64.deb"
 def test_the_gate_passes_exactly_the_debs_the_matrix_builds(
     tmp_path, desktop, ragon, clients, runner, built
 ):
-    """The full gate against a previous release that has both debs: what the matrix builds passes
-    (an x86-only matrix does not owe the previous arm64 deb), and a missing built deb fails."""
+    """Require each built deb even when the previous release shipped both architectures."""
     flags = _deb_flags(desktop, ragon, clients, runner)
     required = [f for f in flags if f.endswith(".deb")]
     assert sorted(required) == sorted(built)
@@ -248,6 +251,6 @@ def test_the_desktop_matrix_takes_its_architecture_from_the_runner_and_never_bui
     assert '"arch":"arm64"' not in include
     assert "endsWith(inputs.desktop_runner, '-arm')" in include
     # ... and the x86-64 client leg is only added beside an arm64 primary leg.
-    extra = include[include.index("(inputs.build_clients"):]
+    extra = include[include.index("(inputs.build_clients") :]
     assert extra.startswith("(inputs.build_clients && endsWith(inputs.desktop_runner, '-arm'))")
     assert include.count('"arch":"amd64","runner":"ubuntu-24.04"') == 1
