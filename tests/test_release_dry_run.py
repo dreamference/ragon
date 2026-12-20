@@ -313,16 +313,18 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
 
 
 def test_the_desktop_job_runs_every_admin_e2e_mjs_suite() -> None:
-    """Admin .e2e.mjs suites match neither Vitest nor Playwright; only a `node --test` step runs them."""
+    """Admin .e2e.mjs suites match neither Vitest nor Playwright; only a `node --test` line runs them."""
     steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"]["steps"]
     ui = ROOT / "desktop" / "ui"
     on_disk = {p.relative_to(ui / "src").as_posix() for p in (ui / "src" / "admin").rglob("*.e2e.mjs")}
     assert on_disk
-    runs = [
-        s["run"]
+    commands = [
+        line.strip()
         for s in steps
-        if s.get("working-directory") == "desktop/ui" and "node --test" in s.get("run", "")
+        if s.get("working-directory") == "desktop/ui"
+        for line in s.get("run", "").splitlines()
+        if line.strip().startswith("node --test ")  # a commented-out line starts with '#'
     ]
-    assert len(runs) == 1
-    listed = set(re.findall(r"src/(\S+\.e2e\.mjs)", runs[0]))
-    assert listed == on_disk
+    assert len(commands) == 1
+    command = re.sub(r"\s+#.*$", "", commands[0])
+    assert {a.removeprefix("src/") for a in command.split()[2:]} == on_disk
