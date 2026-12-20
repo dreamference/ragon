@@ -142,6 +142,9 @@ pub struct Policy {
     pub bridge_allowed_requests: BTreeSet<String>,
     pub allowed_notifications: BTreeSet<String>,
     pub thread_openers: BTreeSet<String>,
+    /// Requests whose `roots` the source judges (`ragon web`: only a folder Ragon made for the
+    /// served account, project_folders.rs).
+    pub project_root_requests: BTreeSet<String>,
     pub dropped_thread_fields: Vec<String>,
     pub prompt_field: String,
     pub prompt_openers: BTreeSet<String>,
@@ -386,6 +389,7 @@ impl Policy {
             bridge_allowed_requests: strings(&value, "bridgeAllowedRequests")?.into_iter().collect(),
             allowed_notifications: strings(&value, "allowedNotifications")?.into_iter().collect(),
             thread_openers: strings(&value, "threadOpeners")?.into_iter().collect(),
+            project_root_requests: strings(&value, "projectRootRequests")?.into_iter().collect(),
             dropped_thread_fields: strings(&value, "droppedThreadFields")?,
             prompt_field: string(&value, "promptField")?,
             prompt_openers: strings(&value, "promptOpeners")?.into_iter().collect(),
@@ -578,14 +582,17 @@ impl Policy {
                         format!("airgapped is on: {method} fetches a plugin or a marketplace with git outside the sandbox. Run ragon airgapped default off to install one.")
                     }));
                 }
-                if matches!(method.as_str(), "project/create" | "project/update")
-                    && let Some(roots) = object.get("params").and_then(|params| params.get("roots")).and_then(Value::as_array)
+                if self.project_root_requests.contains(&method)
+                    && let Some(roots) = object.get("params").and_then(|params| params.get("roots")).filter(|roots| !roots.is_null())
                 {
-                    for root in roots {
-                        let path = root.get("path").and_then(Value::as_str).unwrap_or_default();
-                        if prompts.project_root(path) == Some(false) {
-                            return Err("a project's folder is the one Ragon made for it on this node".to_string());
-                        }
+                    // Roots that are not a list of `{path}` are judged as an empty path: refused
+                    // wherever the source has a rule, never passed on unread.
+                    let paths: Vec<&str> = match roots.as_array() {
+                        Some(list) => list.iter().map(|root| root.get("path").and_then(Value::as_str).unwrap_or_default()).collect(),
+                        None => vec![""],
+                    };
+                    if paths.into_iter().any(|path| prompts.project_root(path) == Some(false)) {
+                        return Err("a project's folder is the one Ragon made for it on this node".to_string());
                     }
                 }
                 let opener = self.thread_openers.contains(&method);
@@ -1807,6 +1814,11 @@ mod tests {
         assert!(policy.vet_outgoing(&update(serde_json::json!([{"path": "/own/p"}, {"path": "/home/x"}])), &mut HashSet::new(), &ruled).is_err());
         assert!(policy.vet_outgoing(&serde_json::json!({"id": 3, "method": "project/update", "params": {"projectId": "p1", "name": "q"}}), &mut HashSet::new(), &ruled).is_ok());
         assert!(policy.vet_outgoing(&create("/etc"), &mut HashSet::new(), &Own(None)).is_ok());
+        // Roots in another shape are not passed on unread.
+        assert!(policy.vet_outgoing(&update(serde_json::json!("/etc")), &mut HashSet::new(), &ruled).is_err());
+        assert!(policy.vet_outgoing(&update(serde_json::json!([{"dir": "/etc"}])), &mut HashSet::new(), &ruled).is_err());
+        assert!(policy.vet_outgoing(&update(serde_json::json!({"path": "/etc"})), &mut HashSet::new(), &ruled).is_err());
+        assert_eq!(policy.project_root_requests.iter().map(String::as_str).collect::<Vec<_>>(), ["project/create", "project/update"]);
     }
 
     /// The level asked for is the named thread's: a `!` command names one, an install does not.
