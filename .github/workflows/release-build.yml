@@ -333,8 +333,6 @@ jobs:
         working-directory: desktop/electron
         env:
           RAGON_REAL_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
-          # A missing launcher fails the *.real.test.ts files here instead of skipping them (audit row 108).
-          RAGON_REQUIRE_REAL: "1"
         run: |
           npm ci
           # Electron 42's package has no install step: the binary is fetched the first time anything
@@ -344,6 +342,9 @@ jobs:
           npm run typecheck
           test -x "$RAGON_REAL_BIN"
           npm test
+          # The air-gap gate against the real launcher must run here, never skip (audit row 108); the flag
+          # is for this one file, the rest of the suite keeps its own skips (no Codex source in this job).
+          RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
           npx vitest run src/credentials.test.ts
