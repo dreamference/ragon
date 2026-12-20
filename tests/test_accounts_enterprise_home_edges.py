@@ -16,9 +16,9 @@ from dreamference.accounts.accounts_enterprise_home import (
 from dreamference.accounts.accounts_enterprise_preview import AccountsEnterprisePreview
 
 
-@pytest.fixture
-def p(tmp_path, monkeypatch):
-    """A primary in Optional with the local user `ann` (the same set-up as the modes tests)."""
+@pytest.fixture(name="p")
+def primary_in_optional(tmp_path, monkeypatch):
+    """A primary in Optional with the admin `root` and the local user `ann`."""
     monkeypatch.setattr(AccountsEnterprisePreview, "paired_members", classmethod(lambda cls: []))
     primary = Primary(tmp_path / "accounts.db")
     primary.store.create_user("ann", USER_PW)
@@ -104,30 +104,26 @@ def test_a_code_expires_after_five_minutes_even_when_approved(p):
 def test_starting_again_with_the_same_handle_drops_the_earlier_code(p, monkeypatch):
     p.oauth.device.clock = p.clock
     tokens = p.first("dana")
-    handle = secrets.token_urlsafe(24)
-    codes = iter(["ABCD2345", "EFGH6789"])
+    codes = iter(["BCDFGHJK", "MNPQRSTV"])
     monkeypatch.setattr(type(p.oauth.device), "new_user_code", classmethod(lambda cls: next(codes)))
-    handle, first_code = open_home(p, handle)
+    handle, first_code = open_home(p)
     _same, second_code = open_home(p, handle)
-    assert first_code != second_code
+    assert (first_code, second_code) == ("BCDF-GHJK", "MNPQ-RSTV")
     status, _h, _answer = as_json(p, APPROVE, {"user_code": first_code}, tokens["access_token"])
     assert status != 200
     approve(p, tokens, second_code)
     assert home(p, HOME_TAKE_PATH, handle=handle, origin=HOME_ORIGIN)[0] == 200
 
 
-def take_from(p, source, handle):
-    """A take of `handle` as seen from the peer address `source`."""
-    body = json.dumps({"handle": handle, "origin": HOME_ORIGIN}).encode()
-    headers = {"content-type": "application/json", "x-ragon-peer": source}
-    status, _h, answer = p.oauth.handle("POST", HOME_TAKE_PATH, headers, body)
-    return status, answer
-
-
 def test_takes_are_rate_limited_per_source_with_429(p):
     handle = secrets.token_urlsafe(24)
-    statuses = [take_from(p, "192.0.2.9", handle)[0] for _ in range(40)]
+    statuses = [home(p, HOME_TAKE_PATH, handle=handle, origin=HOME_ORIGIN)[0] for _ in range(40)]
     assert statuses[0] == 400
     assert statuses[-1] == 429
-    status, answer = take_from(p, "192.0.2.77", handle)
-    assert (status, answer["error"]) == (400, "expired_token")
+    status, _h, answer = p.oauth.handle(
+        "POST",
+        HOME_TAKE_PATH,
+        {"content-type": "application/json", "x-ragon-peer": "192.0.2.77"},
+        json.dumps({"handle": handle, "origin": HOME_ORIGIN}).encode(),
+    )
+    assert (status, answer["error"]) == (400, "expired_token")  # another source is not limited
