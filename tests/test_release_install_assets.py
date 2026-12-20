@@ -63,7 +63,7 @@ def _asset_check_flags() -> str:
     return text[start : text.index("- name: Attest build provenance", start)]
 
 
-def test_the_wsl_distribution_is_built_by_the_release_and_required():
+def test_the_release_builds_the_optional_wsl_distribution():
     jobs = _release_build_jobs()
     calls = [
         j for j in jobs.values() if j.get("uses") == "./.github/workflows/wsl-distribution.yml"
@@ -79,18 +79,17 @@ def test_the_wsl_distribution_is_built_by_the_release_and_required():
     assert sorted(_uploaded_artifact_names("wsl-distribution.yml")) == [
         "ragon-wsl-${{ matrix.arch }}"
     ]
-    flags = _asset_check_flags()
-    for arch in ("amd64", "arm64"):
-        assert f'--require "ragon-wsl-{arch}.tar.gz"' in flags
 
 
-def test_the_wsl_requirement_is_not_made_of_a_release_without_windows():
-    """Without Windows the tarballs are not built (build_windows gates the job) and not required."""
+def test_the_release_check_requires_the_native_windows_engine_without_wsl():
     flags = _asset_check_flags()
     branch = flags[flags.index('"$PRERELEASE" == "true" && "$BUILD_WINDOWS" != "true"') :]
     without, _, with_windows = branch.partition("else")
     assert "--without-windows" in without and "ragon-wsl" not in without
-    assert "ragon-wsl-amd64.tar.gz" in with_windows.split("fi", 1)[0]
+    assert (
+        '--require "ragon-engine-${VERSION}-windows-gfx1151.zip"' in with_windows.split("fi", 1)[0]
+    )
+    assert "ragon-wsl-" not in flags
 
 
 def test_the_desktop_job_builds_a_deb_for_each_architecture_install_sh_looks_for():
