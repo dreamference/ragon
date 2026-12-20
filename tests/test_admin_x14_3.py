@@ -193,6 +193,21 @@ def test_update_restart_services_restart_and_node_power(
     assert reasons == ["reboot", "shutdown"]
 
 
+def test_restarting_the_web_on_a_secondary_says_where_the_web_ui_is_now(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From 0.9.11 only the primary serves the web UI: the update's web restart says so, once."""
+    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", lambda unit: (True, "ok"))
+    monkeypatch.setattr(
+        NodeSettings, "primary_name", classmethod(lambda cls, timeout=2: "node-7c1e0c7a")
+    )
+    assert "primary" not in _run("update.restart", {"which": "web"})["summary"]
+    NodeSettings.set_pinned_primary("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001")
+    summary = _run("update.restart", {"which": "web"})["summary"]
+    assert summary.count("This node is not the primary") == 1 and "node-7c1e0c7a" in summary
+    assert "primary" not in _run("update.restart", {"which": "server"})["summary"]
+
+
 def test_failed_stash_keeps_the_previous_rollback_backup_intact(
     update_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -218,18 +233,3 @@ def test_failed_stash_keeps_the_previous_rollback_backup_intact(
     monkeypatch.setattr(module.shutil, "copy2", real_copy)
     assert backup.read_bytes() == b"release-one"
     assert not list(binary.parent.glob(".ragon.rollback*.tmp"))
-
-
-def test_restarting_the_web_on_a_secondary_says_where_the_web_ui_is_now(
-    update_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """From 0.9.11 only the primary serves the web UI: the update's web restart says so, once."""
-    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", lambda unit: (True, "ok"))
-    monkeypatch.setattr(
-        NodeSettings, "primary_name", classmethod(lambda cls, timeout=2: "node-7c1e0c7a")
-    )
-    assert "primary" not in _run("update.restart", {"which": "web"})["summary"]
-    NodeSettings.set_pinned_primary("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001")
-    summary = _run("update.restart", {"which": "web"})["summary"]
-    assert summary.count("This node is not the primary") == 1 and "node-7c1e0c7a" in summary
-    assert "primary" not in _run("update.restart", {"which": "server"})["summary"]
