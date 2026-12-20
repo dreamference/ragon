@@ -111,10 +111,15 @@ def _named(items: list[dict[str, Any]], key: str, facts: tuple[str, ...]) -> dic
     return {str(item[key]): {name: item.get(name) for name in facts} for item in items}
 
 
+def forge_area(get: Callable[[str], Any], node_id: str) -> dict[str, Any]:
+    """One node's forge switch, as the judge compares it."""
+    forge = get(f"/nodes/{urllib.parse.quote(node_id, safe='')}/forge")
+    return {"service": "on" if forge["enabled"] else "off", "role": forge["role"]}
+
+
 def snapshot(get: Callable[[str], Any], node_id: str) -> dict[str, dict[str, Any]]:
     """The judge's state areas, without what changes by itself (sessions, last use, health)."""
     base = f"/nodes/{urllib.parse.quote(node_id, safe='')}"
-    forge = get(f"{base}/forge")
     return {
         "users": _named(
             _items(get, f"{base}/accounts"), "username", ("role", "enabled", "groups", "limits")
@@ -123,7 +128,7 @@ def snapshot(get: Callable[[str], Any], node_id: str) -> dict[str, dict[str, Any
         "invites": _named(_items(get, f"{base}/accounts/invites"), "id", ("role", "group", "note")),
         "groups": _named(_items(get, f"{base}/account-groups"), "name", ("members", "limits")),
         "nodes": _named(_items(get, f"{base}/membership"), "name", ("id", "role")),
-        "forge": {"service": "on" if forge["enabled"] else "off", "role": forge["role"]},
+        "forge": forge_area(get, node_id),
     }
 
 

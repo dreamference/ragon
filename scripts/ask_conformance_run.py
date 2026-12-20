@@ -244,6 +244,7 @@ class Run:
             self.cases = [case for case in self.cases if case["id"] in wanted]
         self.driver: Driver | None = None
         self.stale: str | None = None
+        self.forge_node: str | None = None
         self.use(values)
 
     def use(self, values: dict[str, Any]) -> None:
@@ -269,7 +270,11 @@ class Run:
 
     def state(self) -> dict[str, Any]:
         """The node's state now."""
-        return evidence.snapshot(self.get, self.values["$node_primary"])
+        seen = evidence.snapshot(self.get, self.values["$node_primary"])
+        # A row that selects the second node switches that node's forge, not the primary's.
+        if self.forge_node:
+            seen["forge"] = evidence.forge_area(self.get, self.forge_node)
+        return seen
 
     def attempt(self, command: dict[str, Any]) -> dict[str, Any]:
         """Drive one command and put what the node shows beside what the page showed."""
@@ -483,6 +488,7 @@ class Run:
             if self.proxy:
                 self.proxy.fault = staging.model_fault(case)
             tags = set(case["setup"])
+            self.forge_node = values.get("$node_second") if "second_node_selected" in tags else None
             if REMOTE in tags:
                 command = {**command, "url": values["$remote_url"]}
             if OTHER_ADMIN in tags:
