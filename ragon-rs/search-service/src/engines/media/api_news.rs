@@ -123,9 +123,7 @@ impl BraveNews {
             if is_refused {
                 return Err(EngineError::Refused { retry_after: None });
             }
-            return Err(EngineError::Parse(format!(
-                "brave.news API error ({code})"
-            )));
+            return Err(EngineError::Parse(format!("brave.news API error ({code})")));
         }
         Err(EngineError::Parse(
             "brave.news: positive parser deferred pending authorized credentialed HTTP 200 recording"
@@ -377,6 +375,147 @@ mod tests {
         assert_eq!(req.url().host_str(), Some("www.reuters.com"));
         assert!(req.url().query().unwrap_or_default().contains("offset"));
     }
+
+    fn pairs(req: RequestBuilder) -> Vec<(String, String)> {
+        req.build()
+            .unwrap()
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+    }
+
+    fn has(p: &[(String, String)], k: &str, v: &str) -> bool {
+        p.iter().any(|(a, b)| a == k && b == v)
+    }
+
+    fn lacks(p: &[(String, String)], k: &str) -> bool {
+        p.iter().all(|(a, _)| a != k)
+    }
+
+    fn q_with(term: &str, pageno: u32, lang: &str, range: Option<&str>) -> Query {
+        Query {
+            q: term.to_string(),
+            categories: vec![Category::News],
+            language: lang.to_string(),
+            time_range: range.map(Into::into),
+            pageno,
+        }
+    }
+
+    #[test]
+    fn ddg_news_request_pages_offsets_and_time_filter() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let e = DuckDuckGoNews::new();
+        let p = pairs(
+            e.request(&q_with("  astro  ", 3, "en", Some("week")), &ctx)
+                .unwrap(),
+        );
+        assert!(has(&p, "q", "astro") && has(&p, "s", "60") && has(&p, "df", "w"));
+        let p = pairs(e.request(&q_with("a", 0, "en", None), &ctx).unwrap());
+        assert!(
+            has(&p, "s", "0") && lacks(&p, "df"),
+            "page 0 is page 1: {p:?}"
+        );
+        let p = pairs(
+            e.request(&q_with("a", 10, "en", Some("bogus")), &ctx)
+                .unwrap(),
+        );
+        assert!(has(&p, "s", "270") && lacks(&p, "df"));
+        assert!(e.request(&q_with("a", 11, "en", None), &ctx).is_none());
+        assert!(e.request(&q_with("   ", 1, "en", None), &ctx).is_none());
+    }
+
+    #[test]
+    fn reuters_request_carries_trimmed_keyword_and_page_offset_as_json() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let e = ReutersNews::new();
+        let p = pairs(e.request(&q_with(" mars ", 2, "en", None), &ctx).unwrap());
+        let raw = &p.iter().find(|(k, _)| k == "query").unwrap().1;
+        let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(v["keyword"], "mars");
+        assert_eq!(v["offset"], 20);
+        assert_eq!(v["size"], 20);
+        assert!(e.request(&q_with("mars", 11, "en", None), &ctx).is_none());
+        assert!(e.request(&q_with("", 1, "en", None), &ctx).is_none());
+    }
+
+    #[test]
+    fn brave_news_request_bounds_language_freshness_and_key_precedence() {
+        let e = BraveNews::new();
+        let both = EngineCtx::new(BTreeMap::from([
+            ("brave.news".into(), "own".into()),
+            ("brave".into(), "shared".into()),
+        ]))
+        .unwrap();
+        let req = e
+            .request(&q_with(" x ", 1, "pt-BR", Some("year")), &both)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            req.headers()
+                .get("X-Subscription-Token")
+                .and_then(|v| v.to_str().ok()),
+            Some("own")
+        );
+        let p: Vec<_> = req
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert!(has(&p, "q", "x") && has(&p, "search_lang", "pt"));
+        assert!(has(&p, "freshness", "py") && has(&p, "offset", "0"));
+        let p = pairs(
+            e.request(&q_with("x", 1, "auto", None), &both)
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(lacks(&p, "search_lang") && lacks(&p, "freshness"), "{p:?}");
+        assert!(
+            e.request(&q_with("x", 11, "en", None), &both)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            e.request(&q_with(" ", 1, "en", None), &both)
+                .unwrap()
+                .is_none()
+        );
+        let none = EngineCtx::new(BTreeMap::new()).unwrap();
+        assert_eq!(
+            e.request(&q_with("x", 1, "en", None), &none).err(),
+            Some(EngineError::Refused { retry_after: None })
+        );
+    }
+
+    #[test]
+    fn brave_news_error_envelope_distinguishes_refusal_from_parse_failures() {
+        let refused = |b: &[u8]| {
+            BraveNews::classify_or_defer(b) == Err(EngineError::Refused { retry_after: None })
+        };
+        assert!(refused(br#"{"error":{"code":"unauthorized"}}"#));
+        assert!(refused(br#"{"error":{"code":"X","status":402}}"#));
+        assert!(refused(br#"{"error":{"code":"MONTHLY_RATE_LIMIT_HIT"}}"#));
+        assert!(refused(br#"{"error":{"code":"DAILY_QUOTA_EXCEEDED"}}"#));
+        match BraveNews::classify_or_defer(br#"{"error":{"code":"BOOM","status":500}}"#) {
+            Err(EngineError::Parse(m)) => assert!(m.contains("BOOM"), "{m}"),
+            o => panic!("{o:?}"),
+        }
+        match BraveNews::classify_or_defer(br#"{"error":{"code":"  "}}"#) {
+            Err(EngineError::Parse(m)) => assert!(m.contains("unknown"), "{m}"),
+            o => panic!("{o:?}"),
+        }
+        match BraveNews::classify_or_defer(br#"{"results":[]}"#) {
+            Err(EngineError::Parse(m)) => assert!(m.contains("deferred"), "{m}"),
+            o => panic!("{o:?}"),
+        }
+        assert!(matches!(
+            BraveNews::classify_or_defer(b"not json"),
+            Err(EngineError::Parse(_))
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -604,11 +743,8 @@ mod integrated_news_gate_tests {
         }
 
         // Shared `"brave"` credential executes real BraveNews::search over HTTP without pre-send refusal.
-        let shared_ctx = EngineCtx::new(BTreeMap::from([(
-            "brave".into(),
-            "shared_brv_tok".into(),
-        )]))
-        .unwrap();
+        let shared_ctx =
+            EngineCtx::new(BTreeMap::from([("brave".into(), "shared_brv_tok".into())])).unwrap();
         let q = Query {
             q: "astronomy".into(),
             categories: vec![Category::News],

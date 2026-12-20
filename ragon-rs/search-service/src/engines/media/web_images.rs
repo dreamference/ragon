@@ -227,6 +227,58 @@ mod tests {
         assert!(qs.contains("with_date=d"));
         assert!(qs.contains("page=3"));
     }
+
+    fn pairs(req: RequestBuilder) -> Vec<(String, String)> {
+        req.build()
+            .unwrap()
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+    }
+
+    fn has(p: &[(String, String)], k: &str, v: &str) -> bool {
+        p.iter().any(|(a, b)| a == k && b == v)
+    }
+
+    fn lacks(p: &[(String, String)], k: &str) -> bool {
+        p.iter().all(|(a, _)| a != k)
+    }
+
+    #[test]
+    fn ddg_images_request_offsets_by_hundred_and_maps_time_filter() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let e = DuckDuckGoImages::new();
+        let p = pairs(e.request(&query(" saturn ", 3), &ctx).unwrap());
+        assert!(has(&p, "q", "saturn") && has(&p, "s", "200") && has(&p, "f", "time:Day"));
+        let mut q = query("saturn", 1);
+        q.time_range = Some("month".into());
+        assert!(has(&pairs(e.request(&q, &ctx).unwrap()), "f", "time:Month"));
+        q.time_range = None;
+        let p = pairs(e.request(&q, &ctx).unwrap());
+        assert!(lacks(&p, "f") && has(&p, "s", "0"));
+        assert!(e.request(&query("saturn", 11), &ctx).is_none());
+        assert!(e.request(&query("  ", 1), &ctx).is_none());
+    }
+
+    #[test]
+    fn startpage_images_request_uses_language_prefix_page_and_date_filter() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let e = StartpageImages::new();
+        let p = pairs(e.request(&query("saturn", 4), &ctx).unwrap());
+        assert!(has(&p, "cat", "images") && has(&p, "page", "4"));
+        assert!(
+            has(&p, "language", "de") && has(&p, "with_date", "d"),
+            "{p:?}"
+        );
+        let mut q = query("saturn", 1);
+        q.language = "all".into();
+        q.time_range = Some("year".into());
+        let p = pairs(e.request(&q, &ctx).unwrap());
+        assert!(lacks(&p, "language") && has(&p, "with_date", "y"));
+        assert!(e.request(&query("saturn", 11), &ctx).is_none());
+        assert!(e.request(&query("", 1), &ctx).is_none());
+    }
 }
 
 #[allow(unexpected_cfgs)]
@@ -258,7 +310,9 @@ mod integrated_refusal_replay_tests {
 
         let app = router(
             vec![
-                Box::new(DuckDuckGoImages::with_endpoint(format!("http://{addr}/ddg"))),
+                Box::new(DuckDuckGoImages::with_endpoint(format!(
+                    "http://{addr}/ddg"
+                ))),
                 Box::new(StartpageImages::with_endpoint(format!("http://{addr}/sp"))),
             ],
             EngineCtx::new(BTreeMap::new()).unwrap(),
