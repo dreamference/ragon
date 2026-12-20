@@ -45,11 +45,14 @@ def verifier(root: Path) -> Path:
 
 def stub_verifier(monkeypatch, code=0):
     """Replace the signature verifier run; return the recorded calls."""
+
     class Calls(list):
-        staged = []  # (archive bytes, signature bytes) read while the files still exist
+        def __init__(self):
+            super().__init__()
+            # (archive bytes, signature bytes) read while the files still exist
+            self.staged = []
 
     calls = Calls()
-    calls.staged = []
 
     def run(cmd, check=False):
         calls.append(cmd)
@@ -109,9 +112,7 @@ def test_stage_publishes_the_runtime_and_leaves_no_temporary_directory(
     assert cmd[4] == "--signature"
     assert Path(cmd[3]).name == f"{stage_runtime.SIGNAL}.tar.gz"
     assert Path(cmd[5]).name == f"{stage_runtime.SIGNAL}.tar.gz.asc"
-    assert calls.staged == [
-        ((downloads / f"{stage_runtime.SIGNAL}.tar.gz").read_bytes(), b"sig")
-    ]
+    assert calls.staged == [((downloads / f"{stage_runtime.SIGNAL}.tar.gz").read_bytes(), b"sig")]
 
 
 def test_stage_refuses_an_existing_runtime_before_touching_the_downloads(tmp_path):
