@@ -106,4 +106,19 @@ mod tests {
         assert!(!proof.is_for(&dir.join("missing")), "nothing there is not the proven program");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn when_nothing_resolves_the_proof_follows_the_path_as_written() {
+        let proof = Confined::for_test(Path::new("/nonexistent-rfp/netbird-server"));
+        assert!(proof.is_for(Path::new("/nonexistent-rfp/netbird-server")));
+        assert!(!proof.is_for(Path::new("/nonexistent-rfp/other/netbird-server")));
+        assert_eq!(proof.program(), Path::new("/nonexistent-rfp/netbird-server"));
+        assert_eq!(proof.how(), "a unit test");
+        if !cfg!(windows) {
+            assert!(!proof.is_for(Path::new("/NONEXISTENT-RFP/netbird-server")), "case counts off Windows");
+            // One side resolves and the other does not: they are not the same file.
+            let here = std::env::current_exe().unwrap();
+            assert!(!Confined::for_test(&here).is_for(Path::new("/nonexistent-rfp/netbird-server")));
+        }
+    }
 }
