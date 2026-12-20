@@ -417,6 +417,13 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_real -- --test-threads=1
+      # Settings in a real browser against the ragon this job just built (tests/test_settings_page_browser.py).
+      # RAGON_E2E_REQUIRE=1 makes a missing gate a failure, so this cannot go green unrun.
+      - name: Test Settings in a real browser
+        run: |
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          RAGON_E2E_RAGON="$bin/ragon" RAGON_E2E_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_E2E_REQUIRE=1 \
+            python -m pytest tests/test_settings_page_browser.py -q -p no:cacheprovider
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
