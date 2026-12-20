@@ -14,7 +14,8 @@ one command, what happens next, and the first command to run.
 
 ### The node: DGX Spark and compatible machines {#install-node}
 
-The node serves the model: Ragon's server and the model, about 20 GB. Run this on the DGX Spark or a
+The node serves the model: Ragon's server and the model, about 22 GB of weights, with 44 GB of free disk
+recommended by the fit check. Run this on the DGX Spark or a
 compatible machine (the Acer Veriton GN100, ASUS Ascent GX10, Dell Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert).
 
 ``` { .bash .install-cmd }
@@ -24,7 +25,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 What happens next:
 
 1. The installer may ask for your sudo password once, before anything is downloaded.
-2. It downloads the model, about 20 GB, and starts serving it.
+2. It downloads the model, about 22 GB of weights, and starts serving it.
 3. Then run this in a project: `cd ~/project && ragon`
 
 ### Linux: the client and desktop app {#install-linux}
