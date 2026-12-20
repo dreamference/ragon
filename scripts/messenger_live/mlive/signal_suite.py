@@ -551,12 +551,18 @@ class SignalSuite:
         """Runs every check in one fresh thread, and leaves a fresh thread for the owner afterwards."""
         began = time.monotonic()
         if self.rpc.find_bridge() is None:
-            self.result(
-                "bridge device found",
-                "bridge",
-                False,
-                began,
-                "no linked device named Ragon on the account",
+            # The run needs the owner (exit 3, the release marker stays): never a quiet pass.
+            self.run.blocked["signal"] = "owner re-link needed: no linked device named Ragon on the account"
+            self.run.add(
+                Result(
+                    MESSENGER,
+                    "bridge device found",
+                    "bridge",
+                    "skip",
+                    None,
+                    None,
+                    "no linked device named Ragon on the account; ragon signal setup re-links it",
+                )
             )
             return
         if not self.new_thread():
