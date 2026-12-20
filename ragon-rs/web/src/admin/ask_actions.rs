@@ -385,17 +385,6 @@ pub(crate) fn reviewed_inputs(catalogue: &AdminCatalogue, action: &str, inputs: 
     if left_out.is_empty() { Ok(Value::Object(filled)) } else { Err(left_out) }
 }
 
-/// The first required switch that is not reviewed off when left out (a state, a safeguard) whose submitted
-/// value differs from the conversation's review of the same action.
-fn changed_switch(catalogue: &AdminCatalogue, action: &str, reviewed: &Value, submitted: &Value) -> Option<String> {
-    let spec = catalogue.actions().get(action)?.get("inputs")?.as_object()?;
-    let off = super::ask::off_when_left_out(action);
-    spec.iter()
-        .filter(|(name, declared)| declared.as_str() == Some("bool") && !off.contains(&name.as_str()))
-        .find(|(name, _)| reviewed.get(name.as_str()) != submitted.get(name.as_str()))
-        .map(|(name, _)| name.clone())
-}
-
 /// The hash a ticket binds: the box-carried inputs, in the form the step-up hash uses.
 pub fn inputs_hash(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> String {
     crate::auth::sha256_hex(&box_inputs(catalogue, action, inputs).to_string())
@@ -610,6 +599,8 @@ pub struct Ticket {
     pub members: Vec<FleetMember>,
     pub snapshot: Option<String>,
     pub words: String,
+    /// The undo the page offers after its success (`undo()`): the only review a spent ticket opens.
+    pub undo: Option<Value>,
     pub created: u64,
     /// The nonce of the submission that used it.
     pub used: Option<String>,
@@ -883,13 +874,38 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         }
     };
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
-    // The conversation's open review of this action on this node holds the switches the administrator was
-    // shown: a submitted state switch or safeguard must say what it said, or the card is stale.
-    if let Some(held) = admin.conversations.open_review(&session_of(headers), &caller.user_id, now).filter(|held| held.action == action && held.node == raw_node) {
-        if let Some(changed) = changed_switch(catalogue, &action, &held.inputs, &inputs) {
-            write(&unscreened, "-", None, &action, json!({}), "read", "refused: ask_stale");
-            return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": format!("{changed} differs from the review") }));
+    // A ticket is issued only for what the administrator was shown (x2-secrev-1473 round 3): the
+    // conversation's open review with this id, for this action on this node with the same inputs (every
+    // box-carried value, nested ones too), or the undo the page offered after this administrator's own
+    // successful box action in this session. A card without either, expired, replaced or changed is stale.
+    let session = session_of(headers);
+    let stale = |detail: &str| {
+        write(&unscreened, "-", None, &action, json!({}), "read", "refused: ask_stale");
+        failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": detail }))
+    };
+    let shown_as = |reviewed: &Value| {
+        reviewed_inputs(catalogue, &action, reviewed).is_ok_and(|held| box_inputs(catalogue, &action, &held) == box_inputs(catalogue, &action, &inputs))
+    };
+    match (body.get("review").and_then(Value::as_str), body.get("undo").and_then(Value::as_str)) {
+        (Some(id), None) => {
+            let Some(held) = admin.conversations.review(&session, &caller.user_id, id, now) else {
+                return stale("the review is no longer open");
+            };
+            if held.action != action || held.node != raw_node || !shown_as(&held.inputs) {
+                return stale("the card differs from the review");
+            }
         }
+        (None, Some(id)) => {
+            let offer = match admin.ask().lookup(&caller.user_id, &session, id) {
+                Lookup::Found(done) if done.node == raw_node && done.used.is_some() && matches!(done.outcome, Some(TicketOutcome::Succeeded { .. } | TicketOutcome::Job { .. })) => done.undo,
+                _ => None,
+            };
+            let Some(offer) = offer else { return stale("no undo is offered") };
+            if offer.get("action").and_then(Value::as_str) != Some(action.as_str()) || !shown_as(offer.get("inputs").unwrap_or(&json!({}))) {
+                return stale("the card differs from the undo offered");
+            }
+        }
+        _ => return stale("a card names the review it was shown"),
     }
     let asked = Caller { ask: Some(words.clone()), ..caller.clone() };
     let shown = audit::redact(catalogue, &action, &inputs);
@@ -963,6 +979,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             members,
             snapshot,
             words,
+            undo: undo(catalogue, &action, &inputs),
             created: now,
             used: None,
             outcome: None,
@@ -1079,17 +1096,6 @@ mod tests {
         // fleet.run carries another action's inputs: held to the same rule.
         let fleet = json!({ "action": "labs.set", "inputs": { "switch": "beta" } });
         assert_eq!(reviewed_inputs(catalogue, "fleet.run", &fleet).expect_err("nested"), vec!["inputs.on".to_string()]);
-    }
-
-    /// x2-secrev-1473 round 2, High: a submitted state switch must say what the conversation's review said.
-    #[test]
-    fn a_state_switch_other_than_the_review_said_is_found() {
-        let catalogue = &Policy::embedded().admin_actions;
-        let reviewed = json!({ "node": "node-1", "accepts": true });
-        assert_eq!(changed_switch(catalogue, "placement.set", &reviewed, &json!({ "node": "node-1", "accepts": false })), Some("accepts".to_string()));
-        assert_eq!(changed_switch(catalogue, "placement.set", &reviewed, &reviewed), None);
-        // A reviewed flag is no state: the card may carry it filled in.
-        assert_eq!(changed_switch(catalogue, "codex.build", &json!({}), &json!({ "force": false, "noAudit": false })), None);
     }
 
     #[test]
@@ -1222,7 +1228,7 @@ mod tests {
         let mut desk = Desk::default();
         let ticket = |user: &str, created: u64| Ticket {
             user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
-            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), created, used: None, outcome: None, wrong: 0,
+            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo: None, created, used: None, outcome: None, wrong: 0,
         };
         desk.open("a".into(), ticket("u1", 0));
         desk.open("b".into(), ticket("u1", 1));

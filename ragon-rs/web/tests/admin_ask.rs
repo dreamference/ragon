@@ -404,6 +404,9 @@ struct Spec {
     raw_payload: Option<(&'static str, String)>,
     body: Option<Value>,
     headers: Vec<(&'static str, String)>,
+    /// An askReview that names no review gets one seeded in its session's conversation (`seed_review`),
+    /// as the page sends the id of the proposal it shows; `unseeded()` sends it as written.
+    seed: bool,
 }
 
 impl Spec {
@@ -417,11 +420,13 @@ impl Spec {
             raw_payload: None,
             body: Some(body),
             headers: Vec::new(),
+            seed: true,
         }
     }
 
     fn get(path: &str) -> Spec {
         Spec {
+            seed: true,
             method: "GET",
             path: format!("/api/admin/{path}"),
             token: Some(ANA),
@@ -441,6 +446,11 @@ impl Spec {
     fn with_raw_body(mut self, content_type: &'static str, payload: &str) -> Spec {
         self.body = None;
         self.raw_payload = Some((content_type, payload.to_string()));
+        self
+    }
+
+    fn unseeded(mut self) -> Spec {
+        self.seed = false;
         self
     }
 
@@ -475,7 +485,63 @@ impl Spec {
     }
 }
 
+/// The session the server reads a request's Admin session from (`ask::session_of`).
+fn spec_session(spec: &Spec) -> String {
+    let mut headers = HeaderMap::new();
+    if let Some(token) = spec.token {
+        headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+    }
+    for (name, value) in &spec.headers {
+        if let (Ok(name), Ok(value)) = (header::HeaderName::from_bytes(name.as_bytes()), value.parse()) {
+            headers.append(name, value);
+        }
+    }
+    ragon_web_server::admin::ask::session_of(&headers)
+}
+
+/// Opens the conversation review an answer would have carried for this askReview (its node, action,
+/// inputs and words) in the request's session, and returns its id; `None` for a caller with no session
+/// conversation here (an API key).
+fn seed_review(server: &Server, spec: &Spec) -> Option<String> {
+    let user = match spec.token {
+        Some(token) if token == ANA || token == ANA_AGAIN => "u1",
+        Some(token) if token == BO => "u2",
+        Some(token) if token == CY => "u3",
+        None => "owner",
+        Some(_) => return None,
+    };
+    let body = spec.body.as_ref()?.as_object()?;
+    let text = |field: &str| body.get(field).and_then(Value::as_str).unwrap_or_default().to_string();
+    let session = spec_session(spec);
+    let conversations = &server.admin.conversations;
+    drop(conversations.begin(&session, user, std::time::Instant::now()));
+    let id = format!("rv-test-{}", SEEDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let review = ragon_web_server::admin::ask::Review {
+        id: id.clone(),
+        expires_at: server.admin.clock.now() + ragon_web_server::admin::ask::REVIEW_LIFETIME_S,
+        user_id: user.to_string(),
+        node: text("node"),
+        action: text("action"),
+        inputs: body.get("inputs").cloned().unwrap_or_else(|| json!({})),
+        words: text("words"),
+        context: Default::default(),
+    };
+    conversations.remember(&session, &text("words"), "Review it.", Some(review));
+    Some(id)
+}
+
+static SEEDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 async fn send_full_to(server: Arc<Server>, spec: Spec) -> (StatusCode, HeaderMap, String) {
+    let mut spec = spec;
+    let names_one = spec.body.as_ref().is_some_and(|body| body.get("review").is_some() || body.get("undo").is_some());
+    if spec.seed && spec.method == "POST" && spec.path == "/api/admin/v1/assistant/reviews" && spec.raw_payload.is_none() && !names_one {
+        if let (Some(id), Some(Value::Object(body))) = (seed_review(&server, &spec), spec.body.clone()) {
+            let mut body = body;
+            body.insert("review".into(), json!(id));
+            spec.body = Some(Value::Object(body));
+        }
+    }
     let host = host_authority();
     let origin = origin_header();
     let mut builder = Request::builder()
@@ -706,10 +772,70 @@ async fn a_destructive_action_needs_the_typed_object_and_step_up_and_offers_the_
     let line = last_audit(&env);
     assert_eq!((line["risk"].as_str(), line["stepUp"].as_bool(), line["origin"].as_str(), line["asked"].as_str()), (Some("danger"), Some(true), Some(ORIGIN), Some(words)));
     // The undo is a new review through the same path, never a run of its own.
+    // It names the spent ticket it reverses; the conversation holds no review of it (x2-secrev-1473 round 3).
     let undo = &card["undo"];
-    let back = reviewed(&env, &review("Undo that.", N1, undo["action"].as_str().unwrap(), undo["inputs"].clone())).await;
+    let back_of = |inputs: Value, after: Option<&str>| {
+        let mut body = json!({ "node": N1, "action": undo["action"], "inputs": inputs, "words": "Undo that." });
+        if let Some(after) = after {
+            body["undo"] = json!(after);
+        }
+        Spec::post("v1/assistant/reviews", body).unseeded()
+    };
+    let (status, body) = send(&env, &back_of(undo["inputs"].clone(), None)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "no undo without the spent ticket");
+    let (status, body) = send(&env, &back_of(json!({ "name": "bo" }), Some(id.as_str()))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "only the undo offered: {body}");
+    let back = reviewed(&env, &back_of(undo["inputs"].clone(), Some(id.as_str()))).await;
     assert_eq!((back["action"].as_str(), back["confirm"]["phrase"].as_str()), (Some("node.user.restore"), Some("ana")));
+    // A ticket that never ran offers no undo.
+    let (status, body) = send(&env, &back_of(undo["inputs"].clone(), Some(ticket(&back).as_str()))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
     assert_eq!(runs(&env), 1);
+}
+
+// x2-secrev-1473 round 3, High: a ticket is issued only for the card the conversation showed: its review id, its
+// action, node and every input. No id, an expired or replaced review, or a changed card is stale; nothing runs.
+
+#[tokio::test]
+async fn a_ticket_is_issued_only_for_the_review_the_conversation_showed() {
+    let env = env("conversation-bound", true).await;
+    let invite = |expires: &str| review("Invite a regular user for a day.", N1, "node.user.invite", json!({ "role": "user", "expires": expires }));
+    let stale = |(status, body): (StatusCode, String)| {
+        assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
+    };
+    // No review named: refused.
+    stale(send(&env, &invite("1d").unseeded()).await);
+    // The id of the review the conversation holds, with the card as shown: a ticket.
+    let shown = seed_review(&env.server, &invite("1d")).unwrap();
+    let with = |spec: Spec, id: &str| {
+        let mut spec = spec.unseeded();
+        spec.body.as_mut().unwrap()["review"] = json!(id);
+        spec
+    };
+    // Another input, another action, another node: stale.
+    stale(send(&env, &with(invite("7d"), &shown)).await);
+    stale(send(&env, &with(review("Invite a regular user for a day.", N1, "node.user.invite", json!({ "role": "admin", "expires": "1d" })), &shown)).await);
+    stale(send(&env, &with(review("Stop the chat bridge here.", N1, "chat.stop", json!({})), &shown)).await);
+    stale(send(&env, &with(invite("1d").clone(), "rv-unknown")).await);
+    env.server.admin.clock.advance(60); // the review rate (six a minute)
+    let mut elsewhere = invite("1d");
+    elsewhere.body.as_mut().unwrap()["node"] = json!(N2);
+    stale(send(&env, &with(elsewhere, &shown)).await);
+    let card = reviewed(&env, &with(invite("1d"), &shown)).await;
+    assert_eq!(card["action"].as_str(), Some("node.user.invite"));
+    env.server.admin.clock.advance(60);
+    // Replaced by a later proposal: the earlier id is stale.
+    let first = seed_review(&env.server, &invite("1d")).unwrap();
+    let _later = seed_review(&env.server, &review("Stop the chat bridge here.", N1, "chat.stop", json!({}))).unwrap();
+    stale(send(&env, &with(invite("1d"), &first)).await);
+    // Expired: stale.
+    let old = seed_review(&env.server, &invite("1d")).unwrap();
+    env.server.admin.clock.advance(ragon_web_server::admin::ask::REVIEW_LIFETIME_S);
+    stale(send(&env, &with(invite("1d"), &old)).await);
+    // Another administrator's session holds no review of that id.
+    let mine = seed_review(&env.server, &invite("1d")).unwrap();
+    stale(send(&env, &with(invite("1d").as_token(BO), &mine)).await);
+    assert_eq!(runs(&env), 0);
 }
 
 // Every class: a read needs no typing, a risky action asks for step-up over the overlay.
