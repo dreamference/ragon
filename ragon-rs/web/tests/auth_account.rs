@@ -261,7 +261,7 @@ async fn every_password_and_device_code_route_names_the_browser_and_keeps_retry_
             .method("POST")
             .uri(uri)
             .header(header::HOST, "overlay.test")
-            .header(header::ORIGIN, ORIGIN)
+            .header(header::ORIGIN, "https://overlay.test")
             .header(header::COOKIE, &cookie)
             .header(header::AUTHORIZATION, "Bearer abc")
             .header(header::CONTENT_TYPE, "application/json")

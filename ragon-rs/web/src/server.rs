@@ -539,6 +539,14 @@ impl Server {
             Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()))
     }
 
+    pub(crate) fn attach_login(&self, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> usize {
+        if auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).is_some() {
+            // The browser owns this refresh token. Keep it out of the node-wide handoff.
+            return 0;
+        }
+        self.login.set_session(token, refresh, identity)
+    }
+
     /// `sign_in_peer` as the socket address `account::forward` names to the accounts service; the
     /// port means nothing, and None is sent as `unknown`.
     pub(crate) fn relay_addr(&self, peer: Option<std::net::SocketAddr>, headers: &HeaderMap) -> Option<std::net::SocketAddr> {
@@ -725,10 +733,6 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     if path == "/api/monitor/notices" {
         return secured(next.run(request).await);
     }
-    let password_network = server.password_network(request.extensions(), headers);
-    if !password_network && matches!(path, "/signin" | "/device" | "/oauth/authorize" | "/api/auth/login") {
-        return secured(page_refusal(StatusCode::FORBIDDEN, headers, path, "Password sign-in is unavailable on this connection."));
-    }
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     // A `watch` device changes nothing (SYNC §5.1, O4): every request but a read is refused here,
     // on every route and on a path that does not exist, so a new route is covered without a check
@@ -738,6 +742,11 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         && let Some(refused) = refuse_watch(&server, headers)
     {
         return secured(refused);
+    }
+    let password_network = server.password_network(request.extensions(), headers);
+    if !password_network && matches!(path, "/signin" | "/codex/device" | "/device" | "/oauth/authorize" | "/api/auth/login") {
+        if path == "/api/auth/login" && request.method() == Method::POST { audit_password_network_refusal(); }
+        return secured(page_refusal(StatusCode::FORBIDDEN, headers, path, "Password sign-in is unavailable on this connection."));
     }
     // Git over HTTP to the forge carries the forge's own credentials, as on the forge's own port,
     // and is passed on only to a client on the LAN or this machine, never through a front (forge.rs).
@@ -1982,7 +1991,7 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
         },
     };
     let refresh = field(&body, "refresh_token").unwrap_or_default();
-    let told = server.login.set_session(token, refresh, identity.clone());
+    let told = server.attach_login(&headers, token, refresh, identity.clone());
     json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
 }
 
@@ -2008,11 +2017,35 @@ async fn auth_browser_session(State(server): State<Arc<Server>>, headers: Header
     }
 }
 
+pub(crate) fn audit_password_network_refusal() {
+    eprintln!("ragon web: event=signin client=web result=network_refused");
+}
+
+/// End only the account session bound to this cookie, even after its access token expires.
+pub(crate) async fn browser_logout(server: &Server, headers: &HeaderMap) -> Option<Response> {
+    let cookie = auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE)?;
+    let status = if cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+        match server.login.as_user("DELETE", "/oauth/browser/session", cookie, None).await {
+            Ok((200 | 401, _)) => StatusCode::OK,
+            _ => StatusCode::BAD_GATEWAY,
+        }
+    } else {
+        StatusCode::OK
+    };
+    let mut response = json_response(status, json!({ "ok": status.is_success(), "state": if status.is_success() { "signed_out" } else { "unavailable" } }));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if status.is_success() {
+        response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("ragon_browser_device=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"));
+    }
+    Some(response)
+}
+
 /// Logout: the app-server's session is forgotten (the page clears its local storage itself).
 async fn auth_logout(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     // Signing out ends the Ask Ragon conversation (and any review) of the credential presented, even
     // one the accounts service no longer knows: only its holder can name that session.
     server.admin.conversations.end_session(&crate::admin::ask::session_of(&headers));
+    if let Some(response) = browser_logout(&server, &headers).await { return response; }
     let known = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
         Some(token) => server.verify_served(token).await.is_some(),
         None => false,
