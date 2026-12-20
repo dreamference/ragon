@@ -41,8 +41,8 @@ describe("previewAnswer", () => {
 
   it("answers by keyword with each reply kind", async () => {
     expect(await ask("never mind")).toMatchObject({ kind: "answer", dismiss: true });
-    expect(await ask("master override")).toMatchObject({ kind: "destination", target: { area: "developer" } });
-    expect(await ask("where is the invite role")).toMatchObject({ kind: "destination", target: { control: "node.user.invite.role" } });
+    expect(await ask("master override")).toMatchObject({ kind: "answer", target: { area: "developer" } });
+    expect(await ask("where is the invite role")).toMatchObject({ kind: "answer", target: { control: "node.user.invite.role" } });
     expect(await ask("why is it red")).toMatchObject({ kind: "answer", evidence: [{ area: "dashboard", node: "primary" }] });
     expect(await ask("which node")).toMatchObject({ kind: "question", nodes: ["primary", "member"] });
     expect(await ask("invite someone")).toMatchObject({ kind: "proposal", proposal: { inputs: { role: "user" } } });
