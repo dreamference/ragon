@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -109,8 +110,10 @@ def stack(tmp_path):
         .splitlines()[0]
     )
     yield {
+        "service_url": f"http://127.0.0.1:{service.server_address[1]}",
         "store": store,
         "base": base,
+        "accounts": f"http://127.0.0.1:{service.server_address[1]}",
         "login_url": login_url,
         "state": str(tmp_path / "state.json"),
     }
@@ -137,6 +140,37 @@ def drive(stack, action, **extra):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+def refresh_status(stack, token):
+    """Submits the refresh credential to the real refresh grant; returns the HTTP status."""
+    body = urllib.parse.urlencode(
+        {"grant_type": "refresh_token", "refresh_token": token, "client_id": "ragon-web"}
+    ).encode()
+    request = urllib.request.Request(
+        stack["accounts"] + "/oauth/token",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return answer.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def refresh_grant_status(stack, token):
+    """The accounts service's answer to a real refresh grant with this token (400 = rejected)."""
+    body = urllib.parse.urlencode(
+        {"grant_type": "refresh_token", "refresh_token": token, "client_id": "ragon-web"}
+    ).encode()
+    request = urllib.request.Request(stack["service_url"] + "/oauth/token", data=body)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return answer.status
+    except urllib.error.HTTPError as err:
+        return err.code
+
+
 def test_sign_out_revokes_this_browsers_session_and_only_that_one(stack):
     store = stack["store"]
     first = drive(stack, "signin")["stored"]
@@ -150,6 +184,38 @@ def test_sign_out_revokes_this_browsers_session_and_only_that_one(stack):
         first["refresh"]
     )  # revoked at the service, not only forgotten
     assert store.refresh_token_valid(other)
+    # The real refresh grant, not the store predicate: signed-out credential refused, the other works.
+    assert refresh_grant_status(stack, first["refresh"]) == 400
+    assert refresh_grant_status(stack, other) == 200
+    assert refresh_status(stack, first["refresh"]) == 400  # the refresh grant rejects it
+    assert refresh_status(stack, other) == 200  # and still honours the other session
+
+
+def test_revoking_one_listed_session_ends_that_session_and_no_other(stack):
+    store = stack["store"]
+    mine = drive(stack, "signin")["stored"]["refresh"]
+    target, _ = store.open_session("alice", "ragon-web", "target-box")
+    sibling, _ = store.open_session("alice", "ragon-web", "sibling-box")
+    stranger, _ = store.open_session("bystander", "ragon-web", "stranger-box")
+    shown = drive(stack, "revoke-session", MACHINE="target-box")["listed"]
+    assert not any("target-box" in row for row in shown)
+    assert any("sibling-box" in row for row in shown)
+    # Real refresh grants: the revoked session is refused; every other one still refreshes.
+    assert refresh_grant_status(stack, target) == 400
+    assert refresh_grant_status(stack, sibling) == 200
+    assert refresh_grant_status(stack, mine) == 200
+    assert refresh_grant_status(stack, stranger) == 200
+
+
+def test_revoke_all_ends_every_session_of_this_account_and_none_of_another(stack):
+    store = stack["store"]
+    mine = drive(stack, "signin")["stored"]["refresh"]
+    others = [store.open_session("alice", "ragon-web", m)[0] for m in ("one-box", "two-box")]
+    stranger, _ = store.open_session("bystander", "ragon-web", "stranger-box")
+    listed = drive(stack, "revoke-all")["confirmList"]
+    assert any("one-box" in row for row in listed) and any("two-box" in row for row in listed)
+    assert [refresh_grant_status(stack, t) for t in [mine, *others]] == [400, 400, 400]
+    assert refresh_grant_status(stack, stranger) == 200
 
 
 def test_a_key_minted_in_the_page_is_the_key_shown_and_revoking_it_kills_that_key(stack):
