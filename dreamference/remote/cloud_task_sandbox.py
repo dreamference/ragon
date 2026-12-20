@@ -1,6 +1,7 @@
 """The command line and environment a cloud task's process runs with (RS-1)."""
 
 import os
+import shutil
 import sys
 from collections.abc import Callable
 from typing import Final
@@ -10,6 +11,7 @@ from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV, TASK_HOME, WIN
 from dreamference.remote.cloud_task_space import Space
 
 MODEL_ENDPOINT: Final[str] = "RAGON_API_BASE"
+LINUX_TOOLS: Final[tuple[str, ...]] = ("podman", "ip")
 
 
 class Sandbox:
@@ -23,6 +25,7 @@ class Sandbox:
         profile: str = plat.DEFAULT_PROFILE,
         exists: Callable[[str], bool] = os.path.exists,
         windows_verified: bool = False,
+        which: Callable[[str], str | None] = shutil.which,
     ) -> None:
         """Set up.
 
@@ -34,6 +37,7 @@ class Sandbox:
             profile: The Windows sandbox's permission profile.
             windows_verified: True once the Windows sandbox's network denial was proven on a box.
             exists: Whether a file is there (the macOS sandbox tool is checked with it).
+            which: Finds a program on PATH (Linux needs `podman` and `ip`).
         """
         self.platform = platform
         self.linux = platform.startswith("linux")
@@ -41,6 +45,7 @@ class Sandbox:
         self.windows = platform == WINDOWS
         self.ragon = ragon
         self.exists = exists
+        self.which = which
         self.windows_verified = windows_verified
         self.profile = profile
         self.model_env = {k: v for k, v in (model_env or {}).items() if k == MODEL_ENDPOINT}
@@ -48,7 +53,7 @@ class Sandbox:
     def ready(self) -> bool:
         """Whether this platform's sandbox can wrap a task now (checked before anything is cloned)."""
         if self.linux:
-            return True
+            return all(self.which(tool) for tool in LINUX_TOOLS)
         try:
             if self.mac:
                 plat.check_host_tool(plat.DARWIN, self.ragon)
