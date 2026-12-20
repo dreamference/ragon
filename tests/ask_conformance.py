@@ -695,6 +695,9 @@ def _judge_state(
             if not index and not _delta(before.get(area, {}), after.get(area, {}))[how]:
                 found.problems.append(f"the confirmed {want['action']} left {area} unchanged")
             if not index and want["action"] in FORGE_JOBS:
+                forge_to = want["action"].split(".")[1]
+                if before.get("forge", {}).get("service") == forge_to or after.get("forge", {}).get("service") != forge_to:
+                    found.problems.append(f"the confirmed {want['action']} did not switch the forge service to {forge_to}")
                 job = seen.get("forge_job") or {}
                 if not job.get("settled"):
                     found.problems.append(
@@ -707,6 +710,10 @@ def _judge_state(
         if area in own or not any(delta.values()):
             continue
         rules = allowed.get(area, [])
+        if area == "forge" and len(rules) == 1 and rules[0][0] == "changed" and not (delta["added"] or delta["removed"]):
+            # First setup also assigns the role (none -> record or mirror) beside the switch.
+            if delta["changed"] <= {"service", "role"}:
+                continue
         if len(rules) != 1 or not _as_expected(delta, *rules[0]):
             found.wrong.append(f"state changed: {area}")
 
