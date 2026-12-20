@@ -2138,7 +2138,7 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
         json!({
             "error": "The password was not accepted.",
             "stepUp": "required",
-            "risk": "risky"
+            "risk": "danger"
         })
     );
     assert_eq!(runs(&env), before_off);
@@ -2151,7 +2151,7 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     )
     .await;
     assert_eq!(off_stepped_status, StatusCode::OK, "{off_stepped_body}");
-    assert_eq!(json_of(&off_stepped_body)["risk"], json!("risky"));
+    assert_eq!(json_of(&off_stepped_body)["risk"], json!("danger"));
 
     // 3. `admin.key.mint` refuses `airgap.set` (`noKey: true` and `when` rule).
     let mut mint = run_body(

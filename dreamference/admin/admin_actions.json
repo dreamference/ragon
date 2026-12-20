@@ -2243,7 +2243,7 @@
         {
           "field": "level",
           "equals": "off",
-          "risk": "risky"
+          "risk": "danger"
         }
       ],
       "long": false,

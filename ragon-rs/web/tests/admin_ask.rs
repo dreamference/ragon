@@ -735,6 +735,21 @@ async fn reads_need_no_typing_and_risky_actions_follow_the_overlay_rule() {
     assert_eq!(runs(&env), 2);
 }
 
+// Owner Q76b: switching the air gap off removes a protection, so the Ask card asks for the typed node name and
+// a step-up, as the page's own control does; switching it on is an ordinary change, still typed on the card.
+
+#[tokio::test]
+async fn an_ask_review_of_switching_the_air_gap_off_asks_for_the_typed_node_name() {
+    let env = env("airgap-off", true).await;
+    let off = reviewed(&env, &review("Switch the air gap off.", N1, "airgap.set", json!({ "level": "off" }))).await;
+    assert_eq!((off["risk"].as_str(), off["stepUp"].as_bool()), (Some("danger"), Some(true)), "{off}");
+    assert_eq!(off["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{off}");
+    let on = reviewed(&env, &review("Switch the air gap on.", N1, "airgap.set", json!({ "level": "on" }))).await;
+    assert_eq!(on["risk"].as_str(), Some("change"), "{on}");
+    assert_eq!(on["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{on}");
+    assert_eq!(runs(&env), 0);
+}
+
 // Wrong target: any difference from the review burns it and runs nothing.
 
 #[tokio::test]
