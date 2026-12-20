@@ -46,9 +46,13 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
       await page.click("#revoke-all");
       await page.waitForSelector("#revoke-all-dialog:not([hidden])", { timeout: 8000 });
       out.confirmList = await page.evaluate(() => [...document.querySelectorAll("#revoke-all-list li")].map((l) => l.textContent));
+      // Wait for the page's own DELETE of the account's sessions to be answered before anything else.
+      const deleted = page.waitForResponse((r) => r.request().method() === "DELETE" && /\/account\/sessions\/?$/.test(new URL(r.url()).pathname), { timeout: 15000 });
       await page.click("#revoke-all-confirm");
+      const answer = await deleted;
+      if (!answer.ok()) throw new Error("revoke-all DELETE answered " + answer.status());
+      out.deleteStatus = answer.status();
       await page.waitForSelector("#revoke-all-dialog", { state: "hidden", timeout: 8000 });
-      await page.waitForTimeout(1500);
     } else if (action === "signout") {
       await page.click("#signout");
       await page.waitForSelector("#signin:not([hidden])", { timeout: 8000 });
