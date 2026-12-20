@@ -81,6 +81,8 @@ LAUNCHCTL="${LAUNCHCTL:-launchctl}"
 FDESETUP="${FDESETUP:-fdesetup}"
 STAT="${STAT:-stat}"
 ENGINE_PID_CMD="${ENGINE_PID_CMD:-pgrep -x ragon-serve}"
+# The node's `engine` link (install.sh: engine -> engine-<version> under the prefix): the update moves it.
+ENGINE_LINK="${ENGINE_LINK:-/usr/local/lib/ragon/engine}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 CLIENT_TWIN="${CLIENT_TWIN:-$here/mac_node_gate_client.sh}"
@@ -375,13 +377,26 @@ check_G17() {
 
 check_G18() {
   # `ragon update` over the running node, then the forced failure. G18.env keys: rolled_back (1/0).
-  run G18 "$RAGON" update
-  if [ "$dry_run" -eq 1 ]; then record G18 dry "ragon update listed; rollback from ${evidence_dir:-<evidence dir>}/G18.env"; return; fi
+  if [ "$dry_run" -eq 1 ]; then planned G18 "$RAGON update"; record G18 dry "ragon update listed; rollback from ${evidence_dir:-<evidence dir>}/G18.env"; return; fi
+  # The update must move the node itself: the engine link to another version and a NEW engine process
+  # serving /v1/models. An old engine still answering after a client-only update is a failure.
+  local before_link before_pid after_link after_pid
+  before_link="$(readlink "$ENGINE_LINK" 2>/dev/null || true)"
+  before_pid="$($ENGINE_PID_CMD 2>/dev/null | head -n 1)"
   if ! "$RAGON" update > "$work/G18.log" 2>&1; then record G18 fail "ragon update exit $?: $(tail -n 1 "$work/G18.log")"; return; fi
   models_ok || { record G18 fail "no /v1/models after the update"; return; }
+  after_link="$(readlink "$ENGINE_LINK" 2>/dev/null || true)"
+  after_pid="$($ENGINE_PID_CMD 2>/dev/null | head -n 1)"
+  if [ -z "$after_link" ] || [ "$after_link" = "$before_link" ]; then
+    record G18 fail "the engine link $ENGINE_LINK is still ${after_link:-missing} after the update: the node was not updated"; return
+  fi
+  if [ -z "$after_pid" ] || [ "$after_pid" = "$before_pid" ]; then
+    record G18 fail "no new engine process after the update (pid ${after_pid:-none}, before ${before_pid:-none}): the daemon was not restarted"; return
+  fi
   need_evidence G18 || return
   local bad="" good=""
   expect G18 rolled_back eq 1
+  good="$good engine=$before_link->$after_link pid=$before_pid->$after_pid"
   conclude G18
 }
 
