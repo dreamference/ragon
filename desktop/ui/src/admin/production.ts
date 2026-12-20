@@ -49,7 +49,7 @@ import {
   NO_CANCEL_ACTIONS,
   parseJobRecord,
 } from "./pages/jobs/jobs";
-import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskCancelTarget, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 import { accountToken, AdminAnswerError, InsecureOriginError } from "./transport";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
@@ -1467,8 +1467,12 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         ...(body.clearDraft === true && { clearDraft: true }),
       };
     },
-    async askCancel(which: string | { review: string }): Promise<AskCancelResult> {
-      const named = typeof which === "string" ? { ticket: which } : { review: which.review };
+    async askCancel(which: AskCancelTarget): Promise<AskCancelResult> {
+      const named = typeof which === "string" ? { ticket: which } : {
+        review: which.review,
+        ...(which.ticket !== undefined && { ticket: which.ticket }),
+        ...(which.intent === true && { intent: true }),
+      };
       const body = successful(await send({ type: "admin/v1/askCancel", ...named }));
       const cancelled = body.cancelled === true;
       const state: AskCancelState =

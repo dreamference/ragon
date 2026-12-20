@@ -145,6 +145,8 @@ export interface AdminOperationStatus {
   summary?: string;
   error?: string;
 }
+export type AskCancelTarget = string | { review: string; intent?: boolean; ticket?: string };
+
 export interface AskCancelResult {
   cancelled: boolean;
   state: AskCancelState;
@@ -244,7 +246,7 @@ export interface AdminTransport {
    * The administrator dismissed a review: its ticket, or, for a card dismissed before it had one, the
    * conversation's review id. Returns the server's acknowledgement and state.
    */
-  askCancel?(which: string | { review: string }): Promise<AskCancelResult>;
+  askCancel?(which: AskCancelTarget): Promise<AskCancelResult>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;

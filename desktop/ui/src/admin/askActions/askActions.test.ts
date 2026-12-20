@@ -354,6 +354,10 @@ describe("the production transport and AskActionPort adapter", () => {
     await expect(port.discard("rv-0123456789abcdef")).resolves.toBeUndefined();
     const sent = seen.filter(message => message.type === "admin/v1/askCancel");
     expect(sent.at(-1)).toEqual({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef" });
+    await expect(port.discard("rv-0123456789abcdef", true)).resolves.toBeUndefined();
+    expect(seen.at(-1)).toEqual({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef", intent: true });
+    await expect(port.cancel({ ticket: TICKET }, "rv-0123456789abcdef")).resolves.toBeUndefined();
+    expect(seen.at(-1)).toEqual({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef", ticket: TICKET, intent: true });
     state = "unknown";
     await expect(port.discard("rv-0123456789abcdef")).resolves.toBeUndefined();
     state = "used";
