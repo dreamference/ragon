@@ -263,7 +263,11 @@ async fn the_recorded_signed_out_answers_are_what_the_real_router_gives() {
     for case in cases {
         let (method, path) = (case["method"].as_str().unwrap(), case["path"].as_str().unwrap());
         let body = Body::from(case["raw_body"].as_str().unwrap_or("").to_string());
-        let (status, headers, text) = call(&server, request(method, path).body(body).unwrap()).await;
+        let mut builder = request(method, path);
+        for (name, value) in case["headers"].as_object().into_iter().flatten() {
+            builder = builder.header(name.as_str(), value.as_str().unwrap());
+        }
+        let (status, headers, text) = call(&server, builder.body(body).unwrap()).await;
         let name = case["name"].as_str().unwrap();
         assert_eq!(status.as_u16() as u64, case["status"].as_u64().unwrap(), "{name}: {text}");
         if let Some(expected) = case["text"].as_str() {
