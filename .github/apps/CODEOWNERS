@@ -227,6 +227,7 @@
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
+/ragon-rs/tests/advise_cli.rs                        @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
@@ -756,6 +757,7 @@
 /tests/test_runner_builder_gaps_0911_d.py        @dreamference/quality
 /desktop/ui/src/admin/pages/dashboard/dashboardControls.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/pages/placement/placementReserve.test.ts  @dreamference/desktop
+/desktop/ui/src/admin/pages/placement/placementBody.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
 /ide/vscode/test/ide-link/                        @dreamference/desktop
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
@@ -771,3 +773,5 @@
 /desktop/electron/e2e/real/gate.py           @dreamference/desktop
 /desktop/electron/e2e/real/build-web.sh      @dreamference/desktop
 /ragon-rs/web/examples/serve.rs              @dreamference/web
+/tests/account_page_harness.js               @dreamference/web
+/tests/test_account_page_seam.py              @dreamference/web

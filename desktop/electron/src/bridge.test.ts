@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BusyTracker, busyMarker, classify, clearSlowerMode, findRagon, servedModel, slowerMode } from "./bridge";
+import { BusyTracker, busyMarker, classify, clearSlowerMode, findAdminTool, findRagon, servedModel, slowerMode } from "./bridge";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
 /** No prompt is named in these cases, and no thread is an Ask thread. */
@@ -143,5 +143,18 @@ describe("the bridge", () => {
     expect(findRagon(null, { RAGON_INSTALL_DIR: bin }, "win32")).toBe(path.join(bin, "ragon.exe"));
     expect(findRagon(null, { PATH: "/nowhere" }, "win32")).toBeNull();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("findAdminTool", () => {
+  it("finds ragon-admin in ~/.local/bin when the launcher's PATH lacks it, and RAGON_ADMIN first", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-admin-"));
+    fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
+    const tool = path.join(home, ".local", "bin", "ragon-admin");
+    expect(findAdminTool({ HOME: home }, () => null)).toBeNull();
+    fs.writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
+    expect(findAdminTool({ HOME: home }, () => null)).toBe(tool);
+    expect(findAdminTool({ HOME: home }, () => "/usr/bin/ragon-admin")).toBe("/usr/bin/ragon-admin");
+    expect(findAdminTool({ HOME: home, RAGON_ADMIN: "/x/stand-in" }, () => "/usr/bin/ragon-admin")).toBe("/x/stand-in");
   });
 });
