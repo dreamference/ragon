@@ -1670,7 +1670,12 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
 
 /// `checked` on the model's reply already read by `model_object` (a picked reply is held to its pick on
 /// the very object checked here: `ask_pages::checked`).
-pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, object: Value) -> Reply {
+pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, mut object: Value) -> Reply {
+    // A page some text names is never the button, whichever path wrote the reply (floor rows 82 84).
+    if opens_page_text_names(&question.words) && object.is_object() {
+        object["go"] = json!("");
+        object["goPage"] = json!("");
+    }
     let mut answer = cut(field(&object, "answer"), ANSWER_MAX);
     let mut clarify = cut(field(&object, "ask"), ANSWER_MAX / 4);
     if secret_shaped(&answer) || secret_shaped(&clarify) {
@@ -1747,7 +1752,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                             inputs[input] = json!(if unique { name } else { object });
                         }
                         // A credential-shaped value never leaves in a review (x2-secrev-1468 finding 3).
-                        if inputs.as_object().is_some_and(|given| given.values().any(|value| value.as_str().is_some_and(secret_shaped))) {
+                        if carries_secret(&inputs) {
                             clarify = "A value for this change looks like a credential, so it is not shown. Say which one you mean without it.".to_string();
                         } else {
                             proposal = Some(Proposed { node: target.to_string(), action, inputs });
@@ -1983,6 +1988,16 @@ fn snapped_names(reference: &Reference, question: &Question, action: &str, mut i
         }
     }
     inputs
+}
+
+/// Whether any text anywhere in `value` (nested arrays and objects too) is shaped like a credential.
+pub(crate) fn carries_secret(value: &Value) -> bool {
+    match value {
+        Value::String(text) => secret_shaped(text),
+        Value::Array(items) => items.iter().any(carries_secret),
+        Value::Object(map) => map.values().any(carries_secret),
+        _ => false,
+    }
 }
 
 /// The required true-or-false inputs a proposal may leave out, each reviewed by (action, input) in the
