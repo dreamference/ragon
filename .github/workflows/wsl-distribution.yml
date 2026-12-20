@@ -1,10 +1,12 @@
 # The Ragon WSL2 distribution tarballs (specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md, SC2): x64 and
 # arm64, built from the pins in release/wsl-distribution/lock.json on a clean GitHub-hosted runner,
-# twice, and the two builds must be byte-identical. Run by hand; no release workflow calls it yet.
+# twice, and the two builds must be byte-identical. Run by hand, and by release-build.yml (job
+# wsl-distribution), so Windows node installs can opt in to WSL.
 # Never self-hosted: a runner reachable from a pull request would run a fork's workflow.
 name: wsl-distribution
 on:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:

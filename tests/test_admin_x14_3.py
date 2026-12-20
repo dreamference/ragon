@@ -217,3 +217,165 @@ def test_failed_stash_keeps_the_previous_rollback_backup_intact(
     monkeypatch.setattr(module.shutil, "copy2", real_copy)
     assert backup.read_bytes() == b"release-one"
     assert not list(binary.parent.glob(".ragon.rollback*.tmp"))
+
+
+# ---- rows 10 and 12 of the fake-tests audit: what the stubs above hid -------------------------------
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell stand-ins for the installed programs")
+def test_update_rollback_restores_the_programs_beside_ragon_not_only_ragon(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ragon update` replaces `codex-code-mode-host` and its siblings too; a rollback puts all of them back."""
+    bin_dir = update_home / "bin"
+    bin_dir.mkdir()
+    ragon = bin_dir / "ragon"
+    host = bin_dir / "codex-code-mode-host"
+    for path, version in ((ragon, "0.9.10"), (host, "0.9.10")):
+        path.write_text(f"#!/bin/sh\necho '{path.name} {version}'\n")
+        path.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(ragon))
+    )
+
+    def update_everything(_binary: str) -> tuple[bool, str]:
+        for path in (ragon, host):
+            path.write_text(f"#!/bin/sh\necho '{path.name} 0.9.11'\n")
+        return True, "Updated to 0.9.11."
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", update_everything)
+    assert _run("update.run", {})["ok"] is True
+    assert "0.9.11" in host.read_text() and "0.9.11" in ragon.read_text()
+
+    rolled = _run("update.rollback", {"nodes": [LOCAL_NODE]})
+    assert rolled["ok"] is True, rolled
+    assert "0.9.10" in ragon.read_text()
+    assert "0.9.10" in host.read_text(), "codex-code-mode-host stayed on the newer release"
+    assert host.stat().st_mode & 0o111
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell stand-ins for the installed programs")
+def test_update_rollback_fails_when_a_stashed_sibling_is_gone(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = update_home / "bin"
+    bin_dir.mkdir()
+    ragon, host = bin_dir / "ragon", bin_dir / "codex-code-mode-host"
+    for path in (ragon, host):
+        path.write_text("#!/bin/sh\necho old\n")
+        path.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(ragon))
+    )
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", lambda _b: (True, "ok"))
+    assert _run("update.run", {})["ok"] is True
+    (bin_dir / ".codex-code-mode-host.rollback").unlink()
+    rolled = _run("update.rollback", {"nodes": [LOCAL_NODE]})
+    assert rolled["ok"] is False and "codex-code-mode-host" in rolled["summary"]
+
+
+class _FakeMember:
+    """The member node's Admin API as `NodeApiRoute.send` sees it: 202 + Operation, then the operation's states."""
+
+    def __init__(self, states: list[dict[str, Any]]) -> None:
+        self.states = states
+        self.calls: list[tuple[str, str]] = []
+
+    def send(
+        self,
+        _held: dict[str, str],
+        method: str,
+        path: str,
+        body: bytes | None,
+        _extra: dict[str, str],
+        timeout: float | None = None,
+    ) -> tuple[int, bytes]:
+        del body, timeout
+        self.calls.append((method, path))
+        base = f"/api/admin/v1/nodes/{MEMBER_NODE}"
+        if method == "POST":
+            assert path == f"{base}/updates:run", path
+            return 202, json.dumps({"id": "job-1", "state": "queued"}).encode()
+        assert method == "GET" and path == f"{base}/operations/job-1", (method, path)
+        step = self.states.pop(0)
+        return 200, json.dumps({"id": "job-1", **step}).encode()
+
+
+def _member(monkeypatch: pytest.MonkeyPatch, states: list[dict[str, Any]]) -> _FakeMember:
+    from dreamference.node.node_api_route import NodeApiRoute
+
+    fake = _FakeMember(states)
+    monkeypatch.setattr(
+        NodeApiRoute, "credential", classmethod(lambda _c, _n: {"url": "https://x"})
+    )
+    monkeypatch.setattr(NodeApiRoute, "send", classmethod(lambda _c, *a, **k: fake.send(*a, **k)))
+    monkeypatch.setattr(AdminUpdatePowerActions, "OPERATION_POLL_S", 0.0)
+    return fake
+
+
+def test_update_roll_waits_for_the_members_operation_to_succeed(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "UPDATE_RUNNER", lambda _b: (ran.append("local") or True, "ok")
+    )
+    fake = _member(
+        monkeypatch,
+        [{"state": "running"}, {"state": "succeeded", "result": {"version": "0.9.11"}}],
+    )
+    rolled = _run("update.roll", {"nodes": [LOCAL_NODE, MEMBER_NODE]})
+    assert rolled["ok"] is True, rolled
+    assert [c[0] for c in fake.calls] == ["POST", "GET", "GET"]
+    assert rolled["fields"]["items"][0]["version"] == "0.9.11"
+    assert ran == ["local"], "the primary is updated last, after the member finished"
+
+
+def test_update_roll_stops_and_leaves_the_primary_when_a_member_update_fails_after_the_202(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "UPDATE_RUNNER", lambda _b: (ran.append("local") or True, "ok")
+    )
+    _member(
+        monkeypatch,
+        [{"state": "running"}, {"state": "failed", "error": {"message": "ragon update exited 1"}}],
+    )
+    rolled = _run("update.roll", {"nodes": [LOCAL_NODE, MEMBER_NODE]})
+    assert rolled["ok"] is False, rolled
+    assert f"stopped on {MEMBER_NODE}" in rolled["summary"]
+    assert "ragon update exited 1" in rolled["summary"]
+    assert ran == [], "the primary was updated onto a broken fleet"
+
+
+def test_update_roll_gives_up_when_a_member_operation_never_ends(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _member(monkeypatch, [{"state": "running"}] * 50)
+    monkeypatch.setattr(AdminUpdatePowerActions, "OPERATION_TIMEOUT_S", 0.0)
+    rolled = _run("update.roll", {"nodes": [MEMBER_NODE]})
+    assert rolled["ok"] is False and "did not finish" in rolled["summary"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell stand-in for ragon")
+def test_update_run_really_runs_ragon_update_and_reports_its_exit(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No UPDATE_RUNNER stub: the real subprocess call, with a `ragon` that only answers to `update`."""
+    ragon = update_home / "ragon"
+    ragon.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = update ]; then echo "updated"; exit 0; fi\n'
+        'if [ "$1" = --version ]; then echo "ragon 0.9.10"; exit 0; fi\n'
+        'echo "unknown $1"; exit 2\n'
+    )
+    ragon.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(ragon))
+    )
+    done = _run("update.run", {})
+    assert done["ok"] is True and done["summary"] == "updated"
+    ragon.write_text('#!/bin/sh\necho "boom"; exit 1\n')
+    failed = _run("update.run", {})
+    assert failed["ok"] is False and failed["summary"] == "boom"

@@ -1,0 +1,12 @@
+<p id="message" role="status"></p>
+<section id="signin">
+<form id="signin-form" method="post">
+<label for="username" data-i18n="access.login.name">Name</label>
+<input id="username" name="username" autocomplete="username" required>
+<label for="password" data-i18n="access.login.password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<label id="new-password-row" hidden><span data-i18n="access.login.newPassword">New password</span> <input id="new-password" type="password" autocomplete="new-password"></label>
+<button class="primary" id="do-signin" type="submit" data-admin-control="access-signin" data-i18n="access.login.signIn">Sign in</button>
+</form>
+</section>
+<script src="/signin.js" defer></script>

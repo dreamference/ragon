@@ -120,6 +120,7 @@ pub mod summary_cap;
 pub mod sync;
 
 pub mod uninstall;
+pub mod mac_node_update;
 pub mod node_update;
 pub mod update;
 
@@ -174,14 +175,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward",
+    "ide-bridge", "relay-forward", "admin-exec",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -493,6 +494,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "uninstall"
     {
         std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
+    }
+    // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
+    if let Some(index) = subcommand
+        && user_args[index] == "admin-exec"
+    {
+        std::process::exit(ragon_web_server::admin::native_runner::run_cli(
+            &user_args[index + 1..],
+        ));
     }
     // `server` is the Windows or Mac node's model server under its supervisor
     // (supervisor_windows.rs, supervisor_macos.rs).
@@ -1092,12 +1101,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = summary_cap::prepare(args, &codex_home);
     // The share scope header for the model server's prefix cache (share_scope.rs).
     let args = share_scope::prepare(args, &session_dir);
-    // `default` is `model_catalog.json`, already named in `config.toml`; another prompt's catalog
-    // is named for this process only, so a session it resumes keeps the prompt it recorded.
-    let args = match catalog {
-        Some(catalog) => prompt::with_catalog(args, &catalog),
-        None => args,
-    };
+    // The catalog is named on the command line for every prompt, `default` (`model_catalog.json`)
+    // included: a `.codex/config.toml` in a trusted folder (plain Codex's own, when the home is a
+    // trusted project and Ragon runs there) is a project layer that would otherwise replace the one
+    // in `config.toml`, and the agent would offer and send a model the server does not serve. Another
+    // prompt's catalog is named for this process only, so a session it resumes keeps its prompt.
+    let catalog = catalog.unwrap_or_else(|| codex_home.join("model_catalog.json"));
+    let args = prompt::with_catalog(args, &catalog);
     let args = with_local_model_args(args, &session_model);
     // Refine mode in `ragon exec`: the study step runs here, and Codex gets the doing step.
     let code_tools = code_index::named_in(&code_block) == Some(code_index::TOOLS_NAME);
