@@ -96,6 +96,8 @@ try {
   const app = await page.goto(origin + "/");
   check("app: the address serves the node's page to the session", app.status() === 200 && new URL(page.url()).pathname === "/" && (await page.locator("form#signin").count()) === 0,
     `status=${app.status()} url=${page.url()} title=${await page.title()}`);
+  const api = await fetchStatus("/api/monitor/notices");
+  check("app: an API route refused before sign-in now reaches the node's router", api !== 401, `status=${api}`);
   const sessions = await page.evaluate(async () => {
     const r = await fetch("/auth/sessions", { credentials: "same-origin" });
     return { status: r.status, body: r.ok ? await r.json() : null };
@@ -107,8 +109,9 @@ try {
   await Promise.all([page.waitForURL(`${origin}/auth/signin`), page.click("#submit")]);
   await page.goto(origin + "/");
   const after = await fetchStatus("/auth/sessions");
-  check("signed out: the address leads to sign-in and the session is gone", new URL(page.url()).pathname === "/auth/signin" && after === 401 && !(await cookie()),
-    `url=${page.url()} sessions=${after}`);
+  const apiAfter = await fetchStatus("/api/monitor/notices");
+  check("signed out: the address leads to sign-in and the session is gone", new URL(page.url()).pathname === "/auth/signin" && after === 401 && apiAfter === 401 && !(await cookie()),
+    `url=${page.url()} sessions=${after} api=${apiAfter}`);
 } catch (error) {
   check("driver", false, error && error.stack ? error.stack : error);
 } finally {
