@@ -120,6 +120,7 @@ pub mod summary_cap;
 pub mod sync;
 
 pub mod uninstall;
+pub mod mac_node_update;
 pub mod node_update;
 pub mod update;
 
