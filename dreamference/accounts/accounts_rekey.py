@@ -54,6 +54,7 @@ class AccountsRekey:
         self.root = root
         self.chat_dir = chat_dir
         self.run = run
+        self.notes: list[str] = []
 
     def pending(self) -> list[dict[str, str]]:
         """The bindings that still hold a key 0.9.9.2 minted."""
@@ -75,6 +76,7 @@ class AccountsRekey:
             if dry_run:
                 lines.append(f"would re-issue the key of {label}")
                 continue
+            self.notes.clear()
             try:
                 done = self.bindings.rekey(kind, identity, self.deliverer(kind, identity))
             except (AccountsError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
@@ -82,7 +84,9 @@ class AccountsRekey:
                     f"❌ {label}: {error}; the old key stays, run this again after fixing it"
                 )
                 continue
-            if done is not None:
+            if done is not None and self.notes:
+                lines.append(f"❌ {label}: {'; '.join(self.notes)}")
+            elif done is not None:
                 lines.append(f"✅ re-issued the key of {label}")
         for item in self.bindings.legacy(live=False):
             lines.append(
@@ -156,18 +160,34 @@ class AccountsRekey:
                 if account == SIGNAL_ACCOUNT
                 else (f"ragon-signal@{account.removeprefix(SIGNAL_ACCOUNT + '-')}.service")
             )
-            was_active = self.systemctl("is-active", "--quiet", unit) == 0
+            # A unit a failed run left stopped is started again on the retry: running (or enabled)
+            # is what a bridge is for.
+            wanted = (
+                self.systemctl("is-active", "--quiet", unit) == 0
+                or self.systemctl("is-enabled", "--quiet", unit) == 0
+            )
             if self.systemctl("stop", unit) != 0:
                 raise AccountsError(f"{unit} could not be stopped, so its key was not replaced")
             payload = json.dumps({"username": username, "key": key, "identity": identity})
+            failure: AccountsError | None = None
             try:
                 self.as_account(
                     account, "account-bind", "--state", self.on_host(state), stdin=payload
                 )
-            finally:
-                restarted = not was_active or self.systemctl("start", unit) == 0
+            except AccountsError as error:
+                failure = error
+            restarted = not wanted or self.systemctl("start", unit) == 0
+            if failure is not None and not restarted:
+                raise AccountsError(f"{failure}; and {unit} did not start again")
+            if failure is not None:
+                raise failure
             if not restarted:
-                raise AccountsError(f"{unit} did not start again after its key was replaced")
+                # The bridge holds the new key and the primary records it: a handed-over key stays
+                # committed, and the stopped unit is reported (never silently left down).
+                self.notes.append(
+                    f"the key was replaced but {unit} did not start again;"
+                    f" start it with `sudo systemctl start {unit}`"
+                )
             return
         raise AccountsError(f"no Signal bridge on this node serves {identity}")
 
