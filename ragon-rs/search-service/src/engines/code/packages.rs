@@ -119,4 +119,65 @@ mod tests {
             assert!(!hits[0].content.is_empty());
         }
     }
+    fn pairs(req: reqwest::RequestBuilder) -> (String, Vec<(String, String)>) {
+        let req = req.build().unwrap();
+        let q = req
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        (req.url().path().to_owned(), q)
+    }
+    fn has(q: &[(String, String)], k: &str, v: &str) -> bool {
+        q.iter().any(|(a, b)| a == k && b == v)
+    }
+    #[test]
+    fn lib_rs_has_no_second_page_and_others_page_through() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        assert!(Package::LibRs.request(&test_query("serde", 2), &ctx).unwrap().is_none());
+        let (_, p) = pairs(Package::LibRs.request(&test_query("serde", 0), &ctx).unwrap().unwrap());
+        assert!(has(&p, "q", "serde"));
+        let (path, p) = pairs(Package::Packagist.request(&test_query("a b", 3), &ctx).unwrap().unwrap());
+        assert_eq!(path, "/search.json");
+        assert!(has(&p, "q", "a b") && has(&p, "page", "3") && has(&p, "per_page", "10"));
+        let (path, p) = pairs(Package::Hex.request(&test_query("plug", 2), &ctx).unwrap().unwrap());
+        assert_eq!(path, "/api/packages");
+        assert!(has(&p, "search", "plug") && has(&p, "page", "2") && has(&p, "sort", "downloads"));
+    }
+    #[test]
+    fn lib_rs_layout_change_is_a_parse_error_and_rows_are_filtered() {
+        assert!(matches!(
+            Package::LibRs.parse("<html><body><ol><li><a href=\"/crates/x\"><h4>x</h4></a></li></ol></body></html>"),
+            Err(EngineError::Parse(_))
+        ));
+        let mut items = String::new();
+        items.push_str(r#"<li><a href="/other/x"><h4>x</h4></a></li>"#);
+        items.push_str(r#"<li><a href="/crates/notitle"><span>n</span></a></li>"#);
+        for i in 0..12 {
+            items.push_str(&format!(r#"<li><a href="/crates/c{i}"><h4>c{i}</h4></a></li>"#));
+        }
+        let html = format!(r#"<main id="results"><ol>{items}</ol></main>"#);
+        let hits = Package::LibRs.parse(&html).unwrap();
+        assert_eq!(hits.len(), 10);
+        assert_eq!(hits[0].url, "https://lib.rs/crates/c0");
+        assert!(hits[0].content.is_empty());
+    }
+    #[test]
+    fn packagist_and_hex_reject_wrong_shapes_and_foreign_links() {
+        assert!(matches!(Package::Packagist.parse("{}"), Err(EngineError::Parse(_))));
+        assert!(matches!(Package::Hex.parse("{}"), Err(EngineError::Parse(_))));
+        assert!(matches!(Package::Hex.parse("nope"), Err(EngineError::Parse(_))));
+        let body = r#"{"results":[
+            {"url":"https://evil.example/p","name":"a/b","description":"d"},
+            {"url":"https://packagist.org/packages/a/b","name":"","description":"d"},
+            {"url":"https://packagist.org/packages/c/d","name":"c/d"}]}"#;
+        let hits = Package::Packagist.parse(body).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "c/d");
+        // A Hex row without meta still yields a hit with empty content.
+        let hex = r#"[{"html_url":"https://hex.pm/packages/x","name":"x"},{"html_url":"https://hex.pm.evil/packages/y","name":"y"}]"#;
+        let hits = Package::Hex.parse(hex).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].content.is_empty());
+    }
 }

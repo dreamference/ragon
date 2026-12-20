@@ -87,4 +87,51 @@ mod tests {
             Err(EngineError::Refused { .. })
         ));
     }
+    fn pairs(req: reqwest::RequestBuilder) -> (String, Vec<(String, String)>) {
+        let req = req.build().unwrap();
+        let q = req
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        (req.url().path().to_owned(), q)
+    }
+    fn has(q: &[(String, String)], k: &str, v: &str) -> bool {
+        q.iter().any(|(a, b)| a == k && b == v)
+    }
+    #[test]
+    fn forge_requests_page_and_use_their_own_parameter_names() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        let (path, p) = pairs(Forge::GitLab.request(&test_query("a&b", 4), &ctx).unwrap().unwrap());
+        assert_eq!(path, "/api/v4/projects");
+        assert!(has(&p, "search", "a&b") && has(&p, "page", "4"));
+        assert!(has(&p, "visibility", "public") && has(&p, "simple", "true"));
+        let (path, p) = pairs(Forge::Codeberg.request(&test_query("a&b", 0), &ctx).unwrap().unwrap());
+        assert_eq!(path, "/api/v1/repos/search");
+        assert!(has(&p, "q", "a&b") && has(&p, "page", "1") && has(&p, "limit", "10"));
+    }
+    #[test]
+    fn forge_rows_on_another_host_or_without_title_are_dropped() {
+        let gitlab = r#"[
+            {"web_url":"https://evil.example/g/p","path_with_namespace":"g/p"},
+            {"web_url":"https://gitlab.com/g/q","path_with_namespace":""},
+            {"web_url":"https://gitlab.com/g/r","path_with_namespace":"g/r","description":null}]"#;
+        let hits = Forge::GitLab.parse(gitlab).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "g/r");
+        // GitLab answers an array, Codeberg an object with a data array.
+        assert!(matches!(Forge::GitLab.parse(r#"{"data":[]}"#), Err(EngineError::Parse(_))));
+        assert!(matches!(Forge::Codeberg.parse("[]"), Err(EngineError::Parse(_))));
+        assert!(matches!(Forge::Codeberg.parse("<html>"), Err(EngineError::Parse(_))));
+    }
+    #[test]
+    fn only_codeberg_treats_the_rate_limit_notice_as_a_refusal() {
+        let notice = "Search and filtering is seeing a high influx of requests, try later";
+        assert!(matches!(
+            Forge::Codeberg.parse(notice),
+            Err(EngineError::Refused { retry_after: None })
+        ));
+        // GitLab never sends it: the same text is just an unparsable body.
+        assert!(matches!(Forge::GitLab.parse(notice), Err(EngineError::Parse(_))));
+    }
 }
