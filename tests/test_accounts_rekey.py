@@ -20,7 +20,7 @@ def _legacy_node(tmp_path, kind="signal", identity=NUMBER):
     """A database as 0.9.9.2 left it, with one bound user; returns (store, user, old key)."""
     path = tmp_path / "accounts.db"
     pre = _CreationBaseAccounts(path)
-    user = pre.store.create_user("test-owner", "")
+    user = pre.store.create_user("test-owner", "a-long-test-pass-1")
     old = pre.bind(user, kind, identity)["key"]
     pre.close()
     return AccountsStore(path, primary_name="box", audit_sink=lambda _l: None), user, old
@@ -138,7 +138,7 @@ def test_a_personal_key_of_the_same_name_is_not_revoked(tmp_path):
 
 def test_a_tracked_binding_is_left_alone(tmp_path):
     store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=lambda _l: None)
-    user = store.create_user("test-owner", "")
+    user = store.create_user("test-owner", "a-long-test-pass-1")
     AccountsBindings(store).bind(user, "signal", NUMBER)
     host = _Host()
     assert AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all() == []
