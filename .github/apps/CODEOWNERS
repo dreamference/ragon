@@ -806,3 +806,4 @@
 /tests/test_vllm_server_0911_gaps_third.py      @dreamference/quality
 /tests/test_remote_public_web_settings_file.py  @dreamference/quality
 /tests/test_cloud_task_egress_ruleset_parse.py  @dreamference/quality
+/desktop/ui/src/admin/pages/contract.fixture.json  @dreamference/desktop
