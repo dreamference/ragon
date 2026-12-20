@@ -59,7 +59,10 @@ const view = (page: Page, name: RegExp) => page.getByRole("navigation", { name: 
 const nameField = (page: Page) => page.getByLabel(/^(user ?name|name)$/i);
 const passwordField = (page: Page) => page.getByLabel(/^password/i);
 
-async function open(at: string = url): Promise<{ context: BrowserContext; page: Page; seen: string[] }> {
+// The sign-in form is served at /login (the root serves the pairing page for a person with no session).
+const loginAt = (base: string) => new URL("/login", base).toString();
+
+async function open(at: string = loginAt(url)): Promise<{ context: BrowserContext; page: Page; seen: string[] }> {
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
     ...(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engineName !== "firefox" } : {}),
@@ -78,7 +81,7 @@ async function signIn(page: Page, who: { name: string; password: string }): Prom
 }
 
 test("1: a person with no session sees a username and password, and no pairing", async () => {
-  const { context, page } = await open();
+  const { context, page } = await open(url);
   await expect(nameField(page)).toBeVisible();
   await expect(passwordField(page)).toBeVisible();
   await expect(page.getByText(/pair this device/i)).toHaveCount(0);
@@ -117,7 +120,7 @@ test("3: an admin sees Admin; a user does not and is refused its API", async () 
   const user = account("user");
   // A node serves one account, so a user-role account is signed in on a node of its own (userUrl).
   if (user && userUrl) {
-    const second = await open(userUrl);
+    const second = await open(loginAt(userUrl));
     await signIn(second.page, user);
     await expect(nameField(second.page)).toHaveCount(0, { timeout: 30_000 });
     await expect(second.page.getByRole("heading", { name: /^sign in$/i })).toHaveCount(0);
@@ -158,7 +161,7 @@ test("8: signing out returns to the sign-in screen and the old session cookie is
   await page.goto(new URL("/account", url).toString());
   await page.getByRole("button", { name: /sign out/i }).click();
   await page.waitForLoadState("networkidle");
-  await page.goto(url);
+  await page.goto(loginAt(url));
   await expect(nameField(page)).toBeVisible({ timeout: 30_000 });
   const replay = await browser.newContext({
     ignoreHTTPSErrors: true,
