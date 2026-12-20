@@ -69,3 +69,34 @@ def test_commands_page_lists_the_everyday_commands() -> None:
     assert "`ragon browser clear`" in text
     server = next(line for line in text.splitlines() if "`ragon server" in line)
     assert "Mac" in server, "ragon server runs on the Mac node too"
+
+
+def _launcher_source() -> str:
+    parts = [p.read_text(encoding="utf-8", errors="ignore") for p in (ROOT / "ragon-rs").rglob("*.rs") if p.is_file()]
+    codex = ROOT / "codex"
+    if codex.is_dir():
+        parts += [p.read_text(encoding="utf-8", errors="ignore") for p in codex.rglob("*.rs") if p.is_file()]
+    return "\n".join(parts)
+
+
+def test_every_flag_a_doc_gives_a_ragon_command_is_defined_in_the_sources() -> None:
+    """A flag renamed in a clap definition must change in every docs page that shows it.
+
+    Static (the built launcher's `--help` is the fresh-machine check's job), but not limited to
+    commands.md: any docs page, any `ragon <command> ... --flag` line.
+    """
+    source = _launcher_source()
+    line = re.compile(r"(?<![\w-])ragon ([a-z][a-z-]*)(?: [a-z][a-z-]*)*([^`\n]*)")
+    checked, missing = 0, []
+    for page in sorted((ROOT / "docs").rglob("*.md")):
+        for number, text in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
+            for match in line.finditer(text):
+                rest = re.split(r"[`|;]|&&", match.group(2))[0]
+                for flag in re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)", rest):
+                    checked += 1
+                    if flag in {"help", "version"}:
+                        continue
+                    if not re.search(rf'"{flag}"|--{flag}\b', source):
+                        missing.append(f"{page.relative_to(ROOT)}:{number}: ragon {match.group(1)} --{flag}")
+    assert checked > 50
+    assert not missing, missing
