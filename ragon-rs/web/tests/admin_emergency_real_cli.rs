@@ -36,6 +36,10 @@ fn wrapper(dir: &std::path::Path) -> Option<PathBuf> {
 async fn admin_command_talks_to_the_real_ragon_admin() {
     let dir = tempfile::tempdir().unwrap();
     let Some(executable) = wrapper(dir.path()) else {
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "the release workflow must set RAGON_ADMIN_PYTHON and RAGON_ADMIN_REPO"
+        );
         eprintln!("RAGON_ADMIN_PYTHON / RAGON_ADMIN_REPO not set: real CLI test not run");
         return;
     };
