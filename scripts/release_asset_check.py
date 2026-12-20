@@ -19,6 +19,7 @@ release's files were downloaded to (searched recursively) and ``--extra`` names 
 """
 
 import argparse
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -93,6 +94,34 @@ def missing_assets(
     return sorted(missing)
 
 
+def integrity_problems(files: list[Path], extra: list[Path]) -> list[str]:
+    """Problems with the files themselves, not their names.
+
+    Every file of ``--files`` and ``--extra`` must exist and be non-empty. When a ``SHA256SUMS`` is
+    among the extras, every file of ``--files`` must be listed in it under its name with its real
+    SHA-256, and no listed name may lack a file (the sums file is read as ``sha256sum`` writes it).
+    """
+    problems = [f"{p} does not exist" for p in extra if not p.is_file()]
+    problems += [f"{p.name} is empty" for p in [*files, *extra] if p.is_file() and p.stat().st_size == 0]
+    sums_file = next((p for p in extra if p.name == "SHA256SUMS" and p.is_file()), None)
+    if sums_file is None:
+        return problems
+    listed: dict[str, set[str]] = {}
+    for line in sums_file.read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.strip().partition(" ")
+        if digest and name:
+            listed.setdefault(name.strip().lstrip("*"), set()).add(digest)
+    have = {p.name for p in files}
+    problems += [f"SHA256SUMS lists {n}, which is not among the files" for n in sorted(set(listed) - have)]
+    for path in files:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if path.name not in listed:
+            problems.append(f"SHA256SUMS does not list {path.name}")
+        elif digest not in listed[path.name]:
+            problems.append(f"SHA256SUMS has a different digest for {path.name}")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the check; exit 1 when assets are missing and fewer are not allowed."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -114,8 +143,15 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(
             f"Without Windows: {len(skipped)} Windows assets of the previous release not expected.\n"
         )
-    names = [p.name for p in args.files.rglob("*") if p.is_file()]
+    found = [p for p in args.files.rglob("*") if p.is_file()]
+    names = [p.name for p in found]
     names += [Path(e).name for e in args.extra]
+    problems = integrity_problems(found, [Path(e) for e in args.extra])
+    if problems:
+        for problem in problems:
+            print(f"::error::{problem}")
+        print("::error::The release files do not match SHA256SUMS or are empty. Nothing was published.")
+        return 1
     missing = missing_assets(
         [n.strip() for n in previous], names, args.previous_version, args.version
     )
