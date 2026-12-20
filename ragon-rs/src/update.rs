@@ -1237,7 +1237,7 @@ fn release_carries_sibling(
 }
 
 /// Ensures the release-wide `SHA256SUMS` and the per-target `.sha256sums` agree when either lists
-/// `ragon-automation-run-one-$target.gz` or `ragon-automations-$target.gz` on Linux.
+/// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz` or `ragon-node-monitor-$target.gz` on Linux.
 pub fn check_manifest_runner_consistency(
     sums: &HashMap<String, String>,
     signed_sums: &HashMap<String, String>,
@@ -1247,7 +1247,7 @@ pub fn check_manifest_runner_consistency(
     if !cfg!(target_os = "linux") {
         return Ok(());
     }
-    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND] {
+    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND, MONITOR_COMMAND] {
         let sibling_asset = format!("{command}-{target}.gz");
         if let Some(signed_digest) = signed_sums.get(&sibling_asset) {
             let Some(target_digest) = sums.get(&sibling_asset) else {
@@ -2868,6 +2868,39 @@ mod tests {
             )
             .is_err()
         );
+
+        // The monitor is held to the same rule: omitted or mismatched per-target entry fails.
+        let mon = gz(b"new monitor");
+        let signed_with_mon = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-node-monitor-x.gz", &mon),
+        ]);
+        let omitted = check_manifest_runner_consistency(
+            &target_without_runner,
+            &signed_with_mon,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap_err();
+        assert!(format!("{omitted:#}").contains("has no checksum for it"));
+        let mut target_bad_mon = signed_with_mon.clone();
+        target_bad_mon.insert("ragon-node-monitor-x.gz".to_string(), "00".repeat(32));
+        let mismatched = check_manifest_runner_consistency(
+            &target_bad_mon,
+            &signed_with_mon,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap_err();
+        assert!(format!("{mismatched:#}").contains("mismatched checksums"));
+        check_manifest_runner_consistency(
+            &signed_with_mon,
+            &signed_with_mon,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap();
     }
 
     #[cfg(target_os = "linux")]
