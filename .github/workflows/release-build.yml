@@ -408,7 +408,8 @@ jobs:
       # nowhere else; the other jobs skip these tests.
       - name: Test the web pages in a real browser
         run: |
-          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 typescript@5
+          pip install pytest
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           RAGON_BROWSER_TESTS=1 RAGON_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_PYTHON="$(command -v python)" \
