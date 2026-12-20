@@ -88,14 +88,15 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   // The review is taken as ended only once the primary acknowledged it (x2-secrev-1473 round 5): a failure
   // keeps a retry on the card, never a card that reads discarded while its review is still open.
   const ending = useRef(false);
-  const end = useRef<() => Promise<boolean>>(undefined);
-  end.current = async () => {
+  const end = useRef<(intent?: boolean) => Promise<boolean>>(undefined);
+  end.current = async (intent) => {
     const id = proposal.review?.id;
     if (!id || !actions?.discard || issued.current) return true;
     if (ending.current) return false;
     ending.current = true;
     try {
-      await actions.discard(id);
+      if (intent) await actions.discard(id, true);
+      else await actions.discard(id);
       issued.current = true;
       setReleased(undefined);
       return true;
@@ -151,7 +152,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       // Before its ticket: the card reads discarded only after the primary ended its review; a failure
       // leaves the card open with the Discard button live (x2-secrev-1473 round 5).
       setCancelling("pending");
-      const ended = await end.current?.();
+      const ended = await end.current?.(true);
       setReleased(undefined);
       if (!ended) {
         setCancelling("failed");
@@ -167,7 +168,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     }
     setCancelling("pending");
     try {
-      await actions.cancel(held);
+      await actions.cancel(held, proposal.review?.id);
       setCancelling(undefined);
       setTicket(undefined);
       setStepUp(false);
