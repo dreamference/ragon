@@ -241,7 +241,9 @@ def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
     )
 
 
-def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_fails_on_skips(tmp_path: Path) -> None:
+def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_fails_on_skips(
+    tmp_path: Path,
+) -> None:
     suite = next(s for s in rcs.SUITES if s.name == "launcher-accounts")
     assert suite.targets == ("tests/test_accounts_cli_binary.py",)
     assert rcs.unarmed(suite, {}) == ["RAGON_E2E_RAGON"]
