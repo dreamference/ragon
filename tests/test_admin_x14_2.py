@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -230,3 +231,30 @@ def test_chat_repos_full_access_preserves_other_settings(
     off_res = _run("chat.repos.full-access", {"on": False})
     assert off_res["ok"] is True
     assert off_res["fields"] == {"previous": True, "on": False, "changed": True}
+
+
+def test_supervised_bridge_shows_on_the_dashboard_and_audit_without_systemd(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A supervisor-run bridge counts with no systemctl (Windows/macOS): lights and audit agree."""
+    import shutil
+
+    from dreamference.audit.egress_audit import EgressAudit
+
+    node = chat_home / "node"
+    (node / "secrets").mkdir(parents=True)
+    (node / "secrets" / "telegram-bot-token").write_text("123456:abcdef", encoding="utf-8")
+    (node / "sidecars-state.json").write_text(
+        json.dumps({"sidecars": [{"id": "bridge-telegram", "state": "running"}]}), encoding="utf-8"
+    )
+    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
+    for platform in ("win32", "darwin"):
+        monkeypatch.setattr(sys, "platform", platform)
+        assert AdminRunner._read_bridges()["telegram"] is True
+        assert any("Telegram bridge enabled" in x for x in EgressAudit.declared_exceptions())
+    (node / "sidecars-state.json").write_text(
+        json.dumps({"sidecars": [{"id": "bridge-telegram", "state": "stopped"}]}), encoding="utf-8"
+    )
+    assert AdminRunner._read_bridges()["telegram"] is False
+    assert EgressAudit.declared_exceptions() == []

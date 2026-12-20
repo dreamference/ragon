@@ -2418,8 +2418,6 @@ class AdminRunner:
     @staticmethod
     def _read_bridges() -> dict[str, bool]:
         bridges = dict.fromkeys(("signal", "telegram", "discord", "matrix"), False)
-        if sys.platform == WINDOWS:
-            return bridges  # no systemd: no unit to read
         try:
             from dreamference.audit.egress_audit import (
                 CHAT_UNIT,
@@ -2431,9 +2429,13 @@ class AdminRunner:
             )
         except ImportError:  # the audit package could not load; no unit to read either
             return bridges
-        if shutil.which("systemctl") is None:
-            return bridges  # no systemd (macOS): no unit to read
         from dreamference.node.node_settings import NodeSettings
+
+        if sys.platform == WINDOWS or shutil.which("systemctl") is None:
+            # No systemd: only the supervisor's state can say the Telegram bridge runs.
+            if not NodeSettings.pinned_primary():
+                bridges["telegram"] = EgressAudit.telegram_bridge_on()
+            return bridges
 
         # A pinned primary identifies a secondary on this topic branch.
         if NodeSettings.pinned_primary():
@@ -2446,8 +2448,8 @@ class AdminRunner:
                 )
                 for name in EgressAudit._signal_instances()
             )
+            bridges["telegram"] = EgressAudit.telegram_bridge_on()
             if EgressAudit._unit_enabled(CHAT_UNIT, user=True):
-                bridges["telegram"] = EgressAudit.telegram_configured()
                 bridges["discord"] = bool(EgressAudit._chat_file("discord.json").get("token"))
             if EgressAudit._unit_enabled(MATRIX_PROXY_UNIT, user=True):
                 matrix = EgressAudit._chat_file("matrix.json")

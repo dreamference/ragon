@@ -843,6 +843,32 @@ class EgressAudit:
         return subprocess.run(command, capture_output=True).returncode == 0
 
     @classmethod
+    def supervised_telegram_running(cls) -> bool | None:
+        """Whether the supervisor's state under `$RAGON_NODE_DIR` says `bridge-telegram` runs.
+
+        Returns:
+            bool | None: The supervisor's verdict; None when there is no node folder or no entry.
+        """
+        node_dir = os.environ.get("RAGON_NODE_DIR", "").strip()
+        if not node_dir:
+            return None
+        from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
+
+        return TelegramBridgeSidecar.sidecar_running_in_state(Path(node_dir))
+
+    @classmethod
+    def telegram_bridge_on(cls) -> bool:
+        """Whether a Telegram bot token is set and the bridge runs (supervised sidecar or user unit)."""
+        if not cls.telegram_configured():
+            return False
+        supervised = cls.supervised_telegram_running()
+        if supervised is not None:
+            return supervised
+        if shutil.which("systemctl") is None:
+            return False
+        return cls._unit_enabled(CHAT_UNIT, user=True)
+
+    @classmethod
     def telegram_configured(cls) -> bool:
         """Whether a Telegram bot token is set: inline in `telegram.json` or in the secret store.
 
@@ -1045,7 +1071,7 @@ class EgressAudit:
                     f"outside this trace. "
                     f"`ragon signal remove --name {name}` turns it off."
                 )
-        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured():
+        if cls.telegram_bridge_on():
             lines.append(
                 f"Telegram bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to Telegram's Bot "
                 f"API, outside this trace. "
@@ -1127,7 +1153,8 @@ class EgressAudit:
             List[str]: One line per enabled exception; empty when there is none.
         """
         if shutil.which("systemctl") is None:
-            return []
+            # No systemd (Windows, macOS): a supervised bridge is still declared.
+            return cls._bridge_exceptions() if cls.supervised_telegram_running() else []
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
