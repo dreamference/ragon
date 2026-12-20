@@ -1,8 +1,9 @@
+version: 1
 actions: searxng.start google.start google.stop images.start images.stop voice.start voice.stop forge.on forge.off
 page: sidecars
 
 Services beside the model on one node: web search (searxng), the Google service, image search, voice and the forge. They take no inputs except images.start's "noSiglip" (true only when the words ask to skip the pre-filter).
-- Read FACTS first: when the service is already in the state asked for (the forge already running), answer that from the fact and cite it; propose nothing.
+- When code answers because the service is already in the state asked for (the forge already running), say so from the fact and cite it.
 - Stopping a service ends what uses it now: say so.
 - "Here" or "this node" is the TARGET NODE; with two other nodes and "the other one", ask which.
 

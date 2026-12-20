@@ -185,6 +185,17 @@ impl Reference {
         self.docs.iter().find(|doc| doc.page.is_none() && doc.id == id && doc.summary.starts_with("action ")).map(|doc| doc.summary.as_str())
     }
 
+    /// The Admin page that registers an action's own control (`codex.start` is on sidecars, whatever its
+    /// family's page); None when no page registers it.
+    pub(crate) fn action_page(&self, id: &str) -> Option<&str> {
+        self.controls.iter().find(|control| control.id == id).map(|control| control.page.as_str())
+    }
+
+    /// Whether an action needs the network (its catalogue flag `network`).
+    pub(crate) fn needs_network(&self, id: &str) -> bool {
+        self.actions.get(id).and_then(|entry| entry.pointer("/flags/network")).and_then(Value::as_bool) == Some(true)
+    }
+
     fn registered(&self, page: &str, id: &str) -> bool {
         self.controls.iter().any(|control| control.page == page && control.id == id)
     }
@@ -1155,7 +1166,7 @@ fn field<'a>(value: &'a Value, name: &str) -> &'a str {
 
 /// Resolves the model's `go` to a registered control: on the page it named, else the current page, else
 /// the one page that registers it.
-fn resolve_go(reference: &Reference, question: &Question, go: &str, go_page: &str) -> Option<(String, String)> {
+pub(crate) fn resolve_go(reference: &Reference, question: &Question, go: &str, go_page: &str) -> Option<(String, String)> {
     if go.is_empty() {
         return None;
     }
@@ -1700,7 +1711,16 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     let action = field(propose, "action");
     let entry = reference.actions.get(action).filter(|entry| entry.get("proposable").and_then(Value::as_bool) == Some(true)).ok_or_else(Vec::new)?;
     let declared = entry.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let inputs = propose.get("inputs").cloned().unwrap_or_else(|| json!({}));
+    let mut inputs = propose.get("inputs").cloned().unwrap_or_else(|| json!({}));
+    // A switch nobody asked for is off: a required true-or-false input the model left out is false, the
+    // safe side of every such switch (wipe, force, acknowledge), and never a missing value to ask for.
+    if let Some(given) = inputs.as_object_mut() {
+        for (name, spec) in &declared {
+            if spec.get("kind").and_then(Value::as_str) == Some("bool") && spec.get("optional").and_then(Value::as_bool) != Some(true) && spec.get("pageOnly").and_then(Value::as_bool) != Some(true) {
+                given.entry(name.clone()).or_insert(json!(false));
+            }
+        }
+    }
     let given = inputs.as_object().ok_or_else(Vec::new)?;
     for (name, _) in given {
         let spec = declared.get(name).ok_or_else(Vec::new)?;

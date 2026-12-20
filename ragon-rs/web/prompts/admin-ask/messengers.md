@@ -1,3 +1,4 @@
+version: 1
 actions: chat.group.allow chat.group.disallow chat.group.member-add chat.group.member-remove
 page: messengers
 

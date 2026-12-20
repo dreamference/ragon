@@ -1,3 +1,4 @@
+version: 1
 actions: node.sso.recheck.now node.sso.recheck.interval node.sso.recheck.confirm node.sso.recheck.release node.sso.recheck.on node.sso.recheck.off
 page: accounts
 

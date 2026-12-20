@@ -1,3 +1,4 @@
+version: 1
 actions: server.start server.stop
 page: server
 

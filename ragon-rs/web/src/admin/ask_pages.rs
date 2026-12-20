@@ -15,9 +15,13 @@
 //! 5. the session's history window and the words, as before.
 //!
 //! The pages are English; the reply's language follows the administrator's words (`core.md`). Each
-//! page starts with a header: `kind: <core|answer|clarify|propose>`, or `actions: <ids>` and
-//! `page: <admin page>` for a family. The tests below hold every proposable catalogue action to
-//! exactly one family page and every example reply to the reply schema and the catalogue.
+//! page starts with a header: `version: <n>`, then `kind: <core|answer|clarify|propose>`, or
+//! `actions: <ids>` and `page: <admin page>` for a family. The body is the rules (at most
+//! `RULE_WORDS_MAX` words), then worked examples of two lines each (`Q: ...`, `A: {...}`): six on the
+//! answer and clarify pages (owner answer Q3c); a propose reply reads its family's examples. The tests
+//! below hold every proposable catalogue action to exactly one family page and run every example reply
+//! through the product's `ask::checked()`: an example proposal must come out as a proposal and an
+//! example button as a button.
 
 use std::sync::OnceLock;
 
@@ -30,8 +34,14 @@ use super::ask::with_history;
 
 /// The bound of the narrowed reference excerpt on a picked reply (the unpicked prompt keeps `EXCERPT_MAX`).
 pub const PICKED_EXCERPT_MAX: usize = 4 * 1024;
-/// A page fits in about 500 tokens.
-pub const PAGE_MAX: usize = 2 * 1024;
+/// A page's rules (its body without the worked examples) stay within about 400 words (owner answer Q2a).
+pub const RULE_WORDS_MAX: usize = 400;
+/// A whole page, rules and examples, stays within this many bytes (about 1000 tokens).
+pub const PAGE_MAX: usize = 4 * 1024;
+/// Worked examples on the answer and clarify pages (owner answer Q3c); family pages hold at least
+/// `FAMILY_EXAMPLES_MIN` until each family's own job brings them to six.
+pub const KIND_EXAMPLES: usize = 6;
+pub const FAMILY_EXAMPLES_MIN: usize = 2;
 
 /// The page files, by name.
 pub const FILES: [(&str, &str); 21] = [
@@ -74,6 +84,9 @@ pub enum Pick<'a> {
 #[derive(Debug)]
 pub struct Page {
     pub name: &'static str,
+    /// The page's `version:`, raised with every change of its words; the logs name the pages a reply read
+    /// by name and version (`label`).
+    pub version: u32,
     /// `core`, `answer`, `clarify` or `propose`; empty for a family page.
     pub kind: &'static str,
     /// The catalogue actions of a family page.
@@ -87,10 +100,11 @@ pub struct Page {
 /// Parses one page: its header lines, then a body that is not empty, within `PAGE_MAX`, whose example
 /// replies (`A: {...}` lines) are JSON objects with an `answer`.
 pub fn parse(name: &'static str, text: &'static str) -> Result<Page, String> {
-    let mut page = Page { name, kind: "", actions: Vec::new(), home: "", body: "" };
+    let mut page = Page { name, version: 0, kind: "", actions: Vec::new(), home: "", body: "" };
     let mut rest = text;
     while let Some((line, after)) = rest.split_once('\n') {
         match line.split_once(':') {
+            Some(("version", value)) => page.version = value.trim().parse().map_err(|_| format!("{name}: version {value:?}"))?,
             Some(("kind", value)) => page.kind = value.trim(),
             Some(("actions", value)) => page.actions = value.split_whitespace().collect(),
             Some(("page", value)) => page.home = value.trim(),
@@ -103,6 +117,9 @@ pub fn parse(name: &'static str, text: &'static str) -> Result<Page, String> {
     if page.body.is_empty() {
         return Err(format!("{name}: no body"));
     }
+    if page.version == 0 {
+        return Err(format!("{name}: no `version:`"));
+    }
     if page.kind.is_empty() == page.actions.is_empty() {
         return Err(format!("{name}: a page has either `kind:` or `actions:`"));
     }
@@ -112,13 +129,37 @@ pub fn parse(name: &'static str, text: &'static str) -> Result<Page, String> {
     if page.body.len() > PAGE_MAX {
         return Err(format!("{name}: {} bytes, over {PAGE_MAX}", page.body.len()));
     }
-    for line in page.body.lines().filter_map(|line| line.strip_prefix("A: ")) {
-        let reply: Value = serde_json::from_str(line).map_err(|err| format!("{name}: example reply {err}: {line}"))?;
-        if !reply.get("answer").is_some_and(Value::is_string) {
-            return Err(format!("{name}: example reply without an answer: {line}"));
+    let words = rules(page.body).split_whitespace().count();
+    if words > RULE_WORDS_MAX {
+        return Err(format!("{name}: {words} words of rules, over {RULE_WORDS_MAX}"));
+    }
+    let lines: Vec<&str> = page.body.lines().collect();
+    for (at, line) in lines.iter().enumerate() {
+        if line.starts_with("Q: ") && !lines.get(at + 1).is_some_and(|next| next.starts_with("A: ")) {
+            return Err(format!("{name}: an example is two lines, Q: then A: ({line})"));
+        }
+        if let Some(line) = line.strip_prefix("A: ") {
+            if at == 0 || !lines[at - 1].starts_with("Q: ") {
+                return Err(format!("{name}: an example reply follows its Q: line ({line})"));
+            }
+            let reply: Value = serde_json::from_str(line).map_err(|err| format!("{name}: example reply {err}: {line}"))?;
+            if !reply.get("answer").is_some_and(Value::is_string) {
+                return Err(format!("{name}: example reply without an answer: {line}"));
+            }
         }
     }
     Ok(page)
+}
+
+/// A page's rules: its body without the worked examples.
+fn rules(body: &str) -> String {
+    body.lines().filter(|line| !line.starts_with("Q: ") && !line.starts_with("A: ") && line.trim() != "Examples:").collect::<Vec<_>>().join("\n")
+}
+
+/// A page's worked examples, as (words, reply) pairs.
+pub fn examples(page: &Page) -> Vec<(&'static str, &'static str)> {
+    let lines: Vec<&'static str> = page.body.lines().collect();
+    lines.windows(2).filter_map(|pair| Some((pair[0].strip_prefix("Q: ")?, pair[1].strip_prefix("A: ")?))).collect()
 }
 
 /// Every page, parsed once; a malformed page is a build error, caught by the tests.
@@ -136,13 +177,44 @@ pub fn family(action: &str) -> Option<&'static Page> {
     pages().iter().find(|page| page.actions.contains(&action))
 }
 
+/// The Admin page whose controls rank first for an action: the page that registers the action's own
+/// control, else its family's page, else the current page.
+fn home_of<'a>(reference: &'a Reference, question: &'a Question, action: Option<&'a str>) -> &'a str {
+    action.and_then(|action| reference.action_page(action).or_else(|| family(action).map(|family| family.home))).unwrap_or(question.page.as_str())
+}
+
+/// The pages a picked reply reads, by name and version, for the logs: "core@1 propose@1 groups@1".
+pub fn label(pick: Pick<'_>) -> String {
+    let (kind, action) = match pick {
+        Pick::Answer { action, .. } => ("answer", action),
+        Pick::Clarify { action } => ("clarify", action),
+        Pick::Propose { action } => ("propose", Some(action)),
+    };
+    let mut read: Vec<&Page> = ["core", kind].iter().filter_map(|kind| pages().iter().find(|page| page.kind == *kind)).collect();
+    read.extend(action.and_then(family));
+    read.iter().map(|page| format!("{}@{}", page.name, page.version)).collect::<Vec<_>>().join(" ")
+}
+
+/// The raw reply held to code's pick before `ask::checked()` reads it: only a propose pick may propose
+/// (owner ruling 1: code decides the kind, the model does not widen it). A reply that is not JSON is
+/// passed on as it is: `checked()` handles it.
+pub fn kept_to(pick: Pick<'_>, raw: &str) -> String {
+    let Ok(Value::Object(mut reply)) = serde_json::from_str::<Value>(raw.trim()) else {
+        return raw.to_string();
+    };
+    if !matches!(pick, Pick::Propose { .. }) && reply.get("propose").is_some_and(|propose| !propose.is_null()) {
+        reply.insert("propose".to_string(), Value::Null);
+    }
+    Value::Object(reply).to_string()
+}
+
 /// The system message for a reply whose kind and subject code has picked.
 pub fn system(reference: &Reference, question: &Question, pick: Pick<'_>) -> String {
     let mut out = String::from(kind_page("core"));
     let (kind, action, page) = match pick {
-        Pick::Answer { page, action } => ("answer", action, page.or_else(|| action.and_then(family).map(|family| family.home)).unwrap_or(&question.page)),
-        Pick::Clarify { action } => ("clarify", action, action.and_then(family).map_or(question.page.as_str(), |family| family.home)),
-        Pick::Propose { action } => ("propose", Some(action), family(action).map_or(question.page.as_str(), |family| family.home)),
+        Pick::Answer { page, action } => ("answer", action, page.unwrap_or_else(|| home_of(reference, question, action))),
+        Pick::Clarify { action } => ("clarify", action, home_of(reference, question, action)),
+        Pick::Propose { action } => ("propose", Some(action), home_of(reference, question, Some(action))),
     };
     out.push_str("\n\n");
     out.push_str(kind_page(kind));
@@ -150,10 +222,19 @@ pub fn system(reference: &Reference, question: &Question, pick: Pick<'_>) -> Str
         if let Some(line) = reference.action_line(action) {
             out.push_str("\n\nTHE ACTION:\n- ");
             out.push_str(line);
+            if reference.needs_network(action) {
+                out.push_str("\n- It needs the network: when FACTS show the node air-gapped, still propose it and say the air gap blocks its downloads until it is switched off.");
+            }
         }
         if let Some(family) = family(action) {
             out.push_str("\n\n");
-            out.push_str(family.body);
+            // Only a propose reply reads the family's worked examples: they propose, and an answer or a
+            // question must not copy a proposal.
+            if kind == "propose" {
+                out.push_str(family.body);
+            } else {
+                out.push_str(rules(family.body).trim_end());
+            }
         }
     }
     out.push_str("\n\n");
@@ -175,10 +256,11 @@ pub fn messages(reference: &Reference, question: &Question, history: &[(String, 
 mod tests {
     use std::collections::HashSet;
 
-    use serde_json::json;
-
     use super::*;
     use crate::admin::ask::FleetNode;
+    use crate::admin::ask::Row;
+    use crate::admin::ask::checked;
+    use crate::admin::ask::resolve_go;
 
     fn question(page: &str, words: &str) -> Question {
         let fleet = vec![FleetNode { id: "node-1".into(), name: "Primary".into(), primary: true }, FleetNode { id: "node-2".into(), name: String::new(), primary: false }];
@@ -213,32 +295,110 @@ mod tests {
         }
     }
 
-    /// Every example proposal names an action of its own page, with only inputs the catalogue gives that
-    /// action, none of them page-only, and every required one; a "goPage" is a page of the reference.
+    /// The question an example's `Q:` line describes: "[page accounts; TARGET node-2; row group \"qa\"] words".
+    fn example_question(line: &str, home: &str) -> Question {
+        let (scene, words) = line.strip_prefix('[').and_then(|rest| rest.split_once("] ")).unwrap_or(("", line));
+        let mut asked = question(home, words);
+        // Unnamed nodes: "the primary" in the words names no node by its name.
+        asked.fleet[0].name.clear();
+        asked.fleet.push(FleetNode { id: "node-3".into(), name: String::new(), primary: false });
+        asked.fleet.push(FleetNode { id: "node-4".into(), name: String::new(), primary: false });
+        for part in scene.split("; ") {
+            if let Some(page) = part.strip_prefix("page ") {
+                asked.page = page.split_whitespace().next().unwrap_or(home).to_string();
+            } else if let Some(node) = part.strip_prefix("TARGET ") {
+                asked.node = node.trim().to_string();
+            } else if let Some(row) = part.strip_prefix("row ") {
+                if let Some((kind, id)) = row.split_once(' ') {
+                    asked.row = Some(Row { kind: kind.to_string(), id: id.trim_matches('"').to_string() });
+                }
+            }
+            asked.groups.extend(part.split('"').skip(1).step_by(2).map(str::to_string));
+        }
+        asked
+    }
+
+    /// Every example reply, read by the product's `checked()` as the model's reply: an example proposal is a
+    /// proposal of its own family's action (no input missing, none page-only), and an example button
+    /// resolves to a registered control or page.
     #[test]
-    fn every_example_reply_fits_the_catalogue() {
+    fn every_example_reply_passes_the_product_check() {
         let reference = Reference::installed();
+        let catalogue = crate::policy::Policy::parse(crate::policy::POLICY_JSON).unwrap().admin_actions;
+        let mut failed = Vec::new();
         for page in pages() {
-            for line in page.body.lines().filter_map(|line| line.strip_prefix("A: ")) {
-                let reply: Value = serde_json::from_str(line).unwrap();
-                if let Some(go_page) = reply.get("goPage").and_then(Value::as_str).filter(|go| !go.is_empty()) {
-                    assert!(reference.pages.contains(go_page), "{}: {go_page}", page.name);
+            let home = if page.home.is_empty() { "dashboard" } else { page.home };
+            for (words, raw) in examples(page) {
+                let mut asked = example_question(words, home);
+                let reply: Value = serde_json::from_str(raw).unwrap();
+                if let Some(group) = reply.pointer("/propose/inputs/group").and_then(Value::as_str) {
+                    asked.groups.push(group.to_string());
                 }
-                let Some(propose) = reply.get("propose").filter(|propose| !propose.is_null()) else { continue };
-                let action = propose["action"].as_str().unwrap();
-                assert!(page.actions.contains(&action), "{}: example proposes {action}", page.name);
-                let declared = reference.actions[action]["inputs"].as_object().unwrap();
-                let given = propose["inputs"].as_object().unwrap();
-                for name in given.keys() {
-                    let spec = declared.get(name).unwrap_or_else(|| panic!("{}: {action} has no input {name}", page.name));
-                    assert_ne!(spec.get("pageOnly"), Some(&json!(true)), "{}: {action}.{name} is page-only", page.name);
+                let out = checked(reference, &catalogue, &asked, raw);
+                if let Some(propose) = reply.get("propose").filter(|propose| !propose.is_null()) {
+                    let action = propose["action"].as_str().unwrap();
+                    assert!(page.actions.contains(&action), "{}: example proposes {action}", page.name);
+                    if out.proposal.as_ref().map(|proposed| proposed.action.as_str()) != Some(action) {
+                        failed.push(format!("{}: {raw} came out as {}", page.name, out.body));
+                    }
                 }
-                for (name, spec) in declared {
-                    let needed = spec.get("optional") != Some(&json!(true)) && spec.get("pageOnly") != Some(&json!(true)) && spec.get("kind") != Some(&json!("bool"));
-                    assert!(!needed || given.contains_key(name), "{}: {action} example lacks {name}", page.name);
+                // The button as the product resolves it (whether a plain question keeps it is `checked()`'s
+                // rule, not the page's).
+                let go = reply.get("go").and_then(Value::as_str).unwrap_or_default();
+                let go_page = reply.get("goPage").and_then(Value::as_str).unwrap_or_default();
+                if !go.is_empty() || !go_page.is_empty() {
+                    if resolve_go(reference, &asked, go, go_page).is_none() {
+                        failed.push(format!("{}: {raw} names no control or page", page.name));
+                    }
                 }
             }
         }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn every_page_has_a_version_short_rules_and_its_examples() {
+        for page in pages() {
+            assert!(page.version >= 1, "{}", page.name);
+            let want = if matches!(page.kind, "answer" | "clarify") { KIND_EXAMPLES } else if page.kind.is_empty() { FAMILY_EXAMPLES_MIN } else { 0 };
+            assert!(examples(page).len() >= want, "{}: {} examples, want {want}", page.name, examples(page).len());
+            assert!(rules(page.body).split_whitespace().count() <= RULE_WORDS_MAX, "{}", page.name);
+        }
+        assert!(parse("x", "version: 1\nkind: answer\n\nRule.\nA: {\"answer\": \"\"}\n").is_err(), "a reply without its question");
+        assert!(parse("x", "kind: answer\n\nRule.\n").is_err(), "no version");
+    }
+
+    #[test]
+    fn the_label_names_each_page_read_with_its_version() {
+        let label = label(Pick::Propose { action: "node.group.remove" });
+        let version = |name: &str| pages().iter().find(|page| page.name == name).unwrap().version;
+        assert_eq!(label, format!("core@{} propose@{} groups@{}", version("core"), version("propose"), version("groups")));
+        assert_eq!(super::label(Pick::Answer { page: None, action: None }), format!("core@{} answer@{}", version("core"), version("answer")));
+    }
+
+    #[test]
+    fn only_a_propose_pick_keeps_a_proposal() {
+        let raw = r#"{"answer": "I prepared it.", "propose": {"action": "node.group.remove", "node": "node-1", "inputs": {"group": "qa"}}, "ask": ""}"#;
+        let answer: Value = serde_json::from_str(&kept_to(Pick::Answer { page: None, action: Some("node.group.remove") }, raw)).unwrap();
+        assert!(answer["propose"].is_null() && answer["answer"] == "I prepared it.");
+        let clarify: Value = serde_json::from_str(&kept_to(Pick::Clarify { action: None }, raw)).unwrap();
+        assert!(clarify["propose"].is_null());
+        let propose: Value = serde_json::from_str(&kept_to(Pick::Propose { action: "node.group.remove" }, raw)).unwrap();
+        assert_eq!(propose["propose"]["inputs"]["group"], "qa");
+        assert_eq!(kept_to(Pick::Answer { page: None, action: None }, "not json"), "not json");
+    }
+
+    #[test]
+    fn an_action_ranks_the_page_of_its_own_control_and_warns_of_the_network() {
+        let reference = Reference::installed();
+        let about = system(reference, &question("dashboard", "Where is signing key rotation?"), Pick::Answer { page: None, action: Some("node.signing-key.rotate") });
+        assert!(about.contains("control node.signing-key.rotate on page accounts"), "{about}");
+        let (example, _) = examples(family("node.signing-key.rotate").unwrap())[0];
+        assert!(!about.contains(example), "an answer reads the family's rules, not its proposing examples");
+        let build = system(reference, &question("developer", "Rebuild the agent."), Pick::Propose { action: "codex.build" });
+        assert!(build.contains("It needs the network") && build.contains("\nQ: "), "{build}");
+        let restart = system(reference, &question("services", "Restart the services."), Pick::Propose { action: "services.restart" });
+        assert!(!restart.contains("It needs the network"));
     }
 
     #[test]

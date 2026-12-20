@@ -1,3 +1,4 @@
+version: 1
 actions: node.signing-key.rotate node.signing-key.rotate-and-retire node.signing-key.auto
 page: keys
 

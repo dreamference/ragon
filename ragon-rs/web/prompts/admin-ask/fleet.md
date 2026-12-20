@@ -1,3 +1,4 @@
+version: 1
 actions: fleet.tag.set fleet.tag.remove placement.set quiet-hours.set services.restart storage.clean
 page: nodes
 

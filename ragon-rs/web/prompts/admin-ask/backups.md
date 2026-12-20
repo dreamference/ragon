@@ -1,3 +1,4 @@
+version: 1
 actions: backup.destination backup.set backup.now backup.restore
 page: backups
 

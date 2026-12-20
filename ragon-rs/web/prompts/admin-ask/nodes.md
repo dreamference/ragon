@@ -1,3 +1,4 @@
+version: 1
 actions: node.remove node.reboot node.shutdown node.primary
 page: nodes
 

@@ -1,3 +1,4 @@
+version: 1
 actions: night.enable night.pause night.resume
 page: night
 

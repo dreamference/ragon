@@ -1,3 +1,4 @@
+version: 1
 actions: swe-bench.setup swe-bench.build-images swe-bench.smoke swe-bench.run swe-bench.eval swe-bench.clean swe-bench.pin-images swe-bench.shard swe-bench.merge
 page: developer
 

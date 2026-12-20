@@ -1,3 +1,4 @@
+version: 1
 actions: codex.build codex.start codex.stop codex.test code.setup docs.setup desktop.install desktop.build
 page: developer
 

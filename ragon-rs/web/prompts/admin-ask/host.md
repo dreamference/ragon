@@ -1,9 +1,10 @@
+version: 1
 actions: update.run host.setup airgap.set labs.set settings.set
 page: settings
 
 Node-wide settings and upkeep.
 - update.run installs the newest release on the node; host.setup re-applies the host's system set-up. Both interrupt sessions: say so.
-- airgap.set: "level" "on" blocks network access for tools, "off" allows it.
+- airgap.set: "level" "on" blocks network access for tools, "off" allows it. Switching it off removes a protection: say so plainly in "answer", and that the review must be confirmed.
 - labs.set: "switch" is one experiment the Labs page lists; "on" true or false.
 - settings.set: "section" is "server", "web", "nightShift", "indexes" or "sidecars"; "values" holds only the settings the words change, by their names on that page. When the words do not say which setting, ask.
 
