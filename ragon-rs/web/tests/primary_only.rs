@@ -1,8 +1,8 @@
 //! Only the primary serves the web UI (owner 2026-12-20; src/primary_only.rs). Real throwaway nodes:
 //! each is this test binary re-run as `ragon web <command>` in a home of its own, on a loopback
 //! port, with its own `node-advertise.json`. A primary and a single node serve the page; a secondary
-//! sends every request to the primary's page and serves nothing else; `ragon web open` on the
-//! secondary names the primary's page.
+//! sends every request to the primary's page and serves nothing else but the automations API the
+//! primary dispatches work through; `ragon web open` on the secondary names the primary's page.
 //!
 //! The one stand-in is the network browse: a child is told what the browse would answer for each
 //! node id (the `ragon` binary's real finder and its id matching are tested in ragon-rs/src/web.rs),
@@ -129,10 +129,14 @@ impl Node {
         }
     }
 
-    /// Waits for the page server (its server record) or, on a secondary, for its one line.
+    /// Waits for the page server's start line or, on a secondary, its one line; both write the
+    /// server record (the gate's HTTPS restart reads it).
     fn wait_serving(&mut self) {
         let record = auth::state_dir(&self.home.join(".ragon")).join("server.json");
-        self.wait("serving", |node| record.exists() || node.output().contains("This node is not the primary"));
+        self.wait("serving", |node| {
+            let said = node.output();
+            record.exists() && (said.contains("Ragon web server on") || said.contains("This node is not the primary"))
+        });
         let port = self.port;
         self.wait("listening", |_| TcpStream::connect(("127.0.0.1", port)).is_ok());
     }
@@ -215,6 +219,13 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
         assert!(answer.header("set-cookie").is_none(), "{method} {path}");
         assert_eq!(answer.header("content-type"), Some("text/plain; charset=utf-8"), "{method} {path}");
         assert!(!answer.body.contains('<'), "{method} {path}: {}", answer.body);
+    }
+    // The one API kept: the automations routes the primary dispatches work to this node through.
+    // They reach the server's own router, which asks for the member credential as before.
+    for path in ["/api/automations", "/api/automations/index"] {
+        let answer = request(secondary.port, "GET", path);
+        assert_eq!(answer.status, 401, "{path} reaches the automations API, which wants a credential: {}", answer.body);
+        assert!(answer.header("location").is_none(), "{path}");
     }
     // A Host of the asker's choosing never becomes the target.
     let mut stream = TcpStream::connect(("127.0.0.1", secondary.port)).unwrap();

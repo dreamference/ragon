@@ -963,11 +963,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let forward_wanted = crate::accounts_forward::wanted(cfg!(windows), lan);
     let (accounts_addr, accounts_url) =
         start_sign_in(&environment.home, &environment.codex_home, forward_wanted, &accounts_addr, std::env::var("RAGON_ACCOUNTS_URL").ok()).await;
-    // A secondary serves no page (primary_only.rs): browsers are sent to the primary's. The accounts
-    // forwarder above stays (a Windows node's gate signs in through it), and so does the scheduler.
-    if let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home) {
-        return serve_secondary(port, lan, primary, environment, runner_gate, stop).await;
-    }
+    // A secondary serves no page (primary_only.rs): browsers are sent to the primary's, and only the
+    // automations API the primary dispatches work through stays (credential required, as before).
+    // The accounts forwarder above stays too (a Windows node's gate signs in through it), and so do
+    // the scheduler and the server record.
+    let secondary = match crate::primary_only::role(&environment.home) {
+        crate::primary_only::Role::Secondary(primary) => Some(primary),
+        _ => None,
+    };
     let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
@@ -1033,7 +1036,13 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         &server_file(&state),
         &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
     );
-    eprintln!("Ragon web server on {}", urls.join(", "));
+    if let Some(primary) = &secondary {
+        let id = primary.clone();
+        let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
+        eprintln!("{}", crate::primary_only::secondary_line(primary, page.as_ref()));
+    } else {
+        eprintln!("Ragon web server on {}", urls.join(", "));
+    }
     if !https_urls.is_empty() {
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
@@ -1060,16 +1069,16 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
-    let public = match crate::public_wiring::start(
-        &environment.home,
-        std::sync::Arc::new(server::public_airgap_on),
-    )
-    .await
-    {
-        Ok(running) => running,
-        Err(reason) => {
-            eprintln!("The public page is not served: {reason}");
-            None
+    // Never on a secondary: the public page is a page too.
+    let public = if secondary.is_some() {
+        None
+    } else {
+        match crate::public_wiring::start(&environment.home, std::sync::Arc::new(server::public_airgap_on)).await {
+            Ok(running) => running,
+            Err(reason) => {
+                eprintln!("The public page is not served: {reason}");
+                None
+            }
         }
     };
     if let Some(running) = &public {
@@ -1094,7 +1103,10 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = server::serve_with(server, listeners, tls, shutdown).await;
+    let result = match secondary {
+        Some(primary) => crate::primary_only::serve(listeners, tls, primary, Some(server), shutdown).await,
+        None => server::serve_with(server, listeners, tls, shutdown).await,
+    };
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {
@@ -1239,52 +1251,6 @@ fn print_login_url(state: &Path) -> i32 {
             println!("{url}");
             0
         }
-        Err(err) => {
-            eprintln!("{err}");
-            1
-        }
-    }
-}
-
-/// `serve` on a secondary: the same port and binds (and HTTPS where the page had it), but only the
-/// redirect to the primary's page (primary_only.rs), said in one line. The automations scheduler
-/// keeps running what is scheduled on this node: work may still run here.
-async fn serve_secondary(port: u16, lan: bool, primary: String, environment: &Environment, runner_gate: RunnerGate, stop: StopSignals) -> i32 {
-    let tls_dir = environment.home.join(crate::tls::TLS_DIR);
-    let label = node_label();
-    let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
-    let (listeners, tls) = match open_listeners(port, lan, makes_own_certificate(cfg!(windows), lan), &tls_dir, &label, &names).await {
-        Ok(opened) => opened,
-        Err(why) => {
-            eprintln!("{why}");
-            return 1;
-        }
-    };
-    let id = primary.clone();
-    let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
-    eprintln!("{}", crate::primary_only::secondary_line(&primary, page.as_ref()));
-    #[cfg(target_os = "linux")]
-    let scheduler = {
-        let model_host = environment.child_env.iter()
-            .find(|(name, _)| name == "DREAMFERENCE_VLLM_HOST")
-            .map(|(_, value)| value.clone());
-        // The scheduler only: its API belonged to the page, which this node no longer serves.
-        let (prepared, _api) = ragon_automations_sched::serve::prepare(
-            environment.codex_home.clone(),
-            environment.home.clone(),
-            std::sync::Arc::new(|| {
-                server::user_airgap_level().level == ragon_airgapped::Level::On
-            }),
-        );
-        spawn_gated_scheduler(prepared, environment.ragon.clone(), model_host, runner_gate)
-    };
-    #[cfg(not(target_os = "linux"))]
-    let _ = runner_gate;
-    let result = crate::primary_only::serve(listeners, tls, primary, stop.requested()).await;
-    #[cfg(target_os = "linux")]
-    scheduler.stop().await;
-    match result {
-        Ok(()) => 0,
         Err(err) => {
             eprintln!("{err}");
             1

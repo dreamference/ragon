@@ -4,9 +4,12 @@
 //! In an installation with several nodes the primary (`node-advertise.json` with `"auth":
 //! "primary"`) serves the page and keeps the project folders. A secondary (one that pins `"primary":
 //! "<node id>"`) serves none of it: its `ragon web serve` answers every request with a redirect to
-//! the primary's page, so an old bookmark still lands there, and nothing else: no page, no API, no
-//! static files, no pairing. This listener never builds a [`crate::server::Server`], so nothing of
-//! the page can leak through it. The primary is found by its node id when a request comes (the
+//! the primary's page, so an old bookmark still lands there, and nothing else: no page, no static
+//! files, no pairing, no API but one. The one is `/api/automations*`, which the primary dispatches
+//! work to a member through (with that member's paired credential, checked by the server's own
+//! router as before), because work started on the primary's page may still run on another node
+//! (owner ruling 2); every other path is answered here and never reaches the server. The primary
+//! is found by its node id when a request comes (the
 //! `ragon` binary's network browse, given with [`set_finder`]); no address is ever stored, and an
 //! answer is reused in memory for a few seconds only. A primary that cannot be found gets one plain
 //! line. A single node (neither key) is its own primary and is unchanged.
@@ -21,6 +24,7 @@ use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::response::Response;
 use serde_json::Value;
+use tower::ServiceExt;
 
 /// How long one browse's answer is reused for the requests that follow it (memory only).
 pub const FRESH: Duration = Duration::from_secs(5);
@@ -189,23 +193,37 @@ async fn answer(redirector: Arc<Redirector>, request: Request<Body>) -> Response
     response
 }
 
-/// The whole of a secondary's web server: every method and path gets [`answer`].
-fn router(redirector: Arc<Redirector>) -> Router {
+/// The paths a secondary still serves: the automations API the primary dispatches work through.
+pub fn kept(path: &str) -> bool {
+    path == "/api/automations" || path.starts_with("/api/automations/")
+}
+
+/// The whole of a secondary's web server: [`kept`] paths go to `api` (the server's own router, with
+/// its credential and `Host` checks), every other method and path gets [`answer`].
+fn router(redirector: Arc<Redirector>, api: Option<Router>) -> Router {
     Router::new().fallback(move |request: Request<Body>| {
         let redirector = redirector.clone();
-        async move { answer(redirector, request).await }
+        let api = api.clone();
+        async move {
+            if let Some(api) = api.filter(|_| kept(request.uri().path())) {
+                return api.oneshot(request).await.unwrap_or_else(|never| match never {});
+            }
+            answer(redirector, request).await
+        }
     })
 }
 
 /// Serves the redirect on `listeners` (over HTTPS too where `tls` is set, so an `https://`
-/// bookmark is sent on as well) until `shutdown`.
+/// bookmark is sent on as well) until `shutdown`, with the [`kept`] paths answered by `server`.
 pub async fn serve(
     listeners: Vec<tokio::net::TcpListener>,
     tls: Option<Arc<rustls::ServerConfig>>,
     primary: String,
+    server: Option<Arc<crate::server::Server>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let redirector = Arc::new(Redirector { primary, last: tokio::sync::Mutex::new(None) });
+    let api = server.clone().map(crate::server::router);
     let (stop, _) = tokio::sync::broadcast::channel::<()>(1);
     let mut tasks = Vec::new();
     for listener in listeners {
@@ -213,11 +231,18 @@ pub async fn serve(
         let stopped = async move {
             let _ = stopped.recv().await;
         };
-        let app = router(redirector.clone());
+        let app = router(redirector.clone(), api.clone());
+        // The peer's address, as the server's own router reads it (server::serve_with).
         match &tls {
-            None => tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await })),
+            None => {
+                let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+                tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
+            }
             Some(config) => {
                 let listener = crate::tls::SniffingListener::new(listener, config.clone())?;
+                let app = app
+                    .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
+                    .into_make_service_with_connect_info::<crate::tls::Peer>();
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
         }
@@ -226,6 +251,10 @@ pub async fn serve(
     let _ = stop.send(());
     for task in tasks {
         let _ = task.await;
+    }
+    if let Some(server) = server {
+        server.app_server.stop_child().await;
+        let _ = std::fs::remove_file(server.marker_path());
     }
     Ok(())
 }
@@ -284,5 +313,13 @@ mod tests {
         assert!(found.contains("node-7c1e0c7a") && found.contains("http://192.0.2.7:3100/"), "{found}");
         assert!(secondary_line(id, None).contains("cannot be found"));
         assert_eq!(not_found_line(id).lines().count(), 1);
+    }
+
+    #[test]
+    fn only_the_automations_api_is_kept() {
+        assert!(kept("/api/automations") && kept("/api/automations/runs/1"));
+        for path in ["/", "/api/automationsx", "/api/threads", "/healthz", "/pair", "/api", "/api/automations/../x"] {
+            assert_eq!(kept(path), path.starts_with("/api/automations/"), "{path}");
+        }
     }
 }
