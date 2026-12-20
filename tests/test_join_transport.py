@@ -5,6 +5,8 @@ from __future__ import annotations
 import inspect
 from typing import Any, get_type_hints
 
+import pytest
+
 from dreamference.node.join_transport import JoinTransport
 
 
@@ -25,3 +27,13 @@ def test_protocol_method_signatures_and_type_hints() -> None:
     assert get_type_hints(JoinTransport.set_primary) == {"node_id": str, "return": type(None)}
     assert get_type_hints(JoinTransport.sync_model) == {"model": str | None, "return": bool}
     assert get_type_hints(JoinTransport.check) == {"return": bool}
+
+
+def test_join_transport_rejects_construction() -> None:
+    with pytest.raises(TypeError):
+        JoinTransport()
+
+
+def test_join_transport_rejects_runtime_instance_checks() -> None:
+    with pytest.raises(TypeError):
+        isinstance(object(), JoinTransport)
