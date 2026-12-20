@@ -20,12 +20,27 @@ LOGIN = ROOT / "ragon-rs" / "web" / "static" / "login.js"
 HARNESS = Path(__file__).resolve().parent / "login_refresh_harness.js"
 NODE = shutil.which("node")
 
-pytestmark = [pytest.mark.skipif(NODE is None, reason="node is not installed"), pytest.mark.installed_binary]
+pytestmark = [
+    pytest.mark.skipif(NODE is None, reason="node is not installed"),
+    pytest.mark.installed_binary,
+]
 
 
 def run_page(reloads: int, advanced: int, js: str | None = None) -> dict:
-    payload = {"js": js or LOGIN.read_text(), "reloads": reloads, "advancedByAppServer": advanced, "appSession": True}
-    done = subprocess.run([NODE, str(HARNESS)], input=json.dumps(payload), capture_output=True, text=True, timeout=60, check=True)
+    payload = {
+        "js": js or LOGIN.read_text(),
+        "reloads": reloads,
+        "advancedByAppServer": advanced,
+        "appSession": True,
+    }
+    done = subprocess.run(
+        [NODE, str(HARNESS)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
     return json.loads(done.stdout)
 
 
@@ -48,7 +63,10 @@ def test_a_second_reload_presents_the_latest_successor_and_stays_signed_in():
 
 def test_storing_the_old_session_instead_of_the_returned_one_is_caught():
     js = LOGIN.read_text()
-    broken = js.replace("refresh_token: set.refresh_token, at:", "refresh_token: JSON.parse(localStorage.getItem(KEY) || '{}').refresh_token || set.refresh_token, at:")
+    broken = js.replace(
+        "refresh_token: set.refresh_token, at:",
+        "refresh_token: JSON.parse(localStorage.getItem(KEY) || '{}').refresh_token || set.refresh_token, at:",
+    )
     assert broken != js
     out = run_page(reloads=1, advanced=2, js=broken)
     assert out["stored"]["refresh_token"] != "rt4"
