@@ -1,0 +1,37 @@
+// Runs the shipped ragon-rs/web/static/account.js on a minimal DOM stub. Reads {js, answers, kind}
+// as JSON on stdin; `answers` maps "METHOD path" to the JSON the accounts service really sent
+// (through the Admin adapter's pass-through). Prints what the page rendered and sent.
+const vm = require("vm");
+let raw = "";
+process.stdin.on("data", (c) => (raw += c));
+process.stdin.on("end", async () => {
+  const input = JSON.parse(raw);
+  const els = {};
+  const make = () => {
+    const el = { children: [], listeners: {}, hidden: false, value: "", textContent: "", className: "", dataset: {},
+      appendChild(c) { this.children.push(c); return c; }, removeChild(c) { this.children = this.children.filter((x) => x !== c); },
+      get firstChild() { return this.children[0] || null; },
+      addEventListener(n, f) { this.listeners[n] = f; }, setAttribute() {}, showModal() {} };
+    return el;
+  };
+  const byId = (id) => (els[id] ||= Object.assign(make(), { id }));
+  byId("ragon-i18n").textContent = "{}";
+  byId("pair-kind").value = input.kind;
+  const sent = [];
+  const document = { getElementById: byId, createElement: make, documentElement: { lang: "en" } };
+  const store = { "ragon.account.token": "t" };
+  const localStorage = { getItem: (k) => store[k] || null, setItem() {}, removeItem() {} };
+  const fetch = async (path, init) => {
+    sent.push({ method: init.method, path, body: init.body ? JSON.parse(init.body) : null });
+    const body = input.answers[init.method + " " + path];
+    return { ok: body !== undefined, status: body !== undefined ? 200 : 404, text: async () => JSON.stringify(body ?? {}) };
+  };
+  const sandbox = { document, localStorage, fetch, console: { warn() {}, log() {} }, location: { reload() {} },
+    window: {}, Promise, JSON, Date, Object, Array, Error, String, Number, Uint8Array, encodeURIComponent, setTimeout };
+  sandbox.window = sandbox;
+  vm.runInNewContext(input.js, sandbox);
+  await new Promise((r) => setTimeout(r, 50));
+  if (input.click) { byId(input.click).listeners.click(); await new Promise((r) => setTimeout(r, 50)); }
+  const rows = (id) => byId(id).children.map((tr) => tr.children.map((td) => td.textContent));
+  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), sent, code: byId("pairing-code").textContent }));
+});

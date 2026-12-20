@@ -4,9 +4,22 @@
 // so ragon-rs/web/policy.json (which vets those) is not asked; the window's one channel carries
 // only the message type `monitor/status`. No Electron here, so this tests on its own.
 
-export const MONITOR_URL = "http://127.0.0.1:3100/api/monitor/status";
+export const MONITOR_PATH = "/api/monitor/status";
 /** The status page the chip opens. */
-export const MONITOR_PAGE = "http://127.0.0.1:3100/status";
+export const MONITOR_PAGE_PATH = "/status";
+
+/** A signed-in session with `ragon web` on this machine: its port and its session cookie. */
+export interface WebSession {
+  port: number;
+  cookie: string;
+}
+/** Gives the session; `fresh` asks for a new sign-in (the cookie was refused). */
+export type SessionSource = (fresh: boolean) => Promise<WebSession | null>;
+
+/** The URL of the status route on the port `ragon web` serves on. */
+export function monitorUrl(port: number): string {
+  return `http://127.0.0.1:${port}${MONITOR_PATH}`;
+}
 
 export type MonitorState = "ok" | "degraded" | "down" | "off" | "unknown";
 
@@ -41,13 +54,27 @@ export function chipFrom(document: unknown): MonitorChip {
   return { state: stateOf(node?.state), lines };
 }
 
-/** Asks `ragon web` for the monitor's status; unknown when it does not answer. */
-export async function monitorChip(fetcher: typeof fetch): Promise<MonitorChip> {
+/**
+ * Asks `ragon web` for the monitor's status with a session cookie (the route is signed-in only,
+ * ragon-rs/web/src/server.rs): signs in once more when the cookie is refused. Unknown when it
+ * does not answer or there is no session.
+ */
+export async function monitorChip(fetcher: typeof fetch, session: SessionSource): Promise<MonitorChip> {
+  const unknown: MonitorChip = { state: "unknown", lines: [] };
   try {
-    const response = await fetcher(MONITOR_URL, { signal: AbortSignal.timeout(20_000) });
-    if (!response.ok) return { state: "unknown", lines: [] };
-    return chipFrom(await response.json());
+    for (const fresh of [false, true]) {
+      const signedIn = await session(fresh);
+      if (!signedIn) return unknown;
+      const response = await fetcher(monitorUrl(signedIn.port), {
+        headers: { Cookie: signedIn.cookie },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (response.status === 401 && !fresh) continue;
+      if (!response.ok) return unknown;
+      return chipFrom(await response.json());
+    }
+    return unknown;
   } catch {
-    return { state: "unknown", lines: [] };
+    return unknown;
   }
 }

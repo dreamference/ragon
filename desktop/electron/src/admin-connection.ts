@@ -6,7 +6,7 @@ import path from "node:path";
 import { parse } from "smol-toml";
 
 import { signIn, type Requester, type SignInMode, type SignInResult } from "../../shared/login";
-import { ADMIN_ORIGIN, pinnedHttps, type AdminTarget, type AdminTransport } from "./admin-forward";
+import { pinnedHttps, type AdminTarget, type AdminTransport } from "./admin-forward";
 
 const WEB_PORT = "3100";
 const RAGON_CLAIM = "https://ragon.dev/auth";
@@ -132,12 +132,14 @@ export class AdminSession {
 
     try {
       // The app-server already handled account creation. This is the existing web password grant.
+      // `/api/auth/login` is not an Admin route: `ragon web` accepts only the node's own http(s)
+      // origin there (auth.rs `origin_ok`), so the sign-in names the node's origin, not `app://-`.
       const body = JSON.stringify({ username, password });
       const reply = await this.transport({
         url: new URL("/api/auth/login", primary.url).href,
         method: "POST",
         ca: primary.ca,
-        headers: { Origin: ADMIN_ORIGIN, "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
+        headers: { Origin: new URL(primary.url).origin, "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
         body,
       });
       if (reply.status !== 200 || generation !== this.generation || home !== this.home() ||
