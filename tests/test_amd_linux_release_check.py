@@ -29,7 +29,7 @@ case "$1" in
   run)
     printf '%s\\n' "$@" > "$FAKE_IDS.args"
     case "$*" in
-      *" ctest "*) echo "100% tests passed, 0 tests failed out of 23"; exit "${FAKE_CTEST_RC:-0}" ;;
+      *" ctest "*) echo "100% tests passed, 0 tests failed out of ${FAKE_CTEST_TOTAL:-27}"; exit "${FAKE_CTEST_RC:-0}" ;;
       *ragon-run*) echo "drafter head: sparse" >&2; cat "$FAKE_IDS"; exit "${FAKE_SMOKE_RC:-0}" ;;
     esac ;;
 esac
@@ -96,7 +96,7 @@ def test_passes_and_prints_one_line(box):
     lines = out.stdout.strip().splitlines()
     assert len(lines) == 1
     assert lines[0].startswith("AMD_LINUX_RELEASE_CHECK PASS ")
-    assert "ctest=ok(passed 23/23)" in lines[0]
+    assert "ctest=ok(passed 27/27)" in lines[0]
     assert "smoke=ok(64 ids)" in lines[0] and "quick=ok(" in lines[0]
 
 
@@ -127,6 +127,14 @@ def test_ctest_failure_fails(box):
     env, _, tmp = box
     out = _run({**env, "FAKE_CTEST_RC": "8"}, tmp)
     assert out.returncode != 0 and "ctest=FAIL(" in out.stdout
+
+
+def test_a_ctest_run_of_fewer_than_25_tests_fails_though_ctest_exits_zero(box):
+    env, _, tmp = box
+    out = _run({**env, "FAKE_CTEST_TOTAL": "1"}, tmp)
+    assert out.returncode != 0
+    assert "ctest=FAIL(passed 1/1, fewer than 25 tests)" in out.stdout
+    assert _run({**env, "FAKE_CTEST_TOTAL": "25"}, tmp).returncode == 0
 
 
 def test_missing_gpu_device_fails_the_quick_check(box):
