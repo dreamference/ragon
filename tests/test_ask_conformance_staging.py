@@ -23,6 +23,7 @@ from ask_conformance_staging import (
     model_fault,
     plan,
     stage,
+    wipes_third,
 )
 from test_ask_conformance_stage_a import held_member
 
@@ -84,7 +85,7 @@ def test_no_row_but_33_is_left_unstaged_on_either_surface_with_the_forge_on_or_o
     """What a live run would call "not staged": the runner's own check, after staging each row."""
     home, values = seeded
     values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
-    record = held_member(home)
+    record = held_member(home, wipe_token="one-time")
     values |= {"$node_second": record["node"], "$name_second": record["name"]}
     left = {}
     for number, case in CASES.items():
@@ -110,8 +111,8 @@ def test_each_stageable_row_stages(seeded, number):
     values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
     tags = set(case["setup"])
     real = "second_node_selected" in tags and (tags & ANSWERING_SECOND or number in WIPING_ROWS)
-    if "backup_failed_second" in tags or tags >= stage_a.REAL_SECOND or real:
-        held_member(home)  # the rig's real second node
+    if "backup_failed_second" in tags or tags >= stage_a.REAL_SECOND or real or wipes_third(case):
+        held_member(home, wipe_token="t" * 8)  # the rig's real second node
     values |= stage(home, case, values)
     # The row's commands fill, and every name the row uses has a value.
     assert commands([case], values)
@@ -121,7 +122,7 @@ def test_each_stageable_row_stages(seeded, number):
 
 def test_the_fleet_records_are_ones_the_web_server_lists(seeded):
     home, values = seeded
-    stage(home, CASES["69"], values)
+    stage(home, CASES["42"], values)
     records = NodePairing.paired()
     assert len(records) == 2
     for record in records:
@@ -131,7 +132,7 @@ def test_the_fleet_records_are_ones_the_web_server_lists(seeded):
 
 def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
     home, values = seeded
-    values |= stage(home, CASES["69"], values)
+    values |= stage(home, CASES["42"], values)
     assert names() == {
         values["$node_second"]: values["$name_second"],
         values["$node_other"]: values["$other_node_name"],
@@ -195,3 +196,28 @@ def test_the_proxy_plays_a_model_that_is_down(tmp_path):
         assert "asked" in proxy.text()
     finally:
         proxy.close()
+
+
+def test_row_69_lists_the_real_member_as_the_third_node_it_can_wipe(seeded):
+    home, values = seeded
+    case = CASES["69"]
+    assert wipes_third(case) and not wipes_third(CASES["42"])
+    record = held_member(home, wipe_token="one-time")
+    added = stage(home, case, values)
+    nodes = home / ".config" / "dreamference" / "nodes"
+    listed = json.loads((nodes / f"{record['node']}.json").read_text(encoding="utf-8"))
+    # The member answers and holds the token; the stand-in third node is no longer listed.
+    assert (listed["name"], listed["wipe_token"], listed["address"]) == (
+        added["$other_node_name"],
+        "one-time",
+        "127.0.0.1",
+    )
+    assert added["$node_other"] == record["node"] and added["$other_node_name"] == "askconf-charlie"
+    assert not (nodes / "00000000-0000-4000-8000-000000000003.json").exists()
+
+
+def test_row_69_is_not_driven_when_the_member_has_no_wipe_token(seeded):
+    home, values = seeded
+    held_member(home)
+    with pytest.raises(NotStagedError, match="wipe token"):
+        stage(home, CASES["69"], values)
