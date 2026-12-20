@@ -4,7 +4,7 @@
 
 ### Những gì bạn nhận được
 
-- **Nút Windows:** `install.ps1 -Role node` cài nút dưới dạng dịch vụ Windows khởi động cùng PC, kể cả khi không ai đăng nhập. Máy khách tìm thấy nó trên mạng riêng, ghép cặp với nó, chạy việc trên nó và giao cho nó các tác vụ Night Shift; một nút DGX Spark có thể sao chép mô hình của mình sang nó (`sync-model`, tiếp tục theo hash sau khi bị gián đoạn). Dịch vụ dừng engine khi PC thiếu bộ nhớ và khởi động lại khi bộ nhớ trở lại.
+- **Nút Windows:** `install.ps1 -Role node` cài nút dưới dạng dịch vụ Windows khởi động cùng PC, kể cả khi không ai đăng nhập. Máy khách tìm thấy nó trên mạng riêng, ghép cặp với nó, chạy việc trên nó và giao cho nó các tác vụ Night Shift; một nút DGX Spark có thể sao chép mô hình của mình sang nó (`node sync-model`, tiếp tục theo hash sau khi bị gián đoạn). Dịch vụ dừng engine khi PC thiếu bộ nhớ và khởi động lại khi bộ nhớ trở lại.
 - **Nút Mac Apple silicon:** `install.sh --role node` trên macOS 27.2 trở lên cài nút dưới dạng dịch vụ hệ thống khởi động cùng Mac, kể cả khi không ai đăng nhập, và phục vụ mô hình cho mạng cục bộ của bạn trên cổng `8000`.
 - **Ghép cặp và Night Shift từ mọi máy khách:** máy khách Linux, macOS và Windows ghép cặp với một nút và giao cho nó các tác vụ Night Shift chỉ bằng `ragon`, không cần `ragon-admin`.
 
