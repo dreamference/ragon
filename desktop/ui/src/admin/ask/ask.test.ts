@@ -5,6 +5,7 @@ import { loadAdminLocale } from "../../i18n";
 import english from "../../../i18n/en.json";
 import { Confirmation } from "../ActionForm";
 import { AdminLayout } from "../AdminShell";
+import { askCatalogueForms } from "../production";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
 import { askReply, createAskAnswerPort, questionMax, referenceEntry, routeQuestion, type AskCall } from "./answer";
 import { replyCase } from "./AskBox";
@@ -277,6 +278,21 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
     expect(resolveProposal(transport, { action: "node.user.invite", node: primary.id, inputs: polluted }))
       .toMatchObject({ ok: false, reason: "inputs" });
     expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.__proto__" }, primary)).toBeNull();
+  });
+
+  it("resolves node.remove for a fleet node by its name or id without the picker cache (r8 rows 49 69 70 75 81 88)", () => {
+    // "Wipe this node." with the second node selected: the box proposes node.remove on the primary with the node's
+    // name; the picker cache of the primary held nothing (the page in view is another node), so the fleet decides.
+    const [home] = transport.nodes;
+    const fleet = [home, { ...home, id: "node-bravo", name: "askconf-bravo" }, { ...home, id: "node-charlie", name: "askconf-charlie" },
+      { ...home, id: "node-twin-1", name: "askconf-twin" }, { ...home, id: "node-twin-2", name: "askconf-twin" }];
+    const forms = askCatalogueForms();
+    const fleetTransport: AdminTransport = { ...transport, nodes: fleet, picks: () => [],
+      catalogue: id => [...transport.catalogue(id), ...forms] };
+    const remove = (name: string) => resolveProposal(fleetTransport, { action: "node.remove", node: home.id, inputs: { name, wipe: true } });
+    expect(remove("askconf-bravo")).toMatchObject({ ok: true, inputs: { name: "askconf-bravo", wipe: true } });
+    expect(remove("node-charlie")).toMatchObject({ ok: true, inputs: { name: "node-charlie", wipe: true } });
+    for (const unlisted of ["askconf-twin", "askconf-nobody", ""]) expect(remove(unlisted)).toMatchObject({ ok: false, reason: "inputs" });
   });
 
   it("hands an action with a secret or file field to the page", () => {
