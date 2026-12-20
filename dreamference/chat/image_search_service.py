@@ -1281,7 +1281,7 @@ class _Handler(BaseHTTPRequestHandler):
         """
 
 
-def serve(port: int = SERVICE_PORT, secret: str | None = None, host: str = "0.0.0.0") -> None:  # noqa: S104
+def serve(port: int = SERVICE_PORT, secret: str | None = None, host: str = "0.0.0.0") -> None:
     """Runs the HTTP service until killed.
 
     Args:

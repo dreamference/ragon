@@ -370,3 +370,60 @@ def test_a_slow_embedder_refusal_stops_the_daemon_before_the_service(tmp_path, m
     monkeypatch.setattr(image_search_service, "serve", lambda **_kw: served.append(True))
     assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 2
     assert not served
+
+
+def test_an_embedder_crash_or_timeout_stops_the_daemon_before_the_service(
+    tmp_path, monkeypatch
+) -> None:
+    """A load error the daemon does not name, or an embedder that never listens, exits nonzero."""
+    from dreamference.chat import image_search_service, mac_image_daemon
+
+    served: list[bool] = []
+    monkeypatch.setattr(image_search_service, "serve", lambda **_kw: served.append(True))
+    monkeypatch.setattr(mac_image_daemon, "embedder_listening", lambda _port: False)
+
+    class InvalidProtobufError(Exception):
+        """Stands in for ONNX Runtime's error, which is outside any tuple the daemon names."""
+
+    def corrupt(_argv):
+        raise InvalidProtobufError("bad model")
+
+    monkeypatch.setattr(mac_image_daemon.siglip_onnx_server, "main", corrupt)
+    assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 1
+
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(
+        mac_image_daemon.siglip_onnx_server, "main", lambda _argv: release.wait(5) and 0
+    )
+    monkeypatch.setattr(mac_image_daemon, "EMBEDDER_WAIT_S", 0.3)
+    assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 1
+    release.set()
+    assert not served
+
+
+def test_the_daemon_serves_the_search_service_on_loopback_once_the_embedder_listens(
+    tmp_path, monkeypatch
+) -> None:
+    """The success path: the service is started with the secret on the loopback host."""
+    import os
+
+    from dreamference.chat import image_search_service, mac_image_daemon
+    from dreamference.chat.searxng_macos import LOOPBACK
+
+    calls: list[dict] = []
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(
+        mac_image_daemon.siglip_onnx_server, "main", lambda _argv: release.wait(5) and 0
+    )
+    monkeypatch.setattr(mac_image_daemon, "embedder_listening", lambda _port: True)
+    monkeypatch.setattr(image_search_service, "serve", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(os, "environ", {})
+    assert mac_image_daemon.main(["--model-dir", str(tmp_path)]) == 0
+    release.set()
+    secret = (tmp_path / "secret").read_text().strip()
+    assert calls == [{"secret": secret, "host": LOOPBACK}]
+    assert LOOPBACK in os.environ[image_search_service.SIGLIP_URL_ENV]

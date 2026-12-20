@@ -33,13 +33,14 @@ def embedder_listening(port: int) -> bool:
         return False
 
 
-def wait_for_embedder(thread: threading.Thread, port: int, limit: float = EMBEDDER_WAIT_S) -> None:
-    """Blocks until the embedder answers on its port or its thread ends (a refusal or a crash)."""
+def wait_for_embedder(thread: threading.Thread, port: int, limit: float = EMBEDDER_WAIT_S) -> bool:
+    """Blocks until the embedder answers on its port (True) or its thread ends or time runs out."""
     deadline = time.monotonic() + limit
     while thread.is_alive() and time.monotonic() < deadline:
         if embedder_listening(port):
-            return
+            return True
         thread.join(timeout=POLL_S)
+    return False
 
 
 def ensure_secret(folder: Path) -> str:
@@ -75,19 +76,15 @@ def main(argv: list[str]) -> int:
     def embedder() -> None:
         try:
             status.append(siglip_onnx_server.main(["--model-dir", str(folder)]))
-        except (
-            OSError,
-            RuntimeError,
-            ValueError,
-        ) as error:  # a model that fails to load must stop the daemon, not hide
-            sys.stderr.write(f"the embedder failed: {error}\n")
-            status.append(1)
+        finally:  # any escaping error (a corrupt model's InvalidProtobuf) still reports a failure
+            if not status:
+                status.append(1)
 
     thread = threading.Thread(target=embedder, daemon=True)
     thread.start()
-    wait_for_embedder(thread, siglip_onnx_server.DEFAULT_PORT)
-    if status and status[0] != 0:
-        return status[0]
+    if not wait_for_embedder(thread, siglip_onnx_server.DEFAULT_PORT):
+        sys.stderr.write("the embedder did not start listening\n")
+        return status[0] if status and status[0] else 1
     os.environ.setdefault(
         image_search_service.SIGLIP_URL_ENV, f"http://{LOOPBACK}:{siglip_onnx_server.DEFAULT_PORT}"
     )
