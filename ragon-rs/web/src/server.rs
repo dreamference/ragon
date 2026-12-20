@@ -178,7 +178,13 @@ impl Server {
     pub fn new(config: Config) -> std::io::Result<Arc<Server>> {
         auth::private_dir(&config.state_dir)?;
         let owner_token = auth::owner_token(&config.state_dir)?;
-        let addresses = Addresses::new(config.port, &config.lan_names).with_public(&config.public_names);
+        // On the LAN, the machine's IPv6 addresses too: `ragon sync` reaches a node by one as
+        // `[addr]:port` in `Host` and `Origin`.
+        let mut hosts = config.lan_names.clone();
+        if !hosts.is_empty() {
+            hosts.extend(crate::cli::lan_ipv6_names());
+        }
+        let addresses = Addresses::new(config.port, &hosts).with_public(&config.public_names);
         let app_server = AppServer::new(config.socket.clone(), config.launch.clone());
         Ok(Arc::new(Server {
             policy: Policy::embedded(),

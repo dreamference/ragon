@@ -129,6 +129,18 @@ pub fn lan_refusal(windows: bool) -> &'static str {
 /// written by `ragon-admin remote setup`), once the node is a peer: an enrolled client off the LAN
 /// opens `http://<that name>:3100/` (REMOTE_ACCESS §4.3). Only a name of the node's own shape
 /// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken.
+/// The `ragon-admin` the "Phone on the overlay" button runs, found where the installer put it (the
+/// symlink, the venv, a macOS Application Support venv, beside the launcher). None when this is not
+/// a remote-access peer or no `ragon-admin` exists (a Windows node has none): the button is then not
+/// offered, instead of answering 502 on every click.
+pub fn phone_admin_for(home: &Path, launcher: &Path, remote_peer: bool) -> Option<PathBuf> {
+    if !remote_peer || cfg!(windows) {
+        return None;
+    }
+    let admin = crate::admin::runtime::resolve_admin_executable(home, launcher);
+    admin.is_file().then_some(admin)
+}
+
 pub fn overlay_name(home: &Path) -> Option<String> {
     let node_dir = if cfg!(windows) {
         crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR)).or_else(|| {
@@ -254,6 +266,40 @@ pub fn lan_names() -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// This machine's IPv6 addresses a device on the LAN may reach it by: what `ragon sync` puts in
+/// `Host` and `Origin` as `[addr]:port` when its node resolved to IPv6. Kept out of `lan_names()`,
+/// which the pages show and sort as names to type; the server's Host check adds these.
+pub fn lan_ipv6_names() -> Vec<String> {
+    let mut names = Vec::new();
+    #[cfg(unix)]
+    unsafe {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut list) == 0 {
+            let mut entry = list;
+            while !entry.is_null() {
+                let address = (*entry).ifa_addr;
+                if !address.is_null() && i32::from((*address).sa_family) == libc::AF_INET6 {
+                    let v6 = &*(address as *const libc::sockaddr_in6);
+                    if let Some(name) = lan_ipv6(std::net::Ipv6Addr::from(v6.sin6_addr.s6_addr)) {
+                        names.push(name);
+                    }
+                }
+                entry = (*entry).ifa_next;
+            }
+            libc::freeifaddrs(list);
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// An IPv6 interface address as a Host name (lower-case, no zone), or None for loopback,
+/// unspecified and multicast.
+fn lan_ipv6(ip: std::net::Ipv6Addr) -> Option<String> {
+    (!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()).then(|| ip.to_string())
 }
 
 /// A machine's host name as one LAN label: a trailing `.` and `.local` are cut; an empty, loopback,
@@ -979,7 +1025,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         accounts_addr,
         user_config: ragon_airgapped::user_config_file(),
         forge_url: None,
-        phone_admin: overlay_name(&environment.home).map(|_| environment.home.join(".local/bin/ragon-admin")),
+        phone_admin: phone_admin_for(&environment.home, &environment.ragon, overlay_name(&environment.home).is_some()),
         monitor: Some(environment.home.join(".local/bin/ragon-node-monitor")),
         #[cfg(target_os = "linux")]
         monitor_store: Some(environment.home.join(ragon_node_monitor::store::DB_PATH)),
@@ -1403,6 +1449,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_phone_button_runs_the_ragon_admin_the_installer_put_there_or_is_not_offered() {
+        let home = scratch("phone-admin");
+        let launcher = home.join("ragon");
+        // No ragon-admin anywhere: the button is not offered (it would answer 502).
+        assert_eq!(phone_admin_for(&home, &launcher, true), None);
+        // A venv install without the ~/.local/bin symlink (a macOS or hand-made venv).
+        let venv = home.join(".local/share/dreamference/venv/bin");
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::write(venv.join("ragon-admin"), "#!/bin/sh\n").unwrap();
+        assert_eq!(phone_admin_for(&home, &launcher, true), Some(venv.join("ragon-admin")));
+        // Not a remote-access peer: never offered.
+        assert_eq!(phone_admin_for(&home, &launcher, false), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ipv6_lan_addresses_are_host_names_but_loopback_and_multicast_are_not() {
+        let v6 = |text: &str| lan_ipv6(text.parse().unwrap());
+        assert_eq!(v6("fd00::5"), Some("fd00::5".to_string()));
+        assert_eq!(v6("fe80::1"), Some("fe80::1".to_string()));
+        assert_eq!(v6("::1"), None);
+        assert_eq!(v6("::"), None);
+        assert_eq!(v6("ff02::fb"), None);
+        // A sync client's Host for an IPv6 node is accepted once the server knows the address.
+        let lan = vec!["fd00::5".to_string()];
+        assert!(crate::auth::Addresses::new(3100, &lan).hosts.contains("[fd00::5]:3100"));
     }
 
     #[test]
