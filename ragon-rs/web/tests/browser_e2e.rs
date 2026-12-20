@@ -8,6 +8,7 @@
 //! `cargo test` and run with `--ignored` by the "Test the web pages in a real browser" step of
 //! `.github/workflows/release-build.yml`; once asked for, a missing piece
 //! fails it, it never skips:
+//!   [RAGON_BROWSER_E2E_ROOT=<source checkout; required for an exported build>]
 //!   RAGON_BROWSER_E2E_MODULES=<dir with node_modules/playwright, e.g. desktop/electron>
 //!   [RAGON_BROWSER_E2E_NODE=<node>] [RAGON_BROWSER_E2E_PYTHON=<python3>] [CHROMIUM_EXECUTABLE=<path>]
 //!   cargo test --release -p ragon-web-server --test browser_e2e -- --ignored --nocapture
@@ -32,7 +33,9 @@ fn env(name: &str) -> Option<String> {
 }
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").canonicalize().unwrap()
+    env("RAGON_BROWSER_E2E_ROOT").map(PathBuf::from).unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").canonicalize().unwrap()
+    })
 }
 
 fn free_port() -> u16 {
@@ -153,6 +156,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         writeln!(stdin, "{config}").unwrap();
         let mut checks: Vec<(String, bool, String)> = Vec::new();
         let mut finished = false;
+        let grant_detail = regex::Regex::new(r"^status=[0-9]{3} token_present=(true|false)$").unwrap();
         for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
             let line = line.unwrap();
             let Ok(seen) = serde_json::from_str::<Value>(&line) else { continue };
@@ -171,6 +175,13 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
             } else if let Some(name) = seen.get("check").and_then(Value::as_str) {
                 let ok = seen["ok"].as_bool().unwrap_or(false);
                 let detail = seen["detail"].as_str().unwrap_or("").to_string();
+                if name.starts_with("56 Approve ") || name.starts_with("56 Deny ") {
+                    // Validate before printing: an unexpected response body can contain a live token.
+                    assert!(
+                        grant_detail.is_match(&detail),
+                        "unsafe device grant diagnostic"
+                    );
+                }
                 println!("{} {name} {detail}", if ok { "ok  " } else { "FAIL" });
                 checks.push((name.to_string(), ok, detail));
             } else if seen.get("done").is_some() {
