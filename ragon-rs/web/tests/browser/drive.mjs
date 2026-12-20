@@ -96,8 +96,8 @@ const scenarios = {
     await page.goto(`${base}/devices`);
     const item = page.locator("li").filter({ hasText: "phone-one" });
     const before = await item.innerText();
-    await item.locator('form[action="/devices/scope"] button').click();
-    await page.waitForFunction(() => document.querySelector("li")); // the page reloads on redirect
+    // The form posts and the server redirects back: wait for that navigation, not for any <li>.
+    await Promise.all([page.waitForNavigation(), item.locator('form[action="/devices/scope"] button').click()]);
     const after = await page.locator("li").filter({ hasText: "phone-one" }).innerText();
     if (after === before) throw new Error("the scope button changed nothing on the page");
     await page.locator("li").filter({ hasText: "phone-one" }).locator('form[action="/devices/revoke"] button').click();
