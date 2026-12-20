@@ -183,6 +183,20 @@ pub fn automations_cli_missing_beside(install_dir: &Path) -> bool {
     sibling_missing_beside(install_dir, AUTOMATIONS_CLI_COMMAND)
 }
 
+/// Whether the Linux node monitor `ragon-node-monitor` is absent or not executable beside `ragon`.
+/// An updater from before the monitor leaves a node on the current version without it.
+pub fn monitor_missing_beside(install_dir: &Path) -> bool {
+    sibling_missing_beside(install_dir, MONITOR_COMMAND)
+}
+
+/// Whether any Linux sibling the release carries beside `ragon` (the automations runner and CLI,
+/// the node monitor) is absent: a node on the current version is then not "latest".
+pub fn any_binary_sibling_missing_beside(install_dir: &Path) -> bool {
+    runner_missing_beside(install_dir)
+        || automations_cli_missing_beside(install_dir)
+        || monitor_missing_beside(install_dir)
+}
+
 fn sibling_missing_beside(install_dir: &Path, binary_name: &str) -> bool {
     cfg!(target_os = "linux")
         && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(binary_name))
@@ -708,10 +722,11 @@ async fn update_release() -> anyhow::Result<()> {
 
     let runner_missing = runner_missing_beside(install_dir);
     let cli_missing = automations_cli_missing_beside(install_dir);
+    let monitor_missing = monitor_missing_beside(install_dir);
     // A ragon updated to this release by an updater without the mirror step (0.9.10 and
     // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
-    let sibling_missing = runner_missing || cli_missing || mirror_missing;
+    let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
     let version_decision = decide(RAGON_VERSION, latest);
     if should_short_circuit_before_manifest(
         &version_decision,
@@ -809,6 +824,10 @@ async fn update_release() -> anyhow::Result<()> {
             )
         {
             Some(AUTOMATIONS_CLI_COMMAND)
+        } else if monitor_missing
+            && release_carries_sibling(MONITOR_COMMAND, &sums, &signed_sums, &assets, &target)
+        {
+            Some(MONITOR_COMMAND)
         } else {
             None
         };
@@ -1081,8 +1100,10 @@ where
         let asset = format!("{name}-{target}.gz");
         if assets.contains_key(asset.as_str()) {
             wanted.push((asset, installed_name(name)));
-        } else if matches!(name, AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND)
-            && sums.contains_key(&asset)
+        } else if matches!(
+            name,
+            AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | MONITOR_COMMAND
+        ) && sums.contains_key(&asset)
         {
             bail!(
                 "release {tag} is missing {asset} listed in {sums_asset}; nothing was installed"
@@ -2956,6 +2977,54 @@ mod tests {
             .unwrap()
             .flatten()
             .any(|entry| entry.file_name().to_string_lossy().contains(".update."))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn same_version_install_with_every_sibling_but_the_monitor_is_not_current() {
+        let dir = install_scratch("same-version-monitor");
+        write_fake_launcher(&dir, "ragon", "0.9.11");
+        write_fake_launcher(&dir, AUTOMATIONS_RUNNER_COMMAND, "0.9.11");
+        write_fake_launcher(&dir, AUTOMATIONS_CLI_COMMAND, "0.9.11");
+        assert!(!runner_missing_beside(&dir) && !automations_cli_missing_beside(&dir));
+        assert!(monitor_missing_beside(&dir));
+        assert!(!should_short_circuit_before_manifest(
+            &decide(Some("0.9.11"), "0.9.11"),
+            any_binary_sibling_missing_beside(&dir),
+            false,
+            false,
+        ));
+        write_fake_launcher(&dir, MONITOR_COMMAND, "0.9.11");
+        assert!(!monitor_missing_beside(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn omitting_the_monitor_archive_listed_in_target_sums_fails_closed_without_partial_install() {
+        let dir = install_scratch("missing-listed-monitor");
+        std::fs::write(dir.join("ragon"), b"old ragon").unwrap();
+        let ragon = gz(b"new ragon");
+        let host = gz(b"new host");
+        let monitor = gz(b"new monitor");
+        let sums = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-node-monitor-x.gz", &monitor),
+        ]);
+        let served = HashMap::from([
+            ("ragon-x.gz".to_string(), ragon),
+            ("codex-code-mode-host-x.gz".to_string(), host),
+        ]);
+        let (result, asked) =
+            install_from(&served, &sums, &dir, &["ragon-x.gz", "codex-code-mode-host-x.gz"]);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("missing ragon-node-monitor-x.gz"), "{error}");
+        assert!(error.contains("nothing was installed"), "{error}");
+        assert_eq!(asked, 0);
+        assert_eq!(std::fs::read(dir.join("ragon")).unwrap(), b"old ragon");
+        assert!(!dir.join(CODE_MODE_HOST).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]
