@@ -44,7 +44,9 @@ class FasterWhisper:
         with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
             handle.write(audio)
             handle.flush()
-            segments, _ = model.transcribe(handle.name, **({"initial_prompt": prompt} if prompt else {}))
+            segments, _ = model.transcribe(
+                handle.name, **({"initial_prompt": prompt} if prompt else {})
+            )
             parts = []
             remaining = MAX_TRANSCRIPT_CHARS
             for index, segment in enumerate(segments):

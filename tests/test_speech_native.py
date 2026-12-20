@@ -90,9 +90,13 @@ def _form(boundary: str, fields: dict[str, str], audio: bytes | None = None) -> 
         body += f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
     if audio is not None:
         body += (
-            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="s.wav"\r\n'
-            "Content-Type: audio/wav\r\n\r\n"
-        ).encode() + audio + b"\r\n"
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="s.wav"\r\n'
+                "Content-Type: audio/wav\r\n\r\n"
+            ).encode()
+            + audio
+            + b"\r\n"
+        )
     return body + f"--{boundary}--\r\n".encode()
 
 

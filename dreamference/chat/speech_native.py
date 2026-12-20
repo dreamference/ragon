@@ -55,9 +55,7 @@ HEALTH_PATH: Final[str] = "/health"
 TRANSCRIPTIONS_PATH: Final[str] = "/v1/audio/transcriptions"
 FILE_FIELD: Final[str] = "file"
 PROMPT_FIELD: Final[str] = "prompt"
-UNDECODABLE_DETAIL: Final[str] = (
-    "Failed to decode audio. The provided file type is not supported."
-)
+UNDECODABLE_DETAIL: Final[str] = "Failed to decode audio. The provided file type is not supported."
 THROTTLE_SECONDS: Final[int] = 10
 
 
