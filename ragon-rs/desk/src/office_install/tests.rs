@@ -344,3 +344,82 @@ fn windows_without_rights_says_to_install_it_by_hand() {
     let error = installer.acquire(&env(home.path(), false, &server.base), &home.path().join("desk"), &consent()).unwrap_err();
     assert!(error.contains("1925") && error.contains("install LibreOffice yourself"));
 }
+
+#[test]
+fn a_pin_downloads_under_the_last_segment_of_its_url() {
+    let pin = Pin { os: Os::Mac, arch: Arch::Aarch64, kind: Kind::Dmg, url: "https://example.invalid/a/b/LO_26.8.3.dmg".into(), sha256: String::new(), bytes: 1 };
+    assert_eq!(pin.file_name(), "LO_26.8.3.dmg");
+    let bare = Pin { url: "plain.msi".into(), ..pin };
+    assert_eq!(bare.file_name(), "plain.msi");
+}
+
+#[test]
+fn the_installer_kind_follows_the_file_name_and_must_fit_the_operating_system() {
+    let home = tempfile::tempdir().unwrap();
+    let kind = |os: Os, name: &str| installer(os, home.path(), vec![], Box::new(|_, _| Ok(())), yes).0.kind_of(name);
+    assert_eq!(kind(Os::Linux, "LibreOffice.AppImage"), Ok(Kind::AppImage));
+    assert_eq!(kind(Os::Linux, "LO_deb.TAR.GZ"), Ok(Kind::DebTarball));
+    assert_eq!(kind(Os::Linux, "LO_deb.tgz"), Ok(Kind::DebTarball));
+    assert_eq!(kind(Os::Mac, "LO.DMG"), Ok(Kind::Dmg));
+    assert_eq!(kind(Os::Windows, "LO.Msi"), Ok(Kind::Msi));
+    assert!(kind(Os::Linux, "LO.dmg").unwrap_err().contains("not an installer for this operating system"));
+    assert!(kind(Os::Mac, "LO.msi").is_err());
+    assert!(kind(Os::Windows, "LO.AppImage").is_err());
+    assert!(kind(Os::Linux, "notes.txt").unwrap_err().contains("is not a LibreOffice installer"));
+}
+
+#[test]
+fn the_mac_detach_command_forces_the_unmount_of_the_mount_point() {
+    let args = mac_detach_args(Path::new("/tmp/mnt"));
+    assert_eq!(args, vec![OsString::from("detach"), OsString::from("/tmp/mnt"), OsString::from("-force")]);
+}
+
+#[test]
+fn deb_files_are_those_of_each_debs_folder_sorted_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    touch(&dir.path().join("LO_a/DEBS/b-core.deb"));
+    touch(&dir.path().join("LO_a/DEBS/a-base.deb"));
+    touch(&dir.path().join("LO_a/DEBS/readme.txt"));
+    touch(&dir.path().join("LO_a/other/c.deb"));
+    touch(&dir.path().join("loose.deb"));
+    let found = deb_files(dir.path());
+    assert_eq!(found, vec![dir.path().join("LO_a/DEBS/a-base.deb"), dir.path().join("LO_a/DEBS/b-core.deb")]);
+    assert!(deb_files(&dir.path().join("missing")).is_empty());
+}
+
+#[test]
+fn soffice_is_found_under_any_opt_libreoffice_folder_and_only_as_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(find_soffice(dir.path()).is_none());
+    fs::create_dir_all(dir.path().join("opt/libreoffice26.8/program/soffice")).unwrap();
+    assert!(find_soffice(dir.path()).is_none(), "a directory named soffice is not the program");
+    touch(&dir.path().join("opt/libreoffice27.0/program/soffice"));
+    assert_eq!(find_soffice(dir.path()), Some(dir.path().join("opt/libreoffice27.0/program/soffice")));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_launcher_execs_the_real_program_with_all_arguments_and_replaces_an_old_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("opt/lo/program/soffice");
+    write_launcher(dir.path(), &real).unwrap();
+    let launcher = dir.path().join("soffice");
+    let text = fs::read_to_string(&launcher).unwrap();
+    assert_eq!(text, format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()));
+    assert_eq!(fs::metadata(&launcher).unwrap().permissions().mode() & 0o777, 0o755);
+    assert!(!dir.path().join(".soffice.tmp").exists());
+    let other = dir.path().join("elsewhere/soffice");
+    write_launcher(dir.path(), &other).unwrap();
+    assert!(fs::read_to_string(&launcher).unwrap().contains("elsewhere/soffice"));
+}
+
+#[test]
+fn the_launcher_refuses_a_path_it_cannot_quote_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad in ["/opt/it's/soffice", "/opt/a\nb/soffice"] {
+        let error = write_launcher(dir.path(), Path::new(bad)).unwrap_err();
+        assert!(error.contains("cannot quote"), "{error}");
+    }
+    assert!(!dir.path().join("soffice").exists() && !dir.path().join(".soffice.tmp").exists());
+}
