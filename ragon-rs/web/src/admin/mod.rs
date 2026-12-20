@@ -1774,17 +1774,6 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             return throttled;
         }
     };
-    if ask::withdraws_wipe(&question.words)
-        && let Some(id) = server.admin.ask().withdraw_wipe(&session, &caller.user_id, now)
-    {
-        return ask::Reply {
-            status: 200,
-            body: json!({ "summary": "The node wipe was withdrawn. The group removal review is unchanged.",
-                "referenceIds": [], "citations": [], "review": null, "withdrawnFollowUp": id }),
-            retry_after: None,
-            proposal: None,
-        };
-    }
     let checking = async {
         let row = row.as_ref()?;
         let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
@@ -1806,10 +1795,10 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),
     };
-    question.pending = match pending_review {
+    question.pending = match pending_review.as_deref() {
         // Older pages omit the field. Current pages identify their open card; its parameters always come from the node.
         None => server.admin.conversations.open_review(&session, &caller.user_id, now),
-        Some(id) => server.admin.conversations.review(&session, &caller.user_id, &id, now),
+        Some(id) => server.admin.conversations.review(&session, &caller.user_id, id, now),
     };
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
@@ -1817,6 +1806,28 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             // Deleted since the page drew it, another kind's id, or made up: never a target, never asked.
             ask::RowCheck::Unknown => return ask::no_such_row(),
             ask::RowCheck::Unread => {}
+        }
+    }
+    if ask::withdraws_wipe(&question.words) {
+        let now = server.admin.clock.now();
+        let mut desk = server.admin.ask();
+        if desk.holds_group_then_wipe(&session, &caller.user_id, now) {
+            let Some((id, open)) = pending_review.as_deref()
+                .and_then(|id| desk.withdraw_wipe(&session, &caller.user_id, &question, id, now))
+            else {
+                return ask::error(409, "ask_order", "The wipe could not be withdrawn from this review.", &[]);
+            };
+            drop(desk);
+            if open {
+                server.admin.conversations.drop_review_if(&session, &caller.user_id, &id);
+            }
+            return ask::Reply {
+                status: 200,
+                body: json!({ "summary": "The node wipe was withdrawn. The group removal review is unchanged.",
+                    "referenceIds": [], "citations": [], "review": null, "withdrawnFollowUp": id, "dismiss": open }),
+                retry_after: None,
+                proposal: None,
+            };
         }
     }
     let history = server.admin.conversations.history(&session);

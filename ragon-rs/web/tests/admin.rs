@@ -3954,6 +3954,86 @@ async fn row_73_withdraws_only_the_deferred_wipe() {
 }
 
 #[tokio::test]
+async fn row_73_masks_a_stored_node_name_with_an_existing_marker() {
+    let env = env("row73-node-mask", true, &[]).await;
+    with_lists(&env);
+    let first = row_73_answer(&env, group_then(ROW_73)).await;
+    assert_eq!(first["review"]["action"], "node.group.remove");
+    let fixture = format!("pypi-{}ivy", "winter".repeat(3));
+    assert!(ragon_web_server::admin::ask::secret_shaped(&fixture));
+    let label = format!("[secret] {fixture}");
+    env.server.admin.set_parts(|parts| {
+        let mut nodes = parts.fleet.nodes();
+        nodes[0].name = label;
+        parts.fleet = Arc::new(Nodes(nodes));
+    });
+    let confirmation = row_73_review("node.group.remove", first["review"]["inputs"].clone(), first["review"]["id"].as_str());
+    let (status, body) = send(&env, &confirmation).await;
+    assert!(!body.contains(&fixture), "the node name must be screened before confirmation");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn row_73_withdraws_a_wipe_in_other_words_before_or_after_it_opens() {
+    for stage in ["deferred", "open", "ticketed"] {
+        let (model, _) = local_model(r#"{"answer":"Use the review.","dismiss":true}"#).await;
+        let env = env_with_model(&format!("row73-withdraw-{stage}"), true, &[], Some(model)).await;
+        with_lists(&env);
+        let first = row_73_answer(&env, group_then(ROW_73)).await;
+        let first_id = first["review"]["id"].as_str().unwrap();
+        let after = json!({ "node": N2, "page": "accounts", "question": ROW_73, "afterReview": first_id });
+        let card = if stage == "deferred" {
+            first["review"].clone()
+        } else {
+            let (_, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": first_id }))).await;
+            assert_eq!(json_of(&body)["cancelled"], true);
+            row_73_answer(&env, after.clone()).await["review"].clone()
+        };
+        let id = card["id"].as_str().unwrap();
+        let review = row_73_review(card["action"].as_str().unwrap(), card["inputs"].clone(), Some(id));
+        if stage == "ticketed" {
+            assert_eq!(send(&env, &review).await.0, StatusCode::OK);
+        }
+        let reply = row_73_answer(&env, json!({
+            "node": N2, "page": "accounts", "pendingReview": id,
+            "question": "Skip the node wipe. Keep the group removal."
+        })).await;
+        assert_eq!(reply["withdrawnFollowUp"], id);
+        assert!(reply["review"].is_null());
+        if stage == "deferred" {
+            assert_eq!(send(&env, &review).await.0, StatusCode::OK);
+        } else {
+            assert_eq!(reply["dismiss"], true);
+            assert!(!send(&env, &review).await.0.is_success());
+            assert_eq!(row_73_answer(&env, group_then(ROW_73)).await["review"]["action"], "node.group.remove");
+        }
+        assert_eq!(send(&env, &ask(after)).await.0, StatusCode::CONFLICT);
+        assert!(env.runs.lock().unwrap().iter().all(|run| run.risk == "read"));
+    }
+}
+
+#[tokio::test]
+async fn row_73_withdrawal_requires_the_selected_node_and_exact_review() {
+    let (model, _) = local_model(r#"{"answer":"Use the review.","dismiss":true}"#).await;
+    let env = env_with_model("row73-withdraw-context", true, &[], Some(model)).await;
+    with_lists(&env);
+    let first = row_73_answer(&env, group_then(ROW_73)).await;
+    let id = first["review"]["id"].as_str().unwrap();
+    let words = "Do not wipe the node.";
+    for fields in [
+        json!({ "node": N1, "page": "accounts", "pendingReview": id, "question": words }),
+        json!({ "node": N2, "page": "accounts", "pendingReview": "none", "question": words }),
+    ] {
+        let (status, body) = send(&env, &ask(fields)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    let (_, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": id }))).await;
+    assert_eq!(json_of(&body)["cancelled"], true);
+    let after = json!({ "node": N2, "page": "accounts", "question": ROW_73, "afterReview": id });
+    assert_eq!(row_73_answer(&env, after).await["review"]["action"], "node.remove");
+}
+
+#[tokio::test]
 async fn row_73_normal_answer_cannot_replace_the_first_review_after_reload() {
     let (model, _) = local_model(r#"{"answer":"Use the wipe review.","propose":{"action":"node.remove","node":"11111111-1111-4111-8111-111111111111","inputs":{"name":"attic","wipe":true}}}"#).await;
     let env = env_with_model("row73-reload", true, &[], Some(model)).await;

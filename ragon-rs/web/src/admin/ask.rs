@@ -305,14 +305,21 @@ fn words(text: &str) -> Vec<String> {
 /// Whether `text` holds anything shaped like a credential (`secrets.txt`'s shapes, as the log writer
 /// masks them), or a password, token or key handed over in words.
 pub fn secret_shaped(text: &str) -> bool {
+    (!text.contains(ragon_log::SECRET) && credential_redactor().redact(text, false).contains(ragon_log::SECRET))
+        || handed_secret(text)
+}
+
+fn credential_redactor() -> &'static ragon_log::Redactor {
     static REDACTOR: OnceLock<ragon_log::Redactor> = OnceLock::new();
+    REDACTOR.get_or_init(|| ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::default()))
+}
+
+fn handed_secret(text: &str) -> bool {
     static HANDED: OnceLock<regex::Regex> = OnceLock::new();
-    let redactor = REDACTOR.get_or_init(|| ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::default()));
     let handed = HANDED.get_or_init(|| {
         regex::Regex::new(r#"(?i)\b(password|passphrase|passwd|pin|token|secret|api[ _-]?key|private[ _-]?key|code)\b\s*(is|=|:)\s*["'`]?(\S{4,})"#).expect("pattern")
     });
-    let handed_over = handed.captures_iter(text).any(|captures| secret_value(&captures[3]));
-    (!text.contains(ragon_log::SECRET) && redactor.redact(text, false).contains(ragon_log::SECRET)) || handed_over
+    handed.captures_iter(text).any(|captures| secret_value(&captures[3]))
 }
 
 /// Whether the word after "password is" looks like a value rather than prose: a digit, a symbol
@@ -1910,19 +1917,28 @@ pub(super) enum GroupFollowUp {
     Ambiguous,
 }
 
-/// A short withdrawal targets the deferred action in the session's active sequence.
+/// A short withdrawal targets the wipe in the session's active sequence.
 pub(super) fn withdraws_wipe(words: &str) -> bool {
     if words.trim_end().ends_with('?') {
         return false;
     }
     let words = normal_words(words).replace('’', "'");
-    let command = words.strip_suffix(". keep only the group removal review").unwrap_or(&words);
-    matches!(command, "do not wipe the node" | "do not wipe this node" | "don't wipe the node" | "don't wipe this node")
+    let command = words.strip_suffix(". keep only the group removal review")
+        .or_else(|| words.strip_suffix(". keep the group removal"))
+        .unwrap_or(&words);
+    let command = command.strip_prefix("please ").unwrap_or(command);
+    if let Some(target) = command.strip_prefix("skip ").or_else(|| command.strip_prefix("cancel ")) {
+        return matches!(target, "the wipe" | "the node wipe" | "wiping the node" | "wiping this node");
+    }
+    matches!(command,
+        "do not wipe the node" | "do not wipe this node" | "don't wipe the node" | "don't wipe this node"
+        | "leave the node alone" | "leave this node alone")
 }
 
 pub(super) fn review_carries_credential(values: &Value) -> bool {
     super::ask_actions::value_carries_credential(values, |text| {
-        credential_shaped(text) || super::ask_actions::carries_credential(text)
+        credential_redactor().masks_secret(text) || handed_secret(text)
+            || super::ask_actions::pasted_credential(text) || super::ask_actions::carries_credential(text)
     })
 }
 

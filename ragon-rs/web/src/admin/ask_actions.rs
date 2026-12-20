@@ -788,13 +788,27 @@ impl Desk {
         })
     }
 
-    /// Withdraws the follow-up while preserving the original card and any unspent first ticket.
-    pub(super) fn withdraw_wipe(&mut self, session: &str, user_id: &str, now: u64) -> Option<String> {
+    /// Withdraws the wipe for the exact card in view. Returns its review ID and whether it was open.
+    pub(super) fn withdraw_wipe(
+        &mut self, session: &str, user_id: &str, question: &super::ask::Question, pending_id: &str, now: u64,
+    ) -> Option<(String, bool)> {
         if !self.holds_group_then_wipe(session, user_id, now) {
             return None;
         }
         let sequence = self.group_then_wipe.get_mut(session)?;
-        if matches!(sequence.stage, GroupThenWipeStage::Wipe { .. }) {
+        if question.page != "accounts" || question.node != sequence.selected
+            || question.pending.as_ref().is_none_or(|review| review.id != pending_id)
+        {
+            return None;
+        }
+        if let GroupThenWipeStage::Wipe { review, .. } = &sequence.stage {
+            if review.id != pending_id {
+                return None;
+            }
+            let (state, _, ended) = self.cancel_group_then_wipe(user_id, session, pending_id, now);
+            return (state == CancelState::Cancelled && ended).then(|| (pending_id.to_owned(), true));
+        }
+        if sequence.first.id != pending_id {
             return None;
         }
         sequence.withdrawn = true;
@@ -804,7 +818,7 @@ impl Desk {
         {
             self.group_then_wipe.remove(session);
         }
-        Some(id)
+        Some((id, false))
     }
 
     /// Check the exact first review and its terminal outcome before allocating any second review ID.
@@ -895,7 +909,7 @@ impl Desk {
                 && match &sequence.stage {
                     GroupThenWipeStage::Group => sequence.first.id == id,
                     GroupThenWipeStage::GroupTicket => sequence.first.id == id && sequence.aborted(&self.tickets),
-                    GroupThenWipeStage::Wipe { review, issued: false } => review.id == id,
+                    GroupThenWipeStage::Wipe { review, .. } => review.id == id && !self.tickets.contains_key(id),
                     _ => false,
                 }
         });
