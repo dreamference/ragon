@@ -198,7 +198,8 @@ def test_a_signed_in_browser_is_signed_in_and_two_browsers_of_one_account_are_in
 def test_signing_out_kills_the_old_session_cookie(world):
     secret = account(world, "t-real-out")
     browser = loopback()
-    browser.sign_in("t-real-out", secret)
+    # The page asks to be remembered (remember_device): only then does the node answer with the device cookie.
+    browser.sign_in("t-real-out", secret, remember_device=True)
     old = dict(browser.cookies)
     browser.call("DELETE", "/api/admin/v1/access/session")
     replay = loopback()
