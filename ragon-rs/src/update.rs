@@ -625,7 +625,28 @@ fn run_night_migration(admin: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where `update_release` looks for the release and what it trusts. Production is always
+/// [`ReleaseSource::github`]; the end-to-end tests in this file hand it a loopback server, a
+/// temporary install folder and their own signing key, so the real download, signature check
+/// and swap run without GitHub.
+struct ReleaseSource {
+    api: String,
+    install_dir: Option<PathBuf>,
+    extra_keys: Vec<[u8; 32]>,
+    offer_prerelease: bool,
+}
+
+impl ReleaseSource {
+    fn github() -> Self {
+        Self { api: GITHUB_API.to_string(), install_dir: None, extra_keys: Vec::new(), offer_prerelease: false }
+    }
+}
+
 async fn update_release() -> anyhow::Result<()> {
+    update_release_from(ReleaseSource::github()).await
+}
+
+async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     let Some(target) = target() else {
         bail!(
             "`ragon update` has no release builds for {} on {}; releases carry Linux, macOS and Windows builds",
@@ -655,7 +676,7 @@ async fn update_release() -> anyhow::Result<()> {
         _ => request,
     };
 
-    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_url = format!("{}repos/{repo}/releases/latest", source.api);
     let response = authorized(
         &latest_url,
         client
@@ -674,7 +695,7 @@ async fn update_release() -> anyhow::Result<()> {
     }
     let release: serde_json::Value = response.error_for_status()?.json().await?;
     let tag = release["tag_name"].as_str().unwrap_or_default();
-    if !offered_as_update(&release) {
+    if !source.offer_prerelease && !offered_as_update(&release) {
         bail!(
             "GitHub named {tag} as the latest release of {repo}, but it is a draft or a \
              pre-release; pre-releases are never offered as updates (install one by hand with \
@@ -683,7 +704,10 @@ async fn update_release() -> anyhow::Result<()> {
     }
     let latest = tag.trim_start_matches('v');
 
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = match &source.install_dir {
+        Some(dir) => dir.canonicalize()?.join("ragon"),
+        None => std::env::current_exe()?.canonicalize()?,
+    };
     let install_dir = exe
         .parent()
         .context("the running executable has no parent directory")?;
@@ -764,7 +788,8 @@ async fn update_release() -> anyhow::Result<()> {
         }
     };
 
-    let trusted = release_signature::trusted_keys()?;
+    let mut trusted = release_signature::trusted_keys()?;
+    trusted.extend(source.extra_keys.iter().copied());
     let (all_sums, sums, signed_sums) =
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
             .await?;
@@ -3500,3 +3525,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "update_e2e.rs"]
+mod e2e;
