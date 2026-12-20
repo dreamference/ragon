@@ -15,8 +15,13 @@ use std::process::Command;
 
 use ragon_desk::shell_path::{self, Platform};
 
+/// The `ragon` under test. A release-gate run (`RAGON_RELEASE_GATE=1`) must name one: the test then
+/// fails instead of reporting `ok` without having run anything.
 fn ragon() -> Option<String> {
-    std::env::var("RAGON_SANDBOX_TEST").ok().filter(|path| !path.is_empty())
+    let ragon = std::env::var("RAGON_SANDBOX_TEST").ok().filter(|path| !path.is_empty());
+    let gate = std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
+    assert!(ragon.is_some() || !gate, "RAGON_RELEASE_GATE=1 but RAGON_SANDBOX_TEST names no ragon: this test would run nothing");
+    ragon
 }
 
 /// What the shell printed for the two commands, one line each.
@@ -41,6 +46,7 @@ fn a_sandboxed_shell_finds_the_desk_python_first_in_a_desk_folder_only() {
     let system = Command::new("sh").args(["-c", "command -v python3"]).output().unwrap();
     let system = String::from_utf8_lossy(&system.stdout).trim().to_string();
     if system.is_empty() {
+        assert!(std::env::var("RAGON_RELEASE_GATE").map_or(true, |v| v != "1"), "RAGON_RELEASE_GATE=1 but no python3 on this machine");
         eprintln!("skipped: no python3 on this machine");
         return;
     }

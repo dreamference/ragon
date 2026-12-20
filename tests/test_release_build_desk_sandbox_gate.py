@@ -17,3 +17,9 @@ def test_the_release_build_runs_sandbox_shell_against_the_built_ragon_with_the_g
     assert "RAGON_RELEASE_GATE=1" in step
     assert "--test sandbox_shell" in step
 
+
+
+def test_sandbox_shell_fails_instead_of_skipping_under_the_gate() -> None:
+    source = (WORKFLOW.parent.parent.parent / "ragon-rs" / "desk" / "tests" / "sandbox_shell.rs").read_text()
+    assert "assert!(ragon.is_some() || !gate" in source
+    assert "RAGON_RELEASE_GATE=1 but no python3" in source
