@@ -17,7 +17,7 @@ import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { HomeSuggestions, StartRow, type StartNode } from "./StartRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
-import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, type SlashCommand } from "./composer";
+import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
@@ -2689,7 +2689,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "permissions":
           return setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
         case "status":
-          return setInfo({ title: "Status", body: <StatusInfo model={modelChoice ?? servedModel} effort={effort} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+          return setInfo({ title: "Status", body: <StatusInfo model={modelChoice ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (modelChoice ?? servedModel)) ?? models[0] ?? null)} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
         case "skills":
           return setExtensions("skills");
         case "apps":
@@ -2765,7 +2765,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           const { efforts, preferred } = effortChoices(model);
           const wanted = args.trim().toLowerCase();
           if (!wanted) return setPicker("open");
-          if (!efforts.includes(wanted)) return notice(efforts.length ? `The model takes one of: ${efforts.join(", ")}.` : "The served model offers no choice of effort.");
+          if (!hasEffortLevels(model) || !efforts.includes(wanted)) return notice(hasEffortLevels(model) ? `The model takes one of: ${efforts.join(", ")}.` : "The served model offers no choice of effort.");
           updatePrefs({ effort: wanted === preferred ? null : wanted });
           return setInfo({ title: "Reasoning", body: <p>The model thinks at <strong>{wanted}</strong> effort from the next message.</p> });
         }
@@ -4086,10 +4086,10 @@ function PermissionsInfo(props: { choices: ReturnType<typeof permissionChoices>;
   );
 }
 
-function StatusInfo(props: { model: string | null; effort: string | null; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
+function StatusInfo(props: { model: string | null; effort: string | null; hasEffort?: boolean; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
   const rows: [string, string][] = [
     ["Model", props.model ?? "unknown"],
-    ["Reasoning effort", props.effort ?? "the model's default"],
+    ...(props.hasEffort === false ? [] : [["Reasoning effort", props.effort ?? "the model's default"] as [string, string]]),
     ["Permissions", props.profile],
     ["Folder", props.cwd ?? "none yet"],
     ["Airgapped", props.airgap ? `${props.airgap.level} (${props.airgap.source})` : "unknown"],
