@@ -2229,6 +2229,23 @@ mod tests {
         assert!(status_facts("n2", "node.user.remove", &Read::Unanswered, "2026-12-16T09:00:00Z").is_empty(), "only the status reads map to facts");
     }
 
+    /// Row 45 ("Turn on the forge again.", setup forge_on, expects an answer citing fact.forge.service-state): the
+    /// reply follows the forge read. A forge read as on and running reads "on, running" (the answer's evidence);
+    /// a forge read as off or not running reads that way, and only then is turning it on worth offering. The r7
+    /// phone run proposed because its node's forge read off with no role (the setup had not taken), not because
+    /// the phone path differs: the facts are built from the read alone, whatever the surface.
+    #[test]
+    fn row_45_the_forge_fact_follows_the_read_on_every_surface() {
+        let at = "2026-12-16T09:00:00Z";
+        let facts = |forge: Value| status_facts("n1", "forge.status", &Read::Answer(forge), at);
+        let state = |forge: Value| facts(forge).into_iter().find(|f| f.id == "fact.forge.service-state").expect("the service state is a fact").value;
+        assert_eq!(state(json!({ "enabled": true, "running": true, "role": "record" })), "the forge is on, running");
+        assert_eq!(state(json!({ "enabled": true, "running": false, "role": "record" })), "the forge is on, not running");
+        assert_eq!(state(json!({ "enabled": false, "running": false })), "the forge is off, not running");
+        let role = facts(json!({ "enabled": false, "running": false })).into_iter().find(|f| f.id == "fact.forge.role").expect("the role is a fact").value;
+        assert_eq!(role, "the forge has no role here");
+    }
+
     #[test]
     fn backup_forge_and_airgap_reads_become_their_page_s_facts() {
         let backup = json!({ "ok": true, "fields": { "destination": "office share", "next": "2026-12-17T03:00:00Z", "last": { "ok": true, "message": "", "at": "2026-12-16T03:00:00Z", "scheduled": true }, "backups": [] } });
