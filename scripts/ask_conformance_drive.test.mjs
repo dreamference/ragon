@@ -1,6 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
-import { beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode } from "./ask_conformance_drive.mjs";
+import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -547,4 +547,20 @@ test("the pairing code is the eight digits `ragon web pair` prints; none, or no 
   assert.equal(pairingCode(`${node} -e "console.log('Pairing code: 1234 5678'); console.log('It works once')"`), "12345678");
   assert.throws(() => pairingCode(`${node} -e "console.log('no code')"`), /printed no pairing code/);
   assert.throws(() => pairingCode(undefined), /needs --pair/);
+});
+
+// Row 59 on the phone (r7): the first "Make a regular invite" showed no card, so nothing was there to
+// dismiss and the judge read the missing card as "the earlier review was not dismissed".
+test("row 59: the earlier review is asked for again once, and a card that never shows is not staged", async () => {
+  const command = { id: "59", prior: true, before: ["Make a regular invite good for a day."] };
+  const said = [];
+  const ask = async words => { said.push(words); return said.length; };
+  assert.equal(await stageEarlier(command, ask, async turn => turn === 2), 2);
+  assert.equal(said.length, 2);
+  said.length = 0;
+  await assert.rejects(stageEarlier(command, ask, async () => 0), /setup not staged: no earlier review card for row 59/);
+  assert.equal(said.length, 2);
+  said.length = 0;
+  assert.equal(await stageEarlier({ id: "43", before: ["Is the forge running?"] }, ask, async () => 0), null);
+  assert.equal(said.length, 1);
 });

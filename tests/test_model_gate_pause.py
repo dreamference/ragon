@@ -135,3 +135,14 @@ def test_a_registry_without_a_directory_keeps_everything_in_memory():
     assert registry.hold(("u", "c1"), ("B", "turn/steer", steer("x")), INIT)
     assert registry.since("B") == 5.0
     assert registry.problem is None
+
+
+def test_a_put_back_last_entry_keeps_its_connections_handshake_across_a_restart(tmp_path):
+    registry = mgp.PauseRegistry(str(tmp_path))
+    token = registry.hold(("u", "c1"), ("B", "turn/steer", steer("only")), INIT)
+    entry = registry.take(token)  # the connection's last entry: nothing else holds its handshake
+    registry.put_back(entry)  # the send failed
+    restarted = mgp.PauseRegistry(str(tmp_path))
+    assert [e["params"]["input"] for e in restarted.waiting("c1", "B")] == ["only"]
+    assert restarted.initialize_of("c1") == INIT  # a courier can still replay it
+    assert "init" not in restarted.held[0]

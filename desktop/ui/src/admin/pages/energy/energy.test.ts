@@ -176,3 +176,10 @@ describe("energy heading order", () => {
     expect(levels).toEqual([' aria-level="2"', ' aria-level="2"']);
   });
 });
+
+describe("saving quiet hours on a node that answers greyed", () => {
+  it("refuses a greyed answer instead of reporting the hours as saved", async () => {
+    const greyed = { ok: true, greyed: true, summary: "Quiet hours are not available on this node." } as Result;
+    await expect(saveQuietHours(stub(greyed), "primary", span)).rejects.toThrow();
+  });
+});

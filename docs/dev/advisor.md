@@ -28,7 +28,14 @@ service: advice after a failure, from the summary, the patch and the test output
 
 ## Setup
 
-Setup is both a `ragon-admin` command and a page in Admin. The command name and flags are TODO(I-cmd report).
+Setup is both a `ragon-admin` command and a page in Admin.
+
+- `ragon-admin advisor setup --half {0,1} --peer NAME [--keep-desktop]`: this box's half of the model and the other box's name. Without `--keep-desktop` the box goes text-only.
+- `ragon-admin advisor status`: the pair's state (exit 3 when it is not set up).
+- `ragon-admin advisor text-only {on,off}`: switch the desktop off or back on.
+- `ragon-admin advisor remove [--purge]`: remove the Advisor; the model stays on disk unless `--purge` is given.
+
+The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
 
 1. Pair the two boxes, if they are not paired.
 2. Start setup from either interface. It measures the link, downloads only this box's half of the model,
@@ -36,6 +43,15 @@ Setup is both a `ragon-admin` command and a page in Admin. The command name and 
 3. Setup switches each box to text-only (no desktop) to free memory. Users are told before it happens, and the
    change is reversible.
 4. The pair stays loaded. While it is loaded the two boxes serve the Advisor only; a command switches them back.
+
+## In a session
+
+The coding session finds the advisor node on its own, first match wins: `advisor.node` in the config, the node used last time, a paired node that advertises `advisor=1`, then one browse of the network. With none the session runs as before and prints nothing.
+
+- `advisor.level` is `auto` (default: consult when the same command still fails after two fix attempts, and before the session stops), `verdict` (before it stops only) or `off`. Any other value means `auto`.
+- `ragon advise --status` shows the node found and the level; `ragon advise "<question>"` asks once about the current directory.
+- Ragon registers `ragon advise --hook PostToolUse` and `Stop` as session hooks. The hooks always exit 0, so a failing advisor never shows up in a session. Interactive waits are limited to 3 minutes, background tasks to 20.
+- `ragon node use <node>` warns before a coding session starts on the advisor node: it slows every consult, but the session still runs.
 
 ## Limits
 

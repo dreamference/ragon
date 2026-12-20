@@ -57,7 +57,7 @@ Once the node runs, the model listens on port 8000 on your local network, not on
 - **No egress audit.** `ragon audit egress` cannot check a Mac node: the audit exists for Linux (strace) and Windows only, and the installer skips it and says so. A Mac node therefore has no machine-checked proof that it opens no outside connection. A macOS audit is planned for **0.9.11**.
 
 - **No model gate.** The node does not check sign-ins or API keys and does not use HTTPS: use it on a trusted network only (see [On your local network](#on-your-local-network)).
-- **Model serving only.** Jobs, pairing, model sync, Night Shift, search, voice and the forge do not run on a Mac node in 0.9.10; other computers use its model.
+- **Model serving, and jobs.** Pairing, model sync, Night Shift, search, voice and the forge do not run on a Mac node in 0.9.10; other computers use its model. Jobs run from 0.9.11: the node supervisor starts each job in its own process group under a Seatbelt sandbox profile, with a memory cap and a time limit.
 
 The first two are recorded as "not in 0.9.10 scope" by the Mac node's acceptance gate, not as passed checks.
 

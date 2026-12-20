@@ -298,11 +298,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      # The window's protocol types against the ragon this build compiled, patches included.
+      - name: Desktop protocol types match the app-server
+        run: scripts/ci/desktop_protocol_drift.sh desktop/electron/resources/ragon
       # Work's UI (desktop/ui), bundled into the app by its Vite build; its tests need no Electron.
       - name: Work window frontend
         working-directory: desktop/ui
         run: |
           npm ci
+          npm run typecheck
           npm test
       # The main process's unit tests, the typecheck, then Forge: Vite builds, `package` writes
       # out/Ragon-linux-<arch>/ and flips the fuses, `make` wraps it in the .deb (and a zip).
@@ -319,6 +323,56 @@ jobs:
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
           npx vitest run src/credentials.test.ts
+      # The account and local-index calls against the ragon this build bundles, not a stand-in script
+      # (fake-tests audit rows 102, 104): a field renamed in `ragon login status --json` fails here.
+      - name: Desktop calls against the bundled ragon
+        working-directory: desktop/electron
+        run: RAGON_REAL_BIN="$PWD/resources/ragon" npx vitest run src/real-ragon.test.ts
+      # The Electron specs and the Admin browser suites (audit rows 46 and 47): a regression in the
+      # app's flows fails the release, not only a manual run. Linux needs a display: xvfb.
+      # The e2e specs launch the built main process, which needs the bootstrap bundle `npm run make`
+      # leaves behind; without it they fail or skip for the wrong reason.
+      - name: Guard the e2e inputs
+        working-directory: desktop/electron
+        run: |
+          test -f .vite/build/early-bootstrap.cjs || { echo "missing .vite/build/early-bootstrap.cjs"; exit 1; }
+      - name: Electron e2e specs
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb
+          npx playwright install --with-deps chromium
+          # The look and theme specs skip without RAGON_LOOK_DIR (they save pictures there): give them one.
+          export RAGON_LOOK_DIR="$RUNNER_TEMP/look"
+          mkdir -p "$RAGON_LOOK_DIR"
+          # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
+          export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          xvfb-run -a npm run e2e 2>&1 | tee e2e.log
+          # A skipped spec guards nothing. Only the three fixture-bound specs may skip here: they need
+          # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
+          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'gate-signin|node-pieces|node-chat'; then echo "playwright skipped specs that must run"; exit 1; fi
+      # Audit row 47: the specs above run the unpackaged main process against stand-in.ts. These five run the
+      # PACKAGED app `npm run make` left (fuses flipped, asar integrity on) with the `ragon` this build made
+      # (resources/ragon), under the Chromium sandbox the .deb's install gives it (the AppArmor profile that
+      # Ubuntu 24.04 needs), against a model server of ours. A renamed app-server method, a flag `ragon`
+      # no longer takes, a fuse that is off or a sandbox that cannot start fails here.
+      - name: Packaged app against the real ragon
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          app_dir=$(ls -d out/Ragon-linux-* | head -1)
+          test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
+          "$app_dir/install-sandbox-profile.sh"
+          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-app 2>&1 | tee e2e-real.log
+          # All five ran: a skip or a missing spec is a spec that guarded nothing.
+          grep -Eq '^ +5 passed' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
+          if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
+      - name: Admin and Ask browser suites
+        working-directory: desktop/ui
+        run: |
+          (cd ../electron && npx playwright install --with-deps chromium)
+          export CHROMIUM_EXECUTABLE="$(cd ../electron && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          node --test src/admin/hosts.e2e.mjs src/admin/locale.e2e.mjs src/admin/ask/ask.e2e.mjs
       # The fresh-machine check of the app install: unpack the .deb the way install.sh does (per
       # user, `dpkg-deb -x`, nothing system-wide), put `ragon-app` on PATH as the installer's link
       # does, and have it answer `--version` with the version this build carries.
@@ -334,6 +388,20 @@ jobs:
           echo "ragon-app --version: $answer"
           # The first line is `<product> <version>` (desktop/electron/src/version.ts).
           case "$answer" in "Ragon "*) ;; *) echo "ragon-app did not answer with its version"; exit 1 ;; esac
+      # The installed .deb as a person has it: its postinst's AppArmor profile, the real Chromium
+      # sandbox (no --no-sandbox), a virtual display, the bundled ragon. `RAGON_APP_AUDIT` runs the
+      # app's hidden session and quits 0 only when the window's page mounted and shook hands with the
+      # bundled `ragon app-server` (desktop/electron/src/audit.ts): a crash at start, a refused sandbox,
+      # a broken app:// bundle or a missing binary fails here (fake-tests audit rows 96, 97).
+      - name: Installed app starts, mounts its window and reaches ragon
+        run: |
+          deb=$(ls "$PWD"/desktop/electron/out/make/deb/*/*.deb | head -1)
+          sudo apt-get install -y xvfb "$deb"
+          scratch=$(mktemp -d)
+          mkdir -p "$scratch/.ragon"
+          HOME="$scratch" CODEX_HOME="$scratch/.ragon" RAGON_APP_AUDIT=12 ELECTRON_ENABLE_LOGGING=1 \
+            timeout 120 xvfb-run -a ragon-app 2>&1 | tee "$scratch/out.log"
+          test "${PIPESTATUS[0]}" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-bundles
@@ -391,17 +459,19 @@ jobs:
       - name: Test the local file index
         working-directory: ragon-docs-rs
         run: ~/.cargo/bin/cargo test --release --locked
-      # The messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
+      # Every ragon-rs member's tests (the web server first: 1,000+ tests, the whole web UI's backend), among
+      # them the messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
       # (ragon-rs/loop-guard), in the
       # export the build above left, with its profile, so nothing is compiled twice. Their
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
-      - name: Test the messenger bridges
+      - name: Test every ragon-rs crate
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard -p ragon-advise
+            ~/.cargo/bin/cargo test --release \
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-airgapped -p ragon-apps -p ragon-automations -p ragon-automations-cli -p ragon-automations-runner -p ragon-automations-sched -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-desk -p ragon-digest -p ragon-image-search -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-names -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-profile -p ragon-remote-node -p ragon-safegit -p ragon-search-service -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

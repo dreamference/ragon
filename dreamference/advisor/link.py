@@ -14,8 +14,8 @@ class LinkMeasure:
     @staticmethod
     def refusal(reading: LinkReading) -> str | None:
         """The reason a link is refused, or None when it is good enough."""
-        if reading.rtt_ms > MAX_RTT_MS:
+        if not 0 <= reading.rtt_ms <= MAX_RTT_MS:
             return f"round trip {reading.rtt_ms:.0f} ms is above {MAX_RTT_MS:.0f} ms"
-        if reading.mbit_s < MIN_MBIT_S:
+        if not reading.mbit_s >= MIN_MBIT_S:
             return f"throughput {reading.mbit_s:.0f} Mbit/s is below {MIN_MBIT_S:.0f} Mbit/s"
         return None

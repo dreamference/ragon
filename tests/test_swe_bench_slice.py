@@ -57,3 +57,21 @@ def test_out_file_is_written_with_unix_newlines_and_matches_stdout(tmp_path, cap
     assert b"\r" not in data and data.endswith(b"\n")
     assert slice_mod.main(["--list", str(LIST), "--size", "100"]) == 0
     assert capsys.readouterr().out == data.decode("utf-8")
+
+
+def test_small_slices_draw_for_every_size_and_stay_deterministic():
+    ids = slice_mod.read_ids(LIST)
+    repos = {slice_mod.repo_of(i) for i in ids}
+    for size in (1, len(repos) - 1, len(repos), slice_mod.DEFAULT_SIZE):
+        picked = slice_mod.draw(ids, size, 1000)
+        assert len(picked) == len(set(picked)) == size
+        assert picked == slice_mod.draw(ids, size, 1000)
+        assert set(picked) <= set(ids)
+    assert len({slice_mod.repo_of(i) for i in slice_mod.draw(ids, len(repos), 1000)}) == len(repos)
+
+
+def test_a_slice_below_the_repository_count_gives_one_each_to_the_largest_remainders():
+    sizes = {"a__a": 10, "b__b": 6, "c__c": 3, "d__d": 1}
+    assert slice_mod.allocate(sizes, 1) == {"a__a": 1, "b__b": 0, "c__c": 0, "d__d": 0}
+    assert sum(slice_mod.allocate(sizes, 3).values()) == 3
+    assert slice_mod.allocate(sizes, 4) == {"a__a": 1, "b__b": 1, "c__c": 1, "d__d": 1}

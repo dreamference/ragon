@@ -8,12 +8,13 @@ class StandInTranscriber:
         """Fixes the answer; None describes each recording instead."""
         self.text = text
 
-    def transcribe(self, audio: bytes, media: str) -> str:
+    def transcribe(self, audio: bytes, media: str, prompt: str | None = None) -> str:
         """Returns the fixed text, or a description of the recording when none was set.
 
         Args:
             audio (bytes): The recording.
             media (str): Its media type.
+            prompt (str | None): The user's word list; unused.
 
         Returns:
             str: The text.

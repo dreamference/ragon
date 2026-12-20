@@ -156,9 +156,14 @@ pub(super) fn parse_response(bytes: &[u8]) -> Result<Vec<RawResult>, EngineError
         let title = work
             .title
             .as_deref()
-            .or(work.display_name.as_deref())
             .map(collapse_whitespace)
-            .filter(|t| !t.is_empty());
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                work.display_name
+                    .as_deref()
+                    .map(collapse_whitespace)
+                    .filter(|t| !t.is_empty())
+            });
         let Some(title) = title else {
             continue;
         };
@@ -241,6 +246,14 @@ fn reconstruct_abstract(index: &BTreeMap<String, Vec<usize>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_title_falls_back_to_the_display_name() {
+        let body = br#"{"results":[{"id":"https://openalex.org/W1","title":"","display_name":"Real Title"}]}"#;
+        let rows = parse_response(body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Real Title");
+    }
     use std::time::Duration;
 
     const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/openalex/response.json");

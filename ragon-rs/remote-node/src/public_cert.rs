@@ -167,9 +167,7 @@ impl Run for SystemRun {
             Ok(child) => child,
             Err(error) => return RunOutput { code: 127, stdout: String::new(), stderr: error.to_string() },
         };
-        let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
-        let out_reader = std::thread::spawn(move || read_all(out.as_mut()));
-        let err_reader = std::thread::spawn(move || read_all(err.as_mut()));
+        let (out_reader, err_reader) = (Drained::start(child.stdout.take()), Drained::start(child.stderr.take()));
         let deadline = Instant::now() + timeout;
         let code = loop {
             match child.try_wait() {
@@ -185,20 +183,47 @@ impl Run for SystemRun {
         };
         RunOutput {
             code,
-            stdout: out_reader.join().unwrap_or_default(),
-            stderr: err_reader.join().unwrap_or_default(),
+            stdout: out_reader.finish(),
+            stderr: err_reader.finish(),
         }
     }
 }
 
-fn read_all(stream: Option<&mut impl Read>) -> String {
-    let mut text = String::new();
-    if let Some(stream) = stream {
-        let mut bytes = Vec::new();
-        let _ = stream.read_to_end(&mut bytes);
-        text = String::from_utf8_lossy(&bytes).into_owned();
+/// How long a program's output is waited for after it has exited: a process it left behind (an ssh
+/// master kept by `ControlPersist`) may hold the pipes open for good.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// A program's output being read on a thread; `finish` never waits longer than [`OUTPUT_GRACE`].
+pub(crate) struct Drained {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl Drained {
+    pub(crate) fn start(stream: Option<impl Read + Send + 'static>) -> Drained {
+        let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (sent, done) = std::sync::mpsc::channel();
+        let shared = bytes.clone();
+        std::thread::spawn(move || {
+            if let Some(mut stream) = stream {
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = stream.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    shared.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(&chunk[..n]);
+                }
+            }
+            let _ = sent.send(());
+        });
+        Drained { bytes, done }
     }
-    text
+
+    pub(crate) fn finish(self) -> String {
+        let _ = self.done.recv_timeout(OUTPUT_GRACE);
+        let bytes = self.bytes.lock().unwrap_or_else(|p| p.into_inner());
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 /// lego's folder: `<state>/acme`, or `<state>/acme-staging` for a test against the staging CA.

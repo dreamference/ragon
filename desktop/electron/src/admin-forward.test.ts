@@ -363,7 +363,7 @@ describe("the session and the trust root", () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({
         method: "POST", url: "https://primary.example:3100/api/auth/login", ca: CA,
-        headers: { Origin: "app://-" }, body: JSON.stringify({ username, password: "fixture-password" }),
+        headers: { Origin: "https://primary.example:3100" }, body: JSON.stringify({ username, password: "fixture-password" }),
       });
       expect(await session.target()).toEqual({ ...TARGET, token });
       expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));

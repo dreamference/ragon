@@ -569,6 +569,9 @@ main > section {
   .fit-cmd { grid-template-columns: minmax(0, 1fr); }
   .fit-table th, .fit-table td { padding: 12px 10px; }
 }
+.fit-title { margin: var(--gutter) var(--gutter) 0; font-size: 20px; font-weight: 600; }
+.fit-intro { margin: 6px var(--gutter) 0; font-size: 14px; color: var(--color-ink-soft); }
+.fit-intro a { font-weight: 600; }
 #footer {
   max-width: var(--container);
   margin: 0 auto;

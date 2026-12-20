@@ -81,6 +81,11 @@ async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; clo
     seen.push({ method: request.method ?? "", url: request.url ?? "", authorization: request.headers.authorization, origin: request.headers.origin, host: request.headers.host });
     response.setHeader("content-type", "application/json");
     if (request.url === "/api/auth/login") {
+      // As `ragon web` does for a non-Admin route: only the node's own origin (auth.rs origin_ok).
+      if (request.headers.origin !== `https://${request.headers.host}`) {
+        response.writeHead(403).end();
+        return;
+      }
       request.resume();
       request.on("end", () => response.end(JSON.stringify({ access_token: TOKEN })));
       return;
@@ -150,7 +155,7 @@ test("Admin messages are checked in the main process and forwarded over HTTPS un
     const signedIn = await sendFromPage(page, SESSION);
     expect(signedIn).toEqual({ ok: { ok: true, username: USER, role: "admin", mustChangePassword: false } });
     expect(stand.seen.splice(0)).toEqual([
-      { method: "POST", url: "/api/auth/login", authorization: undefined, origin: "app://-", host: new URL(stand.url).host },
+      { method: "POST", url: "/api/auth/login", authorization: undefined, origin: stand.url.replace(/\/$/, ""), host: new URL(stand.url).host },
     ]);
     // Refused in the main process, whatever the page says: the primary sees nothing.
     for (const message of [{ type: "admin/shell", cmd: "id" }, { type: "admin/run", node: NODE, action: "root.shell", inputs: {}, nonce: NONCE }, { type: "admin/nodes", extra: 1 }]) {

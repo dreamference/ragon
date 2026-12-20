@@ -6,6 +6,7 @@ touched), and the node helper's pure parts.
 
 import base64
 import importlib.util
+import json
 import os
 import py_compile
 import subprocess
@@ -595,6 +596,10 @@ def test_e8_sends_the_session_cookie_with_the_bearer_on_ragon_web(
         "ragon_session=abc",
     ]
     assert api[0]["bearer"] == "tok" and api[1]["bearer"] == "tok"
+    # The refusal check runs in the same signed-in context: a request without the cookie is
+    # refused by ragon web whatever the bearer is, so it proves nothing about the accounts service.
+    refused = api[-1]
+    assert refused["bearer"] != "tok" and refused["headers"].get("Cookie") == "ragon_session=abc"
 
 
 # --- E7 driven on a test client, E11 by the Discord test bot -------------------------------------
@@ -760,18 +765,23 @@ def _local_read(
     turn_code: int,
     turn_text: str,
     stderr: str = "",
+    account_email: str = "ann",
 ) -> list[list[str]]:
     """Runs E15's helper with `ragon` faked: the account read answers, the turn as given."""
     helper = _helper()
     (tmp_path / "home").mkdir()
     (tmp_path / "home" / "auth.json").write_text("{}")
+    (tmp_path / "user").write_text("ann\n")
     calls: list[list[str]] = []
 
     def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
         assert kwargs["env"]["RAGON_API_KEY"] == ""
         if argv[1] == "app-server":
-            stdout = '{"id":2,"result":{"account":{"type":"chatgpt"}}}\n'
+            asked = json.loads(kwargs["input"].splitlines()[2])
+            assert asked["params"]["refreshToken"] is True
+            account = {"type": "chatgpt", "email": account_email}
+            stdout = json.dumps({"id": 2, "result": {"account": account}}) + "\n"
             return subprocess.CompletedProcess(argv, 0, stdout, "")
         if turn_text:
             Path(argv[argv.index("-o") + 1]).write_text(turn_text)
@@ -789,6 +799,13 @@ def test_e15_sends_one_turn_after_the_account_read(
     assert [call[:2] for call in calls] == [["ragon", "app-server"], ["ragon", "exec"]]
     config = (tmp_path / "local-read-home" / "config.toml").read_text()
     assert 'chatgpt_base_url = "http://localhost:8000/backend-api/"' in config
+
+
+def test_e15_refuses_an_account_that_is_not_the_runs_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(Exception, match="not another"):
+        _local_read(tmp_path, monkeypatch, 0, "pong", account_email="mallory")
 
 
 @pytest.mark.parametrize(

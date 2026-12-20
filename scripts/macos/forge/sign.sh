@@ -64,7 +64,7 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
 else
     (cd "$scratch" && shasum -a 256 forgejo > forgejo.sha256 && shasum -a 256 -c forgejo.sha256 > /dev/null)
 fi
-step ditto -c -k --keepParent "$scratch/forgejo" "$scratch/forgejo.zip"
+step ditto -c -k "$scratch/forgejo" "$scratch/forgejo.zip"
 if [[ "${DRY_RUN:-0}" != "1" ]]; then
     mv -f "$scratch/forgejo" "$scratch/forgejo.sha256" "$scratch/forgejo.zip" "$out/"
 fi
