@@ -250,13 +250,13 @@ async fn a_login_link_works_once() {
     assert!(headers.get(header::SET_COOKIE).is_none());
 }
 
-/// Audit row 73: the shared sidecar conformance set (`web` cases) is replayed against the real
+/// Audit row 73: the shared sidecar conformance set's `web` cases (`vectors/signed-out-web.json`, kept equal to it by tests/test_sidecar_conformance_web.py) is replayed against the real
 /// router, not the Python stand-in: the signed-out front page, every route to a sidecar and a
 /// request from another site must each get the recorded status, text and headers.
 #[tokio::test]
 async fn the_recorded_signed_out_answers_are_what_the_real_router_gives() {
-    let data: Value = serde_json::from_str(include_str!("../../../tests/data/sidecar_conformance/cases.json")).unwrap();
-    let cases = data["web"]["cases"].as_array().unwrap();
+    let data: Value = serde_json::from_str(include_str!("../vectors/signed-out-web.json")).unwrap();
+    let cases = data["cases"].as_array().unwrap();
     assert!(cases.len() >= 8, "the recorded set shrank to {}", cases.len());
     let scratch = scratch("signed-out-conformance");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
