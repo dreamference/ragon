@@ -809,3 +809,5 @@
 /tests/test_cloud_task_egress_ruleset_parse.py  @dreamference/quality
 /desktop/ui/src/admin/pages/contract.fixture.json  @dreamference/desktop
 /desktop/ui/src/admin/errorPaths.test.ts  @dreamference/desktop
+/tests/login_home_driver.js   @dreamference/quality
+/tests/test_login_home_company_handoff.py   @dreamference/quality
