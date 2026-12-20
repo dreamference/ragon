@@ -29,9 +29,13 @@ use serde_json::Value;
 
 use super::ask::Question;
 use super::ask::Reference;
+use super::ask::Reply;
+use super::ask::checked_object;
+use super::ask::model_object;
 use super::ask::page_context;
 use super::ask::pending_parameters_into;
 use super::ask::with_history;
+use crate::policy::AdminCatalogue;
 
 /// The bound of the narrowed reference excerpt on a picked reply (the unpicked prompt keeps `EXCERPT_MAX`).
 pub const PICKED_EXCERPT_MAX: usize = 4 * 1024;
@@ -196,17 +200,37 @@ pub fn label(pick: Pick<'_>) -> String {
     read.iter().map(|page| format!("{}@{}", page.name, page.version)).collect::<Vec<_>>().join(" ")
 }
 
-/// The raw reply held to code's pick before `ask::checked()` reads it: only a propose pick may propose
-/// (owner ruling 1: code decides the kind, the model does not widen it). A reply that is not JSON is
-/// passed on as it is: `checked()` handles it.
-pub fn kept_to(pick: Pick<'_>, raw: &str) -> String {
-    let Ok(Value::Object(mut reply)) = serde_json::from_str::<Value>(raw.trim()) else {
-        return raw.to_string();
-    };
-    if !matches!(pick, Pick::Propose { .. }) && reply.get("propose").is_some_and(|propose| !propose.is_null()) {
-        reply.insert("propose".to_string(), Value::Null);
+/// The model's reply held to code's pick, read once by the product's own parser (`ask::model_object`: the
+/// object inside surrounding text or after a think block, a cut object repaired), so what is held here is
+/// exactly what `checked` reads: only a propose pick may propose, and only its own action (owner ruling 1:
+/// code decides the kind and the action, the model does not widen them).
+pub fn kept_to(pick: Pick<'_>, raw: &str) -> Value {
+    let mut reply = model_object(raw);
+    let picked = |propose: &Value| matches!(pick, Pick::Propose { action } if propose.get("action").and_then(Value::as_str) == Some(action));
+    if let Some(object) = reply.as_object_mut() {
+        if object.get("propose").is_some_and(|propose| !propose.is_null() && !picked(propose)) {
+            object.insert("propose".to_string(), Value::Null);
+        }
     }
-    Value::Object(reply).to_string()
+    reply
+}
+
+/// `ask::checked`'s sentence for a reply that is left with nothing to show.
+const NOT_ANSWERED: &str = "I could not answer that from this node's Admin reference.";
+
+/// `ask::checked` for a picked reply: held to the pick (`kept_to`), checked, then its final proposal held
+/// to the pick again, so a held review offered again (`checked`'s reissue of the same words) under an
+/// answer or clarify pick, or of another action than the picked one, reaches no review card either
+/// (x2-secrev-1473).
+pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, pick: Pick<'_>, raw: &str) -> Reply {
+    let mut reply = checked_object(reference, catalogue, question, kept_to(pick, raw));
+    if reply.proposal.as_ref().is_some_and(|proposed| !matches!(pick, Pick::Propose { action } if proposed.action == action)) {
+        reply.proposal = None;
+        if reply.body["summary"].as_str().is_some_and(str::is_empty) {
+            reply.body["summary"] = Value::from(NOT_ANSWERED);
+        }
+    }
+    reply
 }
 
 /// The system message for a reply whose kind and subject code has picked.
@@ -379,15 +403,45 @@ mod tests {
     }
 
     #[test]
-    fn only_a_propose_pick_keeps_a_proposal() {
+    fn only_a_propose_pick_keeps_a_proposal_and_only_its_own_action() {
         let raw = r#"{"answer": "I prepared it.", "propose": {"action": "node.group.remove", "node": "node-1", "inputs": {"group": "qa"}}, "ask": ""}"#;
-        let answer: Value = serde_json::from_str(&kept_to(Pick::Answer { page: None, action: Some("node.group.remove") }, raw)).unwrap();
+        let answer = kept_to(Pick::Answer { page: None, action: Some("node.group.remove") }, raw);
         assert!(answer["propose"].is_null() && answer["answer"] == "I prepared it.");
-        let clarify: Value = serde_json::from_str(&kept_to(Pick::Clarify { action: None }, raw)).unwrap();
-        assert!(clarify["propose"].is_null());
-        let propose: Value = serde_json::from_str(&kept_to(Pick::Propose { action: "node.group.remove" }, raw)).unwrap();
-        assert_eq!(propose["propose"]["inputs"]["group"], "qa");
-        assert_eq!(kept_to(Pick::Answer { page: None, action: None }, "not json"), "not json");
+        assert!(kept_to(Pick::Clarify { action: None }, raw)["propose"].is_null());
+        assert_eq!(kept_to(Pick::Propose { action: "node.group.remove" }, raw)["propose"]["inputs"]["group"], "qa");
+        assert!(kept_to(Pick::Propose { action: "node.group.add" }, raw)["propose"].is_null(), "another action than the picked one");
+        assert_eq!(kept_to(Pick::Answer { page: None, action: None }, "not json"), serde_json::json!({ "answer": "not json" }));
+    }
+
+    /// x2-secrev-1473 Medium: every shape `checked` reads as a proposal (the object inside text, after a think
+    /// block, cut short and repaired) is held to the pick, and so is a held review offered again.
+    #[test]
+    fn a_picked_reply_is_held_to_its_pick_through_the_whole_check() {
+        use crate::admin::ask::Review;
+        let reference = Reference::installed();
+        let catalogue = crate::policy::Policy::parse(crate::policy::POLICY_JSON).unwrap().admin_actions;
+        let mut asked = question("accounts", "Remove the group qa.");
+        asked.groups.push("qa".into());
+        let remove = r#"{"answer": "I can propose removing the group qa.", "propose": {"action": "node.group.remove", "node": "node-1", "inputs": {"group": "qa"}}}"#;
+        let shapes = [remove.to_string(), format!("Sure: {remove} Done."), format!("<think>The group qa.</think>{remove}"), format!("{}, \"ask\": \"Wh", &remove[..remove.len() - 1])];
+        for raw in &shapes {
+            let proposed = |pick| super::checked(reference, &catalogue, &asked, pick, raw).proposal.map(|proposed| proposed.action);
+            assert_eq!(proposed(Pick::Propose { action: "node.group.remove" }), Some("node.group.remove".to_string()), "{raw}");
+            assert_eq!(proposed(Pick::Answer { page: None, action: Some("node.group.remove") }), None, "{raw}");
+            assert_eq!(proposed(Pick::Clarify { action: Some("node.group.remove") }), None, "{raw}");
+            assert_eq!(proposed(Pick::Propose { action: "forge.on" }), None, "{raw}");
+        }
+        // The same words while their review is held: `checked` offers the held review again; a pick that is
+        // not a propose of that action offers nothing.
+        asked.pending = Some(Review { id: "r1".into(), expires_at: u64::MAX, user_id: "u1".into(), node: "node-1".into(), action: "node.group.remove".into(), inputs: serde_json::json!({ "group": "qa" }), words: asked.words.clone() });
+        let held = r#"{"answer": ""}"#;
+        assert!(crate::admin::ask::checked(reference, &catalogue, &asked, held).proposal.is_some(), "the unpicked check offers the held review again");
+        assert!(super::checked(reference, &catalogue, &asked, Pick::Propose { action: "node.group.remove" }, held).proposal.is_some());
+        for pick in [Pick::Answer { page: None, action: None }, Pick::Clarify { action: None }, Pick::Propose { action: "forge.on" }] {
+            let out = super::checked(reference, &catalogue, &asked, pick, held);
+            assert!(out.proposal.is_none(), "{pick:?}");
+            assert!(!out.body["summary"].as_str().unwrap().is_empty(), "{pick:?}: something is said");
+        }
     }
 
     #[test]
