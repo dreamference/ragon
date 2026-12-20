@@ -194,6 +194,11 @@
 /tests/test_adapter_train_generate.py           @dreamference/models
 /dreamference/cli/model_deep_inspector.py       @dreamference/models
 /scripts/adapters/                              @dreamference/models
+/scripts/adapters/ask_phrases.tsv               @dreamference/models
+/scripts/adapters/ask_data.py                   @dreamference/models
+/scripts/adapters/ask_checkpoint.py             @dreamference/models
+/scripts/adapters/ask_pilot.py                  @dreamference/models
+/tests/test_ask_adapter_data.py                 @dreamference/models
 /scripts/install_gb10.sh                        @dreamference/models
 /scripts/run_vllm_gb10.sh                       @dreamference/models
 /scripts/check_nvfp4_fused_scales.py            @dreamference/models
