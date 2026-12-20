@@ -20,6 +20,7 @@ from tests.test_accounts_oauth import (  # noqa: F401  (fixtures)
     call,
     lines,
     oauth,
+    post_form,
     post_json,
     sign_in,
     store,
@@ -160,7 +161,22 @@ def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_an
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
-def test_sign_out_that_the_service_completed_clears_the_tokens_and_reloads():
-    page = run_page({SIGN_OUT: {"ok": True}}, "telegram", "signout", stored={"ragon.account.refresh": "r1"})
+def test_sign_out_click_revokes_the_session_at_the_real_service_and_clears_the_page(oauth, users):  # noqa: F811
+    first = sign_in(oauth, "t-alice", ALICE_PW)
+    other = sign_in(oauth, "t-alice", ALICE_PW)
+    assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 200
+    page = run_page(
+        {SIGN_OUT: {"state": "signed_out"}},
+        "telegram",
+        "signout",
+        stored={"ragon.account.refresh": first["refresh_token"]},
+    )
+    sent = [s for s in page["sent"] if s["path"] == V1 + ":sign-out"]
+    assert len(sent) == 1
+    # The web server relays the page's body as a form to /oauth/revoke (surfaces.rs account:sign-out).
+    status, _, body = post_form(oauth, "/oauth/revoke", {"token": sent[0]["body"]["token"]})
+    assert (status, body) == (200, {})
+    assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 401
+    assert call(oauth, "GET", "/ragon/v1/users/me", other["access_token"])[0] == 200
     assert sorted(page["removed"]) == ["ragon.account.refresh", "ragon.account.token"]
     assert page["reloads"] == 1
