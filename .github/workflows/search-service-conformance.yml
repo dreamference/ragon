@@ -62,4 +62,21 @@ jobs:
         run: |
           pip install -e ".[dev]" pytest
           RAGON_SEARCH_SERVICE_FIXTURE_BIN="$PWD/ragon-rs/search-service/target/debug/examples/conformance_server" \
-            python -m pytest tests/test_sidecar_search_conformance.py -q
+            python -m pytest tests/test_sidecar_search_conformance.py -q --junitxml="$RUNNER_TEMP/search.xml"
+          python - <<'PYTHON'
+          import json
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          cases = json.loads(Path("tests/data/sidecar_conformance/cases.json").read_text())
+          prefix = "test_the_built_service_answers_every_recorded_case"
+          expected = {f"{prefix}[{case['name']}]" for case in cases["sidecars"]["search"]["cases"]}
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "search.xml")
+          passed = {case.attrib["name"] for case in report.iter("testcase")
+                    if case.attrib["name"].startswith(prefix) and not any(
+                        case.find(status) is not None for status in ("skipped", "failure", "error"))}
+          if not expected or passed != expected:
+              raise SystemExit(f"Built-service case mismatch: missing {expected - passed}, extra {passed - expected}")
+          print(f"Built-service fixture cases passed: {len(passed)}/{len(expected)}")
+          PYTHON
