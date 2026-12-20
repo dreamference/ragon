@@ -146,4 +146,35 @@ describe("a paused session whose node is back", () => {
     expect(pauseLine(state.threads.t1)).toBeNull();
     expect(rowMark(state.threads.t1, state.threads.t1.thread)).toBe("stopped");
   });
+
+  it("a thread opened (not re-read) after the return settles the lost turn too", () => {
+    const read = run([{ type: "opened", thread: thread("t1") }], back);
+    expect(read.threads.t1.turns.map((entry) => entry.status)).toEqual(["interrupted"]);
+    expect(read.threads.t1.activeTurnId).toBeNull();
+    expect(rowMark(read.threads.t1, read.threads.t1.thread)).toBeNull();
+  });
+
+  it("a second pause before the read keeps the lost turn for the next return", () => {
+    const again = run([systemError("t1"), note("thread/status/changed", { threadId: "t1", status: { type: "idle" } })], back);
+    expect(again.threads.t1.lostTurnId).toBe("u1");
+    expect(again.threads.t1.stale).toBe(true);
+    const read = run([{ type: "reread", thread: thread("t1") }], again);
+    expect(read.threads.t1.turns.map((entry) => entry.status)).toEqual(["interrupted"]);
+  });
+});
+
+describe("a paused session whose reopen failed", () => {
+  it("settles the named running turn and stops running it", () => {
+    const state = run([systemError("t1"), retrying("t1", "u1"), failed("t1", "u1", "this session could not be reopened: gone")], withTurn);
+    const view = state.threads.t1;
+    expect(view.turns.map((turn) => [turn.status, turn.error?.message])).toEqual([["failed", "this session could not be reopened: gone"]]);
+    expect(view.activeTurnId).toBeNull();
+    expect(rowMark(view, view.thread)).toBe("stopped");
+  });
+
+  it("leaves a running thread's own failure to its turn/completed", () => {
+    const state = run([failed("t1", "u1", "boom")], withTurn);
+    expect(state.threads.t1.turns[0].status).toBe("inProgress");
+    expect(state.threads.t1.activeTurnId).toBe("u1");
+  });
 });

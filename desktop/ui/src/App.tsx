@@ -1100,7 +1100,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // paused never reached this window, so it is read again (store.ts `stale`). Others are read when
   // opened. The router answers reads with the pause sentence until it has delivered the held input,
   // so a failed read is tried again a few times, silently; the thread stays stale until one works.
-  const staleId = selectedView?.stale ? selectedView.thread.id : null;
+  const staleId = selectedView?.stale && selectedView.thread.status.type !== "systemError" ? selectedView.thread.id : null;
   useEffect(() => {
     if (!staleId || state.server !== "ready") return;
     let timer: ReturnType<typeof setTimeout> | undefined;
