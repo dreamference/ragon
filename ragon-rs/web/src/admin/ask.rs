@@ -2094,6 +2094,7 @@ fn last_turn_speaks_of(history: &[(String, String)], proposed: &Proposed) -> boo
 
 const WHICH_OTHER: &str = "Which other node do you want to wipe? Type Select node: followed by its exact name from the Nodes list.";
 const PICK_OTHER: &str = "Which other node from the Nodes list do you want to wipe? Repeat the wipe request with its name.";
+const WHICH_CANCELLATION: &str = "Which should I cancel: the pending review or the node wipe request?";
 const NODE_CHOICES: &str = "\nnode choices: ";
 
 /// Bind the offered labels to their fleet ids without putting labels into the clarification or its prompt history.
@@ -2114,15 +2115,30 @@ fn node_removal_history_turn(question: &Question, reply: &Reply) -> String {
     kept
 }
 
-/// During a clarification, only an explicit request to cancel the review dismisses a card.
-fn cancels_pending_review(words: &str) -> bool {
-    if words.contains('?') {
-        return false;
+enum Cancellation {
+    Review,
+    Wipe,
+    Unclear,
+}
+
+/// Match a whole command with one named object. Only politeness and emphasis may surround it.
+fn cancellation(words: &str) -> Option<Cancellation> {
+    const VERBS: &str = "cancel|dismiss|abort|stop|forget|drop|close|discard";
+    static COMMAND: OnceLock<regex::Regex> = OnceLock::new();
+    let command = COMMAND.get_or_init(|| {
+        regex::Regex::new(&format!(
+            r"^(?:please,? )?(?:{VERBS}) (?:(?:the|this|that|my) )?(?:(?:(?:pending|open|current) )?(review(?: card)?|card)|(?:node )?wipe(?: request)?)(?:,? please(?: now)?| now(?:,? please)?)?$"
+        )).expect("pattern")
+    });
+    let normalized = normal_words(words);
+    if !words.contains('?') {
+        if let Some(captures) = command.captures(&normalized) {
+            return Some(if captures.get(1).is_some() { Cancellation::Review } else { Cancellation::Wipe });
+        }
     }
-    static CANCEL_REVIEW: OnceLock<regex::Regex> = OnceLock::new();
-    CANCEL_REVIEW.get_or_init(|| {
-        regex::Regex::new(r"^(?:please )?(?:cancel|dismiss|abort|stop|forget|drop) (?:(?:the|this|that|my) )?(?:(?:pending|open|current) )?(?:review|card)(?: please)?$").expect("pattern")
-    }).is_match(&normal_words(words))
+    normalized.split(|c: char| !c.is_alphabetic())
+        .any(|word| VERBS.split('|').any(|verb| word == verb))
+        .then_some(Cancellation::Unclear)
 }
 
 /// The Nodes page supplies the target of an explicit "this node" request. An explicit request
@@ -2158,9 +2174,13 @@ fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, questio
             .map(|(_, label)| label);
         let Some(label) = selection else {
             let mut reply = clarify(PICK_OTHER);
-            if cancels_pending_review(&question.words) {
-                // A stale or omitted client card id must not leave the server's review confirmable.
-                reply.body["dismiss"] = json!(true);
+            match cancellation(&question.words) {
+                Some(Cancellation::Review) => {
+                    // A stale or omitted client id must not keep the server's review open.
+                    reply.body["dismiss"] = json!(true);
+                }
+                Some(Cancellation::Unclear) => return Some(clarify(WHICH_CANCELLATION)),
+                Some(Cancellation::Wipe) | None => {}
             }
             if reply.body["refused"] == true {
                 let summary = field(&reply.body, "summary");
@@ -2193,7 +2213,8 @@ fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, questio
 /// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
     if let Some(reply) = node_removal_reply(reference, catalogue, question, history) {
-        let kept = Some(node_removal_history_turn(question, &reply));
+        // Keep the original offered choices and view binding while awaiting a cancellation target.
+        let kept = (reply.body["clarify"] != WHICH_CANCELLATION).then(|| node_removal_history_turn(question, &reply));
         return (reply, kept);
     }
     // Candidate bindings are internal to the deterministic clarification, including in older turns.

@@ -4094,7 +4094,7 @@ async fn ask_other_node_clarification_leaves_the_open_review_on_chat_agreement()
 
 #[tokio::test]
 async fn ask_other_node_clarification_cancels_the_clarification_and_server_review() {
-    let (model, _) = local_model(r#"{"answer":"The review is open."}"#).await;
+    let (model, asked) = local_model(r#"{"answer":"The review is open."}"#).await;
     let env = env_with_model("ask-other-node-cancel", true, &[], Some(model)).await;
     env.server.admin.set_parts(|parts| {
         parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: "Primary".into() }, NodeInfo { id: N2.into(), name: "Studio North".into() }]));
@@ -4111,29 +4111,54 @@ async fn ask_other_node_clarification_cancels_the_clarification_and_server_revie
         inputs: json!({}),
         words: "Turn on the forge.".into(),
     };
-    let mut outcomes = Vec::new();
-    for words in ["Cancel that review.", "Cancel the pending review.", "Cancel the wipe."] {
+    let cases = [
+        ("Cancel that review.", true, false),
+        ("Cancel the pending review.", true, false),
+        ("Cancel the pending review, please.", true, false),
+        ("Please cancel the pending review now.", true, false),
+        ("Please, cancel the pending review!", true, false),
+        ("Cancel the pending review now, please.", true, false),
+        ("Cancel the pending review, please now!", true, false),
+        ("Dismiss the open card, please.", true, false),
+        ("Drop my current review card now.", true, false),
+        ("Please close this review.", true, false),
+        ("Discard that card now!", true, false),
+        ("STOP THE OPEN REVIEW", true, false),
+        ("Cancel the wipe.", false, false),
+        ("Please cancel the node wipe request now.", false, false),
+        ("Cancel it, please.", false, true),
+        ("Cancel.", false, true),
+        ("Cancel the review or the wipe.", false, true),
+        ("Cancel the pending review?", false, true),
+        ("Do not cancel the pending review.", false, true),
+        ("Cancel the pending review if the wipe is ready.", false, true),
+        ("Cancel the review. Keep the wipe.", false, true),
+    ];
+    for (words, dismisses_review, asks_which) in cases {
         drop(conversations.begin(&session, "u1", std::time::Instant::now()).unwrap());
         conversations.remember(&session, &review.words, "Review it.", Some(review.clone()));
         let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "nodes", "pendingReview": "rv-pending", "question": "Wipe the other node." }))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(json_of(&body)["clarify"].is_string(), "{body}");
+        let history = conversations.history(&session);
 
         let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "nodes", "pendingReview": "none", "question": words }))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let reply = json_of(&body);
-        assert!(reply["review"].is_null(), "{reply}");
-        assert!(reply["clarify"].as_str().is_some_and(|text| text.contains("Nodes list")));
-        let last_reply = conversations.history(&session).pop().unwrap().1;
-        assert!(!last_reply.contains("node choices: "));
-        outcomes.push((words, reply["dismiss"] == true, conversations.review(&session, "u1", "rv-pending", now).is_some()));
+        assert!(reply["review"].is_null() && reply.get("then").is_none(), "{words}: {reply}");
+        assert_eq!(reply["dismiss"] == true, dismisses_review, "{words}: {reply}");
+        assert_eq!(conversations.open_review(&session, "u1", now).map(|held| held.id), (!dismisses_review).then(|| review.id.clone()), "{words}: {reply}");
+        let after = conversations.history(&session);
+        if asks_which {
+            assert_eq!(reply["clarify"], "Which should I cancel: the pending review or the node wipe request?", "{words}: {reply}");
+            assert_eq!(after, history, "{words}: the original wipe clarification stays open");
+        } else {
+            assert!(reply["clarify"].as_str().is_some_and(|text| text.contains("Nodes list")), "{words}: {reply}");
+            assert!(!after.last().unwrap().1.contains("node choices: "), "{words}: {reply}");
+        }
         conversations.end_session(&session);
     }
-    assert_eq!(outcomes, [
-        ("Cancel that review.", true, false),
-        ("Cancel the pending review.", true, false),
-        ("Cancel the wipe.", false, true),
-    ]);
+    assert!(asked.lock().unwrap().is_empty());
     only_status_reads(&env);
 }
 
