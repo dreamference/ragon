@@ -55,11 +55,11 @@ it("a refused browser session leaves the page as it was", async () => {
   expect(await webSession()).toBeNull();
 });
 
-const profileFor = (store: Map<string, string>, good: string, seen: string[]) => vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
+const profileFor = (good: string, seen: string[]) => vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
   seen.push(url);
   if (url === "/api/auth/browser-session") return new Response(JSON.stringify({ access_token: good, refresh_token: "rt2" }), { status: 200 });
   const bearer = init?.headers?.Authorization;
-  return bearer === `Bearer ${good}` ? new Response(JSON.stringify({ username: "ann", role: "admin" }), { status: 200 }) : new Response("{}", { status: 401 });
+  return bearer === `Bearer ${good}` ? new Response(JSON.stringify({ username: "member", role: "admin" }), { status: 200 }) : new Response("{}", { status: 401 });
 });
 const stubStore = (store: Map<string, string>) => vi.stubGlobal("localStorage", {
   getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); }, removeItem: (k: string) => { store.delete(k); } });
@@ -68,9 +68,9 @@ it("a stored token the accounts service refuses is renewed from the node's sessi
   const store = new Map([["ragon.account.token", "expired.token.value"]]);
   stubStore(store);
   const seen: string[] = [];
-  vi.stubGlobal("fetch", profileFor(store, "fresh", seen));
+  vi.stubGlobal("fetch", profileFor("fresh", seen));
   const session = await webSession();
-  expect(session).toMatchObject({ signedIn: true, user: "ann", role: "admin" });
+  expect(session).toMatchObject({ signedIn: true, user: "member", role: "admin" });
   expect(store.get("ragon.account.token")).toBe("fresh");
   expect(seen.filter(u => u === "/api/auth/browser-session")).toHaveLength(1);
 });
