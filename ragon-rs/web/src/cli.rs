@@ -691,6 +691,13 @@ pub async fn run_cli_with_runner_gate(
     }
     let state = environment.state_dir();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // On a secondary the web UI is the primary's (primary_only.rs): opening, pairing and the status
+    // point there instead of at this node's own server, which only sends browsers on.
+    if matches!(words.first().copied(), Some("open" | "pair" | "status"))
+        && let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home)
+    {
+        return on_secondary(words[0], &primary, words.contains(&"--no-browser") || words.contains(&"--print-url"));
+    }
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
         Some("start") => start(&args[1..], &environment),
@@ -956,6 +963,11 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let forward_wanted = crate::accounts_forward::wanted(cfg!(windows), lan);
     let (accounts_addr, accounts_url) =
         start_sign_in(&environment.home, &environment.codex_home, forward_wanted, &accounts_addr, std::env::var("RAGON_ACCOUNTS_URL").ok()).await;
+    // A secondary serves no page (primary_only.rs): browsers are sent to the primary's. The accounts
+    // forwarder above stays (a Windows node's gate signs in through it), and so does the scheduler.
+    if let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home) {
+        return serve_secondary(port, lan, primary, environment, runner_gate, stop).await;
+    }
     let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
@@ -1232,6 +1244,73 @@ fn print_login_url(state: &Path) -> i32 {
             1
         }
     }
+}
+
+/// `serve` on a secondary: the same port and binds (and HTTPS where the page had it), but only the
+/// redirect to the primary's page (primary_only.rs), said in one line. The automations scheduler
+/// keeps running what is scheduled on this node: work may still run here.
+async fn serve_secondary(port: u16, lan: bool, primary: String, environment: &Environment, runner_gate: RunnerGate, stop: StopSignals) -> i32 {
+    let tls_dir = environment.home.join(crate::tls::TLS_DIR);
+    let label = node_label();
+    let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
+    let (listeners, tls) = match open_listeners(port, lan, makes_own_certificate(cfg!(windows), lan), &tls_dir, &label, &names).await {
+        Ok(opened) => opened,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
+    let id = primary.clone();
+    let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
+    eprintln!("{}", crate::primary_only::secondary_line(&primary, page.as_ref()));
+    #[cfg(target_os = "linux")]
+    let scheduler = {
+        let model_host = environment.child_env.iter()
+            .find(|(name, _)| name == "DREAMFERENCE_VLLM_HOST")
+            .map(|(_, value)| value.clone());
+        // The scheduler only: its API belonged to the page, which this node no longer serves.
+        let (prepared, _api) = ragon_automations_sched::serve::prepare(
+            environment.codex_home.clone(),
+            environment.home.clone(),
+            std::sync::Arc::new(|| {
+                server::user_airgap_level().level == ragon_airgapped::Level::On
+            }),
+        );
+        spawn_gated_scheduler(prepared, environment.ragon.clone(), model_host, runner_gate)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = runner_gate;
+    let result = crate::primary_only::serve(listeners, tls, primary, stop.requested()).await;
+    #[cfg(target_os = "linux")]
+    scheduler.stop().await;
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+/// `open`, `pair` and `status` on a secondary: the primary's page, found by its id now. `open`
+/// opens it in this machine's browser (or prints it with `--no-browser` / `--print-url`); there is
+/// no one-time link, since this node keeps no sign-in for the primary's page.
+fn on_secondary(command: &str, primary: &str, print_only: bool) -> i32 {
+    let page = crate::primary_only::find(primary);
+    let line = crate::primary_only::secondary_line(primary, page.as_ref());
+    let Some(page) = page else {
+        eprintln!("{line}");
+        return 1;
+    };
+    let url = format!("{}/", page.url);
+    match command {
+        "open" if print_only => println!("{url}"),
+        "open" if open_browser(&url) => println!("Opened the primary's web UI in your browser: {url}"),
+        "open" => println!("{line}"),
+        "pair" => println!("{line} Pair devices there: {url}pair"),
+        _ => println!("{line}"),
+    }
+    0
 }
 
 fn open(state: &Path, no_browser: bool) -> i32 {

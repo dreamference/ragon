@@ -24,6 +24,7 @@ from dreamference.admin.root_ticket_error import RootTicketError
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_reboot_record import NodeRebootRecord
+from dreamference.node.node_settings import NodeSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 ReleaseChecker = Callable[[str], dict[str, Any]]
@@ -351,9 +352,15 @@ class AdminUpdatePowerActions:
                     "fields": {"which": which, "restarted": restarted, "changed": bool(restarted)},
                 }
             restarted.append(unit)
+        summary = f"Restarted {which} ({', '.join(restarted)})."
+        if units == RESTART_GROUP_UNITS["web"]:
+            # From 0.9.11 only the primary serves the web UI: say where it is now (one line).
+            elsewhere = NodeSettings.web_elsewhere_line()
+            if elsewhere is not None:
+                summary = f"{summary} {elsewhere}"
         return {
             "ok": True,
-            "summary": f"Restarted {which} ({', '.join(restarted)}).",
+            "summary": summary,
             "fields": {"which": which, "units": restarted, "changed": True},
         }
 
