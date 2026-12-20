@@ -146,6 +146,7 @@
 /.gitmodules                                    @dreamference/release
 /scripts/package_ragon.sh                   @dreamference/release
 /scripts/build_desk_bundle.py                @dreamference/release
+/.github/workflows/messengers-e2e.yml        @dreamference/release @dreamference/messengers
 /.github/workflows/amd-linux-platform.yml        @dreamference/release
 /.github/workflows/forge-mac.yml                  @dreamference/release @dreamference/security
 /scripts/amd_linux_release_check.sh             @dreamference/release
