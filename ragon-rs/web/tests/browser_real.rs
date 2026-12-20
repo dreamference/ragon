@@ -254,3 +254,19 @@ async fn telegram_front_reloads_by_itself_once_the_bot_approves() {
     assert_eq!(devices.len(), 1, "exactly the approved Mini App is paired");
     assert_eq!(devices[0].name, "telegram-app");
 }
+
+/// Audit row 65: requests built by the shipped TypeScript builder (restRequest.ts with the generated
+/// route table) reach the compiled server from a real browser: a read, a path-parameter change, a
+/// refused bodyless DELETE and the confirmed one, each checked against the device list on disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_requests_from_the_typescript_builder_reach_the_server() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture("adminrest", &[]).await;
+    let (id, _token) = auth::add_device(&fx.server.config.state_dir, "builder-phone").unwrap();
+    let ui = repo().join("desktop/ui/src/admin");
+    drive(&fx, "adminRest", &[ui.join("restRequest.ts").to_str().unwrap(), ui.join("generated/routes.ts").to_str().unwrap(), &id]).await;
+    let devices = auth::load_devices(&fx.server.config.state_dir);
+    assert!(devices.iter().all(|d| d.id != id), "the confirmed DELETE removed the device");
+}

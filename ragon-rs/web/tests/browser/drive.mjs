@@ -186,6 +186,43 @@ const scenarios = {
     if (!cookies.includes("ragon_device")) throw new Error(`no device cookie: ${cookies}`);
     return { code: shown };
   },
+  // Audit row 65: the production TypeScript request builder (restRequest.ts + generated/routes.ts,
+  // transpiled as shipped) builds every request; Chromium sends them to the real server with the owner
+  // cookie. A read, a path-parameter change, a bodyless DELETE and a refusal, each checked against
+  // what the server answers. args: restRequest.ts, routes.ts, device id.
+  async adminRest(page) {
+    const [builderPath, routesPath, deviceId] = args;
+    const ts = createRequire(path.join(root, "package.json"))("typescript");
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "rg-admin-ts-"));
+    process.on("exit", () => fs.rmSync(out, { recursive: true, force: true }));
+    const emit = (file, name, fix) => {
+      const js = ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+      fs.writeFileSync(path.join(out, name), fix ? fix(js) : js);
+    };
+    emit(routesPath, "routes.mjs");
+    emit(builderPath, "restRequest.mjs", (js) => js.replace(/from "\.\/generated\/routes"/, 'from "./routes.mjs"'));
+    const { restRequest } = await import(path.join(out, "restRequest.mjs"));
+    await page.goto(`${base}/login?code=${code}`);
+    await page.goto(`${base}/healthz`);
+    const send = async (call) => {
+      const req = restRequest(call);
+      return page.evaluate(async (r) => {
+        const res = await fetch(r.url, { method: r.method, headers: r.headers, body: r.body, credentials: "same-origin" });
+        return { status: res.status, text: await res.text() };
+      }, req);
+    };
+    const listed = await send({ operation: "devices" });
+    if (listed.status !== 200 || !listed.text.includes(deviceId)) throw new Error(`devices read ${listed.status}: ${listed.text.slice(0, 200)}`);
+    const scoped = await send({ operation: "deviceScope", params: { id: deviceId }, inputs: { scope: "watch" } });
+    if (scoped.status !== 200) throw new Error(`deviceScope ${scoped.status}: ${scoped.text.slice(0, 200)}`);
+    const refused = await send({ operation: "revokeDevice", params: { id: deviceId }, confirmTarget: "not-this-device" });
+    if (refused.status < 400) throw new Error(`a wrong confirmation target was accepted: ${refused.status}`);
+    const stillThere = await send({ operation: "devices" });
+    if (!stillThere.text.includes(deviceId)) throw new Error("the refused revoke still removed the device");
+    const revoked = await send({ operation: "revokeDevice", params: { id: deviceId }, confirmTarget: deviceId });
+    if (revoked.status !== 200) throw new Error(`revokeDevice ${revoked.status}: ${revoked.text.slice(0, 200)}`);
+    return { listed: listed.status, scoped: scoped.status, refused: refused.status, revoked: revoked.status };
+  },
 };
 
 // RAGON_CHROMIUM names a Chromium binary when the installed one is not the version Playwright expects.
