@@ -20,6 +20,7 @@ pub mod alerts;
 pub mod ask;
 mod arrival;
 pub mod ask_actions;
+pub mod ask_pages;
 mod audit;
 pub mod emergency;
 pub mod hop;
@@ -43,6 +44,7 @@ mod text;
 pub mod warm_worker;
 mod wire_json;
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -308,6 +310,8 @@ enum ClaimPhase {
 /// the confirmation names, and the member the review was made from.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct AskBinding {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    picked_nodes: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1079,6 +1083,23 @@ impl Drop for UnansweredNonce<'_> {
     }
 }
 
+/// Runs the unsent claim's rollback if an asynchronous admission is cancelled.
+struct OnDrop<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> OnDrop<F> {
+    fn disarm(mut self) {
+        self.0.take();
+    }
+}
+
+impl<F: FnOnce()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        if let Some(rollback) = self.0.take() {
+            rollback();
+        }
+    }
+}
+
 const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
 
 /// The 409 for a request ID that already names something else. The v1 routes have one code for it,
@@ -1702,7 +1723,7 @@ async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, o
 /// confirms it with its own typed confirmation. Nothing runs here.
 async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
     let deadline = tokio::time::Instant::now() + ask::ANSWER_BUDGET;
-    let ask::Asked { node, page, focus: control, row, words } = match ask::question_of(bytes) {
+    let ask::Asked { node, page, focus: control, row, words, pending_review } = match ask::question_of(bytes) {
         Ok(fields) => fields,
         Err(refused) => return refused,
     };
@@ -1755,7 +1776,11 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),
     };
-    question.pending = server.admin.conversations.open_review(&session, &caller.user_id, now);
+    question.pending = match pending_review {
+        // Older pages omit the field. Current pages identify their open card; its parameters always come from the node.
+        None => server.admin.conversations.open_review(&session, &caller.user_id, now),
+        Some(id) => server.admin.conversations.review(&session, &caller.user_id, &id, now),
+    };
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
             ask::RowCheck::Found => question.row = Some(row),
@@ -1790,10 +1815,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             reply.body["review"] = review.wire();
         }
         // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
-        // A proposal the box dropped keeps no pair; like any new question it still ends the earlier review.
-        match kept {
-            Some(said) => server.admin.conversations.remember(&session, &question.words, &said, review),
-            None => server.admin.conversations.drop_review(&session),
+        if let Some(said) = kept {
+            server.admin.conversations.remember(&session, &question.words, &said, review);
         }
     }
     reply
@@ -2891,6 +2914,14 @@ fn is_destructive(action: &str, risk: &str) -> bool {
 /// Whether the request needs the password again (step-up): every destructive action, and a risky
 /// one over the overlay. The run checks this and the Ask review card announces it, so the card never
 /// promises a confirmation that the node then refuses with `step-up required`.
+/// A protection switched off: the confirmation also asks for the node's current name, typed (owner
+/// Q76b). One list, read by the execution gate in `run`.
+const TYPED_NODE_NAME: &[(&str, &str, &str)] = &[("airgap.set", "level", "off")];
+
+pub(crate) fn typed_node_name(action: &str, inputs: &Value) -> bool {
+    TYPED_NODE_NAME.iter().any(|(id, field, value)| *id == action && inputs.get(*field).and_then(Value::as_str) == Some(*value))
+}
+
 pub(crate) fn needs_step_up(action: &str, risk: &str, reach: Reach) -> bool {
     is_destructive(action, risk) || (risk == "risky" && reach == Reach::Overlay)
 }
@@ -2987,7 +3018,18 @@ async fn run(
     }
     let shown = audit::redact(catalogue, &action, &inputs);
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
+    let burn_missing_target = || {
+        let Some(id) = ask_id.as_deref() else { return false };
+        let mut desk = admin.ask();
+        matches!(desk.lookup(&caller.user_id, &session, id), ask_actions::Lookup::Found(ticket)
+            if (ticket.node == raw_node || ticket.target == raw_node) && ticket.action == action)
+            && desk.burn(&caller.user_id, id)
+    };
     let Some(node) = parts.fleet.nodes().into_iter().find(|known| known.id == raw_node).map(|known| known.id) else {
+        if burn_missing_target() {
+            admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: ask: stale review".into(), job: None });
+            return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+        }
         admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: unknown_node".to_string(), job: None });
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
     };
@@ -2999,6 +3041,10 @@ async fn run(
             return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
         }
         let Some(primary_id) = authoritative_primary(parts.fleet.as_ref()) else {
+            if burn_missing_target() {
+                admin.write_targeted_receipt(caller, None, receipt_id, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: ask: stale review".into(), job: None });
+                return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+            }
             admin.write_targeted_receipt(caller, None, receipt_id, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: primary_unavailable".to_string(), job: None });
             return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
         };
@@ -3189,7 +3235,8 @@ async fn run(
             match ticket {
                 None => None,
                 Some(ticket) => {
-                    let target_name = parts.fleet.nodes().into_iter().find(|known| known.id == target_node).map(|known| known.name).unwrap_or_default();
+                    let nodes = parts.fleet.nodes();
+                    let target_name = nodes.iter().find(|known| known.id == target_node).map(|known| known.name.as_str()).unwrap_or_default();
                     let node_ok = ticket.node == node || (is_accounts_action(&action) && ticket.target == node);
                     if node_ok && ticket.action == action && ticket.target == target_node && ticket.node != target_node {
                         selected_owned = Some(ticket.node.clone());
@@ -3218,7 +3265,8 @@ async fn run(
                             }
                         }
                         let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
-                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
+                        let stale_picks = ask_actions::live_picks(catalogue, &action, &inputs, parts.fleet.as_ref(), &target_node).as_ref() != Some(&ticket.picked_nodes);
+                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name || stale_picks {
                             admin.ask().burn(&caller.user_id, id);
                             return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
                         }
@@ -3264,13 +3312,32 @@ async fn run(
     } else if destructive {
         return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "confirmation_required", json!({ "code": "confirmation_required" }));
     }
+    // A protection switched off (owner Q76b) is confirmed by typing the node's current name on every
+    // path: an Ask ticket's phrase is that name (checked above; a recovered one ran already), the owner's step-up is that name
+    // (below); every other caller types it into the structured confirmation, checked here before the
+    // step-up is spent so a wrong name never burns the password proof.
+    if typed_node_name(&action, &inputs) && ask.is_none() && recovered.is_none() && !(caller.owner && needs_step_up && !confirmed_key) {
+        let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
+        match checked.and_then(rest::Submission::typed_node_name).map(str::trim).filter(|typed| !typed.is_empty()) {
+            None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "node name required", json!({ "stepUp": "required", "risk": risk, "confirm": "nodeName" })),
+            Some(typed) if name.trim().is_empty() || !crate::auth::same_secret(typed, name.trim()) => {
+                return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" }));
+            }
+            Some(_) => {}
+        }
+    }
     // A ticket lost by a restart is replaced by what its claim kept (the intent digest proves the same
     // ticket, inputs, target and typed confirmation): pinned members, snapshot and the selected member.
-    let exec_inputs = match (&ask, &recovered) {
+    let mut exec_inputs = match (&ask, &recovered) {
         (Some((_, ticket)), _) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &ticket.members),
         (None, Some(binding)) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &binding.members()),
         _ => inputs.clone(),
     };
+    if let Some(picks) = ask.as_ref().map(|(_, ticket)| &ticket.picked_nodes).or_else(|| recovered.as_ref().map(|binding| &binding.picked_nodes)) {
+        for (field, id) in picks {
+            exec_inputs[field] = id.clone();
+        }
+    }
     let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: exec_inputs, risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let mut claimed = if remember {
         admin.state().peek_for(&receipt_actor, &nonce, &node, &intent, request.job, now, keep)
@@ -3421,11 +3488,15 @@ async fn run(
         let asked_risk = if destructive && submission.is_none() { "danger" } else { risk.as_str() };
         let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
         if caller.owner {
-            // Accounts off, at the node itself: the node's own name stands for the password.
+            // Accounts off, at the node itself: the node's own name stands for the password. A blank
+            // proof is no proof, and a node whose name cannot be read now (gone from the fleet, or
+            // nameless) accepts none: nothing runs (x2-secrev-1696 round 2).
             let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
-            match given {
+            match given.map(str::trim).filter(|typed| !typed.is_empty()) {
                 None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": asked_risk, "confirm": "nodeName" })),
-                Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" })),
+                Some(typed) if name.trim().is_empty() || !crate::auth::same_secret(typed, name.trim()) => {
+                    return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" }));
+                }
                 Some(_) => {}
             }
         } else {
@@ -3463,6 +3534,7 @@ async fn run(
     let mut prior_phase = ClaimPhase::Reserved;
     if v1_durable {
         let binding = ask.as_ref().map(|(_, ticket)| AskBinding {
+            picked_nodes: ticket.picked_nodes.clone(),
             selected: selected_owned.clone(),
             members: if action == "fleet.run" {
                 ticket.members.iter().map(|member| (member.id.clone(), member.name.clone(), member.revision.clone())).collect()
@@ -3516,6 +3588,8 @@ async fn run(
                 jobs::release_ended(server, std::slice::from_ref(&record));
             }
         }
+    }
+    if changing {
         let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
         let taken = admin.state().take_all(&locked, holder);
         if let Err((busy, held)) = taken {
@@ -3549,21 +3623,57 @@ async fn run(
             }
         }
     }
+    // The accounts service is independent of the desk. Read it after all job waits,
+    // change-lock acquisition and durable claim I/O. If admission is cancelled, undo
+    // this unsent dispatch before releasing the change locks.
+    let rollback_unsent = || {
+        if v1_durable {
+            let ticket = ticket_key.clone().filter(|_| ticket_inserted).map(|digest| (digest, TicketChange::Remove));
+            if admin.set_v1_phase(state_dir, &request.request_key, prior_phase, None, ticket, now).is_err() {
+                eprintln!("ragon web: an unsent submission's claim could not be written back");
+            }
+        }
+        release();
+    };
+    let authorized = if ask.is_some() {
+        let undo = OnDrop(Some(&rollback_unsent));
+        let live = admit(server, headers, caller.reach, &action).await;
+        undo.disarm();
+        live.is_ok_and(|who| who.user_id == caller.user_id && who.username == caller.username && who.owner == caller.owner && who.key.is_none())
+    } else {
+        true
+    };
+    let mut stale = false;
     let spent = match &ask {
-        Some((id, _)) => admin.ask().spend(&caller.user_id, id, &nonce),
+        Some((id, ticket)) => {
+            let live = admin.parts();
+            let fleet = live.fleet.as_ref();
+            let mut desk = admin.ask();
+            let target_current = fleet.reviewed_node(&ticket.target).is_some_and(|node| node.name == ticket.target_name)
+                && (ticket.node == ticket.target || fleet.reviewed_node(&ticket.node).is_some());
+            stale = !authorized || !target_current
+                || (is_accounts_action(&action) && fleet.primary().as_ref() != Some(&ticket.target))
+                || (action == "fleet.run" && ask_actions::resolve_fleet_members(server, fleet, &inputs).as_ref().ok() != Some(&ticket.members))
+                || (action != "fleet.run" && ask_actions::list_members(server, fleet, &ticket.picked_nodes).as_ref().ok() != Some(&ticket.members))
+                || ask_actions::live_picks(catalogue, &action, &inputs, fleet, &target_node).as_ref() != Some(&ticket.picked_nodes)
+                || resolve(server, caller, &action, &inputs) != effective
+                || admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
+            if stale {
+                desk.burn(&caller.user_id, id);
+                false
+            } else {
+                desk.spend(&caller.user_id, id, &nonce)
+            }
+        }
         None => true,
     };
     if !spent {
-        release();
+        rollback_unsent();
         if remember {
             admin.state().forget(&receipt_actor, &nonce);
         }
-        if v1_durable {
-            // Nothing was sent: back to the phase the key had, and the ticket record only if this request wrote it.
-            let ticket = ticket_key.clone().filter(|_| ticket_inserted).map(|digest| (digest, TicketChange::Remove));
-            if admin.set_v1_phase(state_dir, &request.request_key, prior_phase, None, ticket, now).is_err() {
-                eprintln!("ragon web: a refused submission's claim could not be written back");
-            }
+        if stale {
+            return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
         }
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
     }

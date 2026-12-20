@@ -6,6 +6,7 @@ export const limits = {
   questionBytes: 2048,
   answerBytes: 4096,
   historyPairs: 8,
+  contextPairs: 4,
   historyBytes: 32 * 1024,
   perMinute: 6,
   windowMs: 60_000,
@@ -39,8 +40,12 @@ const secretShapes: readonly RegExp[] = [
   /\bssh-(rsa|ed25519|dss) [A-Za-z0-9+/]{40,}/,
 ];
 
+const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// A fleet node id (a UUID) is how the box names a paired node ("propose node.remove ... using the paired node's
+// TARGET NODE id", row 81); the node's own screen splits it on "-" and lets it through, and so does this one.
+// Only the exact UUID shape is exempt: "token is <uuid>" is still a named credential.
 function highEntropyWord(word: string): boolean {
-  if (word.length < 24 || !/^[A-Za-z0-9+/=_-]+$/.test(word)) return false;
+  if (word.length < 24 || !/^[A-Za-z0-9+/=_-]+$/.test(word) || nodeId.test(word)) return false;
   const classes = [/[a-z]/, /[A-Z]/, /\d/].filter(shape => shape.test(word)).length;
   return classes >= 3 || (classes >= 2 && word.length >= 32 && /\d/.test(word));
 }
@@ -77,7 +82,6 @@ export function looksSecret(text: string): boolean {
 // the next line" (row 85). The node's askAdmin screen applies the same rule (ask_actions.rs
 // `pasted_credential`); this one keeps the words off the page's own turn list as well.
 const pastedNoun = /\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b/i;
-const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function pastedValue(word: string): boolean {
   const bare = word.replace(/^[.,;:!?)("'`<>[\]{}]+|[.,;:!?)("'`<>[\]{}]+$/g, "");
@@ -196,6 +200,7 @@ export class AskSession {
   /** The bounded, plain-text history the answering path may read. */
   history(): AskPair[] {
     return this.turns.filter(turn => turn.reply && turn.reply.kind !== "failed")
+      .slice(-limits.contextPairs)
       .map(turn => ({ words: turn.words, reply: replyText(turn.reply as AskReply) }));
   }
 
@@ -235,12 +240,14 @@ export class AskSession {
     this.sent.push(now);
     const turn: Turn = { id: this.nextId++, words, area: context.area, node: context.node };
     const history = this.history();
+    const card = this.turns.find(item => item.proposal === "open");
+    const pendingReview = card?.reply?.kind === "proposal" ? card.reply.proposal.review?.id : undefined;
     this.turns.push(turn);
     this.notice = undefined;
     const controller = new AbortController();
     this.controller = controller;
     this.changed();
-    this.inflight = this.request(turn, words, { ...context, history }, controller);
+    this.inflight = this.request(turn, words, { ...context, history, pendingReview: pendingReview ?? "none" }, controller);
     return "sent";
   }
 
@@ -292,7 +299,8 @@ export class AskSession {
     const size = () => this.turns.reduce((sum, turn) =>
       sum + byteLength(turn.words) + byteLength(turn.reply && turn.reply.kind !== "failed" ? replyText(turn.reply) : ""), 0);
     while (this.turns.length > limits.historyPairs || (this.turns.length > 1 && size() > limits.historyBytes)) {
-      this.turns.shift();
+      const oldest = this.turns.findIndex(turn => turn.proposal !== "open");
+      this.turns.splice(oldest, 1);
       trimmed = true;
     }
     if (trimmed && !this.notice) this.notice = { kind: "trimmed" };

@@ -35,13 +35,17 @@ export interface AskContext {
   field?: string;
   row?: AskRow;
   locale: AdminLocale;
+  pendingReview?: string;
   history: readonly AskPair[];
 }
 
 export type AskReply =
-  /** `dismiss`: the administrator asked to drop the pending review (spec row 59); nothing else ends it but a new proposal. */
-  | { kind: "answer"; text: string; evidence?: AskTarget[]; withheld?: boolean; dismiss?: boolean }
-  | { kind: "destination"; text?: string; target: AskTarget; evidence?: AskTarget[] }
+  /**
+   * `target`: the answer's one page link (owner ruling 2026-12-19: answer, clarify and propose are the only kinds; there is
+   * no navigate kind). The box renders it as a button under the words and never follows it by itself.
+   * `dismiss`: the administrator asked to drop the pending review (spec row 59); nothing else ends it but a new proposal.
+   */
+  | { kind: "answer"; text: string; target?: AskTarget; evidence?: AskTarget[]; withheld?: boolean; dismiss?: boolean }
   | { kind: "proposal"; text?: string; proposal: AskProposal }
   | { kind: "question"; text: string; nodes?: string[]; evidence?: AskTarget[] }
   | { kind: "refusal"; text: string; target?: AskTarget }

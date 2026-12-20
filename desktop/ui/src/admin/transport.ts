@@ -46,26 +46,9 @@ export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
 }
 
-async function ownBrowserToken(): Promise<string | null> {
-  try {
-    const reply = await fetch("/api/auth/browser-session", { cache: "no-store", credentials: "same-origin" });
-    if (!reply.ok) return null;
-    const set = await reply.json();
-    if (typeof set.access_token !== "string" || !set.access_token) return null;
-    localStorage.setItem("ragon.account.token", set.access_token);
-    if (typeof set.refresh_token === "string") localStorage.setItem("ragon.account.refresh", set.refresh_token);
-    return set.access_token;
-  } catch {
-    return null;
-  }
-}
-
 // The web Account page uses the same signed-in profile. A missing profile cannot attest locality.
 export async function webSession(): Promise<Session | null> {
-  let token = localStorage.getItem("ragon.account.token");
-  // A browser signed in by this machine's own link holds a cookie and no token: the server hands it
-  // the account session it holds, once (404 without one: the node has no accounts, or none is held).
-  if (!token) token = await ownBrowserToken();
+  const token = localStorage.getItem("ragon.account.token");
   if (!token) {
     // The web server does not serve /ragon/v1/info (it is the gate's own document): never probe it.
     const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
@@ -109,7 +92,16 @@ export interface Action {
   effect: (node: string, inputs: Inputs) => string;
   command: (inputs: Inputs) => string;
 }
-export interface Request { node: string; action: string; inputs: Inputs; ask?: AskSubmission }
+export interface Request {
+  node: string; action: string; inputs: Inputs; ask?: AskSubmission;
+  /** The node's name as typed on the page's confirmation of a protection switched off (`typedNodeName`). */
+  nodeName?: string;
+}
+/** A protection switched off (owner Q76b): its confirmation also asks for the node's name, typed, with the
+ * password when accounts are on. The server's list is `TYPED_NODE_NAME` in ragon-rs/web/src/admin/mod.rs. */
+const TYPED_NODE_NAME: readonly (readonly [string, string, string])[] = [["airgap.set", "level", "off"]];
+export const typedNodeName = (action: string, inputs: Inputs): boolean =>
+  TYPED_NODE_NAME.some(([id, field, value]) => id === action && inputs[field] === value);
 /** The Ask Ragon box's proposal (ADMIN_UI §18.2): one catalogue action for one node and the administrator's words. Nothing in it is trusted. */
 export interface AskReviewRequest { node: string; action: string; inputs: Inputs; words: string }
 /** A page input the box never carries: the page's masked or file control supplies it at confirmation. */

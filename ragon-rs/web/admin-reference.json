@@ -10352,7 +10352,7 @@
     {
      "field": "level",
      "equals": "off",
-     "risk": "risky"
+     "risk": "danger"
     }
    ],
    "inputs": {
@@ -10386,7 +10386,19 @@
     "kind": "click",
     "effect": "page",
     "cancel": true,
-    "destructive": false
+    "destructive": false,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    },
+    "typedWhen": [
+     {
+      "field": "level",
+      "equals": "off",
+      "risk": "danger"
+     }
+    ]
    },
    "undo": null,
    "proposable": true,

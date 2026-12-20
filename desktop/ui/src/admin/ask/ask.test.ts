@@ -5,9 +5,10 @@ import { loadAdminLocale } from "../../i18n";
 import english from "../../../i18n/en.json";
 import { Confirmation } from "../ActionForm";
 import { AdminLayout } from "../AdminShell";
+import { askCatalogueForms } from "../production";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
 import { askReply, createAskAnswerPort, questionMax, referenceEntry, routeQuestion, type AskCall } from "./answer";
-import { replyCase } from "./AskBox";
+import { linkLabel, replyCase } from "./AskBox";
 import { AskReview, TargetLine } from "./AskReview";
 import { hitTargets, knownControl, searchReference } from "./ReferenceSearch";
 import type { AskAnswerPort, AskContext, AskReferenceEntry, AskReply } from "./port";
@@ -105,6 +106,30 @@ describe("Ask session limits (18.2)", () => {
       expect(screenText(text)).toEqual({ text, withheld: false, cut: false });
     });
 
+  // Conformance row 81: "Wipe this node." on a paired node is proposed with the node's fleet id (a UUID) in the
+  // answer; the node lets it through, and the page must not withhold the answer and discard the card.
+  const pairedNode = "568a3545-3bf5-4324-819f-05730b081032";
+  it("keeps a node.remove proposal open when its answer names the paired node's fleet id (row 81)", async () => {
+    const reply: AskReply = { kind: "proposal", text: `Review the removal of node ${pairedNode} and type its name to confirm.`,
+      proposal: { action: "node.remove", node: "primary", inputs: { name: pairedNode, wipe: true } } };
+    const { port: answer } = port(reply);
+    const session = new AskSession(answer);
+    expect(session.send("Wipe this node.", { ...context, area: "nodes" })).toBe("sent");
+    await session.idle();
+    const turn = session.snapshot().turns[0];
+    expect(turn.withheld).toBe(false);
+    expect(turn.proposal).toBe("open");
+    expect(looksSecret(`Wipe node ${pairedNode.toUpperCase()}`)).toBe(false);
+    expect(screenText(pairedNode)).toEqual({ text: pairedNode, withheld: false, cut: false });
+  });
+
+  it.each([`token is ${pairedNode}`, `token=${pairedNode}`, `api key: ${pairedNode}`, "568a35453bf54324819f05730b081032",
+    "568a3545x3bf5-4324-819f-05730b081032", "568a3545-3bf5-4324-819f-05730b081032ab", "568a3545-3bf5-4324-819f05730b081032"])(
+    "still withholds a credential that only looks like a node id: %s", text => {
+      expect(looksSecret(text)).toBe(true);
+      expect(screenText(text).withheld).toBe(true);
+    });
+
   it("keeps one request in flight and six submissions per rolling minute", async () => {
     let now = 0;
     let release: (() => void) | undefined;
@@ -136,7 +161,7 @@ describe("Ask session limits (18.2)", () => {
     expect(turns.map(turn => turn.words)).toEqual([3, 4, 5, 6, 7, 8, 9, 10].map(i => `question ${i}`));
     expect(session.snapshot().notice).toEqual({ kind: "trimmed" });
     const lastHistory = ask.mock.calls.at(-1)![1];
-    expect(lastHistory.history.length).toBeLessThanOrEqual(8);
+    expect(lastHistory.history.map(pair => pair.words)).toEqual([6, 7, 8, 9].map(i => `question ${i}`));
 
     const big = new AskSession({ ask: async () => ({ kind: "answer", text: "x".repeat(4000) }) }, () => (now += 20_000));
     for (let i = 0; i < 8; i++) { big.send("y".repeat(2000), context); await big.idle(); }
@@ -215,6 +240,28 @@ describe("Ask session limits (18.2)", () => {
     expect(session.snapshot().turns[4].proposal).toBe("open");
   });
 
+  it("keeps an older card actionable while only recent pairs accompany the next question", async () => {
+    const proposal = { action: "forge.on", node: "primary", inputs: {}, review: { id: "rv-forge", expiresAt: "2099-01-01T00:00:00Z" } };
+    const { port: answer, ask } = port(words => words === "prepare" ? { kind: "proposal", text: "Prepared", proposal } : { kind: "answer", text: words });
+    let now = 0;
+    const session = new AskSession(answer, () => (now += 20_000));
+    session.send("prepare", context);
+    await session.idle();
+    const card = session.snapshot().turns[0].id;
+    for (let i = 0; i < 14; i++) {
+      session.send(`question ${i}`, context);
+      await session.idle();
+    }
+    expect(session.openProposal(card)).toEqual(proposal);
+    const sent = ask.mock.calls.at(-1)![1];
+    expect(sent.pendingReview).toBe("rv-forge");
+    expect(sent.history.map(pair => pair.words)).toEqual([9, 10, 11, 12].map(i => `question ${i}`));
+    session.setProposal(card, "done");
+    session.send("do the same for the other node", context);
+    await session.idle();
+    expect(ask.mock.calls.at(-1)![1].pendingReview).toBe("none");
+  });
+
   it("aborts the request in flight when the session ends and drops its late answer", async () => {
     let signal: AbortSignal | undefined;
     const session = new AskSession({ ask: (_q, _c, s) => { signal = s; return new Promise(() => {}); } });
@@ -255,6 +302,21 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
     expect(resolveProposal(transport, { action: "node.user.invite", node: primary.id, inputs: polluted }))
       .toMatchObject({ ok: false, reason: "inputs" });
     expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.__proto__" }, primary)).toBeNull();
+  });
+
+  it("resolves node.remove for a fleet node by its name or id without the picker cache (r8 rows 49 69 70 75 81 88)", () => {
+    // "Wipe this node." with the second node selected: the box proposes node.remove on the primary with the node's
+    // name; the picker cache of the primary held nothing (the page in view is another node), so the fleet decides.
+    const [home] = transport.nodes;
+    const fleet = [home, { ...home, id: "node-bravo", name: "askconf-bravo" }, { ...home, id: "node-charlie", name: "askconf-charlie" },
+      { ...home, id: "node-twin-1", name: "askconf-twin" }, { ...home, id: "node-twin-2", name: "askconf-twin" }];
+    const forms = askCatalogueForms();
+    const fleetTransport: AdminTransport = { ...transport, nodes: fleet, picks: () => [],
+      catalogue: id => [...transport.catalogue(id), ...forms] };
+    const remove = (name: string) => resolveProposal(fleetTransport, { action: "node.remove", node: home.id, inputs: { name, wipe: true } });
+    expect(remove("askconf-bravo")).toMatchObject({ ok: true, inputs: { name: "askconf-bravo", wipe: true } });
+    expect(remove("node-charlie")).toMatchObject({ ok: true, inputs: { name: "node-charlie", wipe: true } });
+    for (const unlisted of ["askconf-twin", "askconf-nobody", ""]) expect(remove(unlisted)).toMatchObject({ ok: false, reason: "inputs" });
   });
 
   it("hands an action with a secret or file field to the page", () => {
@@ -392,6 +454,20 @@ describe("The trusted review card", () => {
     expect(replyCase(wipe, () => null, transport)).toBe("unavailable");
   });
 
+  it("answers with one page link and never as a navigation (owner ruling 2026-12-19)", () => {
+    const target = { area: "accounts" as const, node: primary.id, control: "node.user.invite.role" };
+    const turn = (reply: unknown) => ({ id: "t1", words: "Show me the invite role setting.", reply }) as never;
+    const linked = turn({ kind: "answer", text: "The invite role is on Accounts.", target });
+    expect(replyCase(linked, () => ({ ...target, place: "Accounts → Role" }), transport)).toBe("answer");
+    // A link this install cannot resolve is not offered: the answer reads unavailable (rows 34 and 62).
+    expect(replyCase(linked, () => null, transport)).toBe("unavailable");
+    expect(replyCase(turn({ kind: "answer", text: "Fine." }), () => null, transport)).toBe("answer");
+    // The node's destination is the answer's link, beside the words; nothing on the wire says navigate.
+    expect(askReply({ status: 200, body: { summary: "It is on Accounts.", referenceIds: [], review: null,
+      destination: { node: primary.id, page: "accounts", control: "node.user.invite.role" } } }, { ...context, history: [] }))
+      .toEqual({ kind: "answer", text: "It is on Accounts.", target });
+  });
+
   it("renders an unknown, stale or done proposal without a card", () => {
     expect(render(h(AskReview, { ...base, state: "open", actions, proposal: { action: "node.wipe", node: primary.id, inputs: {} } })))
       .toContain("This change cannot be prepared here.");
@@ -413,6 +489,11 @@ describe("Box strings and header (18.1)", () => {
     expect(askText("ar").t("admin.ask.title")).toBe("اسأل Ragon");
     expect(render(h("p", null, isolate(t("admin.ask.review.target", { node: mark }), "Node <1>"))))
       .toBe("<p>Target: <bdi>Node &lt;1&gt;</bdi></p>");
+    // The link button's label in a right-to-left language keeps the page name as its own isolated run.
+    expect(render(h("button", null, linkLabel(askText("en").t, "Accounts → Role")))).toBe("<button>Go to <bdi>Accounts → Role</bdi></button>");
+    const arabic = render(h("button", null, linkLabel(askText("ar").t, "Accounts → Role")));
+    expect(arabic).toContain("<bdi>Accounts → Role</bdi>");
+    expect(arabic).not.toContain("Go to");
     expect(shortcutKeys("MacIntel")).toBe("Option+Shift+A");
     expect(shortcutKeys("Win32")).toBe("Alt+Shift+A");
   });
@@ -422,7 +503,8 @@ describe("Box strings and header (18.1)", () => {
     const html = render(h(AdminLayout, { session: admin, transport, modes: null, phone: false }));
     expect(html).toContain('data-testid="ask-open"');
     expect(html).toContain('aria-keyshortcuts="Alt+Shift+A"');
-    expect(html).toContain(">Ask Ragon</button>");
+    expect(html).toContain('aria-label="Ask Ragon"');
+    expect(html).toContain('class="ask-preview-tag">Preview</span>');
     const live = { ...transport, preview: undefined };
     expect(render(h(AdminLayout, { session: admin, transport: live, modes: null, phone: false }))).not.toContain("ask-open");
   });
@@ -432,7 +514,7 @@ describe("Box strings and header (18.1)", () => {
     const signal = new AbortController().signal;
     const kinds = await Promise.all(["Why is it red?", "Where is the invite role?", "Invite a user", "Which node?", "Run a shell command"]
       .map(question => answer.ask(question, { ...context, history: [] }, signal).then(reply => reply.kind)));
-    expect(kinds).toEqual(["answer", "destination", "proposal", "question", "refusal"]);
+    expect(kinds).toEqual(["answer", "answer", "proposal", "question", "refusal"]);
   });
 });
 
@@ -500,7 +582,7 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     expect(calls.slice(0, 2)).toEqual([{ operation: "adminReference", inputs: { pageSize: 200 } },
       { operation: "adminReference", inputs: { pageSize: 200, pageToken: "p2" } }]);
     expect(await port.ask("where is the role?", ctx, new AbortController().signal))
-      .toEqual({ kind: "destination", text: "Here.", target: { area: "accounts", node: "primary", control: "node.user.invite.role" } });
+      .toEqual({ kind: "answer", text: "Here.", target: { area: "accounts", node: "primary", control: "node.user.invite.role" } });
     expect(calls.filter(call => call.operation === "adminReference")).toHaveLength(2);
     expect(calls.every(call => Object.keys(call).sort().join() === "inputs,operation")).toBe(true);
   });
@@ -544,7 +626,7 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     const pointed = askReply({ status: 200, body: { summary: "No model is served.", referenceIds: ["fact.dashboard.served-model"], review: null,
       destination: { node: "second", page: "dashboard", control: "fact.dashboard.served-model" },
       citations: [{ ...cite, id: "fact.dashboard.served-model", value: "no model is served" }] } }, ctx, entries);
-    expect(pointed).toMatchObject({ kind: "destination", evidence: [{ area: "dashboard" }] });
+    expect(pointed).toMatchObject({ kind: "answer", text: "No model is served.", target: { area: "dashboard" }, evidence: [{ area: "dashboard" }] });
     expect(askReply({ status: 200, body: { summary: "Which?", clarify: "Which?", referenceIds: [], review: null, citations: [] } }, ctx, entries))
       .toEqual({ kind: "question", text: "Which?" });
   });
@@ -568,7 +650,7 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     expect(ok({ summary: "Fine.", refused: "yes" })).toMatchObject({ kind: "answer" });
     // The route's destination names its node and page; a control on several pages goes where the route says.
     expect(ok({ summary: "Here.", referenceIds: ["backup.now"], destination: { node: "second", page: "dashboard", control: "backup.now" } }))
-      .toEqual({ kind: "destination", text: "Here.", target: { area: "dashboard", node: "second", control: "backup.now" } });
+      .toEqual({ kind: "answer", text: "Here.", target: { area: "dashboard", node: "second", control: "backup.now" } });
     expect(ok({ summary: "There.", destination: { node: "second", page: "constructor", control: "x" } })).toMatchObject({ kind: "refusal" });
     expect(ok({ summary: "There.", destination: { node: "second", page: "jobs", control: "a b" } })).toMatchObject({ kind: "refusal" });
     expect(ok({ summary: "Two problems.", citations: [

@@ -651,7 +651,6 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
-        .route("/api/auth/browser-session", get(auth_browser_session))
         .route("/api/auth/device", post(auth_device))
         .route("/api/auth/authorize", post(auth_authorize))
         .route("/pair", get(pair_page).post(pair))
@@ -1935,28 +1934,6 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
     let refresh = field(&body, "refresh_token").unwrap_or_default();
     let told = server.login.set_session(token, refresh, identity.clone());
     json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
-}
-
-/// The account session the server holds, for the page of this machine's own sign-in (`ragon web
-/// open`), which holds no token of its own. Only this machine's session cookie opens it (a paired
-/// device's does not), and only a same-origin request: a cross-site page cannot read the answer.
-/// A GET carries no `Origin` in some browsers, so the fetch metadata `Sec-Fetch-Site` stands in.
-async fn auth_browser_session(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    let same_origin = match header_str(&headers, header::ORIGIN) {
-        Some(origin) => server.addresses.origin_ok(Some(origin)),
-        None => headers.get("sec-fetch-site").and_then(|value| value.to_str().ok()) == Some("same-origin"),
-    };
-    let refuse = |status, error: &str| (status, [(header::CACHE_CONTROL, "no-store")], json!({ "error": error }).to_string()).into_response();
-    if !server.owner_session(&headers) {
-        return refuse(StatusCode::UNAUTHORIZED, "invalid_token");
-    }
-    if !same_origin {
-        return refuse(StatusCode::FORBIDDEN, "cross_origin");
-    }
-    match server.login.browser_session().await {
-        Some(set) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], set.to_string()).into_response(),
-        None => refuse(StatusCode::NOT_FOUND, "no_account_session"),
-    }
 }
 
 /// Logout: the app-server's session is forgotten (the page clears its local storage itself).

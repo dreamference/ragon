@@ -112,6 +112,9 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   }, [store, ports]);
   const text = useMemo(() => askText(options.locale), [options.locale]);
   const [open, setOpen] = useState(false);
+  const [previewNoticeFor, setPreviewNoticeFor] = useState<string>();
+  const previewSeen = useRef(new Set<string>());
+  const previewKey = `ragon.admin.ask.previewSeen.${JSON.stringify([options.session.accounts, options.session.user])}`;
   const [field, setField] = useState<string>();
   const [focusTick, setFocusTick] = useState(0);
   const [model, setModel] = useState<ModelState>("ready");
@@ -150,11 +153,22 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     const active = document.activeElement;
     if (!wasOpen.current) {
       returnTo.current = active instanceof HTMLElement && !active.closest("[data-ask-root]") && active !== document.body ? active : null;
+      if (!previewSeen.current.has(previewKey)) {
+        let first = true;
+        previewSeen.current.add(previewKey);
+        try {
+          first = localStorage.getItem(previewKey) !== "yes";
+          if (first) localStorage.setItem(previewKey, "yes");
+        } catch {
+          // With storage blocked, remember the flag while this Admin shell is mounted.
+        }
+        setPreviewNoticeFor(first ? previewKey : undefined);
+      }
     }
     if (selected !== undefined) setField(selected);
     setOpen(true);
     setFocusTick(tick => tick + 1);
-  }, [store]);
+  }, [store, previewKey]);
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -174,6 +188,7 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     }
     keepFocus.current = false;
     wasOpen.current = open;
+    if (!open) setPreviewNoticeFor(undefined);
   }, [open]);
 
   useEffect(() => {
@@ -255,21 +270,26 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   if (!store) return { open: false, button: null, panel: null, show };
 
   const keys = shortcutKeys();
+  const title = text.t("admin.ask.title");
+  const previewLabel = text.t("admin.ask.preview");
+  const titleBadge = <span id="ask-title-preview" className="ask-preview-tag">{previewLabel}</span>;
   const button = <>
     <button ref={opener} type="button" className="ask-open" data-testid="ask-open" aria-expanded={open}
       aria-haspopup={phone ? "dialog" : undefined} aria-keyshortcuts="Alt+Shift+A"
+      aria-label={title} aria-describedby="ask-open-preview"
       title={text.t("admin.ask.shortcut", { keys })} onClick={() => open ? close() : show()}>
-      {text.t("admin.ask.title")}</button>
+      {title} <span id="ask-open-preview" className="ask-preview-tag">{previewLabel}</span></button>
     <p role="status" className="ask-sr" data-testid="ask-announce">{announce}</p>
   </>;
   if (!open) return { open, button, panel: null, show };
 
   const body = <AskPanelBody {...{ store, text, phone, area, node, model, field, row, close, go, input, transport, entries }} visible={options.visible}
+    titleBadge={titleBadge} previewNotice={previewNoticeFor === previewKey}
     session={options.session} actions={ports?.actions} openJob={options.openJob}
     openArea={(next, id) => options.openArea(next as Area, id)} />;
   const panel = phone
-    ? <Dialog title={text.t("admin.ask.title")} close={close}>{body}</Dialog>
-    : <aside className="ask-panel" aria-labelledby="ask-title" onKeyDown={event => {
+    ? <Dialog title={title} titleSuffix={titleBadge} describedBy="ask-title-preview" close={close}>{body}</Dialog>
+    : <aside className="ask-panel" aria-labelledby="ask-title" aria-describedby="ask-title-preview" onKeyDown={event => {
         if (event.key === "Escape" && !(event.target as HTMLElement).closest("dialog")) {
           event.preventDefault();
           close();
@@ -288,7 +308,8 @@ function noticeText(t: AskT, notice: Notice): string {
   }
 }
 
-function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries }: {
+function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries, titleBadge, previewNotice }: {
+  titleBadge: ReactNode; previewNotice: boolean;
   visible?: readonly Area[]; entries?: readonly AskReferenceEntry[]; store: AskSession; text: ReturnType<typeof askText>; phone: boolean; area: Area; node: NodeInfo; model: ModelState;
   field?: string; row?: AskRow; close(): void; go(target: ResolvedTarget & { label?: string }): void;
   input: RefObject<HTMLTextAreaElement | null>; transport: AdminTransport; session: Session;
@@ -321,16 +342,17 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
   // Busy, down, failed, refused or unavailable: offer the local reference and the usual pages in place.
   const last = snap.turns.at(-1)?.reply as AskReply | { kind: "failed" } | undefined;
   const needsReference = modelState !== "ready" || last?.kind === "busy" || last?.kind === "down" || last?.kind === "failed"
-    || last?.kind === "refusal" || (last?.kind === "destination" && !resolve(last.target));
+    || last?.kind === "refusal" || (last?.kind === "answer" && last.target !== undefined && !resolve(last.target));
 
   return <div className="ask-body" data-ask-root data-testid="ask-panel" {...text.attributes}>
     {phone
       ? <button type="button" className="ask-back" data-testid="ask-close" onClick={close}>{t("admin.ask.back")}</button>
       : <header className="ask-head">
-          <h2 id="ask-title">{t("admin.ask.title")}</h2>
+          <h2><span id="ask-title">{t("admin.ask.title")}</span> {titleBadge}</h2>
           <button type="button" className="ask-close" data-testid="ask-close" aria-label={t("admin.ask.close")}
             title={t("admin.ask.close")} onClick={close}>×</button>
         </header>}
+    {previewNotice && <p className="ask-state ask-preview-notice">{t("admin.ask.previewNotice")}</p>}
     <p className="ask-context">{isolate(t("admin.ask.context", { area: areas[area], node: mark }), node.name)}</p>
     {fieldLabel && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), fieldLabel)}</p>}
     {modelState !== "ready" && <p role="status" className="ask-state" data-testid={modelState === "busy" ? "ask-busy" : "ask-down"}>
@@ -372,14 +394,22 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
 }
 
 /**
- * The reply's outcome in the conformance vocabulary (rel11-ask-conf): answer, navigate, propose, clarify,
+ * The label of an answer's one page link, in the box's language: the page and control it opens, isolated as its own
+ * run (<bdi>) so an English page name keeps its order inside a right-to-left sentence.
+ */
+export function linkLabel(t: AskT, place: string): ReactNode {
+  return isolate(t("admin.ask.goTo", { place: mark }), place);
+}
+
+/**
+ * The reply's outcome in the conformance vocabulary (rel11-ask-conf): answer (with or without its one page link), propose, clarify,
  * refuse, unavailable (a place or action that does not resolve), busy, down (the model) or dismiss (a proposal a newer proposal superseded or the administrator dropped). `data-reply` keeps the raw kind.
  */
 export function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, transport: AdminTransport): string {
   const reply = turn.reply as AskReply | { kind: "failed" } | undefined;
   switch (reply?.kind) {
-    case "answer": return "answer";
-    case "destination": return resolve(reply.target) ? "navigate" : "unavailable";
+    // No navigate kind (owner ruling 2026-12-19): a link is part of an answer; one that does not resolve here is unavailable.
+    case "answer": return reply.target && !resolve(reply.target) ? "unavailable" : "answer";
     case "proposal": {
       if (turn.proposal === "discarded") return "dismiss";
       // A name or value the node's lists do not hold (a group that is not there) is a question back, not a place that is unavailable.
@@ -405,7 +435,7 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
     {turn.withheld && <p className="ask-note">{t("admin.ask.withheld")}</p>}
     {turn.cut && <p className="ask-note">{t("admin.ask.cut", { limit: limits.answerBytes })}</p>}
   </>;
-  const place = (target: AskTarget, testId: string, label: (place: string) => string) => {
+  const place = (target: AskTarget, testId: string, label: (place: string) => ReactNode) => {
     const resolved = resolve(target);
     if (!resolved) {
       return <p className="ask-note" data-testid="ask-unavailable">
@@ -427,11 +457,10 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
     })}</li>)}</ul> : null;
   switch (reply.kind) {
     case "answer":
-      return <>{said}{notes}{evidenceList(reply.evidence)}</>;
-    case "destination":
-      return <>{said}{notes}{evidenceList(reply.evidence)}{place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))}</>;
+      return <>{said}{notes}{evidenceList(reply.evidence)}
+        {reply.target && place(reply.target, "ask-destination", where => linkLabel(t, where))}</>;
     case "refusal":
-      return <>{said}{notes}{reply.target ? place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))
+      return <>{said}{notes}{reply.target ? place(reply.target, "ask-destination", where => linkLabel(t, where))
         : null}</>;
     case "question": {
       const choices = (reply.nodes ?? []).map(id => transport.nodes.find(item => item.id === id)).filter(item => item !== undefined);

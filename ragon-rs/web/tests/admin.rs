@@ -858,6 +858,22 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
     assert_eq!(runs(&env), 0);
     assert_eq!(send(&env, &danger(3, Some("studio"))).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 1);
+    // A blank proof is none (x2-secrev-1696 round 2).
+    assert_eq!(send(&env, &danger(4, Some("   "))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    // The node's name cannot be read at confirmation (nameless, or gone): no proof is accepted and
+    // nothing is dispatched, the air gap switched off included.
+    for name in ["", "   "] {
+        env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: name.into() }, NodeInfo { id: N2.into(), name: "attic".into() }])));
+        for (nonce, action, inputs) in [(5, "node.disable", json!({})), (6, "airgap.set", json!({ "level": "off" }))] {
+            for (i, typed) in [" ", "studio", "x"].into_iter().enumerate() {
+                let mut body = run_body(N1, action, inputs.clone(), nonce * 10 + i as u32 + if name.is_empty() { 0 } else { 100 });
+                body["stepUp"] = json!(typed);
+                let (status, body) = send(&env, &own(Spec::post("run", body))).await;
+                assert!(matches!(status, StatusCode::PRECONDITION_REQUIRED | StatusCode::FORBIDDEN), "{action} {name:?} {typed:?}: {status} {body}");
+            }
+        }
+    }
+    assert_eq!(runs(&env), 1);
 }
 
 // T7: the overlay is decided from the connection.
@@ -2100,7 +2116,7 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(parsed["result"]["fields"]["items"][0]["settings"]["connectedAccounts"], json!(1));
 
     // 2. `airgap.set` with `level: "on"` resolves to `change` (runs over overlay without step-up),
-    // while `level: "off"` resolves to `risky` (requires step-up over the overlay, runs on LAN).
+    // while `level: "off"` resolves to `danger` (step-up and the typed node name).
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({
             "ok": true,
@@ -2125,6 +2141,8 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(on_overlay_status, StatusCode::OK, "{on_overlay_body}");
     assert_eq!(json_of(&on_overlay_body)["risk"], json!("change"));
 
+    // `level: "off"` is danger (a protection switched off, owner Q76b): with accounts on the
+    // password step-up AND the node's current name typed into the confirmation, on every path.
     let before_off = runs(&env);
     let (off_overlay_status, off_overlay_body) = send(
         &env,
@@ -2136,22 +2154,62 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(
         json_of(&off_overlay_body),
         json!({
-            "error": "The password was not accepted.",
+            "error": "Type the node's name to confirm.",
             "stepUp": "required",
-            "risk": "risky"
+            "risk": "danger",
+            "confirm": "nodeName"
         })
     );
     assert_eq!(runs(&env), before_off);
 
-    let mut off_with_step = run_body(N1, "airgap.set", json!({ "level": "off" }), 204);
-    off_with_step["stepUp"] = json!("good");
-    let (off_stepped_status, off_stepped_body) = send(
-        &env,
-        &Spec::post("run", off_with_step).from("100.100.100.100"),
-    )
-    .await;
+    // A valid step-up without the typed name, with a wrong name, with a blank name: nothing runs.
+    let off_named = |nonce: u32, name: Option<&str>| {
+        let mut body = run_body(N1, "airgap.set", json!({ "level": "off" }), nonce);
+        body["stepUp"] = json!("good");
+        if let Some(name) = name {
+            body["confirm"]["nodeName"] = json!(name);
+        }
+        Spec::post("run", body).from("100.100.100.100")
+    };
+    let (status, body) = send(&env, &off_named(204, None)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert_eq!(json_of(&body)["confirm"], json!("nodeName"));
+    for (nonce, wrong) in [(205, "attic"), (206, "   "), (207, N1)] {
+        let (status, body) = send(&env, &off_named(nonce, Some(wrong))).await;
+        let expected = if wrong.trim().is_empty() { StatusCode::PRECONDITION_REQUIRED } else { StatusCode::FORBIDDEN };
+        assert_eq!(status, expected, "{wrong}: {body}");
+    }
+    assert_eq!(json_of(&send(&env, &off_named(208, Some("attic"))).await.1)["refused"], json!("node_name"));
+    assert_eq!(runs(&env), before_off);
+
+    let (off_stepped_status, off_stepped_body) = send(&env, &off_named(209, Some(" studio "))).await;
     assert_eq!(off_stepped_status, StatusCode::OK, "{off_stepped_body}");
-    assert_eq!(json_of(&off_stepped_body)["risk"], json!("risky"));
+    assert_eq!(json_of(&off_stepped_body)["risk"], json!("danger"));
+    assert_eq!(runs(&env), before_off + 1);
+
+    // The v1 route: the same gate, the typed name inside the structured confirmation.
+    let v1_off = |nonce: u32, name: Option<&str>| {
+        let mut confirm = json!({ "action": "airgap.set", "nodeId": N1, "target": N1 });
+        if let Some(name) = name {
+            confirm["nodeName"] = json!(name);
+        }
+        let mut request = rest_post(N1, "air-gap:set", json!({ "level": "off", "confirm": confirm }), nonce).from("100.100.100.100");
+        request.headers.push(("admin-step-up", "good"));
+        request
+    };
+    let before_v1 = runs(&env);
+    let (status, body) = send(&env, &v1_off(210, None)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    let (status, body) = send(&env, &v1_off(211, Some("attic"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(runs(&env), before_v1);
+    let (status, body) = send(&env, &v1_off(212, Some("studio"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs(&env), before_v1 + 1);
+
+    // `level: "on"` asks for no typed name on either path.
+    let (status, body) = send(&env, &rest_post(N1, "air-gap:set", json!({ "level": "on" }), 213).from("100.100.100.100")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // 3. `admin.key.mint` refuses `airgap.set` (`noKey: true` and `when` rule).
     let mut mint = run_body(
@@ -3906,12 +3964,24 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
         words: "Make a regular invite good for a day.".into(),
     };
     conversations.remember(&session_key(ANA), "Make a regular invite good for a day.", "Review it.", Some(review));
-    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." }))).await;
+    for n in 0..90 {
+        conversations.remember(&session_key(ANA), &format!("old question {n}"), "answer", None);
+    }
+    // A card already closed on the page is absent from that request, even while the server's copy is live.
+    let (_, closed) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "pendingReview": "none", "question": "Cancel that invite." }))).await;
+    assert!(json_of(&closed).get("dismiss").is_none());
+    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "pendingReview": "rv-pending", "question": "Cancel that invite." }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let reply = json_of(&body);
     assert_eq!((reply["dismiss"].clone(), reply["review"].clone()), (json!(true), Value::Null), "{reply}");
     let asked = seen.lock().unwrap().iter().filter(|request| request.contains("chat/completions")).cloned().collect::<Vec<_>>();
     assert!(asked.iter().any(|request| request.contains(&format!("PENDING REVIEW: node.user.invite on {N1}"))), "the model is told the review is open");
+    let request = asked.last().unwrap().split(" | ").nth(1).unwrap();
+    let messages = json_of(request)["messages"].as_array().unwrap().clone();
+    let system = messages[0]["content"].as_str().unwrap();
+    assert!(system.contains(r#"PENDING REVIEW PARAMETERS: {"expires":"24h","role":"user"}"#));
+    assert!(system.contains("CURRENT PAGE: accounts") && system.contains("fact.dashboard.state"));
+    assert!(request.contains("old question 89") && !request.contains("old question 84"));
     assert!(conversations.review(&session_key(ANA), "u1", "rv-pending", now).is_none(), "the session no longer holds it");
     only_status_reads(&env); // nothing written, nothing revoked: status reads only
 
