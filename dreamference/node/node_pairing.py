@@ -70,6 +70,14 @@ NOT_PARSED: Final[str] = "ParserError"
 # Any of them: the node's shell is a Windows one, so it is asked again by its own command.
 WINDOWS_SHELL_ANSWERS: Final = (NOT_A_COMMAND, NOT_A_STATEMENT_SEPARATOR, NOT_PARSED)
 
+# A Mac node has no `ragon-admin` (the Python package is Linux's; install.sh puts the launcher at
+# `~/.local/bin/ragon` only, and a non-login ssh shell does not have that folder on its PATH), so its
+# pairing runs the launcher's own `node id` / `node authorize` by full path. Only a machine that
+# says it is Darwin is asked: a Linux node without `ragon-admin` is not a node to pair this way.
+MAC_ADMIN: Final[str] = "$HOME/.local/bin/ragon"
+# What a POSIX shell prints for the missing `ragon-admin` path (bash, zsh, dash).
+MISSING_COMMAND_ANSWERS: Final = ("no such file or directory", "command not found")
+
 
 ADDRESS_KEY: Final = "address"
 
@@ -785,6 +793,31 @@ class NodePairing:
         return any(marker in (stderr or "") for marker in WINDOWS_SHELL_ANSWERS)
 
     @classmethod
+    def admin_missing(cls, stderr: str | None) -> bool:
+        """Tell whether a failed command's error says the `ragon-admin` path does not exist.
+
+        Args:
+            stderr: The command's standard error.
+
+        Returns:
+            bool: True for a POSIX shell's "no such file" or "command not found".
+        """
+        text = (stderr or "").lower()
+        return any(marker in text for marker in MISSING_COMMAND_ANSWERS)
+
+    @classmethod
+    def is_darwin(cls, uname_output: str | None) -> bool:
+        """Tell whether `uname -s` named macOS.
+
+        Args:
+            uname_output: What `uname -s` printed.
+
+        Returns:
+            bool: True for Darwin.
+        """
+        return (uname_output or "").strip() == "Darwin"
+
+    @classmethod
     def pair_over_session(cls, session: "FleetSession") -> dict[str, Any] | None:
         """Pairs through an open provisioning session (`FleetSession`).
 
@@ -808,6 +841,13 @@ class NodePairing:
             windows = session.run(f"{WINDOWS_ADMIN} node id")
             if windows.returncode == 0:
                 answer, admin = windows, WINDOWS_ADMIN
+        elif answer.returncode != 0 and cls.admin_missing(answer.stderr):
+            # A Mac node: no ragon-admin, but the launcher answers `node id` and `node authorize`.
+            # Only a machine that says it is Darwin is asked; a Linux node that failed is not.
+            if cls.is_darwin(session.run("uname -s").stdout):
+                mac = session.run(f"{MAC_ADMIN} node id && hostname")
+                if mac.returncode == 0:
+                    answer, admin = mac, MAC_ADMIN
         lines = answer.stdout.split()
         if (
             answer.returncode != 0
@@ -946,6 +986,24 @@ class NodePairing:
                 return False
             if results[-1].returncode == 0 or not cls.windows_shell_answered(results[-1].stderr):
                 break
+        if results[0].returncode != 0 and cls.admin_missing(results[0].stderr):
+            # A Mac node has the launcher and no ragon-admin (asked only when it says it is Darwin).
+            try:
+                uname = subprocess.run(
+                    [*command, "uname -s"], capture_output=True, text=True, check=False
+                )
+                if cls.is_darwin(uname.stdout):
+                    results.append(
+                        subprocess.run(
+                            [*command, f"{MAC_ADMIN} node authorize"],
+                            input=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                    )
+            except OSError:
+                return False
         result = results[-1]
         sys.stderr.write(result.stderr + cls.permission_hint(result.stderr, record["user"]))
         sys.stdout.write(cls.keep_wipe_token(record, result.stdout or ""))
