@@ -47,10 +47,14 @@ def _free_port() -> int:
 SEEDED = "[features]\nmemories = true\n[memories]\nuse_memories = true\ngenerate_memories = true\n"
 
 
+class KnownSessionOverride(Exception):
+    """The one expected failure: the switch snaps back because the launcher's session flag wins."""
+
+
 # fresh-config is a known product bug (row 72): the write lands in config.toml but the app-server
 # reports "Overridden by session flags", so the switch snaps back. strict xfail: it turns the release
 # check red the day the bug is fixed, as a prompt to drop the marker.
-FRESH = pytest.param("", id="fresh-config", marks=pytest.mark.xfail(strict=True, reason="launcher session flags override the Settings write on a config without the keys"))
+FRESH = pytest.param("", id="fresh-config", marks=pytest.mark.xfail(strict=True, raises=KnownSessionOverride, reason="launcher session flags override the Settings write on a config without the keys"))
 
 
 @pytest.mark.parametrize("seed", [pytest.param(SEEDED, id="config-holds-the-keys"), FRESH])
@@ -78,6 +82,8 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
                 time.sleep(0.3)
         login_url = subprocess.run([RAGON, "web", "open", "--print-url"], env=env, capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[-1]
         run = subprocess.run([NODE, str(DRIVER), login_url], env=dict(env, RAGON_E2E_PLAYWRIGHT_DIR=PLAYWRIGHT_DIR), capture_output=True, text=True, timeout=180)
+        if run.returncode != 0 and not seed and "memories.generate_memories did not become false" in run.stderr:
+            raise KnownSessionOverride(run.stderr[-600:])
         assert run.returncode == 0, run.stderr[-2000:]
         seen = json.loads(run.stdout.strip().splitlines()[-1])
         config = tomllib.loads((codex_home / "config.toml").read_text())
@@ -92,7 +98,9 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
     # The values landed under the exact keys, in the disposable CODEX_HOME's config.toml.
     assert config["features"]["memories"] is False
     assert config["memories"]["generate_memories"] is False
-    # Nothing else moved: the untouched key keeps its value and no stray key appeared.
-    assert config["memories"]["use_memories"] is True
+    # Nothing else moved, judged against what was seeded: a key the file held keeps its value, a key it
+    # did not hold is not invented, and no stray key appeared.
+    expected_use = True if "use_memories" in seed else None
+    assert config["memories"].get("use_memories") == expected_use, config["memories"]
     stray = [k for k in config["memories"] if k not in {"generate_memories", "use_memories"}]
     assert not stray, f"unexpected keys written under [memories]: {stray}"
