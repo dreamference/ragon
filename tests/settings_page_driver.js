@@ -16,13 +16,17 @@ async function openPersonalization(page) {
   await page.waitForSelector('input[aria-label="Memories"]');
 }
 
+// Whether the real app-server answered a config write with okOverridden (a session flag wins): the UI
+// shows nothing of it, so the page's own socket is watched.
+let overridden = false;
+
 // A control's state after the write: wait for the page to re-read the config, and on a timeout say what the page shows.
 async function expect(locator, what, checked) {
   try {
     await locator.page().waitForFunction(([el, want]) => el.checked === want, [await locator.elementHandle(), checked], { timeout: 15000 });
   } catch (e) {
     const text = (await locator.page().innerText("body")).slice(-600).replace(/\n+/g, " | ");
-    throw new Error(`${what} did not become ${checked}; page says: ${text}`);
+    throw new Error(`${what} did not become ${checked}; app-server answered okOverridden: ${overridden}; page says: ${text}`);
   }
 }
 
@@ -30,6 +34,7 @@ async function expect(locator, what, checked) {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.RAGON_CHROMIUM || undefined });
   const page = await (await browser.newContext()).newPage();
   const out = {};
+  page.on("websocket", (ws) => ws.on("framereceived", (f) => { if (String(f.payload).includes('"status":"okOverridden"')) overridden = true; }));
   await page.goto(process.argv[2]);
   await openPersonalization(page);
   const memories = page.locator('input[aria-label="Memories"]');

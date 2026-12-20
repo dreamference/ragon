@@ -16,6 +16,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 import tomllib
 import urllib.error
@@ -24,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+STUB_MODEL = Path(__file__).resolve().parent.parent / ".github" / "scripts" / "stub_model_server.py"
 DRIVER = Path(__file__).with_name("settings_page_driver.js")
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 PLAYWRIGHT_DIR = os.environ.get("RAGON_E2E_PLAYWRIGHT_DIR", "")
@@ -73,6 +75,18 @@ FRESH = pytest.param(
 )
 
 
+def _wait_http(url: str, seconds: int) -> None:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(url, timeout=2)
+            return
+        except urllib.error.HTTPError:
+            return
+        except OSError:
+            time.sleep(0.3)
+
+
 def _stop(web: subprocess.Popen) -> None:
     """Ends the launcher and everything it started, in bounded time, never raising over the test's own failure."""
     for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 10)):
@@ -98,8 +112,23 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
     codex_home.mkdir()
     if seed:
         (codex_home / "config.toml").write_text(seed)
-    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex_home))
+    # The app-server waits for a model server's /v1/models before it serves the UI; an isolated home
+    # on a runner has none, so a loopback stand-in answers it (as the Windows egress audit does).
+    model_port = _free_port()
+    model = subprocess.Popen(
+        [sys.executable, str(STUB_MODEL), str(model_port)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        CODEX_HOME=str(codex_home),
+        DREAMFERENCE_VLLM_HOST=f"http://127.0.0.1:{model_port}",
+    )
     port = _free_port()
+    _wait_http(f"http://127.0.0.1:{model_port}/v1/models", 30)
     web = subprocess.Popen(
         [RAGON, "web", "serve", "--port", str(port)],
         env=env,
@@ -109,15 +138,7 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
     )
     try:
         base = f"http://127.0.0.1:{port}"
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            try:
-                urllib.request.urlopen(base + "/login", timeout=2)
-                break
-            except urllib.error.HTTPError:
-                break
-            except OSError:
-                time.sleep(0.3)
+        _wait_http(base + "/login", 30)
         opened = subprocess.run(
             [RAGON, "web", "open", "--print-url"],
             env=env,
@@ -138,17 +159,19 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
             and not seed
             and "memories.generate_memories did not become false" in run.stderr
         ):
-            # The known bug only when the app-server itself said the value is overridden by session
-            # flags AND the write reached disk; a missing write or another message is a real failure.
+            # The known bug only when the real app-server answered the write with okOverridden (the
+            # driver watches the page's socket for it; the UI itself shows nothing) AND the write
+            # reached disk; a missing write or any other outcome is a real failure.
             written = tomllib.loads((codex_home / "config.toml").read_text())
             reached_disk = written.get("memories", {}).get("generate_memories") is False
-            if "Overridden by session flags" in run.stderr and reached_disk:
+            if "app-server answered okOverridden: true" in run.stderr and reached_disk:
                 raise KnownSessionOverrideError(run.stderr[-600:])
         assert run.returncode == 0, run.stderr[-2000:]
         seen = json.loads(run.stdout.strip().splitlines()[-1])
         config = tomllib.loads((codex_home / "config.toml").read_text())
     finally:
         _stop(web)
+        _stop(model)
     # The page started from the defaults (both on) and, after a full reload, shows what it wrote.
     assert seen["initial"] == {"memories": True, "generate": True}
     assert seen["afterReloadGenerate"] is False
