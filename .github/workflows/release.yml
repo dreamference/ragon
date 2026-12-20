@@ -507,8 +507,14 @@ jobs:
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),
           # and builds the amd64 deb only with build_clients; the required list follows the same inputs.
           if [[ "${{ inputs.build_desktop }}" == "true" && "${{ inputs.build_ragon }}" == "true" ]]; then
-            flags+=(--require "ragon_${VERSION}_arm64.deb")
-            [[ "${{ inputs.build_clients }}" == "true" ]] && flags+=(--require "ragon_${VERSION}_amd64.deb")
+            # The primary desktop leg takes its architecture from the runner (`-arm` is arm64); the x86-64
+            # client leg exists only with build_clients and only beside an arm64 primary leg.
+            if [[ "${{ inputs.desktop_runner }}" == *-arm ]]; then
+              flags+=(--require "ragon_${VERSION}_arm64.deb")
+              [[ "${{ inputs.build_clients }}" == "true" ]] && flags+=(--require "ragon_${VERSION}_amd64.deb")
+            else
+              flags+=(--require "ragon_${VERSION}_amd64.deb")
+            fi
           fi
           flags+=(--require "ragon-engine-macos-arm64-${VERSION}.tar.gz")
           python3 source/scripts/release_asset_check.py --version "$VERSION" --previous-version "${prev#v}" \
