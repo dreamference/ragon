@@ -293,7 +293,10 @@ def test_the_browser_suite_needs_both_switches_and_the_binary_is_checked_as_the_
     suite = next(s for s in rcs.SUITES if s.name == "keycloak-browser")
     assert {"RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"} <= set(suite.needs)
     assert "RAGON_E2E_RAGON" in rcs.CANDIDATE_BINARIES
-    armed = {"RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"), "RAGON_E2E_PLAYWRIGHT_DIR": str(tmp_path)}
+    armed = {
+        "RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"),
+        "RAGON_E2E_PLAYWRIGHT_DIR": str(tmp_path),
+    }
     assert rcs.unarmed(suite, armed) == []
     # the binary is a file switch: a path that is no file is not armed
     assert rcs.unarmed(suite, {**armed, "RAGON_E2E_RAGON": str(tmp_path / "none")}) == [
