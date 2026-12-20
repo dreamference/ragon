@@ -639,6 +639,15 @@ def test_without_the_owner_step_e11_is_not_run_and_the_gate_stays_green(tmp_path
     assert "pair discord" not in calls.read_text()
 
 
+def test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path: Path) -> None:
+    env, _, evidence = _fake(tmp_path)
+    (evidence / "E11.env").unlink()
+    done = _gate(tmp_path, "--evidence", str(evidence), env={**env, "AUTH_E2E_REQUIRE_E11": "1"})
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "[FAIL] E11:" in done.stdout and "AUTH_E2E_REQUIRE_E11" in done.stdout
+    assert "RED: hold the release" in done.stdout
+
+
 def test_a_broken_owner_step_fails_e11(tmp_path: Path) -> None:
     env, _, evidence = _fake(tmp_path)
     secrets = tmp_path / "no-secrets"

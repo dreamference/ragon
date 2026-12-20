@@ -94,6 +94,7 @@
 /scripts/as_team.py                             @dreamference/quality
 /scripts/signal_latency_probe.py             @dreamference/messengers
 /tests/test_signal_latency_probe.py          @dreamference/messengers
+/tests/test_signal_stage_runtime.py           @dreamference/messengers
 /scripts/qa/                                     @dreamference/quality
 /scripts/qa/hooks_rehearsal.py                   @dreamference/quality @dreamference/messengers
 
@@ -228,6 +229,7 @@
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
+/ragon-rs/tests/node_update_command_host.rs      @dreamference/nodes
 /ragon-rs/tests/advise_cli.rs                        @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
@@ -535,6 +537,7 @@
 /ragon-rs/model-transfer/Cargo.toml              @dreamference/nodes
 /ragon-rs/model-transfer/src/lib.rs              @dreamference/nodes
 /ragon-rs/model-transfer/src/hub.rs              @dreamference/nodes
+/ragon-rs/model-transfer/src/tests_hub.rs     @dreamference/nodes
 /ragon-rs/model-transfer/src/windows.rs          @dreamference/nodes
 /ragon-rs/model-transfer/src/tests.rs            @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_errors.rs     @dreamference/nodes
@@ -744,6 +747,7 @@
 /tests/test_accounts_key_set.py                  @dreamference/nodes @dreamference/security
 /tests/test_release_parse_strict.py              @dreamference/nodes @dreamference/security
 /tests/test_accounts_envelope_jwt.py             @dreamference/nodes @dreamference/security
+/tests/test_accounts_feedback_store.py             @dreamference/nodes @dreamference/security
 /tests/test_accounts_plugin_mirror.py            @dreamference/nodes @dreamference/security
 /tests/test_plugin_mirror_t18.py                 @dreamference/agent @dreamference/nodes
 /tests/test_sidecar_conformance_web.py            @dreamference/quality
@@ -775,10 +779,15 @@
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /tests/test_windows_qa_gates.py               @dreamference/release
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
+/tests/test_accounts_key_rollover_through_secondary.py  @dreamference/nodes @dreamference/security
+/tests/test_night_shift_remote_gate_authority.py  @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_recheck_runner_live.py  @dreamference/nodes @dreamference/security
 /tests/test_admin_enterprise_settings.py       @dreamference/nodes
 /tests/test_node_api_command_report.py         @dreamference/nodes
 /tests/account_page_harness.js               @dreamference/web
 /tests/test_account_page_seam.py              @dreamference/web
+/tests/login_refresh_harness.js              @dreamference/web
+/tests/test_login_refresh_browser.py          @dreamference/web
 /tests/test_accounts_device_home_units.py        @dreamference/quality
 /tests/test_accounts_bindings_lockout.py         @dreamference/quality
 /tests/test_move_primary_helpers.py            @dreamference/quality
@@ -790,3 +799,15 @@
 /desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
+/tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
+/tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
+/tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
+/tests/signin_page_driver.js  @dreamference/nodes @dreamference/security
+/tests/test_hooks_rehearsal_helpers.py       @dreamference/quality
+/tests/test_vllm_server_0911_gaps_third.py      @dreamference/quality
+/tests/test_remote_public_web_settings_file.py  @dreamference/quality
+/tests/test_cloud_task_egress_ruleset_parse.py  @dreamference/quality
+/desktop/ui/src/admin/pages/contract.fixture.json  @dreamference/desktop
+/desktop/ui/src/admin/errorPaths.test.ts  @dreamference/desktop
+/tests/login_home_driver.js   @dreamference/quality
+/tests/test_login_home_company_handoff.py   @dreamference/quality

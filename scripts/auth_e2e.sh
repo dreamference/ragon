@@ -233,7 +233,11 @@ e11() {
     if grep -qx 'RESULT=pass' "$EVIDENCE/E11.env" 2>/dev/null; then
       record E11 pass "$text (by a person: E11.env)"
     else
-      record E11 "not run" "$text (the owner's scripts/discord_gate_setup.sh is not done; a person checks after the release)"
+      if [ "${AUTH_E2E_REQUIRE_E11:-0}" = 1 ]; then
+        record E11 FAIL "$text (required by AUTH_E2E_REQUIRE_E11=1 and not run: scripts/discord_gate_setup.sh is not done)"
+      else
+        record E11 "not run" "$text (the owner's scripts/discord_gate_setup.sh is not done; a person checks after the release)"
+      fi
     fi
     return
   fi

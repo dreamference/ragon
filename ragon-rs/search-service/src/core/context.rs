@@ -484,3 +484,116 @@ mod transport_tests {
         assert!(matches!(err, EngineError::Http(502)), "{err:?}");
     }
 }
+
+#[cfg(test)]
+mod snapshot_and_key_tests {
+    use super::*;
+    use std::io::Write;
+
+    const RECORD_JSON: &str = r#"{"brave":"b","yep":"y","google cse":"g","google cse cx":"cx"}"#;
+
+    fn node_ctx(dir: &std::path::Path) -> EngineCtx {
+        let mut ctx = EngineCtx::new(Keys::new()).unwrap();
+        ctx.store = Some(Arc::new(NodeStore {
+            roots: vec![dir.to_owned()],
+            current: Mutex::new((ctx.keys.clone(), 0)),
+        }));
+        ctx
+    }
+
+    fn store_record(dir: &std::path::Path, body: &str) {
+        let mut staged = tempfile::NamedTempFile::new_in(dir).unwrap();
+        staged.write_all(body.as_bytes()).unwrap();
+        staged.persist(dir.join("search-test-keys.json")).unwrap();
+    }
+
+    #[test]
+    fn a_context_without_a_store_snapshots_to_revision_zero_with_its_own_keys() {
+        let ctx = EngineCtx::new(Keys::from([("yep".into(), "k".into())])).unwrap();
+        let (copy, revision) = ctx.snapshot().unwrap();
+        assert_eq!(revision, 0);
+        assert_eq!(copy.key("yep"), Some("k"));
+    }
+
+    #[test]
+    fn rewriting_the_record_with_the_same_content_keeps_the_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = node_ctx(dir.path());
+        store_record(dir.path(), RECORD_JSON);
+        let (_, first) = ctx.snapshot().unwrap();
+        assert_eq!(first, 1);
+        store_record(dir.path(), RECORD_JSON);
+        assert_eq!(ctx.snapshot().unwrap().1, first);
+        store_record(
+            dir.path(),
+            r#"{"brave":"b2","yep":"y","google cse":"g","google cse cx":"cx"}"#,
+        );
+        let (changed, second) = ctx.snapshot().unwrap();
+        assert_eq!(second, first + 1);
+        assert_eq!(changed.key("brave.news"), Some("b2"));
+    }
+
+    #[test]
+    fn a_snapshot_is_detached_from_the_store_so_it_never_rereads_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = node_ctx(dir.path());
+        store_record(dir.path(), RECORD_JSON);
+        let (request_ctx, _) = ctx.snapshot().unwrap();
+        assert!(request_ctx.store.is_none());
+        std::fs::remove_file(dir.path().join("search-test-keys.json")).unwrap();
+        let (again, revision) = request_ctx.snapshot().unwrap();
+        assert_eq!(revision, 0);
+        assert!(again.configured("google cse"));
+    }
+
+    #[test]
+    fn a_malformed_record_fails_the_snapshot_and_a_repaired_one_resumes_at_the_next_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = node_ctx(dir.path());
+        store_record(dir.path(), RECORD_JSON);
+        assert_eq!(ctx.snapshot().unwrap().1, 1);
+        store_record(dir.path(), r#"{"brave":"b","yep":"y"}"#);
+        assert!(ctx.snapshot().is_err());
+        store_record(dir.path(), "not json");
+        assert!(ctx.snapshot().is_err());
+        // The failed reads did not advance or reset the revision.
+        store_record(dir.path(), RECORD_JSON);
+        assert_eq!(ctx.snapshot().unwrap().1, 1);
+        store_record(
+            dir.path(),
+            r#"{"brave":"b3","yep":"y","google cse":"g","google cse cx":"cx"}"#,
+        );
+        assert_eq!(ctx.snapshot().unwrap().1, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_readable_by_other_users_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = node_ctx(dir.path());
+        store_record(dir.path(), RECORD_JSON);
+        let path = dir.path().join("search-test-keys.json");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(ctx.snapshot().is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(ctx.snapshot().unwrap().1, 1);
+    }
+
+    #[test]
+    fn an_empty_override_falls_through_to_the_shared_key_and_the_underscore_cx_alias_works() {
+        let keys = Keys::from([
+            ("brave".into(), "shared".into()),
+            ("brave.images".into(), String::new()),
+            ("google cse images".into(), "k".into()),
+            ("google_cse_cx".into(), "alias-cx".into()),
+        ]);
+        let ctx = EngineCtx::new(keys).unwrap();
+        assert_eq!(ctx.key("brave.images"), Some("shared"));
+        assert_eq!(ctx.key("google cse images cx"), Some("alias-cx"));
+        assert!(ctx.configured("google cse images"));
+        let ctx = EngineCtx::new(Keys::from([("brave".into(), String::new())])).unwrap();
+        assert_eq!(ctx.key("brave.news"), None);
+        assert!(!ctx.configured("brave.news"));
+    }
+}
