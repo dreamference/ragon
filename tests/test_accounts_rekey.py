@@ -3,6 +3,7 @@
 import argparse
 import json
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -168,7 +169,8 @@ def test_a_telegram_binding_gets_its_key_in_bindings_json(tmp_path):
         store.verify_key(entry["key"])["user_id"] == user["user_id"]
         and store.verify_key(old) is None
     )
-    assert oct(file.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":  # Windows has no POSIX mode bits (reports 0o666)
+        assert oct(file.stat().st_mode & 0o777) == "0o600"
 
 
 def test_a_telegram_binding_without_a_readable_file_keeps_its_key(tmp_path):
