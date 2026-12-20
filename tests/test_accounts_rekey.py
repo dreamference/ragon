@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.accounts import AccountsAdmin, AccountsBindings, AccountsStore
+from dreamference.accounts import AccountsAdmin, AccountsError, AccountsBindings, AccountsStore
 from dreamference.accounts.accounts_rekey import AccountsRekey
 from dreamference.config.file_lock import FileLock
 from tests.test_accounts_bindings import _CreationBaseAccounts
@@ -30,15 +30,20 @@ def _legacy_node(tmp_path, kind="signal", identity=NUMBER):
 class _Host:
     """Scripts `sudo -n -u <account> ragon-signal …` and `sudo -n systemctl …`."""
 
-    def __init__(self, number=NUMBER, fail_bind=False, fail=(), active=True, enabled=True):
+    def __init__(self, number=NUMBER, fail_bind=False, fail=(), active=True, enabled=True, timeout=()):
         self.number, self.fail_bind, self.fail = number, fail_bind, fail
         self.active, self.enabled = active, enabled
+        self.timeout = timeout
         self.calls: list[list[str]] = []
         self.bound: list[dict] = []
 
     def __call__(self, command, **kwargs):
         self.calls.append(command)
         code, out = 0, ""
+        if command[:3] == ["sudo", "-n", "systemctl"] and command[3] in self.timeout:
+            raise subprocess.TimeoutExpired(command, 120)
+        if "account-bind" in command and "account-bind" in self.timeout:
+            raise subprocess.TimeoutExpired(command, 120)
         if command[:3] == ["sudo", "-n", "systemctl"] and command[3] in self.fail:
             return subprocess.CompletedProcess(command, 5, "", "")
         if command[:3] == ["sudo", "-n", "systemctl"] and command[3] in ("is-active", "is-enabled"):
@@ -277,6 +282,45 @@ def test_a_failed_bind_and_a_failed_restart_are_both_reported(tmp_path):
     lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all()
     assert "account-bind failed" in lines[0] and "did not start again" in lines[0]
     assert store.verify_key(old) is not None and len(AccountsBindings(store).legacy()) == 1
+
+
+def test_a_start_that_times_out_keeps_the_handed_over_key_and_says_so(tmp_path):
+    store, user, old = _legacy_node(tmp_path)
+    host = _Host(timeout=("start",))
+    lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all()
+    assert lines[0].startswith("❌") and "did not start again" in lines[0]
+    assert "the old key stays" not in lines[0]
+    new = host.bound[0]["key"]
+    assert store.verify_key(old) is None and store.verify_key(new)["user_id"] == user["user_id"]
+    assert AccountsBindings(store).legacy() == []
+
+
+def test_a_bind_that_times_out_still_starts_the_unit_and_keeps_the_old_key(tmp_path):
+    store, _, old = _legacy_node(tmp_path)
+    host = _Host(timeout=("account-bind",))
+    lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all()
+    assert lines[0].startswith("❌") and "did not finish in time" in lines[0]
+    assert any(c[3:] == ["start", "ragon-signal.service"] for c in host.calls)
+    assert store.verify_key(old) is not None and len(AccountsBindings(store).legacy()) == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "wording"),
+    [
+        ("❌ signal 1 of a: the key was replaced but u did not start again", "new key"),
+        ("❌ signal 1 of a: ragon-signal account-bind failed (exit 1); the old key stays", "old key"),
+    ],
+)
+def test_the_exit_message_tells_a_restart_only_failure_from_a_kept_key(
+    tmp_path, monkeypatch, line, wording
+):
+    store, _, _ = _legacy_node(tmp_path)
+    monkeypatch.setattr(AccountsRekey, "rekey_all", lambda self, dry_run=False: [line])
+    args = argparse.Namespace(dry_run=False)
+    with pytest.raises(AccountsError) as caught:
+        AccountsAdmin._do_rekey_bridges(args, store)
+    assert wording in str(caught.value)
+    assert ("kept their old key" in str(caught.value)) == (wording == "old key")
 
 
 def test_the_chat_file_is_changed_only_under_the_adapters_lock(tmp_path):

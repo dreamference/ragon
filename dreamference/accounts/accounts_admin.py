@@ -389,8 +389,14 @@ class AccountsAdmin:
         lines = AccountsRekey(store).rekey_all(dry_run=bool(args.dry_run))
         for line in lines or ["No binding holds a key from 0.9.9.2."]:
             cls._say(line)
-        if any(line.startswith("❌") for line in lines):
+        failed = [line for line in lines if line.startswith("❌")]
+        if any("the key was replaced" not in line for line in failed):
             raise AccountsError("Some bridges kept their old key.")
+        if failed:
+            # Restart-only: the new key is in place, so a rerun has nothing to do.
+            raise AccountsError(
+                "Every bridge holds its new key, but a unit is stopped: start it as the line says."
+            )
 
     @classmethod
     def _do_unbind(cls, args: argparse.Namespace, store: AccountsStore) -> None:
