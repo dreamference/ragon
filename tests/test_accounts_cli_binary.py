@@ -34,9 +34,19 @@ def stack(tmp_path):
     store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
     signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
     store.create_user("alice", PASSWORD)
-    service = AccountsService.server(AccountsOauth(store, signer, log=lambda _l: None), port=0)
+    oauth = AccountsOauth(store, signer, log=lambda _l: None)
+    grants = []  # (status, error) of every password grant the service answered
+    real_grant = oauth.password_grant
+
+    def recording(fields, *rest):
+        answer = real_grant(fields, *rest)
+        grants.append((answer[0], answer[2].get("error")))
+        return answer
+
+    oauth.password_grant = recording
+    service = AccountsService.server(oauth, port=0)
     threading.Thread(target=service.serve_forever, daemon=True).start()
-    yield {"store": store, "url": f"http://127.0.0.1:{service.server_address[1]}", "tmp": tmp_path}
+    yield {"store": store, "url": f"http://127.0.0.1:{service.server_address[1]}", "tmp": tmp_path, "grants": grants}
     service.shutdown()
 
 
@@ -77,6 +87,7 @@ def tokens_of(stack, home):
 def test_a_wrong_password_signs_nobody_in(stack):
     done = sign_in(stack, "home", "not-the-password-at-all")
     assert done.returncode != 0
+    assert (400, "invalid_grant") in stack["grants"]  # the service itself refused the password
     assert tokens_of(stack, "home") == []
     assert ragon(stack, "home", "login", "status").returncode != 0
 
@@ -94,15 +105,18 @@ def test_status_is_the_live_account_and_a_session_the_service_ended_is_not_signe
 
 
 def test_plain_logout_ends_only_its_own_session_then_logout_all_ends_the_rest(stack):
-    assert sign_in(stack, "one").returncode == 0
-    assert sign_in(stack, "two").returncode == 0
+    for home in ("one", "two", "three"):
+        assert sign_in(stack, home).returncode == 0
     (first,) = tokens_of(stack, "one")
     (second,) = tokens_of(stack, "two")
+    (third,) = tokens_of(stack, "three")
     assert ragon(stack, "one", "logout").returncode == 0
     assert not stack["store"].refresh_token_valid(first)  # revoked at the service, not only forgotten
-    assert stack["store"].refresh_token_valid(second)  # the other machine's session is untouched
+    assert stack["store"].refresh_token_valid(second)  # other machines' sessions are untouched by a plain logout
+    assert stack["store"].refresh_token_valid(third)
     assert ragon(stack, "two", "logout", "--all").returncode == 0
     assert not stack["store"].refresh_token_valid(second)
+    assert not stack["store"].refresh_token_valid(third)  # --all reached the session of another home
 
 
 def test_the_launcher_keeps_the_successor_across_two_refreshes(stack):
