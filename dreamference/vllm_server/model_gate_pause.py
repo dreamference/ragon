@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 from typing import Any, Final
 
+INIT_NAME: Final[str] = "init"
 FILE_NAME: Final[str] = "paused.json"
 RUNTIME_DIR: Final[str] = "runtime"
 VERSION: Final[int] = 1
@@ -168,7 +169,7 @@ class PauseRegistry:
     def put_back(self, entry: dict[str, Any]) -> None:
         """Returns a request whose delivery failed before it was sent, ahead of its successors."""
         init = entry.get("init")
-        entry = {name: value for name, value in entry.items() if name != "init"}
+        entry = {name: value for name, value in entry.items() if name != INIT_NAME}
         if isinstance(init, dict):
             self.clients.setdefault(entry["conn"], init)
         self.held.insert(0, entry)
