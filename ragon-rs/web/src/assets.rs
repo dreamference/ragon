@@ -13,15 +13,12 @@ include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 pub const BRIDGE_JS: &str = concat!(include_str!("../static/device-session.js"), "\n", include_str!("../static/bridge.js"));
 pub const PAIR_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/pair.css"));
 pub const APP_ICON: &[u8] = include_bytes!("../static/ragon-app-icon.png");
-pub const PAIR_JS: &str = include_str!("../static/pair.js");
-pub const DEVICES_JS: &str = include_str!("../static/devices.js");
 pub const LOCKED_HTML: &str = include_str!("../static/locked.html");
 pub const ACCOUNT_HTML: &str = include_str!("../static/account.html");
 pub const ACCOUNT_JS: &str = concat!(include_str!("../static/device-session.js"), "\n", include_str!("../static/account.js"));
 pub const LOGIN_FAILED_HTML: &str = include_str!("../static/login-failed.html");
 pub const LOGIN_HTML: &str = include_str!("../static/login.html");
 pub const LOGIN_JS: &str = concat!(include_str!("../static/device-session.js"), "\n", include_str!("../static/login.js"));
-const PAIR_HTML: &str = include_str!("../static/pair.html");
 const PLACEHOLDER_HTML: &str = include_str!("../static/placeholder.html");
 
 /// The tag that gives the page `window.electronBridge`, placed before the UI's own scripts.
@@ -70,16 +67,31 @@ pub fn locked_html(front: bool) -> String {
     }
 }
 
-/// [`locked_html`] in the reader's language.
-pub fn locked_page(front: bool, password: bool, headers: &HeaderMap) -> String {
-    if !password {
-        return localize(&locked_html(front), headers);
+/// [`locked_html`] in the reader's language: the account sign-in form when this node serves an
+/// account (else a line saying how to create one), and, for a browser paired before sign-in
+/// replaced pairing, the line saying so.
+pub fn locked_page(front: bool, offered: bool, paired_before: bool, headers: &HeaderMap) -> String {
+    let mut page = locked_html(front);
+    if offered {
+        page = page
+            .replace("data-unpaired=\"1\"", "data-unpaired=\"1\" data-app-session=\"1\" data-browser-signin=\"1\"")
+            .replace("<!-- password sign-in -->", include_str!("../static/locked-form.html"));
+    } else {
+        page = page.replace("<!-- password sign-in -->", NO_ACCOUNT_LINE);
     }
-    let page = locked_html(front)
-        .replace("data-unpaired=\"1\"", "data-unpaired=\"1\" data-app-session=\"1\" data-browser-signin=\"1\"")
-        .replace("<!-- password sign-in -->", include_str!("../static/locked-form.html"));
+    if paired_before {
+        page = page.replace("<!-- pairing replaced -->", PAIRING_REPLACED_LINE);
+    }
     localize(&page, headers)
 }
+
+/// What the sign-in page says to a browser that was paired before (once: the cookie is cleared).
+const PAIRING_REPLACED_LINE: &str =
+    "<p class=\"notice\" role=\"status\" data-i18n=\"access.locked.pairingReplaced\">Pairing was replaced by sign-in. Use your Ragon username and password.</p>";
+
+/// What the sign-in page says on a node that serves no account yet.
+const NO_ACCOUNT_LINE: &str =
+    "<p data-i18n=\"access.locked.noAccount\">This node has no Ragon account yet. Run <code>ragon login</code> on the Ragon machine to create one, then sign in here.</p>";
 
 /// The sign-in, device-approval and application-consent page with task-specific title and heading.
 pub fn login_html(title: &str, heading: &str, app_session: bool, verified_client: Option<(&str, &str)>) -> String {
@@ -152,56 +164,6 @@ fn login_page_in(
     out
 }
 
-/// The pairing page, with a message above the form when there is one.
-pub fn pair_html(message: Option<&str>) -> String {
-    pair_html_with(message, None)
-}
-
-/// The pairing page with the code field filled in, as the Devices page's QR code links to it.
-pub fn pair_html_with(message: Option<&str>, code: Option<&str>) -> String {
-    pair_page(message, code, &HeaderMap::new())
-}
-
-/// The pairing page in the reader's language. A message written in English that the table holds is
-/// shown translated.
-pub fn pair_page(message: Option<&str>, code: Option<&str>, headers: &HeaderMap) -> String {
-    let language = locale(headers);
-    let (heading, message_html) = match message {
-        Some(text) => {
-            let raw_title = if text.starts_with("That pairing code has expired") {
-                "Pairing code expired"
-            } else {
-                "Pairing code not accepted"
-            };
-            let title = translate_message(raw_title, language);
-            let translated = translate_message(text, language);
-            (
-                Some(title),
-                format!("<p id=\"message\" class=\"error\" role=\"status\">{}</p>", escape(&translated)),
-            )
-        }
-        None => (None, "<p id=\"message\" class=\"error\" role=\"status\" hidden></p>".to_string()),
-    };
-    let base = if language == "en" {
-        PAIR_HTML.to_string()
-    } else {
-        localize_to(PAIR_HTML, language)
-    };
-    let mut page = base
-        .replace("<!--MESSAGE-->", &message_html)
-        .replace("<!--CODE-->", &escape(code.unwrap_or_default()));
-    if let Some(title) = heading {
-        let escaped = escape(&title);
-        if let (Some(ts), Some(te)) = (page.find("<title"), page.find("</title>")) {
-            page.replace_range(ts..te + "</title>".len(), &format!("<title>{escaped} - Ragon</title>"));
-        }
-        if let (Some(hs), Some(he)) = (page.find("<h1"), page.find("</h1>")) {
-            page.replace_range(hs..he + "</h1>".len(), &format!("<h1>{escaped}</h1>"));
-        }
-    }
-    page
-}
-
 /// The login-failed, sign-in, account and placeholder pages, localized.
 pub fn localized(page: &str, headers: &HeaderMap) -> String {
     localize(page, headers)
@@ -255,7 +217,7 @@ mod tests {
     fn public_pages_serve_the_shared_desktop_controls_and_themes() {
         let design = include_str!("../static/design.css");
         assert!(PAIR_CSS.contains(design));
-        for page in [LOCKED_HTML, ACCOUNT_HTML, LOGIN_HTML, LOGIN_FAILED_HTML, PAIR_HTML, PLACEHOLDER_HTML] {
+        for page in [LOCKED_HTML, ACCOUNT_HTML, LOGIN_HTML, LOGIN_FAILED_HTML, PLACEHOLDER_HTML] {
             assert!(page.contains(r#"rel="stylesheet" href="/pair.css""#));
             assert!(page.contains(r#"rel="icon" href="/ragon-app-icon.png""#));
         }
@@ -268,23 +230,6 @@ mod tests {
         let bridge = served.find(BRIDGE_TAG).unwrap();
         assert!(bridge < served.find("./assets/a.js").unwrap());
         assert!(served.starts_with("<!doctype html>\n<html><HEAD lang=x>"));
-    }
-
-    #[test]
-    fn the_pair_page_escapes_its_message() {
-        assert!(pair_html(Some("<b>")).contains("&lt;b&gt;"));
-        assert!(!pair_html(None).contains("<!--MESSAGE-->"));
-        assert!(!pair_html(None).contains("<!--CODE-->"));
-        assert!(pair_html_with(None, Some("01234567")).contains("value=\"01234567\""));
-        assert!(pair_html(None).contains("<script src=\"/pair.js\"></script>"));
-    }
-
-    #[test]
-    fn the_pair_page_escapes_a_quote_in_its_message_and_its_code() {
-        assert!(pair_html(Some("say \"hi\"")).contains("say &quot;hi&quot;"));
-        let page = pair_html_with(None, Some("\"><b>x"));
-        assert!(page.contains("&quot;&gt;&lt;b&gt;x"), "{page}");
-        assert!(!page.contains("<b>x"), "{page}");
     }
 
     #[test]

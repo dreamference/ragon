@@ -6,11 +6,13 @@
 //!   second Linux user on the node, whose server cannot also take 3100 (a Signal bridge of their
 //!   own answers through it, specs/DREAMFERENCE_RAGON_SIGNAL.md §18).
 //! - `status`: whether it answers, where, and how many devices are paired.
-//! - `open [--no-browser | --print-url]`: signs this machine's browser in with a one-time link;
-//!   `--print-url` prints the link alone, for the desktop app's Ask window.
-//! - `pair`: an eight-digit code for another device, for ten minutes, and in a terminal its QR
-//!   code (the Devices page, `/devices`, shows the same).
-//! - `devices`, `revoke <device>`: paired devices (browsers and sync agents), and ending one;
+//! - `open [--no-browser | --print-url]`: opens the page in this machine's browser, which then
+//!   signs in with the account's username and password; `--print-url` prints the address alone,
+//!   for the desktop app's Ask window.
+//! - `pair`: says that pairing was replaced by sign-in; with the sync hub on, an eight-digit code
+//!   for another computer's sync agent, for ten minutes.
+//! - `devices`, `revoke <device>`: paired devices (sync agents, Signal bridges, and browsers
+//!   paired before sign-in, which open nothing now), and ending one;
 //!   `devices --scope <device> watch|control` narrows a device to watching other devices' threads,
 //!   or gives it control again (specs/DREAMFERENCE_RAGON_SYNC.md §5.1).
 //! - `owner-pairing register … | remove …`: automations hop credentials for a paired fleet node.
@@ -23,7 +25,6 @@
 //! whose `node-advertise.json` says the node shares its web UI, and the server makes the node's
 //! certificate itself (node_tls.rs): a Windows node has no gate that would.
 
-use std::io::IsTerminal;
 use std::io::Read;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -38,7 +39,6 @@ use serde_json::json;
 use crate::app_server;
 use crate::app_server::Launch;
 use crate::auth;
-use crate::qr;
 use crate::server;
 use crate::server::Config;
 use crate::server::DEFAULT_PORT;
@@ -802,7 +802,7 @@ pub async fn prepare_accounts_forward(
 /// The accounts address and Account page URL `serve` uses, with the forwarder started when one is
 /// wanted (a Windows node serving the LAN, accounts_forward.rs). Only a forwarder that is ready
 /// (see [`prepare_accounts_forward`]) and listening counts as started; otherwise sign-in with an
-/// account is off and fails closed, and browsers sign in by pairing or the one-time link only.
+/// account is off and fails closed, and no browser can sign in.
 pub async fn start_sign_in(
     home: &Path,
     codex_home: &Path,
@@ -1264,7 +1264,7 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         return 1;
     }
     println!(
-        "Ragon web server started on http://127.0.0.1:{port}/{}. Sign this machine in with `ragon web open`.",
+        "Ragon web server started on http://127.0.0.1:{port}/{}. Open it with `ragon web open` and sign in with your Ragon username and password.",
         if lan { ", and on the LAN" } else { "" }
     );
     0
@@ -1290,18 +1290,18 @@ fn status(state: &Path) -> i32 {
     }
 }
 
-/// A one-time sign-in link to the running server, or the reason there is none.
+/// The running server's page on this machine, or the reason there is none. It carries no code and
+/// signs nothing in: the page asks for the account's username and password like any other visit.
 fn login_url(state: &Path) -> Result<String, String> {
     let port = running_port(state);
     if probe(state, port).is_none() {
         return Err("The Ragon web server is not running: start it with `ragon web start`.".to_string());
     }
-    let code = auth::issue_login_code(state).map_err(|err| format!("Could not write a sign-in code: {err}"))?;
-    Ok(format!("http://127.0.0.1:{port}/login?code={code}"))
+    Ok(format!("http://127.0.0.1:{port}/"))
 }
 
-/// `ragon web open --print-url`: the link alone on stdout, for a program that loads it itself (the
-/// desktop app's Ask window). The code is written by the caller's own process, as for `open`.
+/// `ragon web open --print-url`: the page's address alone on stdout, for a program that loads it
+/// itself (the desktop app's Ask window), which then signs in on the page.
 fn print_login_url(state: &Path) -> i32 {
     match login_url(state) {
         Ok(url) => {
@@ -1324,14 +1324,20 @@ fn open(state: &Path, no_browser: bool) -> i32 {
         }
     };
     if no_browser || !open_browser(&url) {
-        println!("Open this link once, within two minutes: {url}");
+        println!("Open {url} and sign in with your Ragon username and password.");
     } else {
-        println!("Opened Ragon in your browser.");
+        println!("Opened Ragon in your browser: sign in with your Ragon username and password.");
     }
     0
 }
 
+/// `ragon web pair`: a browser or a phone no longer pairs (it signs in with the account's username
+/// and password); the code is only for another computer's sync agent, when the hub is on.
 fn pair(state: &Path) -> i32 {
+    println!("{}", crate::server::PAIRING_REPLACED);
+    if !crate::sync_store::enabled(state.parent().unwrap_or(state)) {
+        return 0;
+    }
     let code = match auth::issue_pairing_code(state) {
         Ok(code) => code,
         Err(err) => {
@@ -1339,42 +1345,9 @@ fn pair(state: &Path) -> i32 {
             return 1;
         }
     };
-    let mut urls: Vec<String> = std::fs::read_to_string(server_file(state))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.get("urls").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|url| !url.contains("127.0.0.1"))
-        .map(|url| format!("{url}pair"))
-        .collect();
-    // The address a phone most likely reaches first (qr.rs), and its code in the terminal.
-    urls.sort_by_key(|url| qr::reachability(url_host(url).unwrap_or_default()));
-    println!("Pairing code: {} {}", &code[..4], &code[4..]);
+    println!("For another computer's sync agent, run `ragon sync enable` there and type this code: {} {}", &code[..4], &code[4..]);
     println!("It works once, for ten minutes.");
-    if urls.is_empty() {
-        println!("This server is on loopback only, so no other device can reach it; on an advertised node, `ragon web start --lan` serves the LAN.");
-        return 0;
-    }
-    println!("On the other device, open {} and type the code.", urls.join(" or "));
-    if crate::sync_store::enabled(state.parent().unwrap_or(state)) {
-        println!("For another computer's sync agent, run `ragon sync enable` there and type the code.");
-    }
-    if std::io::stdout().is_terminal()
-        && let Some(drawn) = qr::terminal(&format!("{}?code={code}", urls[0]))
-    {
-        println!("Or scan this with it ({}):\n{drawn}", url_host(&urls[0]).unwrap_or_default());
-    }
     0
-}
-
-/// The host of an `http://host:port/…` link, without brackets.
-fn url_host(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
-    let authority = rest.split('/').next()?;
-    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
-    Some(host.trim_start_matches('[').trim_end_matches(']'))
 }
 
 async fn ask_command(args: &[String], state: &Path) -> i32 {
@@ -1414,7 +1387,7 @@ async fn ask_command(args: &[String], state: &Path) -> i32 {
 fn devices(state: &Path) -> i32 {
     let devices = auth::load_devices(state);
     if devices.is_empty() {
-        println!("No paired devices. Pair one with `ragon web pair`.");
+        println!("No paired devices.");
         return 0;
     }
     for device in devices {

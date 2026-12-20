@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,7 +13,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use axum::Form;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::Query;
@@ -43,7 +41,6 @@ use crate::assets;
 use crate::ask;
 use crate::auth;
 use crate::auth::Addresses;
-use crate::devices;
 use crate::documents;
 use crate::policy::BusyTracker;
 use crate::policy::Policy;
@@ -120,6 +117,10 @@ pub struct Server {
     sessions: Mutex<HashSet<String>>,
     pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
+    /// Account sign-in cookies (`ragon_browser_device`) the accounts service confirmed for the
+    /// request in hand: `guard` checks each request's cookie live and records it here, so the
+    /// handlers' synchronous [`Server::owner_session`] sees the same answer (hash -> when).
+    verified_browsers: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
@@ -209,6 +210,7 @@ impl Server {
             sessions: Mutex::new(HashSet::new()),
             public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
+            verified_browsers: Mutex::new(HashMap::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
             next_tab: AtomicU64::new(1),
@@ -380,11 +382,13 @@ impl Server {
             .is_ok()
     }
 
-    /// Whether a request carries a valid credential: this machine's session cookie or a paired
-    /// device's cookie. The owner token counts only on `/healthz`: a sandboxed command can read
-    /// the token file, so it must open nothing else (auth.rs).
+    /// Whether a request carries a valid credential: an account sign-in cookie `guard` confirmed,
+    /// one of this node's own sessions (a `ragon chat` bridge's, the public listener's), or a
+    /// Signal bridge's device cookie. Browsers paired before sign-in count no more (auth.rs). The
+    /// owner token counts only on `/healthz`: a sandboxed command can read the token file, so it
+    /// must open nothing else (auth.rs). Which of these may open the UI pages is `guard`'s.
     pub fn authenticated(&self, path: &str, headers: &HeaderMap) -> bool {
-        if self.owner_session(headers) || auth::device_for_cookie(&self.config.state_dir, header_str(headers, header::COOKIE)).is_some() {
+        if self.owner_session(headers) || self.bridge_device(headers).is_some() {
             return true;
         }
         // A sync agent's secret opens the hub's routes and nothing else (sync_hub.rs).
@@ -400,10 +404,34 @@ impl Server {
                 .is_some_and(|token| auth::same_secret(token.trim(), &self.owner_token))
     }
 
-    /// Whether a request carries this machine's own session (from `ragon web open`, whose link is
-    /// for loopback), not a paired device's cookie: what pairing and revoking devices need.
+    /// Whether a request carries the account's own authority: an account sign-in cookie `guard`
+    /// confirmed for this request, or one of this node's sessions (a bridge's or the public
+    /// listener's internal one), not a Signal bridge's device cookie.
     pub fn owner_session(&self, headers: &HeaderMap) -> bool {
-        self.session_token(headers).is_some()
+        self.session_token(headers).is_some() || self.signed_in_browser(headers)
+    }
+
+    /// Whether the request's `ragon_browser_device` cookie is one `guard` confirmed with the
+    /// accounts service within the last minute (it confirms every request it passes).
+    pub fn signed_in_browser(&self, headers: &HeaderMap) -> bool {
+        let verified = self.verified_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        auth::cookies(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).any(|cookie| {
+            verified.get(&auth::sha256_hex(cookie)).is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+        })
+    }
+
+    /// The Signal bridge whose device cookie the request carries. A browser paired before the
+    /// account sign-in replaced pairing keeps its record in `devices.json` but is no credential.
+    pub fn bridge_device(&self, headers: &HeaderMap) -> Option<auth::Device> {
+        auth::device_for_cookie(&self.config.state_dir, header_str(headers, header::COOKIE))
+            .filter(|device| ask::is_bridge_device(&device.name))
+    }
+
+    /// Whether the request carries a session minted for a phone bridge (`/login?code=…&bridge=1`)
+    /// or a Signal bridge's device cookie, and no account sign-in: a program, never a person's
+    /// browser, so `guard` opens none of the UI's pages to it.
+    pub fn machine_credential_only(&self, headers: &HeaderMap) -> bool {
+        !self.signed_in_browser(headers) && (self.bridge_session(headers) || self.bridge_device(headers).is_some())
     }
 
     /// The request's session cookie that is one of this machine's sessions, trying each
@@ -525,33 +553,22 @@ impl Server {
             .map_or_else(unknown, |client| client.to_string())
     }
 
-    /// Classify the actual connection. Only a loopback front can attest its final hop.
-    pub(crate) fn password_network(&self, ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
-        if ext.get::<crate::public::FromPublic>().is_some()
-            || ext.get::<crate::admin::Interface>().is_some_and(|local| !crate::automations::is_allowed_node_ip(local.0))
-        {
-            return false;
-        }
-        let Some(info) = ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>() else {
-            return false;
-        };
-        if info.0.ip().to_canonical().is_loopback() && self.through_proxy(headers)
-            && !self.public_host(header_str(headers, header::HOST))
-        {
-            return false;
-        }
-        let source = self.sign_in_peer(Some(info.0.ip()), headers);
-        source.parse().is_ok_and(crate::automations::is_allowed_node_ip)
-    }
-
     /// Check the opaque cookie against the current account and its live device session.
     pub(crate) async fn browser_device_alive(&self, cookie: &str) -> bool {
         let Some(account) = self.served_account() else { return false };
         if cookie.len() != 43 || !cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
             return false;
         }
-        matches!(self.login.as_user("POST", "/oauth/browser/session", cookie, None).await,
-            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()))
+        let alive = matches!(self.login.as_user("POST", "/oauth/browser/session", cookie, None).await,
+            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()));
+        let mut verified = self.verified_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        verified.retain(|_, at| at.elapsed() < Duration::from_secs(60));
+        if alive {
+            verified.insert(auth::sha256_hex(cookie), std::time::Instant::now());
+        } else {
+            verified.remove(&auth::sha256_hex(cookie));
+        }
+        alive
     }
 
     pub(crate) fn attach_login(&self, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> usize {
@@ -711,22 +728,14 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/auth/browser-session", get(auth_browser_session))
         .route("/api/auth/device", post(auth_device))
         .route("/api/auth/authorize", post(auth_authorize))
-        .route("/pair", get(pair_page).post(pair))
         .route("/pair.css", get(pair_css))
         .route("/ragon-app-icon.png", get(app_icon))
-        .route("/pair.js", get(pair_js))
         .route("/account", get(crate::account::page))
         .route("/account.js", get(crate::account::script))
         .route("/oauth/token", any(crate::account::proxy))
         .route("/oauth/revoke", any(crate::account::proxy))
         .route("/ragon/v1/ca.pem", get(node_ca))
         .route("/ragon/v1/{*path}", any(crate::account::proxy))
-        .route("/devices", get(devices_page))
-        .route("/devices.js", get(devices_js))
-        .route("/devices/pair", post(devices_pair))
-        .route("/devices/phone", post(devices_phone))
-        .route("/devices/revoke", post(devices_revoke))
-        .route("/devices/scope", post(devices_scope))
         .merge(crate::admin::routes())
         .merge(crate::admin::emergency::routes())
         .merge(crate::sync_hub::routes())
@@ -748,6 +757,13 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     if path == "/api/monitor/notices" {
         return secured(next.run(request).await);
     }
+    // An account sign-in cookie is checked with the accounts service first, on every request, so
+    // a device removed under the account, a removed account or a session unused for 30 days opens
+    // nothing from its next request on; `owner_session` below sees this answer.
+    let browser = match auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) {
+        Some(cookie) => server.browser_device_alive(cookie).await.then(|| BrowserDevice(cookie.to_owned())),
+        None => None,
+    };
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     // A `watch` device changes nothing (SYNC §5.1, O4): every request but a read is refused here,
     // on every route and on a path that does not exist, so a new route is covered without a check
@@ -757,11 +773,6 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         && let Some(refused) = refuse_watch(&server, headers)
     {
         return secured(refused);
-    }
-    let password_network = server.password_network(request.extensions(), headers);
-    if !password_network && matches!(path, "/signin" | "/codex/device" | "/device" | "/oauth/authorize" | "/api/auth/login") {
-        if path == "/api/auth/login" && request.method() == Method::POST { audit_password_network_refusal(); }
-        return secured(page_refusal(StatusCode::FORBIDDEN, headers, path, "Password sign-in is unavailable on this connection."));
     }
     // Git over HTTP to the forge carries the forge's own credentials, as on the forge's own port,
     // and is passed on only to a client on the LAN or this machine, never through a front (forge.rs).
@@ -801,31 +812,54 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         return secured(next.run(request).await);
     }
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
+    // Nothing here hands a browser a way in but the account sign-in (`/api/auth/login`): `/login`
+    // mints only a phone bridge's session, which opens no page of the UI below.
     let public = matches!(
         path,
-        "/login" | "/pair" | "/pair.css" | "/pair.js" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
+        "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
     ) || crate::enterprise::PUBLIC_PATHS.contains(&path)
         || (path == "/bridge.js" && server.front_host_ok(headers));
-    if !public && !server.authenticated(path, headers) {
-        if password_network
-            && let Some(cookie) = auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE)
-            && server.browser_device_alive(cookie).await
-        {
-            let device = BrowserDevice(cookie.to_owned());
-            request.extensions_mut().insert(device);
-            return secured(next.run(request).await);
-        }
-        let response = if path == "/" || path == "/index.html" {
-            html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), password_network && server.served_account().is_some() && !server.config.accounts_addr.is_empty(), headers))
+    // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
+    // bridge's device cookie is a program's credential: it keeps its routes, never a page.
+    let refused = !public
+        && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
+    if refused {
+        // A browser paired before sign-in replaced pairing carries a device cookie that opens
+        // nothing now: the sign-in page says why, once, and the cookie is cleared.
+        let paired_before = auth::cookie(header_str(headers, header::COOKIE), auth::DEVICE_COOKIE).is_some()
+            && server.bridge_device(headers).is_none();
+        let mut response = if path == "/" || path == "/index.html" {
+            let offered = server.served_account().is_some() && !server.config.accounts_addr.is_empty();
+            html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), offered, paired_before, headers))
         } else {
-            page_refusal(
-                StatusCode::UNAUTHORIZED, headers, path,
-                "Sign in first: `ragon web open` on this machine, or pair this device.\n",
-            )
+            page_refusal(StatusCode::UNAUTHORIZED, headers, path, SIGN_IN_FIRST)
         };
+        if paired_before {
+            let clear = format!("{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0", auth::DEVICE_COOKIE);
+            if let Ok(value) = HeaderValue::from_str(&clear) {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+        }
         return secured(response);
     }
+    if let Some(device) = browser {
+        request.extensions_mut().insert(device);
+    }
     secured(next.run(request).await)
+}
+
+/// What the sign-in page says once to a browser paired before, and what the pairing routes answer.
+pub const PAIRING_REPLACED: &str = "Pairing was replaced by sign-in. Use your Ragon username and password.";
+
+/// What a request without an account sign-in is told on any path but the root page.
+pub const SIGN_IN_FIRST: &str = "Sign in first with your Ragon username and password.\n";
+
+/// The UI's own pages: what only an account sign-in opens, never a program's credential.
+pub fn ui_page(path: &str) -> bool {
+    matches!(path, "/" | "/index.html" | "/account" | "/account.js" | "/status")
+        || path.starts_with("/assets/")
+        || path == "/forge"
+        || path.starts_with("/forge/")
 }
 
 /// See [`Server::served_account`]: the user id `served-account.json` names, else the active entry's
@@ -912,23 +946,17 @@ pub(crate) fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, 
         response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
         return response;
     }
-    let sign_in_links: &[(&str, &str)] = &[("/signin", "Sign in"), ("/pair", "Pair this device")];
-    let pair_links: &[(&str, &str)] = &[("/pair", "Back to pairing"), ("/signin", "Sign in")];
+    let sign_in_links: &[(&str, &str)] = &[("/", "Sign in")];
     let home_links: &[(&str, &str)] = &[("/", "Back to Ragon")];
     let status_links: &[(&str, &str)] = &[("/status", "Retry"), ("/", "Back to Ragon")];
     let account_links: &[(&str, &str)] = &[("/account", "Back to Account"), ("/", "Back to Ragon")];
-    let devices_links: &[(&str, &str)] = &[("/devices", "Back to Devices"), ("/", "Back to Ragon")];
     let empty_links: &[(&str, &str)] = &[];
 
-    // The pairing and Devices frames are in the reader's language; the other frames are English.
-    let localized = path == "/pair" || path == "/devices" || path.starts_with("/devices/");
+    // The sign-in refusal is in the reader's language; the other frames are English.
+    let localized = status == StatusCode::UNAUTHORIZED && message == SIGN_IN_FIRST;
     let language = if localized { access_i18n::locale(headers) } else { "en" };
     let (title, links): (&str, &[(&str, &str)]) = if status == StatusCode::MISDIRECTED_REQUEST {
         ("Wrong server address", empty_links)
-    } else if path == "/pair" {
-        ("Pair this device", pair_links)
-    } else if path == "/devices" || path.starts_with("/devices/") {
-        ("Devices", if status == StatusCode::UNAUTHORIZED { sign_in_links } else { devices_links })
     } else if path == "/account" {
         ("Account", if status == StatusCode::UNAUTHORIZED { sign_in_links } else { account_links })
     } else if path == "/status" {
@@ -944,13 +972,7 @@ pub(crate) fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, 
     } else {
         ("Request refused", home_links)
     };
-    let title = if path == "/pair" && status != StatusCode::MISDIRECTED_REQUEST {
-        access_i18n::text("access.pair.heading", language).to_string()
-    } else if localized && status != StatusCode::MISDIRECTED_REQUEST {
-        access_i18n::text("access.devices.title", language).to_string()
-    } else {
-        title.to_string()
-    };
+    let title = if localized { access_i18n::text("access.locked.title", language).to_string() } else { title.to_string() };
     let mut response = html(status, &assets::refusal_page_in(&title, message, language, links));
     response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
     if wants_html && localized {
@@ -1004,10 +1026,6 @@ async fn pair_css() -> Response {
 
 async fn app_icon() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=300")], assets::APP_ICON).into_response()
-}
-
-async fn pair_js() -> Response {
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::PAIR_JS).into_response()
 }
 
 /// The node monitor's `status --json`, cached for ten seconds.
@@ -1883,14 +1901,21 @@ pub fn thread_airgapped_on(thread: Option<&str>, cwd: Option<&std::path::Path>) 
         })
 }
 
-/// `ragon web open`'s link: trades the one-time code for a session cookie.
+/// A phone bridge's sign-in (`/login?code=…&bridge=1`): trades the one-time code for its session cookie.
 async fn login(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     let code = query.get("code").map(String::as_str).unwrap_or_default();
-    if !auth::take_login_code(&server.config.state_dir, code) {
+    let valid = auth::take_login_code(&server.config.state_dir, code);
+    // A one-time code signs in a phone bridge (`ragon chat`, ask_client.rs) and nothing else: a
+    // person's browser signs in with the account's username and password (`/`), never with a
+    // link from the terminal. An old `ragon web open` link lands on the sign-in page, and its
+    // code is spent either way.
+    if query.get("bridge").map(String::as_str) != Some("1") {
+        return (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    }
+    if !valid {
         return html_localized(StatusCode::UNAUTHORIZED, &access_i18n::localize(assets::LOGIN_FAILED_HTML, &headers));
     }
-    let bridge = query.get("bridge").map(String::as_str) == Some("1");
-    let token = server.new_session_with(bridge);
+    let token = server.new_session_with(true);
     redirect_with_cookie(format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", auth::SESSION_COOKIE))
 }
 
@@ -2032,10 +2057,6 @@ async fn auth_browser_session(State(server): State<Arc<Server>>, headers: Header
     }
 }
 
-pub(crate) fn audit_password_network_refusal() {
-    eprintln!("ragon web: event=signin client=web result=network_refused");
-}
-
 /// End only the account session bound to this cookie, even after its access token expires.
 pub(crate) async fn browser_logout(server: &Server, headers: &HeaderMap) -> Option<Response> {
     let cookie = auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE)?;
@@ -2133,190 +2154,8 @@ fn redirect_with_cookie(cookie: String) -> Response {
     response
 }
 
-/// The pairing form, prefilled when the link carries a code (the Devices page's QR code does). A
-/// GET never pairs anything: the person still presses Pair, so a link preview cannot spend a code.
-async fn pair_page(headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
-    let code = query.get("code").map(String::as_str).filter(|code| devices::is_pairing_code(code));
-    html_localized(StatusCode::OK, &assets::pair_page(None, code, &headers))
-}
-
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// The Devices page: this machine's session sees the paired devices and can pair or revoke one;
-/// a paired device is told to do that on the Ragon machine.
-async fn devices_page(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    let language = access_i18n::locale(&headers);
-    if !server.owner_session(&headers) {
-        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
-    }
-    let state = &server.config.state_dir;
-    let phone = if server.config.phone_admin.is_some() { devices::Phone::Offer } else { devices::Phone::Hidden };
-    html(
-        StatusCode::OK,
-        &devices::owner_page_with_phone_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
-    )
-}
-
-async fn devices_js(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    if !server.owner_session(&headers) {
-        return text(StatusCode::FORBIDDEN, "Only a session opened on the Ragon machine itself may load /devices.js.\n");
-    }
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::DEVICES_JS).into_response()
-}
-
-/// How long `ragon-admin remote code --bundle-file` may take to mint a key.
-const PHONE_BUNDLE_SECONDS: u64 = 60;
-
-/// Mints a one-use setup key for a phone through `ragon-admin remote code --bundle-file` and shows
-/// it as a QR code (REMOTE_ACCESS §4.2). The bundle file is private to this user, read once and
-/// removed; the key never reaches a log or a URL, and the page answers directly, not by redirect.
-async fn devices_phone(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    let language = access_i18n::locale(&headers);
-    if !server.owner_session(&headers) {
-        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
-    }
-    let state = &server.config.state_dir;
-    let Some(admin) = server.config.phone_admin.clone() else {
-        return html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs()));
-    };
-    let file = state.join(format!("phone-bundle-{}-{}.json", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
-    let _ = std::fs::create_dir_all(state);
-    let outcome = mint_phone_bundle(&admin, &file).await;
-    let _ = std::fs::remove_file(&file);
-    let (status, phone) = match &outcome {
-        Ok(bundle) => (StatusCode::OK, devices::Phone::Bundle(bundle)),
-        Err(reason) => (StatusCode::BAD_GATEWAY, devices::Phone::Failed(reason)),
-    };
-    html_localized(
-        status,
-        &devices::owner_page_with_phone_in(language, &auth::load_devices(state), &server.config.lan_names, None, None, now_secs(), &phone),
-    )
-}
-
-pub(crate) async fn mint_phone_bundle(admin: &Path, file: &Path) -> Result<devices::PhoneBundle, String> {
-    let mut command = tokio::process::Command::new(admin);
-    command
-        .args(["remote", "code", "--bundle-file"])
-        .arg(file)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let run = tokio::time::timeout(Duration::from_secs(PHONE_BUNDLE_SECONDS), command.status()).await;
-    match run {
-        Err(_) => return Err("Minting the setup key took too long; run ragon-admin remote status on this machine.".to_string()),
-        Ok(Err(err)) => return Err(format!("Could not run ragon-admin: {err}")),
-        Ok(Ok(status)) if !status.success() => {
-            return Err("ragon-admin could not mint a setup key; run ragon-admin remote status on this machine.".to_string());
-        }
-        Ok(Ok(_)) => {}
-    }
-    let text = std::fs::read_to_string(file).map_err(|err| format!("The setup key's file could not be read: {err}"))?;
-    devices::PhoneBundle::parse(&text).ok_or_else(|| "ragon-admin wrote a bundle the page does not understand.".to_string())
-}
-
-/// A new pairing code, shown with its QR codes. Answered with the page itself (not a redirect),
-/// so the code is never in a URL on this machine.
-async fn devices_pair(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    let language = access_i18n::locale(&headers);
-    if !server.owner_session(&headers) {
-        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
-    }
-    let state = &server.config.state_dir;
-    let lan_names = &server.config.lan_names;
-    if lan_names.is_empty() {
-        return html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, None, None, now_secs()));
-    }
-    match auth::issue_pairing_code(state) {
-        Ok(code) => {
-            let pairing = devices::Pairing { code: &code, port: server.config.port, lan_names };
-            html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, Some(&pairing), None, now_secs()))
-        }
-        Err(err) => {
-            let notice = format!("Could not write a pairing code: {err}");
-            html_localized(StatusCode::INTERNAL_SERVER_ERROR, &devices::owner_page_in(language, &auth::load_devices(state), lan_names, None, Some(&notice), now_secs()))
-        }
-    }
-}
-
-/// Revokes one device by its id; its next request is refused.
-async fn devices_revoke(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
-    let language = access_i18n::locale(&headers);
-    if !server.owner_session(&headers) {
-        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
-    }
-    let state = &server.config.state_dir;
-    let id = form.get("device").map(String::as_str).unwrap_or_default();
-    let known = auth::load_devices(state).iter().any(|device| device.id == id);
-    let notice = if !known {
-        Some("No paired device has that id.".to_string())
-    } else {
-        match auth::revoke_device_by_id(state, id) {
-            Ok(_) => None,
-            Err(err) => Some(format!("Could not revoke it: {err}")),
-        }
-    };
-    if notice.is_none() {
-        return (StatusCode::SEE_OTHER, [(header::LOCATION, "/devices")]).into_response();
-    }
-    html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
-}
-
-/// Narrows a device to watching other devices' threads, or gives it control again (SYNC §5.1).
-async fn devices_scope(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
-    let language = access_i18n::locale(&headers);
-    if !server.owner_session(&headers) {
-        return html_localized(StatusCode::FORBIDDEN, &devices::device_page_in(language));
-    }
-    let state = &server.config.state_dir;
-    let id = form.get("device").map(String::as_str).unwrap_or_default();
-    let notice = match form.get("scope").map(String::as_str).and_then(auth::Scope::parse) {
-        None => Some("A scope is control or watch.".to_string()),
-        Some(scope) => match auth::set_scope(state, id, scope) {
-            Ok(changed) if changed.is_empty() => Some("No paired device has that id.".to_string()),
-            Ok(_) => None,
-            Err(err) => Some(format!("Could not change it: {err}")),
-        },
-    };
-    if notice.is_none() {
-        return (StatusCode::SEE_OTHER, [(header::LOCATION, "/devices")]).into_response();
-    }
-    html_localized(StatusCode::OK, &devices::owner_page_in(language, &auth::load_devices(state), &server.config.lan_names, None, notice.as_deref(), now_secs()))
-}
-
-/// The pairing form: a code from `ragon web pair` and a name for this device.
-async fn pair(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
-    let code = form.get("code").map(|code| code.trim().to_string()).unwrap_or_default();
-    let name = form.get("name").map(String::as_str).unwrap_or_default();
-    let state = &server.config.state_dir;
-    // On a home with an account a messenger bridge pairs through that account (a binding and its
-    // key, AUTH §14.1), never as a device: no cookie it could keep without one. Devices paired
-    // before stay until their migration revokes them.
-    if ask::is_bridge_device(name) && server.served_account().is_some() {
-        return page_refusal(StatusCode::FORBIDDEN, &headers, "/pair", BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
-    }
-    let outcome = auth::take_pairing_code_outcome(state, &code);
-    if outcome == auth::CodeOutcome::Valid {
-        server.pairing_failures.store(0, Ordering::Relaxed);
-        return match auth::add_device(state, name) {
-            Ok((_, token)) => redirect_with_cookie(format!(
-                "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}",
-                auth::DEVICE_COOKIE
-            )),
-            Err(err) => page_refusal(StatusCode::INTERNAL_SERVER_ERROR, &headers, "/pair", &format!("Could not record the device: {err}\n")),
-        };
-    }
-    // Ten wrong codes withdraw every pending one: guessing eight digits takes far more.
-    server.pairing_failed();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let language = access_i18n::locale(&headers);
-    let message = match outcome {
-        auth::CodeOutcome::Expired => access_i18n::text("access.pair.expiredCode", language).to_string(),
-        _ => access_i18n::text("access.pair.wrongCode", language).to_string(),
-    };
-    html_localized(StatusCode::UNAUTHORIZED, &assets::pair_page(Some(&message), None, &headers))
 }
 
 /// A file name a browser sent, made safe to write: its last component, printable, not hidden.
