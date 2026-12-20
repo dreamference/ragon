@@ -650,4 +650,159 @@ mod tests {
             json!([["keyed", "API key required"]])
         );
     }
+
+    /// An engine whose behaviour the test steers: it can hold every call until
+    /// released, return a huge body, or return nothing.
+    struct Steered {
+        id: &'static str,
+        calls: Arc<AtomicUsize>,
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+        content_len: usize,
+        empty: bool,
+    }
+
+    #[async_trait]
+    impl Engine for Steered {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn categories(&self) -> &'static [Category] {
+            &[Category::General]
+        }
+        fn needs_key(&self) -> bool {
+            false
+        }
+        async fn search(&self, q: &Query, _: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = &self.gate {
+                let _ = gate.acquire().await.unwrap();
+            }
+            if self.empty {
+                return Ok(vec![]);
+            }
+            Ok(vec![RawResult::new(
+                "https://example.org/a",
+                "title",
+                format!("{}{}", q.q, "x".repeat(self.content_len)),
+                self.id,
+                Category::General,
+            )])
+        }
+    }
+
+    fn steered(content_len: usize, empty: bool) -> (Box<dyn Engine>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let e = Steered {
+            id: "steered",
+            calls: calls.clone(),
+            gate: None,
+            content_len,
+            empty,
+        };
+        (Box::new(e), calls)
+    }
+
+    async fn ask(client: &reqwest::Client, base: &str, q: &str) -> reqwest::Response {
+        client
+            .get(format!("{base}/search"))
+            .query(&[("q", q), ("format", "json")])
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_fifth_concurrent_search_is_refused_as_busy_and_the_slot_frees_afterwards() {
+        // One engine runs one search at a time, so each held request selects its own engine.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let engines: Vec<Box<dyn Engine>> = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|id| {
+                Box::new(Steered {
+                    id,
+                    calls: calls.clone(),
+                    gate: Some(gate.clone()),
+                    content_len: 0,
+                    empty: false,
+                }) as Box<dyn Engine>
+            })
+            .collect();
+        let (base, client) = serve(engines).await;
+        let held: Vec<_> = (0..4)
+            .map(|i| {
+                let (c, b) = (client.clone(), base.clone());
+                let id = ["a", "b", "c", "d"][i];
+                tokio::spawn(async move {
+                    c.get(format!("{b}/search"))
+                        .query(&[("q", "held"), ("format", "json"), ("engines", id)])
+                        .send()
+                        .await
+                        .unwrap()
+                        .status()
+                })
+            })
+            .collect();
+        while calls.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let busy = ask(&client, &base, "fifth").await;
+        assert_eq!(busy.status(), 429);
+        assert_eq!(busy.json::<Value>().await.unwrap()["error"], "Search busy");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            4,
+            "a refused search never reaches an engine"
+        );
+        gate.add_permits(100);
+        for h in held {
+            assert_eq!(h.await.unwrap(), 200);
+        }
+        assert_eq!(ask(&client, &base, "after").await.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn an_empty_reply_is_never_cached_but_a_row_is() {
+        let (empty, empty_calls) = steered(0, true);
+        let (base, client) = serve(vec![empty]).await;
+        for _ in 0..2 {
+            let body: Value = ask(&client, &base, "none").await.json().await.unwrap();
+            assert_eq!(body["results"], json!([]));
+        }
+        assert_eq!(empty_calls.load(Ordering::SeqCst), 2);
+
+        // A reply with a row is kept for the next identical query.
+        let (small, small_calls) = steered(10, false);
+        let (base, client) = serve(vec![small]).await;
+        for _ in 0..2 {
+            assert_eq!(ask(&client, &base, "small").await.status(), 200);
+        }
+        assert_eq!(small_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_full_cache_drops_its_oldest_entry_to_admit_a_new_one() {
+        let (engine, calls) = steered(0, false);
+        let (base, client) = serve(vec![engine]).await;
+        for i in 0..64 {
+            ask(&client, &base, &format!("q{i}")).await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 64);
+        // The 65th distinct query evicts the entry that expires first (q0).
+        ask(&client, &base, "q64").await;
+        assert_eq!(calls.load(Ordering::SeqCst), 65);
+        ask(&client, &base, "q64").await;
+        ask(&client, &base, "q63").await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            65,
+            "newer entries stay cached"
+        );
+        ask(&client, &base, "q0").await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            66,
+            "the oldest entry was evicted"
+        );
+    }
 }
