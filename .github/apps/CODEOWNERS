@@ -176,6 +176,7 @@
 /scripts/amd_linux_release_check.sh             @dreamference/release
 /scripts/amd_linux_release_check.ids            @dreamference/release
 /tests/test_amd_linux_ci.py                    @dreamference/release
+/tests/test_ci_path_selection.py               @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release

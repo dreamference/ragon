@@ -81,10 +81,19 @@ def test_the_workflow_never_runs_on_a_pull_request_and_only_on_rel11_branches() 
     assert set(triggers) == {"push", "workflow_dispatch"}
     assert triggers["push"] == {"branches": ["rel11/**"]}
     assert flow["permissions"] == {"contents": "read"}
-    assert set(flow["jobs"]) == {"sidecars", "sidecars-unrun"}
-    # Every job, the non-blocking extra too, stays on the box's runner with a bounded run and a
+    assert set(flow["jobs"]) == {"select", "sidecars", "sidecars-unrun"}
+    selector = flow["jobs"]["select"]
+    assert selector["uses"] == "./.github/workflows/amd-linux-platform.yml"
+    assert selector["with"] == {"selector_only": True}
+    assert flow["jobs"]["sidecars"]["needs"] == "select"
+    # The extra runs after a failed sidecar job, but not when the selector skips the run or it is cancelled.
+    unrun = flow["jobs"]["sidecars-unrun"]
+    assert unrun["needs"] == ["select", "sidecars"]
+    assert unrun["if"] == "${{ !cancelled() && needs.select.outputs.run == 'true' }}"
+    # Every box job, the non-blocking extra too, stays on the box's runner with a bounded run and a
     # checkout that keeps no credentials.
-    for job in flow["jobs"].values():
+    for name in ("sidecars", "sidecars-unrun"):
+        job = flow["jobs"][name]
         assert job["runs-on"] == ["self-hosted", "windows", "rel11-win"]
         assert job["timeout-minutes"] <= 180
         checkout = job["steps"][0]
