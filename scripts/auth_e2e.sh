@@ -251,7 +251,7 @@ else
 fi
 driven E8 "ragon web over HTTP (WEAK: page script not executed): login page, login API, Account page and its API" "$PRIMARY" "$H web $RUN"
 step E9 "Forgejo sign-in through the accounts service; Forgejo's API names the user" "$PRIMARY" "$H forgejo $RUN"
-step E10 "a Night Shift task is queued as the user; its record names the owner (WEAK: queued in the run's queue, not run)" "$PRIMARY" "$H night $RUN"
+step E10 "a Night Shift task is queued as the user; its record names the owner (queued, then run once by the real ragon night run -> ragon exec)" "$PRIMARY" "$H night $RUN"
 e11
 
 # --- E14: a bad credential refused on both nodes (and no credential, per auth_enforce); the gates'
