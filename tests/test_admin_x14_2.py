@@ -230,3 +230,37 @@ def test_chat_repos_full_access_preserves_other_settings(
     off_res = _run("chat.repos.full-access", {"on": False})
     assert off_res["ok"] is True
     assert off_res["fields"] == {"previous": True, "on": False, "changed": True}
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_supervised_telegram_bridge_is_seen_without_systemd(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    """Audit row 25: with no systemd, a configured, running supervised bridge still shows."""
+    import shutil
+    import sys
+
+    from dreamference.audit.egress_audit import EgressAudit
+
+    node = tmp_path / "Ragon"
+    (node / "bridge-telegram").mkdir(parents=True)
+    (node / "node").mkdir()
+    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    monkeypatch.setattr(
+        AdminChatActions, "TELEGRAM_GET_ME", lambda root, tok: {"id": 9, "username": "bot"}
+    )
+    monkeypatch.setattr(shutil, "which", lambda *a, **k: None)
+    if windows:
+        monkeypatch.setattr(sys, "platform", "win32")
+    assert AdminRunner._read_bridges()["telegram"] is False
+    assert EgressAudit.declared_exceptions() == []
+
+    assert _run("chat.telegram.setup", {"botToken": "123456:ABCDEF-test-token"})["ok"] is True
+    assert (node / "secrets" / "telegram-bot-token").is_file()
+    # Configured but the supervisor does not run it: still off.
+    assert AdminRunner._read_bridges()["telegram"] is False
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
+    )
+    assert AdminRunner._read_bridges()["telegram"] is True
+    assert any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())

@@ -865,6 +865,26 @@ class EgressAudit:
         return False
 
     @classmethod
+    def supervised_telegram_running(cls) -> bool:
+        r"""Whether the supervised `bridge-telegram` sidecar has a token and is running.
+
+        A supervised node (`$RAGON_NODE_DIR`, or `%ProgramData%\\Ragon` on Windows) has no systemd
+        user unit to read: the supervisor's `sidecars-state.json` says whether the bridge runs.
+        """
+        from dreamference.chat.telegram_bridge_sidecar import SIDECAR_ID, TelegramBridgeSidecar
+
+        raw = os.environ.get("RAGON_NODE_DIR", "").strip()
+        if not raw and sys.platform.startswith("win"):
+            raw = str(Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "Ragon")
+        if not raw:
+            return False
+        node_dir = Path(raw)
+        data_dir = node_dir / SIDECAR_ID
+        return TelegramBridgeSidecar.has_configured_token(data_dir, (node_dir,)) and bool(
+            TelegramBridgeSidecar.sidecar_running_in_state(node_dir / "node", SIDECAR_ID)
+        )
+
+    @classmethod
     def _chat_file(cls, name: str) -> dict[str, Any]:
         """One of the messenger bridge's JSON files in `$CODEX_HOME/chat`; empty when absent or unreadable."""
         from dreamference.runner.codex_installer import CodexInstaller
@@ -1024,6 +1044,14 @@ class EgressAudit:
             for unit in units
         ]
 
+    @staticmethod
+    def _telegram_line() -> str:
+        return (
+            f"Telegram bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to Telegram's Bot "
+            f"API, outside this trace. "
+            "`ragon chat telegram off` or `ragon chat stop` turns it off."
+        )
+
     @classmethod
     def _bridge_exceptions(cls) -> list[str]:
         """Declared exceptions for phone bridges enabled on a primary or single node."""
@@ -1045,12 +1073,10 @@ class EgressAudit:
                     f"outside this trace. "
                     f"`ragon signal remove --name {name}` turns it off."
                 )
-        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured():
-            lines.append(
-                f"Telegram bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to Telegram's Bot "
-                f"API, outside this trace. "
-                "`ragon chat telegram off` or `ragon chat stop` turns it off."
-            )
+        if (
+            cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured()
+        ) or cls.supervised_telegram_running():
+            lines.append(cls._telegram_line())
         if cls._unit_enabled(CHAT_UNIT, user=True) and cls._chat_file("discord.json").get("token"):
             lines.append(
                 f"Discord bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to "
@@ -1127,7 +1153,8 @@ class EgressAudit:
             List[str]: One line per enabled exception; empty when there is none.
         """
         if shutil.which("systemctl") is None:
-            return []
+            # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
+            return [cls._telegram_line()] if cls.supervised_telegram_running() else []
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
