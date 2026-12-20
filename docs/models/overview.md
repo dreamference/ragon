@@ -39,7 +39,7 @@ ragon-serve explicitly.
 
 What it gives you:
 
-- **Paged KV cache and four conversations at once**: `ragon-serve` uses a paged KV pool by default, supporting the model's full 262,144-token window and giving each of four concurrent sessions a 196,608-token context in the default setup. A fourth task, a phone chat or the desktop app's second window does not queue behind the others.
+- **Paged KV cache and ten conversations at once**: `ragon-serve` uses a paged KV pool by default, supporting the model's full 262,144-token window and giving each of ten concurrent sessions (a batch of eight at a time) up to a 196,608-token context in the default setup, drawn from a shared pool of pages. A fourth task, a phone chat or the desktop app's second window does not queue behind the others.
 - **Copy-on-write true fork**: branching a conversation or running parallel attempts shares existing KV pages copy-on-write instead of reading the prompt again (`0.630 s` base first token at `10K x 8` on DGX Spark; `0.483 s` batch-gap candidate in final testing vs `0.606 s` on SGLang; final figures come with the release).
 - **Single-session scratch trim on Windows HIP**: starting the Windows HIP server with `--sessions 1` omits side-prefill scratch buffers that only multi-session servers use (in final testing on the release head).
 - **Memory sized at start** from what the machine has free (see [Memory](#memory)), with a plain-words start refusal on **32 GiB** hosts.
@@ -73,7 +73,7 @@ never switches engine by itself.
 #### Memory
 
 ragon-serve plans its whole footprint before it allocates anything: the weights, scratch space, a
-fixed part for each of the four conversations, the drafter, and the pool of pages that holds their
+fixed part for each of the ten conversations, the drafter, and the pool of pages that holds their
 contexts. The pool takes what is free at that moment, so the same release sizes itself differently on
 a machine with the desktop session closed and on one with a browser and other services resident.
 `ragon-admin server start` runs the same plan first and refuses to start, naming the shortfall, when the
@@ -94,7 +94,7 @@ What this means in practice:
 `ragon-admin status` shows the running engine, its commit, the number of conversations
 (sessions) and the batch, and whether the KV cache is paged.
 
-<!-- TODO: host memory in use while serving at four sessions (measured), and the free-memory
+<!-- TODO: host memory in use while serving at ten sessions (measured), and the free-memory
      figure below which the start is refused. -->
 
 #### Prefix sharing and its privacy scope
@@ -142,10 +142,10 @@ SGLang keeps its own limits and settings, below.
 | What you see | What it means | What to do |
 |---|---|---|
 | `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB | The machine has 32 GiB and is not a Mac (a 32 GB Mac starts with a warning) | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
-| `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | The plan for four conversations at 196,608 tokens, plus the load peak, does not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
+| `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | The plan for ten conversations at 196,608 tokens, plus the load peak, does not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
 | `server start` reports a failed NVFP4 or tool-call check and prints the way back | The engine started but its output failed a check | Run the printed `--engine sglang` command, and report it with `ragon-admin server logs` |
 | A request is answered with HTTP 503 and a `host_memory_low` reason | The machine is nearly out of memory; the server refuses new work to protect the host | Free memory and retry; the work already running continues |
-| A new conversation waits | Four are already running (or kept warm) | It starts when one finishes; recently used conversations are protected for 30 seconds |
+| A new conversation waits | Ten are already running (or kept warm) | It starts when one finishes; recently used conversations are protected for 30 seconds |
 | Which engine is running? | | `ragon-admin status` |
 | Logs | | `ragon-admin server logs` |
 
