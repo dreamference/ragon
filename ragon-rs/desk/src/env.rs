@@ -135,3 +135,103 @@ pub(crate) mod testing {
         format!("{}  {name}\n", fetch::sha256_hex(bytes))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The process environment is shared; one test at a time edits it.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    const VARS: [&str; 4] =
+        ["RAGON_DESK_RELEASE_BASE", "RAGON_RELEASE_REPO", "RAGON_DESK_INDEX_BASE", "RAGON_DESK_AUTOFETCH"];
+
+    /// Runs `body` with exactly `set` of the desk variables set, then restores them.
+    fn with_vars(set: &[(&str, &str)], body: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let saved: Vec<_> = VARS.iter().map(|name| (*name, std::env::var_os(name))).collect();
+        for name in VARS {
+            unsafe { std::env::remove_var(name) };
+        }
+        for (name, value) in set {
+            unsafe { std::env::set_var(name, value) };
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        for (name, value) in saved {
+            match value {
+                Some(value) => unsafe { std::env::set_var(name, value) },
+                None => unsafe { std::env::remove_var(name) },
+            }
+        }
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn built() -> Option<Env> {
+        let home = std::env::temp_dir();
+        match Env::from_process(&home, None) {
+            Ok(env) => Some(env),
+            Err(_) => None, // a platform without a desk bundle
+        }
+    }
+
+    #[test]
+    fn from_process_defaults_to_the_latest_release_of_the_public_repository() {
+        with_vars(&[], || {
+            let Some(env) = built() else { return };
+            assert_eq!(env.release_base, format!("https://github.com/{RELEASE_REPO}/releases/latest/download"));
+            assert_eq!(env.index_base, "https://pypi.org/pypi");
+            assert!(env.auto_fetch);
+            assert!(env.verifier.is_none(), "no verifier was given, so a network install stays refused");
+        });
+    }
+
+    #[test]
+    fn from_process_reads_the_repository_and_mirror_variables() {
+        with_vars(&[("RAGON_RELEASE_REPO", "org/fork")], || {
+            let Some(env) = built() else { return };
+            assert_eq!(env.release_base, "https://github.com/org/fork/releases/latest/download");
+        });
+        // An empty value counts as unset; a mirror wins over the repository and loses its trailing slashes.
+        with_vars(&[("RAGON_RELEASE_REPO", ""), ("RAGON_DESK_RELEASE_BASE", ""), ("RAGON_DESK_INDEX_BASE", "")], || {
+            let Some(env) = built() else { return };
+            assert_eq!(env.release_base, format!("https://github.com/{RELEASE_REPO}/releases/latest/download"));
+            assert_eq!(env.index_base, "https://pypi.org/pypi");
+        });
+        with_vars(
+            &[
+                ("RAGON_RELEASE_REPO", "org/fork"),
+                ("RAGON_DESK_RELEASE_BASE", "http://mirror.test/rel//"),
+                ("RAGON_DESK_INDEX_BASE", "http://mirror.test/pypi/"),
+            ],
+            || {
+                let Some(env) = built() else { return };
+                assert_eq!(env.release_base, "http://mirror.test/rel");
+                assert_eq!(env.index_base, "http://mirror.test/pypi");
+            },
+        );
+    }
+
+    #[test]
+    fn only_a_zero_switches_the_first_use_fetch_off() {
+        for (value, expected) in [("0", false), ("1", true), ("", true), ("false", true)] {
+            with_vars(&[("RAGON_DESK_AUTOFETCH", value)], || {
+                let Some(env) = built() else { return };
+                assert_eq!(env.auto_fetch, expected, "RAGON_DESK_AUTOFETCH={value:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn asset_names_follow_the_target_triple_and_the_desk_root_sits_under_the_home() {
+        let env = testing::env(Path::new("/h"), false, "http://x");
+        assert_eq!(env.archive_name(), "ragon-desk-x86_64-unknown-linux-gnu.tar.zst");
+        assert_eq!(env.sums_name(), "ragon-x86_64-unknown-linux-gnu.sha256sums");
+        assert_eq!(env.desk_root(), Path::new("/h").join("desk"));
+        if let Some(target) = host_target() {
+            assert!(["unknown-linux-gnu", "apple-darwin", "pc-windows-msvc"].iter().any(|system| target.ends_with(system)));
+            assert!(target.starts_with("x86_64-") || target.starts_with("aarch64-"));
+        }
+    }
+}
