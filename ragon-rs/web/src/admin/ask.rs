@@ -489,7 +489,7 @@ impl Conversations {
     pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
-        Self::keep(held, question, answer, review);
+        self.keep(held, question, answer, review);
     }
 
     /// `remember` for an answer that offers the held review `from` again (`HELD_AGAIN`, a repeat after a
@@ -502,11 +502,11 @@ impl Conversations {
         if !held.review.as_ref().is_some_and(|current| current.id == from && current.user_id == user_id) {
             return false;
         }
-        Self::keep(held, question, answer, review);
+        self.keep(held, question, answer, review);
         true
     }
 
-    fn keep(held: &mut Session, question: &str, answer: &str, review: Option<Review>) {
+    fn keep(&self, held: &mut Session, question: &str, answer: &str, review: Option<Review>) {
         held.history.push_back((question.to_string(), answer.to_string()));
         let size = |history: &VecDeque<(String, String)>| history.iter().map(|(q, a)| q.len() + a.len()).sum::<usize>();
         while held.history.len() > self.history_pairs || size(&held.history) > HISTORY_BYTES {
