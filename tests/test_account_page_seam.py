@@ -33,23 +33,38 @@ NODE = shutil.which("node")
 
 
 def run_page(answers: dict, kind: str, click: str | None = None) -> dict:
-    payload = {"js": (PAGE / "account.js").read_text(), "answers": answers, "kind": kind, "click": click}
+    payload = {
+        "js": (PAGE / "account.js").read_text(),
+        "answers": answers,
+        "kind": kind,
+        "click": click,
+    }
     out = subprocess.run(
         [NODE, str(Path(__file__).parent / "account_page_harness.js")],
-        input=json.dumps(payload), capture_output=True, text=True, check=True, timeout=60,
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
     )
     return json.loads(out.stdout)
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
-def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, store, users):
+def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, store, users):  # noqa: F811
     token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
     bridge = store.mint_key("t-bob", "bridge")  # any bridge key may redeem in this unit setup
     answers = {"GET /api/admin/v1/account": {"username": "t-alice", "role": "user"}}
-    page = run_page({**answers, "POST " + V1 + "/bindings": {"once": {"code": "ABC123"}}}, "telegram", "pair-phone")
+    page = run_page(
+        {**answers, "POST " + V1 + "/bindings": {"once": {"code": "ABC123"}}},
+        "telegram",
+        "pair-phone",
+    )
     posts = [s for s in page["sent"] if s["method"] == "POST"]
     # What the page sent is what the real service accepts as a pairing request.
-    status, _, made = post_json(oauth, "/ragon/v1/bindings", {"chat_kind": posts[0]["body"]["kind"]}, token)  # the adapter maps kind -> chat_kind
+    status, _, made = post_json(
+        oauth, "/ragon/v1/bindings", {"chat_kind": posts[0]["body"]["kind"]}, token
+    )
     assert status == 200 and len(made["code"]) == 6, posts
     fields = {"code": made["code"], "chat_kind": "telegram", "chat_identity": "42"}
     redeemed = post_json(oauth, "/ragon/v1/bindings/redeem", fields, bridge)
