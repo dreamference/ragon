@@ -4,6 +4,12 @@
 name: Search service conformance
 
 on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: true
   pull_request:
   push:
     branches: [main]
@@ -12,11 +18,31 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: search-service-conformance-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      full: ${{ inputs.full || false }}
+      paths: |
+        ragon-rs/search-service/**
+        ragon-rs/airgapped/**
+        ragon-rs/Cargo.toml
+        .cargo/**
+        dreamference/**
+        setup.py
+        pyproject.toml
+        tests/conftest.py
+        tests/*sidecar*conformance*.py
+        tests/data/sidecar_conformance/**
+        .github/workflows/search-service-conformance.yml
+        README.md
+
   conformance:
+    needs: select
+    if: needs.select.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

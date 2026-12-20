@@ -17,7 +17,21 @@ permissions:
   contents: read
 
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      paths: |
+        ragon-rs/supervisor/**
+        ragon-rs/node-package/**
+        ragon-rs/search-service/**
+        ragon-rs/airgapped/**
+        ragon-rs/Cargo.toml
+        .cargo/**
+        .github/workflows/rel11-windows-sidecars.yml
+
   sidecars:
+    needs: select
+    if: needs.select.outputs.run == 'true'
     runs-on: [self-hosted, windows, rel11-win]
     timeout-minutes: 150
     env:

@@ -5,6 +5,12 @@
 name: Rust lint
 
 on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: true
   pull_request:
   push:
     branches: [main]
@@ -13,11 +19,34 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: rust-lint-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      full: ${{ inputs.full || false }}
+      paths: |
+        ragon-web-rs/**
+        ragon-code-rs/**
+        ragon-docs-rs/**
+        ragon-rs/airgapped/**
+        ragon-rs/safegit/**
+        .cargo/**
+        **/rustfmt.toml
+        **/.rustfmt.toml
+        **/clippy.toml
+        **/.clippy.toml
+        .github/workflows/rust-lint.yml
+        rustfmt.toml
+        .rustfmt.toml
+        clippy.toml
+        .clippy.toml
+
   lint:
+    needs: select
+    if: needs.select.outputs.run == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

@@ -11,46 +11,101 @@ name: AMD Linux platform
 on:
   push:
   workflow_dispatch:
+  # Other checks reuse the same conservative comparison before allocating their runners.
+  workflow_call:
+    inputs:
+      paths:
+        type: string
+        description: Newline-delimited file patterns for a caller. Empty selects the AMD tests.
+      full:
+        type: boolean
+        default: false
+    outputs:
+      run:
+        value: ${{ jobs.select.outputs.run }}
 
 permissions:
   contents: read
 
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - id: paths
+        name: Select affected checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL: ${{ inputs.full || github.event_name == 'workflow_dispatch' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PATTERNS: ${{ inputs.paths }}
+          AMD_PATHS: |
+            dreamference/**
+            tests/test_*amd*.py
+            tests/test_*strix*.py
+            tests/test_ragon_serve_engine.py
+            tests/node_gate_provenance.py
+            tests/conftest.py
+            scripts/amd_linux_*
+            scripts/node_gate_evidence.sh
+            scripts/node_gate_probes/**
+            scripts/package_ragon.sh
+            scripts/pin_ragon_serve_image.py
+            .github/workflows/amd-linux-platform.yml
+            .github/workflows/build-clients.yml
+            .github/workflows/release-build.yml
+            install.sh
+            setup.py
+            pyproject.toml
+            README.md
+        shell: python
+        run: |
+          import fnmatch
+          import json
+          import os
+          import subprocess
+
+          env = os.environ
+          base, head = env["BASE"], env["HEAD"]
+          run = True
+          if env["FULL"] != "true" and base and base != "0" * 40:
+              comparison = subprocess.run(
+                  ["gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/compare/{base}...{head}"],
+                  capture_output=True,
+              )
+              if comparison.returncode == 0:
+                  try:
+                      diff = json.loads(comparison.stdout)
+                      files = diff["files"]
+                      # Only PRs use a three-dot comparison on divergent histories.
+                      statuses = ("ahead", "diverged") if env["GITHUB_EVENT_NAME"] == "pull_request" else ("ahead",)
+                      if diff["status"] in statuses and isinstance(files, list) and 0 < len(files) < 300:
+                          names = [name for f in files for name in (f["filename"], f.get("previous_filename", f["filename"]))]
+                          patterns = (env["PATTERNS"] or env["AMD_PATHS"]).split()
+                          patterns.append(".github/workflows/amd-linux-platform.yml")
+                          run = any(fnmatch.fnmatchcase(name, pattern) for name in names for pattern in patterns)
+                  except (KeyError, TypeError, ValueError):
+                      pass  # An incomplete comparison must run the check.
+          with open(env["GITHUB_OUTPUT"], "a") as output:
+              print(f"run={str(run).lower()}", file=output)
+
   platform-tests:
+    needs: select
+    if: needs.select.outputs.run == 'true' && !inputs.paths
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Check feature-push paths
-        id: paths
-        if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main' && !startsWith(github.ref_name, 'next/') && !startsWith(github.ref_name, 'release/') && !startsWith(github.ref_name, 'train/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          if [[ "$BEFORE" == 0000000000000000000000000000000000000000 ]]; then
-            exit 0
-          fi
-          # Missing history and truncated comparisons take the full test path.
-          if gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" > changes.json &&
-             jq -e '(.status == "ahead") and (.files | type == "array" and length < 300)' changes.json >/dev/null; then
-            if jq -e 'all(.files[] | (.filename, .previous_filename // empty);
-              test("^((dreamference|tests|scripts|\\.github/workflows)/|install\\.sh$|setup\\.py$|pyproject\\.toml$)") | not)' changes.json >/dev/null; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        if: steps.paths.outputs.skip != 'true'
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        if: steps.paths.outputs.skip != 'true'
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: setup.py
       - name: Install
-        if: steps.paths.outputs.skip != 'true'
         run: pip install -e ".[dev]" pytest
       - name: Platform tests
-        if: steps.paths.outputs.skip != 'true'
         # Every test file whose name says it is about AMD or Strix Halo, found by name, so a later
         # branch's new test file runs here with no edit to this workflow. Each runs with no GPU,
         # Docker or AMD hardware: fake sysfs and KFD trees, stubs and generated fixtures.
@@ -59,5 +114,4 @@ jobs:
           echo "AMD Linux test files: ${files[*]}"
           python -m pytest "${files[@]}" -q
       - name: Release check script
-        if: steps.paths.outputs.skip != 'true'
         run: bash -n scripts/amd_linux_release_check.sh
