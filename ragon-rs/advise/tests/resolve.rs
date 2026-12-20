@@ -19,7 +19,7 @@ fn run(config: Option<&str>, remembered: Option<&str>, paired: &[Peer], browsed:
 }
 
 #[test]
-fn config_wins_then_remembered_then_paired_then_browse() {
+fn config_wins_then_remembered_then_paired() {
     let paired = [peer("coder", false), peer("adv-a", true), peer("adv-b", true), peer("named", false)];
     let (r, browses) = run(Some("named"), Some("adv-b"), &paired, &[]);
     assert_eq!((r.unwrap().source, browses), (Source::Config, 0));
@@ -29,15 +29,29 @@ fn config_wins_then_remembered_then_paired_then_browse() {
     let (r, _) = run(None, None, &paired, &[]);
     let r = r.unwrap();
     assert_eq!((r.peer.name.as_str(), r.source), ("adv-a", Source::Paired), "more than one match: the first paired one");
-    let (r, browses) = run(None, None, &[peer("coder", false)], &[peer("far", true)]);
-    assert_eq!((r.unwrap().source, browses), (Source::Browse, 1));
+}
+
+/// AD1 F1: an advertisement is unauthenticated, so a browsed node is never chosen, whether it is
+/// found by `advisor=1` or by the configured or remembered name; it is only suggested.
+#[test]
+fn ad1_f1_a_browsed_node_is_never_the_advisor() {
+    let far = [peer("far", true)];
+    let (r, _) = run(None, None, &[peer("coder", false)], &far);
+    assert!(r.is_none(), "an unpaired advertiser must not resolve");
+    let (r, _) = run(Some("far"), Some("far"), &[], &far);
+    assert!(r.is_none(), "a configured or remembered name that is not paired must not resolve through the browse");
+    let browse = || far.to_vec();
+    let inputs = Inputs { config_node: None, remembered: None, paired: &[], browse: &browse };
+    assert_eq!(suggest(&inputs).map(|p| p.name), Some("far".to_string()));
+    let text = status_with(None, Level::Auto, suggest(&inputs).as_ref());
+    assert!(text.contains("advisor node: none") && text.contains("not paired"), "{text}");
 }
 
 #[test]
-fn a_name_that_is_nowhere_falls_through_and_the_browse_runs_once() {
-    let (r, browses) = run(Some("ghost"), Some("ghost2"), &[], &[peer("far", true)]);
-    assert_eq!(r.unwrap().peer.name, "far");
-    assert_eq!(browses, 1);
+fn a_name_that_is_nowhere_falls_through_to_the_next_source() {
+    let (r, browses) = run(Some("ghost"), Some("ghost2"), &[peer("adv", true)], &[]);
+    assert_eq!(r.unwrap().peer.name, "adv");
+    assert_eq!(browses, 0, "resolve never browses");
 }
 
 #[test]
@@ -45,7 +59,7 @@ fn adv_n2_no_advisor_resolvable_means_none_no_hooks_and_no_delay() {
     let started = Instant::now();
     let (r, browses) = run(None, None, &[peer("coder", false)], &[peer("other", false)]);
     assert!(r.is_none());
-    assert_eq!(browses, 1);
+    assert_eq!(browses, 0);
     assert!(started.elapsed().as_secs() < 2);
     assert!(hook_registration(r.as_ref(), Level::Auto, "ragon", 210).is_empty());
     let text = status(r.as_ref(), Level::Auto);

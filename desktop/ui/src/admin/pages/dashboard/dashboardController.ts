@@ -490,9 +490,11 @@ export class DashboardController {
       const parsed = parseSummaryAnswer(probeNode, this.transport.primary, answer);
       this.cardsMap.set(node.id, parsed.card);
       if (node.id === this.transport.primary) this.fleetTags = parsed.fleetTags;
+      this.finishFleetRead(`node:${node.id}`, this.loadVersion, "complete");
     } catch {
       const offlineCard = { ...placeholderCard(node, this.transport.primary), status: "offline" as const, up: false, state: "offline" as const };
       this.cardsMap.set(node.id, offlineCard);
+      this.finishFleetRead(`node:${node.id}`, this.loadVersion, "failed");
     }
     this.emit();
   }

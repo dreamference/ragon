@@ -3697,7 +3697,7 @@ fn cap_markdown(markdown: String, max_tokens: usize) -> (String, bool) {
     let budget = max_tokens.saturating_sub(CONTINUED_MARKER.len());
     let mut cut = markdown.floor_char_boundary(budget);
     // Prefer a nearby newline or space so we do not slice mid-word when avoidable.
-    let lookback_start = cut.saturating_sub(120);
+    let lookback_start = markdown.floor_char_boundary(cut.saturating_sub(120));
     if let Some(rel) = markdown[lookback_start..cut].rfind(['\n', ' ']) {
         let candidate = lookback_start + rel;
         if candidate > 0 {
@@ -6267,6 +6267,16 @@ mod tests {
         let filtered_text = filtered["content"][0]["text"].as_str().unwrap();
         assert!(filtered_text.contains("[error][security] CSP blocked"));
         assert!(!filtered_text.contains("minor info"));
+    }
+
+    #[test]
+    fn cap_markdown_does_not_panic_when_the_lookback_start_is_inside_a_character() {
+        // 100 three-byte characters, then two-byte ones: the cut lands at byte 302, and 302 - 120
+        // = 182 is inside a three-byte character.
+        let text = format!("{}{}", "\u{4e16}".repeat(100), "\u{e9}".repeat(100));
+        let (capped, truncated) = cap_markdown(text, 315);
+        assert!(truncated);
+        assert!(capped.ends_with(CONTINUED_MARKER));
     }
 
     #[test]

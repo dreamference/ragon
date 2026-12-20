@@ -2,8 +2,8 @@
 //! (specs/DREAMFERENCE_RAGON_ADVISOR_NODE.md sections 2, 3.6 and 5.4).
 //!
 //! The advisor is resolved apart from the coder, first match wins: `advisor.node` in the user's
-//! config, the node remembered from the last session, the paired nodes that advertise `advisor=1`,
-//! then one browse. No match means no advisor and the session runs as before (ADV-N2): nothing is
+//! config, the node remembered from the last session, the paired nodes that advertise `advisor=1`;
+//! a browse only suggests an unpaired one (AD1 F1). No match means no advisor and the session runs as before (ADV-N2): nothing is
 //! registered, nothing is printed, and the only cost is the resolution itself.
 use crate::hook::Level;
 use serde_json::{Value, json};
@@ -23,7 +23,6 @@ pub enum Source {
     Config,
     Remembered,
     Paired,
-    Browse,
 }
 
 impl Source {
@@ -32,7 +31,6 @@ impl Source {
             Source::Config => "advisor.node in the config",
             Source::Remembered => "remembered from the last session",
             Source::Paired => "a paired node that advertises advisor=1",
-            Source::Browse => "found by browsing the network",
         }
     }
 }
@@ -43,8 +41,8 @@ pub struct Resolved {
     pub source: Source,
 }
 
-/// What the client knows when it resolves. `browse` is called at most once, and only when the
-/// three earlier sources found nothing; the caller bounds it (2 seconds, ADV-N2).
+/// What the client knows when it resolves. `paired` is the nodes whose identity is pinned. `browse`
+/// is read only by [`suggest`]; the caller bounds it (2 seconds, ADV-N2).
 pub struct Inputs<'a> {
     pub config_node: Option<&'a str>,
     pub remembered: Option<&'a str>,
@@ -57,28 +55,24 @@ fn named<'a>(peers: &'a [Peer], name: &str) -> Option<&'a Peer> {
     (!name.is_empty()).then(|| peers.iter().find(|p| p.name.eq_ignore_ascii_case(name))).flatten()
 }
 
-/// First match wins. A configured or remembered name is looked for among the paired nodes, then in
-/// the one browse; a name that is nowhere falls through to the next source.
+/// First match wins, among the PAIRED nodes only (the node channel's pinned identities). A
+/// configured or remembered name is looked for in the paired list alone, and a name that is not
+/// paired falls through; the browse never selects a node: an advertisement is unauthenticated, so
+/// any host on the LAN could claim `advisor=1` and receive every packet (AD1 F1). See [`suggest`].
 pub fn resolve(inputs: &Inputs) -> Option<Resolved> {
-    let mut browsed: Option<Vec<Peer>> = None;
-    let mut lookup = |name: &str| -> Option<Peer> {
-        if let Some(peer) = named(inputs.paired, name) {
-            return Some(peer.clone());
-        }
-        let found = browsed.get_or_insert_with(|| (inputs.browse)());
-        named(found, name).cloned()
-    };
     let by_name = [(inputs.config_node, Source::Config), (inputs.remembered, Source::Remembered)];
     for (name, source) in by_name {
-        if let Some(peer) = name.and_then(&mut lookup) {
-            return Some(Resolved { peer, source });
+        if let Some(peer) = name.and_then(|name| named(inputs.paired, name)) {
+            return Some(Resolved { peer: peer.clone(), source });
         }
     }
-    if let Some(peer) = inputs.paired.iter().find(|p| p.advisor) {
-        return Some(Resolved { peer: peer.clone(), source: Source::Paired });
-    }
-    let found = browsed.get_or_insert_with(|| (inputs.browse)());
-    found.iter().find(|p| p.advisor).map(|peer| Resolved { peer: peer.clone(), source: Source::Browse })
+    inputs.paired.iter().find(|p| p.advisor).map(|peer| Resolved { peer: peer.clone(), source: Source::Paired })
+}
+
+/// The one browse, bounded by the caller: an unpaired node that advertises `advisor=1`. It is only a
+/// suggestion to pair that node first; nothing is sent to it.
+pub fn suggest(inputs: &Inputs) -> Option<Peer> {
+    (inputs.browse)().into_iter().find(|p| p.advisor)
 }
 
 /// The file in the advisor's folder that remembers the node of the last session.
@@ -115,6 +109,11 @@ pub fn parse_level(text: Option<&str>) -> Level {
 
 /// What `ragon advise --status` prints: the resolved node and the level, and what a session would do.
 pub fn status(resolved: Option<&Resolved>, level: Level) -> String {
+    status_with(resolved, level, None)
+}
+
+/// [`status`] with the unpaired advisor the browse found, if any (a suggestion to pair, never used).
+pub fn status_with(resolved: Option<&Resolved>, level: Level, suggestion: Option<&Peer>) -> String {
     let mut lines = Vec::new();
     match resolved {
         Some(r) => {
@@ -132,7 +131,10 @@ pub fn status(resolved: Option<&Resolved>, level: Level) -> String {
         None => {
             lines.push("advisor node: none".to_string());
             lines.push(format!("level: {} (moot: no advisor node resolves)", level_name(level)));
-            lines.push("a session runs without advice; assign the advisor model to a node, or set advisor.node".to_string());
+            lines.push("a session runs without advice; assign the advisor model to a paired node, or set advisor.node to a paired node".to_string());
+            if let Some(peer) = suggestion {
+                lines.push(format!("{} advertises an advisor but is not paired; pair it first, nothing is sent to an unpaired node", peer.name));
+            }
         }
     }
     lines.join("\n")

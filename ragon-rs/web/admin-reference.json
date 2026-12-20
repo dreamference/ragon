@@ -1766,6 +1766,12 @@
   },
   {
    "page": "keys",
+   "id": "keys",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "keys",
    "id": "keys.filter-scope",
    "kind": "control",
    "perNode": false
@@ -16691,6 +16697,18 @@
    "action": null
   },
   {
+   "path": "node user rekey-bridges",
+   "help": "Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it)",
+   "options": [
+    {
+     "name": "--dry-run",
+     "dest": "dry_run",
+     "help": "Only list the bindings"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node user reset",
    "help": "Print a one-time password; the next sign-in must set a new one",
    "options": [
@@ -18234,6 +18252,72 @@
    "help": "Show each search engine's state (ok, failing, suspended)",
    "options": [],
    "action": "searxng.status"
+  },
+  {
+   "path": "advisor",
+   "help": "Set up, check or remove the Advisor (two-box larger model)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "advisor setup",
+   "help": "Measure the link, fetch this box's half of the model, switch to text-only",
+   "options": [
+    {
+     "name": "--half",
+     "dest": "half",
+     "help": "",
+     "choices": [
+      "0",
+      "1"
+     ]
+    },
+    {
+     "name": "--peer",
+     "dest": "peer",
+     "help": "The other advisor box"
+    },
+    {
+     "name": "--keep-desktop",
+     "dest": "keep_desktop",
+     "help": "Do not switch the box to text-only"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "advisor status",
+   "help": "Show the Advisor's state",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "advisor remove",
+   "help": "Remove the Advisor; the model stays on disk",
+   "options": [
+    {
+     "name": "--purge",
+     "dest": "purge",
+     "help": "Also delete the model"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "advisor text-only",
+   "help": "Switch this box to text-only (on) or back to the desktop (off)",
+   "options": [
+    {
+     "name": "state",
+     "dest": "state",
+     "help": "",
+     "choices": [
+      "on",
+      "off"
+     ]
+    }
+   ],
+   "action": null
   },
   {
    "path": "google",

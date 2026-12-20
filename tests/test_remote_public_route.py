@@ -681,3 +681,12 @@ def test_the_reader_with_a_secret_takes_only_the_header_the_box_writes(box):
     for cut in range(len(prefix)):
         with pytest.raises(PublicRouteError):
             RemotePublicRoute.read_proxy_v2(prefix[:cut], "127.0.0.1", SECRET)
+
+
+def test_box_loopback_ports_of_the_features_are_distinct() -> None:
+    """The hooks listener and the public page route may both be on one box: no port is shared."""
+    from dreamference.remote.remote_public_route import PUBLIC_HTTP_TUNNEL_PORT, PUBLIC_TUNNEL_PORT
+    from dreamference.remote.remote_settings import BOX_HOOKS_TUNNEL_PORT, BOX_TUNNEL_PORT
+
+    ports = [BOX_TUNNEL_PORT, BOX_HOOKS_TUNNEL_PORT, PUBLIC_TUNNEL_PORT, PUBLIC_HTTP_TUNNEL_PORT]
+    assert len(set(ports)) == len(ports)

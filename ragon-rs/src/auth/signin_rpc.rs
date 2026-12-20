@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::commands::connect;
+use super::commands::{connect, HTTPS_ONLY_MARK, PASSWORD_CHANGE_LINE};
 
 /// JSON-RPC code: the username or password was wrong.
 pub const WRONG_CREDENTIALS: i64 = -32001;
@@ -13,11 +13,14 @@ pub const WRONG_CREDENTIALS: i64 = -32001;
 pub const NAME_TAKEN: i64 = -32002;
 /// JSON-RPC code: the accounts server could not be reached.
 pub const UNREACHABLE: i64 = -32003;
+/// JSON-RPC code: the sign-in was refused for a reason the message says in full (the password
+/// must be changed first, or the node takes sign-in over https only); the screen shows it as is.
+pub const REFUSED_IN_WORDS: i64 = -32004;
 
 /// A refusal, with the code the app-server sends and the screen's own text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
-    /// One of the three codes above.
+    /// One of the four codes above.
     pub code: i64,
     /// The text the screens show.
     pub message: String,
@@ -63,6 +66,7 @@ pub async fn sign_in(codex_home: &Path, create: bool, username: &str, password: 
     match done {
         Err(error) => Err(refusal(UNREACHABLE, format!("{error:#}"))),
         Ok(Err(text)) if text.contains(" answered ") => Err(refusal(UNREACHABLE, text)),
+        Ok(Err(text)) if text == PASSWORD_CHANGE_LINE || text.contains(HTTPS_ONLY_MARK) => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(text)) if create && (text.starts_with("That username") || text.starts_with("Usernames are")) => Err(refusal(NAME_TAKEN, text)),
         Ok(Err(text)) => Err(refusal(WRONG_CREDENTIALS, text)),
         Ok(Ok(())) => {

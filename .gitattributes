@@ -25,3 +25,5 @@ AGENTS.md text eol=lf
 dreamference/admin/admin_actions.json text eol=lf
 tests/fixtures/sglang/*.txt text eol=lf
 tests/golden/windows_service/service.json text eol=lf
+# The committed gate slice list is compared byte for byte with the script output (LF).
+docs/dev/swe-bench/gate-slice-100.txt text eol=lf

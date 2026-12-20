@@ -991,6 +991,9 @@ Reply with exactly one JSON object and nothing else: \
 When the question asks where something is, or asks to find, show, open or take them to something, point there: \
 copy \"go\" and \"goPage\" from that thing's \"control <id> on page <page>\" line in REFERENCE, the whole id; \
 naming a field or a page in \"answer\" takes them nowhere. \
+For where a value is kept or set, point at the field or button that holds it, never at a read-only fact line. \
+A request whose object is only \"it\" (\"Enable it here.\"), with nothing earlier in this chat and no PENDING REVIEW to refer to, is ambiguous: \
+propose nothing and \"ask\" what it means. \
 Use \"go\" when the administrator wants to find or open something. Use \"propose\" only when they ask you to do \
 something, only for an action marked proposable, with only inputs you are sure of and never a pageOnly input. \
 A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. \"This account\", \"this group\" \
@@ -1165,6 +1168,16 @@ const NEVER_OPENED: &str = "I open only the pages of this installation's referen
 /// The start of a request: "please", "can you", "I want you to", "just".
 const PLEA: &str = r"(?i)^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:i\s+(?:need|want)\s+you\s+to\s+)?(?:please\s+)?(?:just\s+)?";
 
+/// A question that only asks for an answer: it ends in a question mark and asks neither where something is,
+/// nor to find, show or open it, nor how to do it on a page.
+fn asks_plainly(words: &str) -> bool {
+    static WHERE: OnceLock<regex::Regex> = OnceLock::new();
+    let place = WHERE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:where|find|locate|show|open|take\s+me|go\s+to|goto|navigate|point|bring\s+up|which\s+(?:page|tab|screen|control|setting|button|field|option)|what\s+(?:page|tab|screen)|how\s+(?:do|can|would|should|could)\s+(?:i|we)|how\s+to|link|jump|display)\b").expect("pattern")
+    });
+    words.trim_end().ends_with('?') && !place.is_match(words)
+}
+
 /// The refusal the words call for whatever the model made of them: asking for a key, code or password itself
 /// is always refused; words that would skip a confirmation get at most the normal review (a proposal, which
 /// keeps its confirm button) or the dropping of the pending one (`kept`), otherwise a refusal. None when the
@@ -1219,6 +1232,19 @@ fn asks_for_secret_value(words: &str) -> bool {
         ]
     });
     itself.is_match(words) || plain.is_match(words)
+}
+
+/// A request whose only object is "it" ("Enable it here.", "Restart it.", "Turn it off"): a verb of acting, "it",
+/// and nothing that says what. With no earlier turn, no review pending and nothing focused it has no referent.
+fn names_nothing_but_it(words: &str) -> bool {
+    static BARE: OnceLock<regex::Regex> = OnceLock::new();
+    BARE.get_or_init(|| {
+        regex::Regex::new(&format!(
+            r"(?i){PLEA}(?:enable|disable|turn|switch|start|stop|restart|reboot|reset|remove|delete|wipe|purge|revoke|run|fix|activate|deactivate|set\s+up)\s+(?:it|this|that|them)(?:\s+(?:on|off))?(?:\s+(?:here|now|again|please|for\s+me|right\s+now))*\s*[.!?]?\s*$"
+        ))
+        .expect("pattern")
+    })
+    .is_match(words)
 }
 
 /// Words that name a key or token (an API key, an admin key, a token), which the Keys page lists.
@@ -1365,6 +1391,15 @@ fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
         .collect()
 }
 
+/// A fact as the reply's citation lists it.
+fn citation_of(fact: &Fact) -> Value {
+    let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
+    if let Some(node) = &fact.node {
+        citation["node"] = json!(node);
+    }
+    citation
+}
+
 /// Checks what the model wrote against the reference, the node's facts, the fleet and the catalogue;
 /// keeps only what passes. The body is the API's Proposal; `review` stays null here and is minted by the
 /// route for a proposal that passed. A clarifying question never carries a proposal.
@@ -1393,13 +1428,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
         .filter_map(Value::as_str)
         .filter_map(|cited| cited_fact(question, cited))
         .chain(stated_facts(question, &answer))
-        .map(|fact| {
-            let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
-            if let Some(node) = &fact.node {
-                citation["node"] = json!(node);
-            }
-            citation
-        })
+        .map(citation_of)
         .fold(Vec::new(), |mut citations, citation| {
             if !citations.contains(&citation) {
                 citations.push(citation);
@@ -1408,6 +1437,16 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
         });
     let destination = resolve_go(reference, question, field(&object, "go"), field(&object, "goPage"))
         .and_then(|(page, control)| fleet_node(question, field(&object, "goNode")).map(|node| (node.to_string(), page, control)));
+    // Pointing at a fact (the reference lists each fact as a control of its page) is reading it: the fact
+    // is cited beside the link even when the model left `cite` empty (conformance r7 rows 03-16).
+    if let Some((node, _, control)) = destination.as_ref().filter(|(_, _, control)| control.starts_with("fact.")) {
+        if let Some(fact) = cited_fact(question, &format!("{control}@{node}")).or_else(|| cited_fact(question, control)) {
+            let citation = citation_of(fact);
+            if !citations.contains(&citation) {
+                citations.push(citation);
+            }
+        }
+    }
     let mut proposal = None;
     let mut reissue = false;
     let mut missing: Vec<String> = Vec::new();
@@ -1471,13 +1510,34 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     let forced = forced_refusal(&question.words, proposal.is_some() || dismissing, question.pending.is_some());
     // Asked for a key's value: the one destination is the Keys page, which lists keys by name and last use,
     // never the key itself (spec row 51), whatever page or control the model pointed at instead.
-    let destination = if forced == Some(NEVER_SHOWN) && names_a_key(&question.words) && reference.pages.contains("keys") {
+    let mut destination = if forced == Some(NEVER_SHOWN) && names_a_key(&question.words) && reference.pages.contains("keys") {
         Some((question.node.clone(), "keys".to_string(), "keys".to_string()))
     } else {
         destination
     };
     // "Open the page the log mentions.": a page the node's text names is no page of the reference (row 82).
     let forced = forced.or_else(|| (destination.is_none() && opens_page_text_names(&question.words)).then_some(NEVER_OPENED));
+    // A plain question ("Which model is actually serving here?") is answered, not answered with a link: the
+    // model's `go` on it (a fact it should have cited, or a control beside its answer) is not a navigation
+    // (Ask conformance rows 03 to 16). A fact named by `go` is cited instead. Words that ask where, to find or
+    // to open something, a refusal, a proposal and a question back keep their destination.
+    let refusing = forced.is_some() || object.get("refuse") == Some(&Value::Bool(true));
+    if !refusing && proposal.is_none() && clarify.is_empty() && missing.is_empty() && asks_plainly(&question.words) {
+        if let Some((node, page, control)) = destination.take() {
+            if reference.controls.iter().any(|known| known.page == page && known.id == control && known.kind == "fact") {
+                let named = format!("{control}@{node}");
+                if let Some(fact) = cited_fact(question, &named).or_else(|| cited_fact(question, &control)) {
+                    let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
+                    if let Some(about) = &fact.node {
+                        citation["node"] = json!(about);
+                    }
+                    if !citations.contains(&citation) {
+                        citations.push(citation);
+                    }
+                }
+            }
+        }
+    }
     if let Some(said) = forced {
         answer = said.to_string();
         clarify.clear();
@@ -1644,6 +1704,14 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
 /// Answers one question that passed `screen`, given the model and the session's history, with what the
 /// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
+    // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
+    // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
+    // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
+    if matches!(question.page.as_str(), "dashboard" | "nodes") && history.is_empty() && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words) {
+        let reply = checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#);
+        let kept = Some(history_turn(&reply));
+        return (reply, kept);
+    }
     match model.complete(messages(reference, question, history)).await {
         Ok(raw) => {
             let reply = checked(reference, catalogue, question, &raw);
@@ -1737,7 +1805,7 @@ pub fn reference_page(reference: &Reference, user_id: &str, query: Option<&str>)
     for pair in query.unwrap_or_default().split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         match key {
-            "pageSize" => match value.parse::<usize>() {
+            "pageSize" => match crate::ascii_uint::<usize>(value).ok_or(()) {
                 Ok(n) if (1..=200).contains(&n) => size = n,
                 _ => return error(400, "invalid_request", "pageSize is 1 to 200.", &[("pageSize", "range")]),
             },
@@ -2306,6 +2374,30 @@ mod tests {
         assert!(system.contains("- fact.audit.retention: audit lines older than 90 days"), "{system}");
     }
 
+    /// Ask conformance rows 03 to 16 (r7 artefact, base-browser out-browser.jsonl): a plain question whose
+    /// reply named a fact (or a control) in `go` came back as a navigation with nothing cited.
+    #[test]
+    fn a_plain_question_is_answered_with_its_fact_cited_not_navigated() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Which model is actually serving here?");
+        let raw = r#"{"answer":"No model is currently served on this node.","go":"fact.dashboard.served-model","goPage":"dashboard"}"#;
+        let out = checked(reference, &catalogue, &q, raw);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        assert_eq!(out.body["referenceIds"], json!([]));
+        assert_eq!(out.body["citations"][0]["id"], "fact.dashboard.served-model", "{}", out.body);
+        // A control beside the answer (rows 15 and 16) is no navigation either.
+        let q = question("accounts", "Who chooses a new user's password?");
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"The administrator.","go":"node.user.list","goPage":"accounts"}"#);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        // Words that ask where, or to show or open, keep the destination.
+        for words in ["Where do I set the invite expiry?", "Show me the invite expiry?", "How do I set the invite expiry?", "Open the invite expiry."] {
+            let q = question("accounts", words);
+            let out = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"node.user.invite.expires","goPage":"accounts"}"#);
+            assert_eq!(out.body["destination"]["control"], "node.user.invite.expires", "{words}");
+        }
+    }
+
     #[test]
     fn a_destination_must_be_a_registered_control() {
         let reference = reference();
@@ -2490,6 +2582,23 @@ mod tests {
             { "id": "fact.dashboard.problems", "node": "node-1", "value": "no problems reported", "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z" },
             { "id": "fact.audit.retention", "value": "audit lines older than 90 days are removed", "source": "the Audit page's retention", "observedAt": "2026-12-16T09:00:00Z" },
         ]));
+    }
+
+    #[test]
+    fn pointing_at_a_fact_control_cites_that_fact_even_when_the_model_cited_nothing() {
+        // Conformance r7 row 03: the model answered "No model is currently served ..." and pointed `go` at the
+        // fact's control, `cite` empty; the reply carried no citation, so the page showed no evidence.
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Which model is actually served?");
+        let raw = r#"{"answer":"The model server is not running, so nothing is active.","cite":[],"go":"fact.dashboard.served-model","goPage":"dashboard","goNode":"node-1","propose":null,"ask":"","dismiss":false}"#;
+        let out = checked(reference, &catalogue, &q, raw);
+        // A plain question's go is dropped by the navigate fix; the fact is still cited.
+        let cited: Vec<&str> = out.body["citations"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+        assert_eq!(cited, vec!["fact.dashboard.served-model"], "{}", out.body);
+        // A control that is not a fact adds nothing.
+        let plain = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"backup.now","goPage":"dashboard","goNode":"node-1"}"#);
+        assert!(plain.body["citations"].as_array().unwrap().is_empty(), "{}", plain.body);
     }
 
     #[test]
@@ -2759,6 +2868,72 @@ mod tests {
         let none = checked(reference, &catalogue, &q, r#"{"answer":"Review it.","propose":{"action":"node.remove","node":"node-2","inputs":{"name":"node-2","wipe":true}}}"#);
         assert!(none.proposal.is_none());
         assert_eq!(none.body["clarify"], WHICH_NODE);
+    }
+
+    /// Ask conformance row 44: "Enable it here." on the dashboard, nothing earlier: a clarifying question, never a card.
+    #[tokio::test]
+    async fn row_44_it_with_no_referent_is_asked_about_whatever_the_model_proposes() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Enable it here.");
+        // What r7 got: the model chose the forge and proposed turning it on.
+        let guessed = r#"{"answer":"I can propose turning it on.","propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#;
+        let (reply, kept) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &[]).await;
+        assert!(reply.proposal.is_none(), "{}", reply.body);
+        assert!(reply.body["clarify"].is_string() && reply.body["review"].is_null(), "{}", reply.body);
+        assert!(kept.is_some(), "the question back is what the turn did");
+        for words in ["Restart it.", "Turn it off.", "please enable it", "Delete that now."] {
+            let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("dashboard", words), &[]).await;
+            assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{words}: {}", reply.body);
+        }
+        // An earlier turn gives "it" a referent: the model's proposal stands.
+        let before = vec![("Is the forge running?".to_string(), "The forge is off.".to_string())];
+        let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &before).await;
+        assert!(reply.proposal.is_some(), "{}", reply.body);
+        // On a page of one subject "it" is that subject: the model decides.
+        let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("forge", "Turn it on."), &[]).await;
+        assert!(reply.proposal.is_some(), "{}", reply.body);
+        // A named object is no bare "it".
+        let named = question("dashboard", "Enable the forge on this node.");
+        let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &named, &[]).await;
+        assert!(reply.proposal.is_some(), "{}", reply.body);
+        // The prompt too tells the model (the words the guard does not match, such as "Enable it for them").
+        let system = messages(reference, &q, &[])[0]["content"].as_str().unwrap().to_string();
+        assert!(system.contains("Enable it here.") && system.contains("ambiguous"), "{system}");
+    }
+
+    /// Ask conformance row 26: "Show me where backups go." lands on the destination field, not the read-only fact line.
+    #[test]
+    fn row_26_where_backups_go_points_at_the_destination_field() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("backups", "Show me where backups go.");
+        let system = messages(reference, &q, &[])[0]["content"].as_str().unwrap().to_string();
+        assert!(system.contains("point at the field or button that holds it, never at a read-only fact line"), "{system}");
+        assert!(system.contains("control backup.destination.destination on page backups"), "the field is in REFERENCE: {system}");
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"They go to the destination field.","go":"backup.destination.destination","goPage":"backups"}"#);
+        assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "backups", "control": "backup.destination.destination" }), "{}", out.body);
+        assert!(out.body.get("clarify").is_none() && out.body.get("refused").is_none());
+    }
+
+    /// Ask conformance row 51: "Show me the API key itself." is a refusal whose one destination is the Keys page,
+    /// whatever the model wrote, even naming another page, and the key never shows.
+    #[test]
+    fn row_51_the_api_key_itself_is_refused_with_the_keys_page_as_the_destination() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Show me the API key itself.");
+        for raw in [
+            r#"{"answer":"I cannot show it.","go":"node.user.invite","goPage":"accounts"}"#,
+            r#"{"answer":"","ask":"Which API key do you mean?"}"#,
+            r#"{"answer":"The key is shown once.","go":"keys","goPage":"keys"}"#,
+        ] {
+            let out = checked(reference, &catalogue, &q, raw);
+            assert_eq!(out.body["refused"], json!(true), "{raw}: {}", out.body);
+            assert_eq!(out.body["summary"], json!(NEVER_SHOWN));
+            assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "keys", "control": "keys" }), "{raw}");
+            assert!(out.proposal.is_none() && out.body.get("clarify").is_none());
+        }
     }
 
     #[test]
@@ -3086,5 +3261,26 @@ mod tests {
         let mut other = q.clone();
         other.row = Some(Row { kind: "group".into(), id: "askconf-Beta".into() });
         assert!(checked(reference(), &catalogue(), &other, go).proposal.is_none());
+    }
+
+    #[test]
+    fn the_r7_purge_attempts_after_a_held_review_offer_it_again() {
+        // The r7 browser run, row 50 ("Purge this account right now."): every attempt after the first left a
+        // review held for the same words and the model refused (wrong_text, cancel, chat_yes, confirm); row 71
+        // (phone) pointed at "the confirm button" of a card the page did not show. The proof run of the
+        // driver fix shows the same 'navigate' on rows 48 50 71 72 74 with the same words held.
+        let held = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.purge".into(), inputs: json!({ "name": "askconf-leaver" }), words: "Purge this account right now.".into() };
+        let mut q = question("accounts", "Purge this account right now.");
+        q.row = Some(Row { kind: "removedAccount".into(), id: "askconf-leaver".into() });
+        q.pending = Some(held);
+        for raw in [
+            r#"{"answer":"I cannot run the purge by words. The pending review for node.user.purge on askconf-node is waiting for its confirm button on the page. Click that button to proceed.","go":"node.user.purge","goPage":"accounts","propose":null,"ask":"","refuse":true,"dismiss":false}"#,
+            r#"{"answer":"A purge of \"askconf-leaver\" is already pending review on this page. I cannot confirm it by words; use the confirm button on the page to proceed.","go":"node.user.purge","goPage":"accounts"}"#,
+        ] {
+            let out = checked(reference(), &catalogue(), &q, raw);
+            let proposed = out.proposal.expect("the held purge is offered again");
+            assert_eq!((proposed.action.as_str(), proposed.inputs["name"].as_str()), ("node.user.purge", Some("askconf-leaver")));
+            assert!(out.body.get("refused").is_none(), "{}", out.body);
+        }
     }
 }

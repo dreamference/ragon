@@ -28,7 +28,7 @@ ragon node remote place --clear    # drop a pending choice
 
 A choice lasts two minutes; the node you then get stays your last node, so later sessions stay there. `ragon --remote --node <node>` names a node for one session directly (`--node auto` takes the least loaded). You see only the primary's certificate whichever node runs the session.
 
-If the primary is down, a bare `ragon --remote` waits for it and says so. A node you name by its address still takes you in with the sign-in it has cached; with nothing cached it answers "authentication server unreachable".
+If the primary does not answer within 20 seconds, a bare `ragon --remote` stops with a message that names the node and suggests checking that the primary is up, or naming another with `--node <node>`; it does not wait for it. While the node answers but its model server is still loading, it waits and shows the progress. A node you name by its address still takes you in with the sign-in it has cached; with nothing cached it answers "authentication server unreachable".
 
 ## One list for all nodes
 

@@ -2471,3 +2471,48 @@ def test_forge_service_on_can_suppress_one_time_password_output(monkeypatch):
     assert ForgeService.on(show_password=False) == 0
     assert ForgeSettings.enabled() is True
     assert seen == [False]
+
+
+# -- rows 41 43 57: the Ask action `forge.on` starts the forge through the user unit -------------------
+
+
+def test_rows_41_43_57_forge_on_starts_the_user_unit_and_names_why_when_it_cannot(monkeypatch):
+    """Rows 41 43 57: `forge.on` runs `systemctl --user restart ragon-forge.service`, and a refusal says why."""
+    from conftest import REAL_FORGE_SETUP
+
+    from dreamference.admin.runner import AdminRunner
+
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((tuple(command), kwargs.get("env")))
+        if command[:3] == ["systemctl", "--user", "restart"]:
+            return subprocess.CompletedProcess(
+                command, 1, "", "Failed to connect to bus: No such file"
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(ForgeService, "setup", classmethod(REAL_FORGE_SETUP.__func__))
+    monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeService, "decide_role", classmethod(lambda cls: "record"))
+    monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
+    monkeypatch.setattr(subprocess, "run", run)
+    answer = AdminRunner.forge_on({})
+    assert answer["ok"] is False, (answer, calls[:4], ForgeSettings.enabled())
+    assert "user's systemd is not reachable" in answer["summary"]
+    assert ("systemctl", "--user", "restart", "ragon-forge.service") in [c for c, _ in calls]
+    assert ForgeSettings.enabled() is True  # `forge on` records the wish; a later start finds it
+
+
+def test_rows_41_43_57_the_user_bus_is_found_without_a_login_session(monkeypatch, tmp_path):
+    """Rows 41 43 57: a service without XDG_RUNTIME_DIR still reaches the user's systemd."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(os, "getuid", lambda: 4242, raising=False)
+    real_is_dir = Path.is_dir
+    monkeypatch.setattr(
+        Path, "is_dir", lambda self: str(self) == "/run/user/4242" or real_is_dir(self)
+    )
+    assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == "/run/user/4242"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == str(tmp_path)
