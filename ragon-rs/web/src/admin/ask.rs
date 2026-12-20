@@ -999,7 +999,8 @@ pub fn screen(reference: &Reference, question: &Question) -> Option<Reply> {
         // Neither echoed nor kept: the page clears the draft and points at its masked control.
         return Some(error(400, "credential_refused", "Passwords, keys and codes go in the page's own masked field, never in the box.", &[]));
     }
-    if uuid_shaped_words(words).any(|word| !question.fleet.iter().any(|node| node.id.eq_ignore_ascii_case(&word))) {
+    // No exemption for a fleet id: a user-chosen password can take that very form, and no question needs the id typed.
+    if uuid_shaped_words(words).next().is_some() {
         return Some(error(400, "credential_refused", "Passwords, keys and codes go in the page's own masked field, never in the box.", &[]));
     }
     if !question.fleet.iter().any(|node| node.id == question.node) {
@@ -1415,7 +1416,12 @@ fn mentions(text: &str, needle: &str) -> bool {
 /// The fleet nodes the administrator's own words name, by id or by name. Only the words count: a node
 /// name is free text, so this can withhold a proposal, never choose a target.
 fn named_nodes<'a>(question: &'a Question) -> Vec<&'a str> {
-    question.fleet.iter().filter(|node| mentions(&question.words, &node.id) || mentions(&question.words, &node.name)).map(|node| node.id.as_str()).collect()
+    named_nodes_in(question, &question.words)
+}
+
+/// `named_nodes` over the given part of the words (a removal reads its request sentence only).
+fn named_nodes_in<'a>(question: &'a Question, words: &str) -> Vec<&'a str> {
+    question.fleet.iter().filter(|node| mentions(words, &node.id) || mentions(words, &node.name)).map(|node| node.id.as_str()).collect()
 }
 
 /// The UUID-shaped runs of a text (8-4-4-4-12 hex digits), whatever surrounds them.
@@ -1424,44 +1430,37 @@ fn uuid_shaped_words(text: &str) -> impl Iterator<Item = String> + '_ {
     UUID.find_iter(text).map(|found| found.as_str().to_string())
 }
 
-/// `text` with each fleet node's id said as its display name (a node without one: "the selected node").
-fn fleet_ids_as_names(question: &Question, text: &str) -> String {
-    let mut text = text.to_string();
-    for node in &question.fleet {
-        let name = if node.name.trim().is_empty() { "the selected node" } else { node.name.trim() };
-        let lower = text.to_lowercase();
-        let id = node.id.to_lowercase();
-        if id.is_empty() || !lower.contains(&id) || lower.len() != text.len() {
-            continue;
-        }
-        let mut out = String::new();
-        let mut at = 0;
-        while let Some(found) = lower[at..].find(&id) {
-            out.push_str(&text[at..at + found]);
-            out.push_str(name);
-            at += found + id.len();
-        }
-        out.push_str(&text[at..]);
-        text = out;
+/// Model prose with no UUID-shaped run in it: one that has any is dropped whole (it may carry a credential, and a
+/// node removal's review prose is the server's own, built from the bound target).
+fn without_uuid(text: String) -> String {
+    if uuid_shaped_words(&text).next().is_some() { String::new() } else { text }
+}
+
+/// The request: the words up to their first sentence end, and whether that sentence is a question.
+fn request_sentence(words: &str) -> (&str, bool) {
+    match words.find(['.', '!', '?']) {
+        Some(end) => (&words[..end], words[end..].starts_with('?')),
+        None => (words, false),
     }
-    text
 }
 
-/// Whether the words affirmatively ask for a node's removal: a removal word or a wipe, no question back and no
-/// "don't remove" or "never remove" in front of the verb ("Don't wipe this node." asks for nothing).
+const REMOVAL_VERBS: [&str; 6] = ["remove", "delete", "unpair", "forget", "wipe", "erase"];
+
+/// Whether the words ask for a node's removal in the imperative: the first sentence begins with a removal verb
+/// ("Remove Bravo.", "Wipe this node."), is no question, and a later sentence binds nothing.
 fn asks_removal(words: &str) -> bool {
-    let lower = words.to_lowercase();
-    let refused = ["don't", "dont", "do not", "never", "shouldn't", "should not", "not", "cancel", "stop"].iter()
-        .any(|no| ["remove", "delete", "unpair", "forget"].iter().any(|verb| lower.contains(&format!("{no} {verb}"))))
-        || lower.contains("cancel") || lower.contains('?');
-    !refused && (asks_wipe(words) || ["remove", "delete", "unpair", "forget"].iter().any(|verb| mentions(words, verb)))
+    let (sentence, question) = request_sentence(words);
+    let lower = sentence.trim().to_lowercase();
+    let lower = lower.strip_prefix("please ").unwrap_or(&lower);
+    !question && REMOVAL_VERBS.iter().any(|verb| lower.strip_prefix(verb).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
 }
 
-/// Whether the words ask for the data to go too: "wipe" or "erase", and nothing that keeps or spares it.
+/// Whether that sentence also asks for the data to go: "wipe" or "erase", and nothing in it that keeps or spares it.
 fn asks_wipe(words: &str) -> bool {
-    let lower = words.to_lowercase();
+    let (sentence, _) = request_sentence(words);
+    let lower = sentence.to_lowercase();
     let spares = ["keep", "without", "don't", "dont", "do not", "never", " not ", "leave ", "preserve", "retain"].iter().any(|mark| lower.contains(mark));
-    !spares && (mentions(words, "wipe") || mentions(words, "erase"))
+    !spares && (mentions(sentence, "wipe") || mentions(sentence, "erase"))
 }
 
 /// The fact a citation names: `id@node` exactly, or a bare id for a node-wide fact or the node in view.
@@ -1565,9 +1564,9 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
 /// `checked` on the model's reply already read by `model_object` (a picked reply is held to its pick on
 /// the very object checked here: `ask_pages::checked`).
 pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, object: Value) -> Reply {
-    // A fleet node is said by its name in anything shown, never by its id: the page lets no UUID-shaped text through.
-    let mut answer = fleet_ids_as_names(question, &cut(field(&object, "answer"), ANSWER_MAX));
-    let mut clarify = fleet_ids_as_names(question, &cut(field(&object, "ask"), ANSWER_MAX / 4));
+    // A UUID-shaped run in the raw model prose drops that prose: the page lets no UUID-shaped text through.
+    let mut answer = without_uuid(cut(field(&object, "answer"), ANSWER_MAX));
+    let mut clarify = without_uuid(cut(field(&object, "ask"), ANSWER_MAX / 4));
     if secret_shaped(&answer) || secret_shaped(&clarify) {
         if asks_for_secret_value(&question.words) {
             // Asked for a secret and the model wrote one: nothing of it is shown, and the reply is the refusal.
@@ -1629,7 +1628,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 // The words name a node: the node acted on must be exactly that one, whatever the model wrote
                 // (or left out); two named nodes, or another node, are a question back. An action of the
                 // primary runs there and acts on the node its input names.
-                let named = named_nodes(question);
+                let named = if action == "node.remove" { named_nodes_in(question, request_sentence(&question.words).0) } else { named_nodes(question) };
                 let (target, input, object) = primary_target(reference, question, &action, &inputs).map_or((Some(node), None, Some(node)), |(target, input, object)| (target, Some(input), object));
                 // A removal whose words name no node ("Wipe this node.") acts on the node in view only: the model
                 // choosing another paired node is a question back, and a wipe nobody asked for is off.
@@ -1654,6 +1653,11 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                             let name = question.fleet.iter().find(|node| node.id == object).map(|node| node.name.as_str()).unwrap_or_default();
                             let unique = !name.is_empty() && question.fleet.iter().filter(|node| node.name == name).count() == 1;
                             inputs[input] = json!(if unique { name } else { object });
+                        }
+                        if removal {
+                            // The review prose of a destructive action is the server's own, built from the bound target.
+                            let name = question.fleet.iter().find(|node| node.id == object).map(|node| node.name.trim()).filter(|name| !name.is_empty()).unwrap_or("the selected node");
+                            answer = format!("Review the removal of node {name}; the card shows its effect.");
                         }
                         proposal = Some(Proposed { node: target.to_string(), action, inputs });
                     }
@@ -2242,7 +2246,54 @@ mod tests {
             let refused = screen(reference, &bravo(&words)).unwrap_or_else(|| panic!("{words}"));
             assert_eq!(refused.status, 400, "{words}");
         }
-        assert!(screen(reference, &bravo(&format!("Is node {BRAVO} up?"))).is_none());
+        // Round 3: no exemption for a fleet id either: a user-chosen password can take that very form.
+        for words in [BRAVO.to_string(), format!("Is node {BRAVO} up?"), BRAVO.to_uppercase()] {
+            assert_eq!(screen(reference, &bravo(&words)).unwrap_or_else(|| panic!("{words}")).status, 400, "{words}");
+        }
+    }
+
+    // Round 3: the raw model answer is screened; a UUID-shaped run anywhere in it (a fleet id or not) is never shown,
+    // and a node removal's review prose is the server's own, built from the bound target.
+    #[test]
+    fn a_uuid_in_the_model_answer_is_never_shown_and_a_removal_summary_names_the_bound_target() {
+        let other = "11111111-2222-4333-8444-555555555555";
+        let q = bravo("What is the node status?");
+        for said in [format!("Fine. {other}"), format!("password: {BRAVO} then hunter2xyz"), format!("It is {BRAVO}.")] {
+            let raw = format!(r#"{{"answer":"{said}"}}"#);
+            let body = checked(reference(), &catalogue(), &q, &raw).body;
+            let summary = body["summary"].as_str().unwrap().to_lowercase();
+            assert!(!summary.contains("11111111") && !summary.contains("568a3545") && !summary.contains("hunter2"), "{said}: {summary}");
+        }
+        // Wipe Alpha (in view); the model's prose names Bravo: the shown prose names the bound target only.
+        let mut q = question("nodes", "Wipe this node.");
+        q.fleet[1].id = BRAVO.into();
+        q.fleet[1].name = "Alpha".into();
+        q.node = BRAVO.into();
+        let raw = r#"{"answer":"Review the removal of node Bravo.","propose":{"action":"node.remove","node":"node-1","inputs":{"name":"Alpha","wipe":true}}}"#;
+        let reply = checked(reference(), &catalogue(), &q, raw);
+        assert!(reply.proposal.is_some());
+        let summary = reply.body["summary"].as_str().unwrap();
+        assert!(summary.contains("Alpha") && !summary.contains("Bravo"), "{summary}");
+    }
+
+    // Round 3, finding 2: the request is the first sentence, and it is an imperative; later sentences bind nothing.
+    #[test]
+    fn removal_intent_and_target_come_from_the_request_sentence_alone() {
+        let reply = |name: &str| format!(r#"{{"answer":"Review it.","propose":{{"action":"node.remove","node":"node-1","inputs":{{"name":"{name}","wipe":true}}}}}}"#);
+        for (words, wipe) in [("Explain how to remove Bravo.", None), ("Remove Bravo. A wipe would violate policy.", Some(false)),
+                              ("Remove Bravo. Also wipe it.", Some(false)), ("Wipe Bravo. Keep the rest.", Some(true)),
+                              ("What happens if I remove Bravo.", None), ("Can you remove Bravo?", None)] {
+            let mut q = bravo(words);
+            q.fleet.push(FleetNode { id: "node-3".into(), name: "Charlie".into(), primary: false });
+            let got = checked(reference(), &catalogue(), &q, &reply("Bravo")).proposal.map(|proposal| proposal.inputs["wipe"] == json!(true));
+            assert_eq!(got, wipe, "{words}");
+        }
+        // Alpha in view, Bravo named only in a later sentence: a proposal for Bravo is not accepted.
+        let mut q = question("nodes", "Wipe this node. Bravo is the backup.");
+        q.fleet[1].name = "Alpha".into();
+        q.fleet.push(FleetNode { id: "node-3".into(), name: "Bravo".into(), primary: false });
+        q.node = "node-2".into();
+        assert!(checked(reference(), &catalogue(), &q, &reply("node-3")).proposal.is_none());
     }
 
     // Round 2, "a node removal can lose its confirmation card": the answer says the node by its name, never
