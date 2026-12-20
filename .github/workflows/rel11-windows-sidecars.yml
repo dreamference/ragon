@@ -95,6 +95,6 @@ jobs:
             "::endgroup::"
           }
           $env:RAGON_REQUIRE_NODE = '1'
-          cargo test --release --manifest-path ragon-rs/web/Cargo.toml --test server a_mini_app_page_pairs_and_launches_over_real_http
+          cargo test --release --manifest-path ragon-rs/web/Cargo.toml --test server a_mini_app_page_checks_its_launch_over_real_http
           if ($LASTEXITCODE -ne 0) { $failed += 'web Mini App' }
           if ($failed) { throw "cargo test failed in: $($failed -join ', ')" }
