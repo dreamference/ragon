@@ -655,12 +655,12 @@ def cmd_night(run: Run) -> None:
     say(ran.stdout[-2000:] + ran.stderr[-2000:])
     check(ran.returncode == 0, f"ragon night run exits 0 ({ran.returncode})")
     record = json.loads(next(p for p in sorted((run.dir / "home" / "night").rglob("*.json")) if p.stem == task_id).read_text())
-    check(record.get("status") != "queued", f"the task left the queue after the run (status {record.get('status')!r})")
+    check(record.get("status") not in ("queued", "failed"), f"the task left the queue after the run and did not fail (status {record.get('status')!r})")
     branches = subprocess.run(
         ["git", "branch", "--list", f"night/{task_id}"], cwd=repo, capture_output=True, text=True, env=env, timeout=60, check=False
     ).stdout
     check(
-        bool(branches.strip()) or record.get("status") in ("done", "failed", "no-changes"),
+        record.get("status") != "failed" and (bool(branches.strip()) or record.get("status") in ("done", "no-changes")),
         "the run left its night/<id> branch or a recorded outcome",
     )
     subprocess.run(
