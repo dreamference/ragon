@@ -455,3 +455,16 @@ def test_notarize_fails_and_fetches_the_log_when_apple_does_not_accept(tmp_path:
     assert done.returncode == 1
     assert "ended with status" in done.stdout
     assert any(c.startswith("xcrun notarytool log abc-123") for c in _calls(tmp_path))
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_every_binary_the_release_notarises_or_packages_for_the_mac_is_signed_first() -> None:
+    signed = set(_script_names((MACOS / "sign_binaries.sh").read_text(), "ragon"))
+    staged = set(_script_names((WORKFLOWS / "build-clients.yml").read_text(), "ragon"))
+    package = (ROOT / "scripts" / "package_ragon.sh").read_text()
+    packaged = set(re.search(r"names=\(([^)]*)\)", package).group(1).split()) | set(
+        _script_names(package, "ragon-docs")
+    )
+    # ragon-delegate is the Linux-only delegation server, packaged only where it is built.
+    packaged.discard("ragon-delegate")
+    assert staged <= signed, f"notarised but never signed: {sorted(staged - signed)}"
+    assert packaged <= signed, f"packaged but never signed: {sorted(packaged - signed)}"
