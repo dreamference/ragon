@@ -372,6 +372,17 @@ describe("Work thread AutomationRunBanner (§4.6)", () => {
     expect(msgHtml).toContain(">Archive<");
   });
 
+  it("keeps a persisted Night Shift run unread after Mark unread even if nightRead still lists its task", () => {
+    const run = sampleRun({
+      run_id: "night-20261205-0100-aaa",
+      automation_id: "night-shift",
+      night_task_id: "20261205-0100-aaa",
+      read: false,
+    });
+    const merged = mergeNightTasksIntoRuns([run], [], null, ["20261205-0100-aaa"]);
+    expect(merged[0].read).toBe(false);
+  });
+
   it("unifies Night Shift run records and legacy night/tasks once without duplication and scopes applyTargetCwd (§4.6, §4.8)", () => {
     const persistedNight = sampleRun({
       run_id: "night-20261205-0100-aaa",

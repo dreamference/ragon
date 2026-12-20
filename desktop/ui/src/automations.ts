@@ -265,7 +265,8 @@ export function mergeNightTasksIntoRuns(
     represented.add(inferredId);
     const task = byTaskId.get(inferredId);
     const stamp = runStampMs(run);
-    const nextRead = run.read || isNightTaskMarkedReadInPrefs(inferredId, stamp, seen, read);
+    // A persisted run record owns its read flag: an explicit read:false (Mark unread) beats the per-task nightRead list.
+    const nextRead = run.read || isNightTaskMarkedReadInPrefs(inferredId, stamp, seen);
     const nextRepo = run.night_repo ?? task?.repo ?? null;
     const nextTask = run.night_task ?? task?.task ?? null;
     if (nextRead === run.read && nextRepo === (run.night_repo ?? null) && nextTask === (run.night_task ?? null) && run.night_task_id === inferredId) {
