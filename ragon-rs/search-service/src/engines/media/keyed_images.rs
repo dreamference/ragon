@@ -381,6 +381,81 @@ mod tests {
         }
     }
 
+    fn brave_err(code: Option<&str>, detail: Option<&str>, status: Option<u16>) -> BraveApiError {
+        BraveApiError {
+            code: code.map(Into::into),
+            detail: detail.map(Into::into),
+            status,
+        }
+    }
+
+    #[test]
+    fn brave_errors_with_auth_or_quota_status_are_refusals_whatever_the_code() {
+        for status in [401u16, 402, 403, 429] {
+            assert_eq!(
+                classify_brave_error(&brave_err(Some("WHATEVER"), Some("d"), Some(status)), "x"),
+                EngineError::Refused { retry_after: None },
+                "status {status}"
+            );
+        }
+        // other statuses do not refuse on their own
+        assert!(matches!(
+            classify_brave_error(&brave_err(Some("BAD"), None, Some(500)), "x"),
+            EngineError::Parse(_)
+        ));
+    }
+
+    #[test]
+    fn brave_error_codes_match_case_insensitively_and_by_rate_limit_or_quota_substring() {
+        for code in [
+            "token_invalid",
+            " Subscription_Token_Invalid ",
+            "plan_limit_reached",
+            "RATE_LIMITED",
+            "daily_rate_limit_exceeded",
+            "Monthly_Quota_Used",
+        ] {
+            assert_eq!(
+                classify_brave_error(&brave_err(Some(code), None, None), "x"),
+                EngineError::Refused { retry_after: None },
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn brave_other_errors_become_parse_errors_naming_label_code_and_detail() {
+        assert_eq!(
+            classify_brave_error(&brave_err(Some("VALIDATION"), Some("  bad q  "), None), "brave.images"),
+            EngineError::Parse("brave.images API error (VALIDATION): bad q".into())
+        );
+        // blank code reads as unknown; blank detail is dropped
+        assert_eq!(
+            classify_brave_error(&brave_err(Some("  "), Some("   "), None), "brave.images"),
+            EngineError::Parse("brave.images API error (unknown)".into())
+        );
+        assert_eq!(
+            classify_brave_error(&brave_err(None, None, None), "brave.images"),
+            EngineError::Parse("brave.images API error (unknown)".into())
+        );
+    }
+
+    #[test]
+    fn brave_images_body_without_error_defers_and_garbage_is_a_parse_error() {
+        let Err(EngineError::Parse(msg)) = BraveImages::classify_or_defer(br#"{"results":[]}"#) else {
+            panic!("expected parse error");
+        };
+        assert!(msg.contains("deferred"), "{msg}");
+        let Err(EngineError::Parse(msg)) = BraveImages::classify_or_defer(b"not json") else {
+            panic!("expected parse error");
+        };
+        assert!(msg.contains("invalid brave.images JSON"), "{msg}");
+        assert_eq!(
+            BraveImages::classify_or_defer(br#"{"error":{"code":"RATE_LIMITED"}}"#),
+            Err(EngineError::Refused { retry_after: None })
+        );
+    }
+
     #[test]
     fn brave_images_stays_out_of_live_registry_and_accepts_exact_before_shared_key() {
         assert!(
