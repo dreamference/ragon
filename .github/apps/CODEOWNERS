@@ -523,6 +523,8 @@
 /ragon-rs/src/host_safety_macos.rs               @dreamference/nodes
 /scripts/mac_engine_tarball.py                  @dreamference/nodes
 /tests/test_mac_engine_tarball.py               @dreamference/nodes
+/scripts/mac_sidecars_health.py                  @dreamference/nodes
+/tests/test_mac_sidecars_health.py               @dreamference/nodes
 /scripts/mac_sidecars_bundle.py                 @dreamference/nodes
 /scripts/mac_sidecars_lock.txt                 @dreamference/nodes
 /tests/test_mac_sidecars_bundle.py              @dreamference/nodes
