@@ -26,6 +26,7 @@ from enterprise_fake_provider import ISSUER
 from test_accounts_enterprise_links import Primary
 
 from dreamference.accounts import AccountsService
+from tests import test_accounts_page_browser as page_browser
 from tests.test_accounts_page_browser import (
     GATE,
     NODE,
@@ -33,6 +34,9 @@ from tests.test_accounts_page_browser import (
     RAGON,
     _free_port,
 )
+
+# The shared gate: skips the file unless RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGHT_DIR and node are set.
+pytestmark = page_browser.pytestmark
 
 DRIVER = Path(__file__).with_name("signin_page_driver.js")
 
