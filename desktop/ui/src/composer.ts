@@ -363,7 +363,7 @@ export function turnModel(choice: string | null, threadModel: string | null, mod
 /** The one quiet line said when a thread's model is not served any more; null when it is. */
 export function modelFallbackLine(threadModel: string | null, models: Model[], served: string | null): string | null {
   if (!served || !threadModel || isServed(threadModel, models, served)) return null;
-  return `This thread was started with ${threadModel}; it now uses ${served}.`;
+  return `This chat was started with ${threadModel}; it now uses ${served}.`;
 }
 
 /**
