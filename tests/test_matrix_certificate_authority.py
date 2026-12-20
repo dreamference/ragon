@@ -179,3 +179,35 @@ def test_rotate_protects_an_existing_broad_folder_before_the_new_key_is_made(mon
     monkeypatch.setattr(RemoteCertificateAuthority, "_make", classmethod(spy))
     assert RemoteCertificateAuthority.rotate([BOX])
     assert seen == [True]
+
+
+def _acl_log(monkeypatch) -> list[tuple[Path, bool]]:
+    """Stubs the Windows ACL calls (a no-op on Linux) and records them in order."""
+    calls: list[tuple[Path, bool]] = []
+
+    def record(path, private=True):
+        calls.append((Path(path), private))
+
+    monkeypatch.setattr("dreamference.chat.matrix_certificate_authority.set_windows_acl", record)
+    monkeypatch.setattr("dreamference.remote.remote_certificate_authority.set_windows_acl", record)
+    return calls
+
+
+@pytest.mark.parametrize("openssl_fails", [False, True])
+def test_a_name_change_protects_the_existing_key_before_openssl_runs(monkeypatch, openssl_fails):
+    assert MatrixCertificateAuthority.ensure_ca([NAME])
+    key = MatrixCertificateAuthority.ca_key()
+    calls = _acl_log(monkeypatch)
+    real = MatrixCertificateAuthority._run.__func__
+    seen: list[bool] = []
+
+    def spy(cls, argv, input_text=None):
+        if argv[:2] == ["openssl", "req"]:
+            seen.append((key, True) in calls)
+            if openssl_fails:
+                return subprocess.CompletedProcess(argv, 1, "", "no")
+        return real(cls, argv, input_text)
+
+    monkeypatch.setattr(MatrixCertificateAuthority, "_run", classmethod(spy))
+    assert MatrixCertificateAuthority.ensure_ca([OTHER]) is (not openssl_fails)
+    assert seen == [True]
