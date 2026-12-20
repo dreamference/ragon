@@ -27,22 +27,7 @@ jobs:
     uses: ./.github/workflows/amd-linux-platform.yml
     with:
       full: ${{ inputs.full || false }}
-      paths: |
-        ragon-web-rs/**
-        ragon-code-rs/**
-        ragon-docs-rs/**
-        ragon-rs/airgapped/**
-        ragon-rs/safegit/**
-        .cargo/**
-        **/rustfmt.toml
-        **/.rustfmt.toml
-        **/clippy.toml
-        **/.clippy.toml
-        .github/workflows/rust-lint.yml
-        rustfmt.toml
-        .rustfmt.toml
-        clippy.toml
-        .clippy.toml
+      selector_only: true
 
   lint:
     needs: select

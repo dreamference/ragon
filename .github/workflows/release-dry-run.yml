@@ -117,9 +117,23 @@ jobs:
     with:
       full: true
 
+  desk-macos:
+    needs: gate
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.github/workflows/desk-macos.yml
+    with:
+      full: true
+
+  launcher-macos:
+    needs: gate
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.github/workflows/launcher-macos.yml
+    with:
+      full: true
+
   # The env-gated conformance suites on the release node; a skip or an unarmed node fails the dry run.
   suites:
-    needs: [gate, build, rust-lint, search-service-conformance]
+    needs: [gate, build, rust-lint, search-service-conformance, desk-macos, launcher-macos]
     if: ${{ needs.gate.outputs.run == 'true' }}
     permissions:
       contents: read
