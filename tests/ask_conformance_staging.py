@@ -203,7 +203,37 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
         added |= part.stage(home, case, values | added)
     if "second_node_selected" in tags and tags & ANSWERING_SECOND:
         added |= _answering_second(home, added)
+    if wipes_third(case):
+        added |= _wiped_third(home, added)
     return added
+
+
+def wipes_third(case: dict[str, Any]) -> bool:
+    """Whether the row's confirmed change removes and wipes the third node (row 69)."""
+    return "third_node" in case["setup"] and case["expect"].get("action") == "node.remove"
+
+
+def _wiped_third(home: Path, added: dict[str, str]) -> dict[str, str]:
+    """List the rig's real member as the third node, under its name.
+
+    A wipe is spent with the pairing's token on a node that answers; the stand-in (`THIRD`) has
+    no address and no token, so the confirmed change would end `failed` whatever Ask proposed.
+    A removal makes the run stale, so the next row gets a rebuilt node and member.
+    """
+    from ask_conformance_stage_a import NO_MEMBER, member_record
+
+    held = member_record(home)
+    if not held.is_file():
+        raise NotStagedError(NO_MEMBER.replace("backup_failed_second", "this row"))
+    record = json.loads(held.read_text(encoding="utf-8"))
+    if not record.get("wipe_token"):
+        raise NotStagedError("the rig's second node has no wipe token (rebuild it with this rig)")
+    nodes = Path(home) / ".config" / "dreamference" / "nodes"
+    (nodes / f"{THIRD[0]}.json").unlink(missing_ok=True)
+    (nodes / f"{record['node']}.json").write_text(
+        json.dumps({**record, "name": THIRD[1]}), encoding="utf-8"
+    )
+    return {"$node_other": record["node"], "$other_node_name": THIRD[1]}
 
 
 def _answering_second(home: Path, added: dict[str, str]) -> dict[str, str]:
