@@ -780,3 +780,4 @@
 /tests/test_release_check_suites.py          @dreamference/release
 /scripts/node_gate_probes/G12.sh             @dreamference/nodes
 /tests/test_sync_cli_lifecycle.py               @dreamference/quality
+/desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
