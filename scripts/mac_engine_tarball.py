@@ -411,7 +411,9 @@ def main(argv: list[str] | None = None) -> int:
             help="codesign identity (default: MAC_SIGN_IDENTITY, else ad hoc)",
         )
         s.add_argument("--keychain", default=os.environ.get("MAC_SIGN_KEYCHAIN"))
-        s.add_argument("--sidecars", type=Path, help="the sidecar runtime folder to pack as sidecars/")
+        s.add_argument(
+            "--sidecars", type=Path, help="the sidecar runtime folder to pack as sidecars/"
+        )
     v = sub.add_parser("verify", help="check a tarball as install.sh and dyld will")
     v.add_argument("tarball", type=Path)
     v.add_argument("--sums", type=Path, help="SHA256SUMS (default: <tarball>.sha256)")

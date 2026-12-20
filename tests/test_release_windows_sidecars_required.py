@@ -11,7 +11,6 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,7 +30,9 @@ def _check_script() -> str:
     raise AssertionError("the release has no asset check step")
 
 
-def _run_step(tmp_path: Path, names: list[str], prerelease: str, windows: str = "true") -> subprocess.CompletedProcess:
+def _run_step(
+    tmp_path: Path, names: list[str], prerelease: str, windows: str = "true"
+) -> subprocess.CompletedProcess:
     (tmp_path / "source").mkdir()
     (tmp_path / "source" / "scripts").symlink_to(ROOT / "scripts")
     artifacts = tmp_path / "artifacts"
@@ -42,7 +43,9 @@ def _run_step(tmp_path: Path, names: list[str], prerelease: str, windows: str = 
         (tmp_path / extra).write_text("")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    gh = bin_dir / "gh"  # the only stand-in: no network, a previous release with no assets to compare
+    gh = (
+        bin_dir / "gh"
+    )  # the only stand-in: no network, a previous release with no assets to compare
     gh.write_text(
         '#!/bin/sh\ncase "$2" in list) echo v0.9.10;; esac\n[ "$2" = view ] && : \nexit 0\n'
     )

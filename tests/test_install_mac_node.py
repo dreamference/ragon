@@ -720,7 +720,8 @@ def _release_packed_engine(tmp_path):
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "mac_engine_tarball_real", Path(base.__file__).resolve().parent.parent / "scripts" / "mac_engine_tarball.py"
+        "mac_engine_tarball_real",
+        Path(base.__file__).resolve().parent.parent / "scripts" / "mac_engine_tarball.py",
     )
     packer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(packer)
@@ -746,7 +747,10 @@ def test_the_release_packed_engine_with_sidecars_installs_them(tmp_path, release
     python3 in it, is accepted by install.sh and the packed runtime is the one that installs them."""
     (tmp_path / "home").mkdir()
     result = installed(
-        tmp_path / "home", release_server, "--no-model", release=mac_release(tarball=_release_packed_engine(tmp_path))
+        tmp_path / "home",
+        release_server,
+        "--no-model",
+        release=mac_release(tarball=_release_packed_engine(tmp_path)),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     args = ((tmp_path / "home") / "sidecars.args").read_text().split()

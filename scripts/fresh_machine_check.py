@@ -113,7 +113,7 @@ def plan(candidate: str, previous: str) -> list[Step]:
             f"{install(previous)} && ragon-admin node user add t-bob --no-password"
             f" && ragon update --version {shlex.quote(candidate)} && ragon exec 'Reply with one word' | grep -i pong",
         ),
-]
+    ]
 
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]

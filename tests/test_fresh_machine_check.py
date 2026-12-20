@@ -79,11 +79,7 @@ def _words(command):
     import re
     import shlex
 
-    return [
-        shlex.split(part)
-        for part in re.split(r"&&|\|\||\||;", command)
-        if part.strip()
-    ]
+    return [shlex.split(part) for part in re.split(r"&&|\|\||\||;", command) if part.strip()]
 
 
 def test_every_ragon_admin_command_of_the_plan_parses_with_the_real_cli():
@@ -98,7 +94,9 @@ def test_every_ragon_admin_command_of_the_plan_parses_with_the_real_cli():
                 try:
                     parser.parse_args(words[1:])
                 except SystemExit as stop:  # argparse exits 2 on an unknown subcommand or flag
-                    raise AssertionError(f"{step.ident}: `{' '.join(words)}` is not a ragon-admin command") from stop
+                    raise AssertionError(
+                        f"{step.ident}: `{' '.join(words)}` is not a ragon-admin command"
+                    ) from stop
     assert seen >= 2
 
 
