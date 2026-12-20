@@ -49,7 +49,7 @@ from typing import IO, Any, ClassVar, Final
 
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.admin.fleet_transport import FleetTransport
-from dreamference.node.service_key import is_private_path, set_windows_acl
+from dreamference.node.service_key import WINDOWS_OS_NAME, is_private_path, set_windows_acl
 
 ACTION: Final[str] = "node.primary"
 PREFIX: Final[str] = "move-primary."
@@ -1136,16 +1136,14 @@ class MovePrimary:
         if name == ACCOUNTS:
             cls.sqlite_copy(copy, path, mode)
         elif not (
-            path.exists()
-            and cls.mode_holds(path, mode)
-            and path.read_bytes() == copy.read_bytes()
+            path.exists() and cls.mode_holds(path, mode) and path.read_bytes() == copy.read_bytes()
         ):
             cls.write(path, copy.read_bytes(), mode)
 
     @staticmethod
     def mode_holds(path: Path, mode: int) -> bool:
         """Whether `path` already has `mode`; on Windows a private mode means a private ACL."""
-        if os.name != "nt":
+        if os.name != WINDOWS_OS_NAME:
             return path.stat().st_mode & 0o777 == mode
         return mode & 0o077 != 0 or is_private_path(path)  # NTFS has no POSIX mode bits
 
