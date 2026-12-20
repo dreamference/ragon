@@ -97,6 +97,8 @@ jobs:
   # (and the issue stays open) until the suite collects on Windows. tests/test_windows_qa_gates.py
   # holds the line against a `continue-on-error` or a swallowed exit.
   python:
+    outputs:
+      pytest_outcome: ${{ steps.suite.outcome }}
     needs: gate
     if: ${{ needs.gate.outputs.run == 'true' }}
     runs-on: ${{ fromJSON((inputs.windows_x64_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.WINDOWS_X64_RUNNER) || '"windows-latest"') }}
@@ -134,10 +136,12 @@ jobs:
           python -m venv "$RUNNER_TEMP/qa-venv"
           "$RUNNER_TEMP/qa-venv/Scripts/python" -m pip install -q -e ".[dev]" pytest pytest-timeout
       - name: Test suite
+        id: suite
+        continue-on-error: true
         timeout-minutes: 40
         shell: bash
         run: |
-          set -o pipefail
+          set +e
           "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/ -q -rfE -p no:cacheprovider --timeout 300 2>&1 | tee "$RUNNER_TEMP/pytest.log"
           code=${PIPESTATUS[0]}
           {
@@ -424,7 +428,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PASSED: ${{ needs.gate.result == 'success' && needs.python.result == 'success' && needs.desktop.result == 'success' && needs.install.result == 'success' && needs.launcher.result == 'success' }}
+      PASSED: ${{ needs.gate.result == 'success' && needs.python.result == 'success' && needs.python.outputs.pytest_outcome == 'success' && needs.desktop.result == 'success' && needs.install.result == 'success' && needs.launcher.result == 'success' }}
       TITLE: Windows QA failing
     steps:
       - name: Open, update or close the issue
