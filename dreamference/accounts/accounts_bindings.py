@@ -220,14 +220,30 @@ class AccountsBindings:
             "key": key,
         }
 
-    def legacy(self) -> list[dict[str, str]]:
+    def live_bridge_key(self, user_id: str, name: str) -> bool:
+        """Whether the user holds a live bridge key of this name (not a personal or admin key)."""
+        return (
+            self.store.db.execute(
+                "SELECT 1 FROM keys WHERE user_id = ? AND key_name = ? AND revoked IS NULL"
+                " AND key_hash NOT IN (SELECT key_hash FROM non_binding_keys)"
+                " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry)",
+                (user_id, name),
+            ).fetchone()
+            is not None
+        )
+
+    def legacy(self, *, live: bool = True) -> list[dict[str, str]]:
         """Bindings made before binding keys were tracked (by 0.9.9.2): no credential record.
 
         Their key is refused as a binding key (`verified`), so the bridge holding it is cut off
         until `rekey` issues a new one.
+
+        Args:
+            live: Only the bindings whose old key is still live; False: only those whose key an
+                admin or the user revoked (`rekey` never revives them).
         """
         rows = self.store.db.execute(
-            "SELECT b.chat_kind, b.chat_identity, u.username FROM bindings b"
+            "SELECT b.chat_kind, b.chat_identity, b.user_id, u.username FROM bindings b"
             " JOIN users u ON u.user_id = b.user_id WHERE u.removed IS NULL"
             " AND NOT EXISTS (SELECT 1 FROM binding_credentials c"
             " WHERE c.chat_kind = b.chat_kind AND c.chat_identity = b.chat_identity)"
@@ -239,7 +255,9 @@ class AccountsBindings:
                 "chat_identity": r["chat_identity"],
                 "username": r["username"],
             }
-            for r in rows
+            for r in rows.fetchall()
+            if self.live_bridge_key(r["user_id"], self.key_name(r["chat_kind"], r["chat_identity"]))
+            is live
         ]
 
     def rekey(self, kind: str, identity: str, deliver: Callable[[str, str], None]) -> str | None:
@@ -255,15 +273,18 @@ class AccountsBindings:
             deliver: Hands the new key to the bridge (the key is a secret: never a command line).
 
         Returns:
-            str | None: The bound user's name, or None when the binding is gone or already tracked.
+            str | None: The bound user's name, or None when the binding is gone, already tracked
+                or its old key is no longer live (a revoked key is never revived).
 
         Raises:
-            AccountsError: When the user is unavailable or owns a live key of the binding's name
-                that is not the bridge's (it must be retired by hand).
+            AccountsError: When the user is unavailable.
         """
         kind = self.check_kind(kind)
         db = self.store.db
         with db:
+            # The write lock first (as `mint_admin_key` does): the checks below and the writes
+            # see one state, and a concurrent re-bind waits instead of colliding.
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT user_id FROM bindings b WHERE chat_kind = ? AND chat_identity = ?"
                 " AND NOT EXISTS (SELECT 1 FROM binding_credentials c"
@@ -281,12 +302,14 @@ class AccountsBindings:
                 raise AccountsError("The binding recipient is unavailable.")
             name = self.key_name(kind, identity)
             now = time.time()
-            db.execute(
+            revoked = db.execute(
                 "UPDATE keys SET revoked = ? WHERE user_id = ? AND key_name = ? AND revoked IS NULL"
                 " AND key_hash NOT IN (SELECT key_hash FROM non_binding_keys)"
                 " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry)",
                 (now, user["user_id"], name),
             )
+            if revoked.rowcount == 0:
+                return None  # the bridge's key was revoked on purpose: not ours to revive
             key = self.store._insert_key(user, name, now)
             db.execute(
                 "INSERT INTO binding_credentials (chat_kind, chat_identity, key_hash)"
