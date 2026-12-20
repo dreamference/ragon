@@ -853,3 +853,22 @@ def test_a_forge_budget_that_is_not_finite_and_positive_is_refused(bad):
 
 def test_a_forge_budget_in_seconds_is_accepted():
     assert RUN["forge_budget"]("2100") == 2100.0 and RUN["forge_budget"](None) == 2100.0
+
+
+def test_a_row_on_the_second_node_reads_that_nodes_forge(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    reads = []
+
+    def get(path):
+        reads.append(path)
+        if path.endswith("/forge"):
+            return {"enabled": "second" in path, "role": "primary"}
+        return {"items": []}
+
+    run.get = get
+    try:
+        assert run.state()["forge"]["service"] == "off"
+        run.forge_node = "second"
+        assert run.state()["forge"]["service"] == "on"
+    finally:
+        run.close()
