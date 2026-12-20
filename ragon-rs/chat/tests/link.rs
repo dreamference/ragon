@@ -297,3 +297,98 @@ async fn a_403_on_a_bound_link_is_reported_once_and_not_retried_in_a_loop() {
     let request = heard.lock().unwrap().clone();
     assert!(request.contains("authorization: bearer key-other"), "{request}");
 }
+
+/// A stand-in accounts service for `GET /ragon/v1/users/me`: a binding key of account 7 (`ann`),
+/// a binding key of account 8, anything else unknown.
+async fn accounts_stand_in() -> String {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 4096];
+                let n = stream.read(&mut buffer).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..n]).into_owned();
+                let (status, body) = if text.starts_with("GET /ragon/v1/users/me ") && text.contains("Bearer sk-ragon-bk-ann") {
+                    ("200 OK", json!({ "username": "ann", "user_id": "7", "role": "user", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
+                } else if text.starts_with("GET /ragon/v1/users/me ") && text.contains("Bearer sk-ragon-bk-bea") {
+                    ("200 OK", json!({ "username": "bea", "user_id": "8", "role": "user", "key_name": "bridge-fedcba9876543210", "binding_verified": true }))
+                } else {
+                    ("401 Unauthorized", json!({ "error": "invalid_token" }))
+                };
+                let body = body.to_string();
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    addr
+}
+
+/// Accounts on: a bound chat's `Bearer <binding_key>` is what opens `ragon web` for it. The link
+/// signs in with the key and reaches the app-server; the bridge's HTTP routes answer that key and
+/// refuse no key, another account's key and an unknown key. Dropping `/ws` or the Bearer check
+/// from the server's guard breaks the first half; accepting any verified key breaks the second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bound_chat_signs_in_to_ragon_web_with_its_binding_key_and_another_accounts_key_is_refused() {
+    let scratch = scratch("bound");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    // The account this `ragon web` serves: ann, user 7.
+    std::fs::write(state_dir.join("served-account.json"), json!({ "user_id": "7", "username": "ann" }).to_string()).unwrap();
+    let config = Config {
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        accounts_addr: accounts_stand_in().await,
+        ..Config::for_test(&scratch.dir, codex_home.clone(), port)
+    };
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    // The wrong account's key never gets a socket: 401 on the upgrade, same on the HTTP routes.
+    let http = reqwest::Client::new();
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    for path in ["/api/ask/files", "/api/night/status", "/api/automations"] {
+        let none = http.get(url(path)).send().await.unwrap().status();
+        assert_eq!(none.as_u16(), 401, "{path} without a key");
+        let other = http.get(url(path)).bearer_auth("sk-ragon-bk-bea").send().await.unwrap().status();
+        assert_eq!(other.as_u16(), 401, "{path} with another account's binding key");
+        let unknown = http.get(url(path)).bearer_auth("sk-ragon-nobody").send().await.unwrap().status();
+        assert_eq!(unknown.as_u16(), 401, "{path} with an unknown key");
+        let own = http.get(url(path)).bearer_auth("sk-ragon-bk-ann").send().await.unwrap().status();
+        assert_ne!(own.as_u16(), 401, "{path} with the bound account's key");
+        assert_ne!(own.as_u16(), 403, "{path} with the bound account's key");
+    }
+
+    // The bound account's key signs the link in over `/ws`: the app-server hears `initialize`.
+    let (agent, commands) = AgentHandle::channel();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    tokio::spawn(ragon_chat::agent::run_link(
+        WebTarget { state: state_dir.clone(), ragon: None, key: Some("sk-ragon-bk-ann".into()) },
+        commands,
+        events_tx,
+    ));
+    let mut hub = Hub::new(HubConfig::new(scratch.dir.join("chat")), agent, Box::new(|| false));
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out_tx);
+    let (_inbound, inbound_rx) = mpsc::unbounded_channel::<Inbound>();
+    tokio::spawn(hub.run(inbound_rx, events));
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    assert_eq!(frame["params"]["clientInfo"]["name"], "ragon-chat");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialized");
+
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
