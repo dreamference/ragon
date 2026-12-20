@@ -8,7 +8,9 @@ import { parse } from "smol-toml";
 import { signIn, type Requester, type SignInMode, type SignInResult } from "../../shared/login";
 import { ADMIN_ORIGIN, pinnedHttps, type AdminTarget, type AdminTransport } from "./admin-forward";
 
-const WEB_PORT = "3100";
+// The node's web port. The end-to-end tests name another one (RAGON_E2E_ADMIN_WEB_PORT) because 3100 may be a
+// machine's own web server; nothing else sets it.
+const WEB_PORT = /^\d{2,5}$/.test(process.env.RAGON_E2E_ADMIN_WEB_PORT ?? "") ? process.env.RAGON_E2E_ADMIN_WEB_PORT! : "3100";
 const RAGON_CLAIM = "https://ragon.dev/auth";
 const ROLE_CLAIM = "https://api.openai.com/auth";
 

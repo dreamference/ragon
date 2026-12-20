@@ -11,6 +11,7 @@ on:
     paths:
       - "desktop/**"
       - "dreamference/accounts/**"
+      - "ragon-rs/web/**"
       - "dreamference/vllm_server/model_gate*.py"
       - ".github/workflows/desktop-real-node.yml"
   workflow_call:
@@ -42,6 +43,9 @@ jobs:
           gunzip -c "$RUNNER_TEMP/ragon-x86_64-unknown-linux-gnu.gz" > "$RUNNER_TEMP/real/ragon"
           chmod 755 "$RUNNER_TEMP/real/ragon"
           ln -s "$(command -v ragon-admin)" "$RUNNER_TEMP/real/ragon-admin"
+      - name: The real ragon web (Admin mode's server: the web crate's own `serve`, as `ragon web serve` runs it)
+        run: |
+          echo "RAGON_E2E_WEB_BIN=$(desktop/electron/e2e/real/build-web.sh "$PWD" "$RUNNER_TEMP/web-build")" >> "$GITHUB_ENV"
       - name: Build the app
         working-directory: desktop/electron
         run: |

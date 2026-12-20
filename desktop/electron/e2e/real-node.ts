@@ -5,6 +5,7 @@
 // RAGON_E2E_REAL_NODE=1 (the release check and the desktop-real-node workflow set it).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
@@ -37,13 +38,15 @@ export interface RealNode {
   admin: (args: string[], input?: string) => string;
   /** The gate (accounts service + model gate) is up on this loopback URL. */
   gate: string;
+  /** The accounts service's own loopback port (what `ragon web serve --accounts-port` is given). */
+  accounts: number;
   close: () => Promise<void>;
 }
 
 const repo = path.resolve(__dirname, "..", "..", "..");
 
 /** Starts real/gate.py with the node's HOME; resolves with the gate's loopback URL and the child. */
-async function startGate(env: Record<string, string>, home: string): Promise<{ url: string; child: ChildProcess }> {
+async function startGate(env: Record<string, string>, home: string): Promise<{ url: string; accounts: number; child: ChildProcess }> {
   const python = process.env.RAGON_E2E_PYTHON ?? "python3";
   const child = spawn(python, [path.join(__dirname, "real", "gate.py"), home], {
     env: { ...env, PYTHONPATH: repo }, stdio: ["pipe", "pipe", "pipe"],
@@ -58,7 +61,35 @@ async function startGate(env: Record<string, string>, home: string): Promise<{ u
     });
     child.on("exit", () => reject(new Error(`the gate exited: ${err.slice(-500)}`)));
   });
-  return { url: `http://127.0.0.1:${JSON.parse(line).port}`, child };
+  const said = JSON.parse(line);
+  return { url: `http://127.0.0.1:${said.port}`, accounts: said.accounts, child };
+}
+
+/** The real `ragon web serve` (RAGON_E2E_WEB_BIN: the web crate's `serve` example, which runs the same
+ *  `run_cli` the launcher calls) on this node, over https on a free loopback port; the app is told the port. */
+export async function startWeb(node: RealNode): Promise<void> {
+  const bin = process.env.RAGON_E2E_WEB_BIN;
+  if (!bin || !fs.existsSync(bin)) throw new Error("set RAGON_E2E_WEB_BIN to the web crate's `serve` example");
+  const probe = net.createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = (probe.address() as net.AddressInfo).port;
+  await new Promise((resolve) => probe.close(resolve));
+  const child = spawn(bin, ["--port", String(port), "--accounts-port", String(node.accounts)], { env: node.env, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  child.stdout!.on("data", (chunk) => (log += chunk));
+  child.stderr!.on("data", (chunk) => (log += chunk));
+  const ca = path.join(node.home, ".local", "share", "dreamference", "tls", "ca.pem");
+  for (let i = 0; i < 100; i++) {
+    if (child.exitCode !== null) throw new Error(`the web exited: ${log.slice(-500)}`);
+    if (fs.existsSync(ca) && (await new Promise<boolean>((resolve) => {
+      const probeSocket = net.connect(port, "127.0.0.1", () => { probeSocket.destroy(); resolve(true); });
+      probeSocket.on("error", () => resolve(false));
+    }))) break;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  node.env.RAGON_E2E_ADMIN_WEB_PORT = String(port);
+  const close = node.close;
+  node.close = async () => { child.kill(); await close(); };
 }
 
 export async function scratchNode(): Promise<RealNode> {
@@ -89,6 +120,7 @@ export async function scratchNode(): Promise<RealNode> {
     home,
     env,
     gate: gate.url,
+    accounts: gate.accounts,
     admin: run,
     close: async () => {
       gate.child.stdin!.end();
