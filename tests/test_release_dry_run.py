@@ -187,3 +187,19 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
         fetch = script.index("node node_modules/electron/install.js")
         assert script.index("npm ci") < fetch < script.index("npm test"), name
         assert all(m.start() > fetch for m in re.finditer(r"npm test|vitest", script)), name
+
+
+def test_the_release_build_tests_every_ragon_rs_package() -> None:
+    """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails."""
+    import tomllib
+
+    manifests = [ROOT / "ragon-rs" / "Cargo.toml", *sorted((ROOT / "ragon-rs").glob("*/Cargo.toml"))]
+    packages = {tomllib.loads(path.read_text())["package"]["name"] for path in manifests}
+    step = next(
+        step
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["ragon"]["steps"]
+        if step.get("name") == "Test every ragon-rs crate"
+    )
+    selected = set(re.findall(r"-p (\S+)", step["run"]))
+    assert packages - selected == set(), "ragon-rs packages missing from the release's cargo test"
+    assert selected - packages == set(), "the release's cargo test names packages that do not exist"
