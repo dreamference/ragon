@@ -1136,7 +1136,7 @@ class MovePrimary:
             cls.sqlite_copy(copy, path, mode)
         elif not (
             path.exists()
-            and path.stat().st_mode & 0o777 == mode
+            and (os.name == "nt" or path.stat().st_mode & 0o777 == mode)  # NTFS has no mode bits
             and path.read_bytes() == copy.read_bytes()
         ):
             cls.write(path, copy.read_bytes(), mode)
