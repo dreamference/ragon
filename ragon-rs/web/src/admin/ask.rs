@@ -237,7 +237,7 @@ impl Reference {
                 let hits = words.iter().filter(|word| doc.text.contains(word.as_str())).count();
                 let here = usize::from(doc.control_page.is_some() && doc.control_page.as_deref() == page) + 3 * usize::from(control.is_some_and(|id| doc.id == id));
                 let prior_hits = history.iter().filter(|word| doc.text.contains(word.as_str())).count();
-                (hits > 0 || here > 0 || prior_hits > 0).then_some(((hits, prior_hits, here), order, doc))
+                (hits > 0 || here > 0 || prior_hits > 0).then_some(((hits * 4 + here, prior_hits), order, doc))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -2049,6 +2049,14 @@ mod tests {
             }
             assert!(context.len() <= EXCERPT_MAX);
         }
+    }
+
+    #[test]
+    fn earlier_turns_do_not_hide_the_selected_control() {
+        let mut context = "x".repeat(EXCERPT_MAX / 2);
+        let prior = words("Make an admin invite for a day and check service status");
+        reference().page_excerpt_into(&mut context, "Enable it here.", &prior, "forge", Some("forge.on"), EXCERPT_MAX);
+        assert!(context.contains("control forge.on on page forge"));
     }
 
     #[test]
