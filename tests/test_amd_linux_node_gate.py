@@ -694,33 +694,66 @@ def _gate_with_evidence_file(tmp_path: Path, stand_in: str, rewrite) -> dict[str
     return rows
 
 
+def _mutate(old: bytes, new: bytes):
+    return lambda p: Path.write_bytes(p, p.read_bytes().replace(old, new))
+
+
 @pytest.mark.parametrize(
     "rewrite",
     [
         # typed by hand: the keys, no run provenance
         lambda p: Path.write_bytes(p, b"search_ok=1\nvoice_ok=1\nimages_ok=1\n"),
         # the probe ran and failed
-        lambda p: Path.write_bytes(p, p.read_bytes().replace(b"probe_exit=0", b"probe_exit=1")),
+        _mutate(b"probe_exit=0", b"probe_exit=1"),
         # content edited after the probe recorded it
-        lambda p: Path.write_bytes(p, p.read_bytes().replace(b"voice_ok=1", b"voice_ok=2")),
+        _mutate(b"voice_ok=1", b"voice_ok=2"),
+        # recorded by an earlier run
+        _mutate(b"probe_run=test-run-1", b"probe_run=yesterday"),
+        # recorded for another candidate (the previous release)
+        _mutate(b"probe_candidate=0.0.0-test", b"probe_candidate=0.9.9"),
     ],
-    ids=["hand-written", "probe-failed", "edited-after"],
+    ids=["hand-written", "probe-failed", "edited-after", "earlier-run", "other-candidate"],
 )
 def test_evidence_without_run_provenance_fails_its_check(tmp_path: Path, stand_in: str, rewrite) -> None:
     rows = _gate_with_evidence_file(tmp_path, stand_in, rewrite)
     assert rows["G12"][0] == "fail", rows["G12"]
 
 
-def test_evidence_recorded_by_the_probe_wrapper_passes(tmp_path: Path, stand_in: str) -> None:
+def _record(path: Path, probes: Path | None = None) -> subprocess.CompletedProcess[str]:
     recorder = Path(GATE).parent / "node_gate_evidence.sh"
+    env = {**os.environ, "NODE_GATE_RUN_ID": "test-run-1", "NODE_GATE_CANDIDATE": "0.0.0-test"}
+    if probes:
+        env["NODE_GATE_PROBE_DIR"] = str(probes)
+    return subprocess.run(
+        ["bash", str(recorder), "record", str(path.parent), "G12"], env=env, capture_output=True, text=True, check=False
+    )
+
+
+def test_evidence_recorded_by_the_rows_fixed_probe_for_this_run_passes(tmp_path: Path, stand_in: str) -> None:
+    probes = tmp_path / "probes"
+    probes.mkdir()
+    probe = probes / "G12.sh"
+    probe.write_text("#!/bin/sh\nprintf 'search_ok=1\\nvoice_ok=1\\nimages_ok=1\\n'\n")
+    probe.chmod(0o755)
 
     def record(path: Path) -> None:
         path.unlink()
-        subprocess.run(
-            ["bash", str(recorder), "record", str(path.parent), "G12", "--", "printf",
-             "search_ok=1\\nvoice_ok=1\\nimages_ok=1\\n"],
-            check=True,
-        )
+        assert _record(path, probes).returncode == 0
 
     rows = _gate_with_evidence_file(tmp_path, stand_in, record)
     assert rows["G12"][0] == "pass", rows["G12"]
+
+
+def test_a_row_without_a_probe_script_cannot_be_recorded(tmp_path: Path) -> None:
+    empty = tmp_path / "none"
+    empty.mkdir()
+    done = _record(tmp_path / "ev" / "G12.env", empty)
+    assert done.returncode == 2 and "no probe for G12" in done.stderr
+
+
+def test_the_g12_probe_is_the_live_sidecar_suite_and_fails_unarmed(tmp_path: Path) -> None:
+    probe = Path(GATE).parent / "node_gate_probes" / "G12.sh"
+    assert "release_check_suites.py\" --only sidecars" in probe.read_text()
+    env = {"PATH": os.environ["PATH"]}
+    done = subprocess.run(["bash", str(probe)], env=env, capture_output=True, text=True, check=False)
+    assert done.returncode != 0 and "search_ok=1" not in done.stdout
