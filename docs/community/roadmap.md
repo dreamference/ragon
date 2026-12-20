@@ -48,6 +48,5 @@ Features that Ragon hides because they depend on a vendor's cloud, kept in the b
 come back on local infrastructure:
 
 - **`cloud`:** running tasks on a private cloud.
-- **`remote-control`:** driving sessions from another device through a relay you host.
 - **Voice in the terminal agent:** local speech-to-text already serves the microphone in the app and
   in `ragon web` (`ragon-admin voice start`).
