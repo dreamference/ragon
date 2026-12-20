@@ -730,6 +730,33 @@ mod tests {
     }
 
     #[test]
+    fn a_full_outbox_refuses_a_new_notice_and_keeps_what_it_holds() {
+        let mut store = Store::in_memory().unwrap();
+        let first = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "expiring")],
+        };
+        store.enqueue_notice(100, &first).unwrap();
+        // A pre-upgrade backlog: the one stored row now fills the outbox past its cap.
+        store
+            .conn()
+            .execute(
+                "UPDATE notice_outbox SET events = events || printf('%*s', ?1, '')",
+                [OUTBOX_CAP_BYTES * 3 / 4],
+            )
+            .unwrap();
+        assert!(outbox_bytes(store.conn()).unwrap() > OUTBOX_CAP_BYTES);
+        let second = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "expired")],
+        };
+        let error = store.enqueue_notice(200, &second).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        // The refused insert is rolled back: only the first row remains.
+        assert_eq!(store.count("notice_outbox"), 1);
+    }
+
+    #[test]
     fn maintenance_protects_history_and_pending_notices_with_an_oversized_legacy_outbox() {
         let mut store = Store::in_memory()
             .unwrap()
