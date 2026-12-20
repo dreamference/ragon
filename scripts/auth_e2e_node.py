@@ -891,7 +891,7 @@ def cmd_local_read(run: Run) -> None:
     requests = [
         {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "auth-e2e", "version": "1"}}},
         {"method": "initialized"},
-        {"id": 2, "method": "account/read", "params": {"refreshToken": False}},
+        {"id": 2, "method": "account/read", "params": {"refreshToken": True}},
     ]
     proc = subprocess.run(
         ["ragon", "app-server"],
@@ -906,6 +906,9 @@ def cmd_local_read(run: Run) -> None:
     result = account_read_answer(proc.stdout)
     check(result is not None, "account/read answers with a result, not an error")
     check(bool((result or {}).get("account")), "account/read names the signed-in account")
+    account = (result or {}).get("account") or {}
+    identity = account.get("email") or account.get("username")
+    check(identity == run.user, f"account/read names the run's own user, not another ({identity!r} vs {run.user!r})")
     # One turn in the same home: the request routing (the model provider's half of patch 0046) runs
     # only when a request goes to the model, never on the account read alone.
     last = home / "last.txt"
