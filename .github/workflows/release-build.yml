@@ -611,6 +611,11 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
           python -m pytest tests/test_remote_control_t15.py -q -rs
+      # Every documented `ragon ...` command is parsed by the launcher this job just built.
+      - name: Check the documented commands against the built launcher
+        run: |
+          RAGON_DOCS_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')" \
+            python -m pytest tests/test_docs_commands_run.py -q -m installed_binary
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

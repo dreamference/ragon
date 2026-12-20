@@ -86,6 +86,35 @@ def usage(binary: str, words: list[str]) -> str | None:
     return text if run.returncode == 0 and text.strip() else None
 
 
+def _names(text: str, token: str) -> bool:
+    """Whether `token` stands in `text` as a whole word, not inside a longer one."""
+    return re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text) is not None
+
+
+def _answering_usage(binary: str, words: list[str]) -> tuple[list[str], str, list[str]] | None:
+    """(the longest known prefix, its usage text, the words stripped after it), or None."""
+    chain = list(words)
+    while chain:
+        text = usage(binary, chain)
+        if text is not None:
+            return chain, text, words[len(chain) :]
+        chain.pop()
+    return None
+
+
+def _usage_gaps(chain: list[str], text: str, stripped: list[str], argv: list[str]) -> list[str]:
+    """What the answering usage does not name: each stripped word and each documented flag."""
+    shown = f"ragon {' '.join(chain)}"
+    gaps = [f"the usage for `{shown}` does not name `{w}`" for w in stripped if not _names(text, w)]
+    flags = {w.split("=")[0] for w in argv if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}
+    gaps += [
+        f"the launcher's usage for `{shown}` has no {f}"
+        for f in sorted(flags)
+        if f != "--help" and not _names(text, f)
+    ]
+    return gaps
+
+
 def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[str]:
     """Documented commands whose subcommand chain or flags the real launcher does not know."""
     bad = []
@@ -101,23 +130,12 @@ def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[st
             if not re.fullmatch(r"[a-z][a-z-]*", word):
                 break
             chain.append(word)
-        text = None
-        while chain and text is None:
-            text = usage(binary, chain)
-            if text is None:
-                chain.pop()
+        found = _answering_usage(binary, chain)
         where = f"{name}:{number}: ragon {' '.join(argv)}"
-        if text is None:
+        if found is None:
             bad.append(f"{where}: the launcher does not know `ragon {argv[0]}`")
             continue
-        # The documented chain must be known as a whole: its parent's usage names each step.
-        for flag in sorted(
-            {w.split("=")[0] for w in argv if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}
-        ):
-            if flag not in text and flag != "--help":
-                bad.append(
-                    f"{where}: the launcher's usage for `ragon {' '.join(chain)}` has no {flag}"
-                )
+        bad += [f"{where}: {why}" for why in _usage_gaps(*found, argv)]
     return bad
 
 
@@ -157,3 +175,25 @@ def test_a_wrong_flag_or_command_in_any_docs_page_is_caught(
     assert any("--no-such-flag" in b for b in bad), bad
     assert any("frobnicate" in b for b in bad), bad
     assert not any("--no-browser" in b for b in bad), bad
+
+
+def test_parent_usage_alone_does_not_accept_an_unknown_nested_command_or_flag(
+    tmp_path: Path,
+) -> None:
+    """A launcher that only knows `ragon web` (usage names --port) refuses what it does not list."""
+    fake = tmp_path / "ragon"
+    fake.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = web ] && [ $# -le 2 ] && { echo "usage: ragon web [open] --port N"; exit 2; }\n'
+        'echo "unknown command"; exit 1\n'
+    )
+    fake.chmod(0o755)
+    commands = [
+        ("a.md", 1, ["web", "open", "--port", "1"]),
+        ("a.md", 2, ["web", "nonexistent", "--port", "1"]),
+        ("a.md", 3, ["web", "open", "--bogus"]),
+    ]
+    bad = refusals(str(fake), commands)
+    assert len(bad) == 2, bad
+    assert "a.md:2" in bad[0] and "nonexistent" in bad[0]
+    assert "a.md:3" in bad[1] and "--bogus" in bad[1]

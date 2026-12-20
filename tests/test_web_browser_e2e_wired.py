@@ -20,3 +20,9 @@ def test_the_release_build_runs_the_ignored_browser_test_after_installing_chromi
 def test_the_test_names_the_step_that_runs_it():
     assert "release-build.yml" in TEST
     assert "release-build.yml" in PUBLIC
+
+
+def test_the_browser_step_embeds_the_built_ui_and_the_docs_check_gets_the_built_launcher():
+    step = BUILD.split("Test the web pages in a real browser", 1)[1].split("- name:", 1)[0]
+    assert 'RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist"' in step
+    assert "RAGON_DOCS_BIN=" in BUILD

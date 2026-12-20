@@ -117,3 +117,23 @@ def test_the_chat_driver_fails_when_no_node_answers() -> None:
     assert re.search(
         r"ECONNREFUSED|ERR_CONNECTION_REFUSED|connect|refused", run.stdout + run.stderr, re.I
     ), run.stdout + run.stderr
+
+
+@pytest.mark.installed_binary
+def test_the_chat_driver_never_prints_the_sign_in_link_of_a_failed_navigation(
+    tmp_path: Path,
+) -> None:
+    """A navigation error names its URL; the driver reports the stage, never the link."""
+    package = tmp_path / "node_modules" / "playwright"
+    package.mkdir(parents=True)
+    (tmp_path / "package.json").write_text("{}")
+    (package / "index.js").write_text(
+        "const page = { setDefaultTimeout() {}, goto: async url => { throw new Error('net::ERR at ' + url); } };\n"
+        "const context = { newPage: async () => page };\n"
+        "exports.chromium = { launch: async () => ({ newContext: async () => context, close: async () => {} }) };\n"
+    )
+    secret = "http://127.0.0.1:9/login?code=SECRET-ONE-TIME"
+    run = _chat("http://127.0.0.1:9", f"echo {secret}", str(tmp_path))
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "SECRET-ONE-TIME" not in run.stdout + run.stderr
+    assert "failed at the step" in run.stdout
