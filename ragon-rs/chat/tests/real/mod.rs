@@ -120,6 +120,12 @@ pub async fn app_server(socket: &Path) -> mpsc::UnboundedReceiver<(Value, mpsc::
 
 /// The accounts service and the web server of the user `serving` (alice or bob).
 pub async fn fixture(tag: &str, serving: &str) -> Fixture {
+    fixture_with(tag, serving, None).await
+}
+
+/// As [`fixture`]; `front` is the HTTPS name of the Mini App's front (`[chat] telegram_mini_app_url`
+/// in the node's configuration file), which the web server then serves launch pairing on.
+pub async fn fixture_with(tag: &str, serving: &str, front: Option<&str>) -> Fixture {
     let dir = std::env::temp_dir().join(format!("rg-e2e-msg-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -138,7 +144,14 @@ pub async fn fixture(tag: &str, serving: &str) -> Fixture {
     let port = listener.local_addr().unwrap().port();
     let codex_home = dir.join("home");
     let state = auth::state_dir(&codex_home);
+    let user_config = front.map(|front| {
+        let path = dir.join("config.toml");
+        std::fs::write(&path, format!("[chat]\ntelegram_mini_app_url = \"https://{front}/\"\n")).unwrap();
+        path
+    });
     let config = Config {
+        user_config,
+        public_names: front.map(str::to_string).into_iter().collect(),
         accounts_url: Some(format!("http://127.0.0.1:{}", ready["port"])),
         accounts_addr: format!("127.0.0.1:{}", ready["port"]),
         launch: Launch { ragon: fake_ragon(&dir), env: Vec::new(), log: state.join("app-server.log") },

@@ -69,4 +69,4 @@ jobs:
         env:
           RAGON_E2E_MESSENGERS: "1"
           RAGON_REPO_ROOT: ${{ github.workspace }}
-        run: cargo test -p ragon-chat --test real_web --test real_signal --test real_wechat --test real_kakao -- --test-threads 1
+        run: cargo test -p ragon-chat --test real_web --test real_signal --test real_wechat --test real_kakao --test real_telegram_app -- --test-threads 1
