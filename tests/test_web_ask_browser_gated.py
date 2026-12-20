@@ -114,4 +114,6 @@ def test_the_chat_driver_fails_when_no_node_answers() -> None:
     run = _chat("http://127.0.0.1:9", "echo http://127.0.0.1:9/login?code=none", modules)
     assert run.returncode == 1, run.stdout + run.stderr
     # The failure is the refused connection, not an unrelated startup error (a missing module, a bad flag).
-    assert re.search(r"ECONNREFUSED|ERR_CONNECTION_REFUSED|connect|refused", run.stdout + run.stderr, re.I), run.stdout + run.stderr
+    assert re.search(
+        r"ECONNREFUSED|ERR_CONNECTION_REFUSED|connect|refused", run.stdout + run.stderr, re.I
+    ), run.stdout + run.stderr
