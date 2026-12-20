@@ -308,3 +308,27 @@ async fn the_proxy_refuses_without_the_sign_in_and_reports_an_unreachable_servic
     let (status, _, _) = call(&https, get("/oauth/token", &cookie)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[tokio::test]
+async fn the_pair_a_phone_route_forwards_the_chosen_chat_kind_as_chat_kind() {
+    let scratch = scratch("pair-kind");
+    let (url, seen) = stand_in_answering("200 OK", "", r#"{"code":"ABC123","chat_kind":"telegram","expires_in":600}"#).await;
+    let mut built = config(&scratch.0, Some(url.clone()));
+    built.accounts_addr = url.trim_start_matches("http://").to_string();
+    let server = Arc::new(Server::new(built).unwrap());
+    let cookie = cookie(&server).await;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/admin/v1/account/bindings")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &cookie)
+        .header(header::AUTHORIZATION, "Bearer abc")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"kind":"telegram"}"#))
+        .unwrap();
+    let (status, _, body) = call(&server, request).await;
+    let sent = seen.lock().unwrap().pop().unwrap_or_default();
+    // The accounts service refuses a pairing request without `chat_kind` (accounts_bindings.py).
+    assert!(sent.contains(r#""chat_kind":"telegram""#), "upstream got: {sent}; answer {status} {body:?}");
+}
