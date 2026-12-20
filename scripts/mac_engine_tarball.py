@@ -75,6 +75,19 @@ def parse_otool_l(text: str, is_dylib: bool) -> list[str]:
     return deps[1:] if is_dylib else deps
 
 
+LOAD_CMDS = ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LAZY_LOAD_DYLIB")
+
+
+def parse_otool_load_commands(text: str) -> list[str]:
+    """The dependencies in `otool -l FILE`: the dylib load commands of every slice, never the
+    LC_ID_DYLIB (a library's own install id), in first-seen order."""
+    deps = []
+    for m in re.finditer(r"cmd (LC_\w+)\n\s+cmdsize \d+\n\s+name (\S.*?) \(offset \d+\)", text):
+        if m.group(1) in LOAD_CMDS and m.group(2) not in deps:
+            deps.append(m.group(2))
+    return deps
+
+
 def is_system(dep: str) -> bool:
     return dep.startswith(SYSTEM_PREFIXES)
 
@@ -286,8 +299,10 @@ def is_macho(path: Path) -> bool:
     return magic in MACHO_MAGICS
 
 
-def otool_deps(path: Path, is_dylib: bool) -> list[str]:
-    return parse_otool_l(run(["otool", "-L", str(path)]), is_dylib)
+def otool_deps(path: Path, is_dylib: bool = False) -> list[str]:
+    """Dependencies from the load commands, so a dylib's own id is never one (is_dylib is kept for
+    the callers' signature)."""
+    return parse_otool_load_commands(run(["otool", "-l", str(path)]))
 
 
 def otool_rpaths(path: Path) -> list[str]:
@@ -308,6 +323,18 @@ def codesign_cmd(target: Path, identity: str = "-", keychain: str | None = None)
             cmd += ["--keychain", keychain]
         cmd += ["--timestamp", "--options", "runtime"]
     return [*cmd, str(target)]
+
+
+def sign_sidecars(stage: Path, identity: str = "-", keychain: str | None = None) -> list[Path]:
+    """Signs every Mach-O file of the copied sidecar runtime (the wheels' extensions and dylibs
+    ship unsigned or signed by others); returns what was signed."""
+    signed = []
+    for path in sorted((stage / SIDECARS_DIR).rglob("*")):
+        if path.is_symlink() or not path.is_file() or not is_macho(path):
+            continue
+        run(codesign_cmd(path, identity, keychain))
+        signed.append(path)
+    return signed
 
 
 def stage_serve(serve: Path, stage: Path, identity: str = "-", keychain: str | None = None) -> None:
@@ -366,7 +393,7 @@ def verify(tarball: Path, sums_text: str | None = None) -> None:
                 if not path.is_file() or not is_macho(path):
                     continue
                 rpaths = otool_rpaths(path)
-                for dep in otool_deps(path, name.startswith(LIB_DIR + "/")):
+                for dep in otool_deps(path):
                     check_dependency(name, dep, path, rpaths, root)
                 run(["codesign", "--verify", "--strict", str(path)])
             # dyld itself: the serve's --help loads every library and exits.
@@ -429,6 +456,7 @@ def pack_serve(
         if sidecars is None or not sidecars.is_dir():
             raise SystemExit(f"no sidecar runtime at {sidecars}: the Mac node needs --sidecars DIR")
         shutil.copytree(sidecars, stage / SIDECARS_DIR, symlinks=True)
+        sign_sidecars(stage, identity, keychain)
         check_members(pack(stage, tarball))
     line = sums_line(tarball)
     (out / f"{tarball.name}.sha256").write_text(line)

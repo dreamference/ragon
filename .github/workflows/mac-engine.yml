@@ -130,13 +130,13 @@ jobs:
           APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/macos/import_identity.sh
-      # Builds the Metal ragon-serve, bundles the libraries it loads, signs them (ad hoc, or with the
-      # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
-      # writes its SHA256SUMS line beside it.
       - name: Sidecar runtime
         run: |
           python3 scripts/mac_sidecars_bundle.py build --out sidecars-bundle
           test -x sidecars-bundle/python/bin/python3
+      # Builds the Metal ragon-serve, bundles the libraries it loads, signs them (ad hoc, or with the
+      # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
+      # writes its SHA256SUMS line beside it.
       - name: Build and pack the engine
         env:
           CMAKE_GENERATOR: Ninja
