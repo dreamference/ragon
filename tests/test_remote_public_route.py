@@ -17,9 +17,11 @@ import pytest
 
 from dreamference.remote import RemoteBox, RemotePublicRoute, RemoteTunnel
 from dreamference.remote.remote_public_route import (
+    _FORWARD_PORTS,
     PROXY_V2_SIGNATURE,
     PUBLIC_READY_MARK,
     PUBLIC_REMOVED_MARK,
+    PUBLIC_TUNNEL_PORT,
 )
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_settings import RemoteSettings
@@ -710,6 +712,13 @@ def test_setup_keeps_the_hooks_route_when_hooks_are_on(monkeypatch, _secret_file
     assert f"use_backend hooks if {{ req.ssl_sni -i {hooks} }}" in cfg
     assert f"backend hooks\n    server tunnel 127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}" in cfg
     assert f'permitlisten="127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}"' in keys
+    # The hooks backend must not share the public backend's listener (it expects send-proxy-v2).
+    assert BOX_HOOKS_TUNNEL_PORT != PUBLIC_TUNNEL_PORT
+    hooks_line = cfg.split("backend hooks\n", 1)[1].splitlines()[0]
+    public_line = cfg.split("backend public\n", 1)[1].splitlines()[0]
+    assert f":{BOX_HOOKS_TUNNEL_PORT}" in hooks_line and "send-proxy" not in hooks_line
+    assert f":{PUBLIC_TUNNEL_PORT} send-proxy-v2" in public_line
+    assert keys.count("permitlisten") == len(_FORWARD_PORTS) + 1
 
 
 def test_setup_adds_no_hooks_route_when_hooks_are_off(monkeypatch, _secret_file):
@@ -722,4 +731,5 @@ def test_setup_adds_no_hooks_route_when_hooks_are_off(monkeypatch, _secret_file)
     with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
         cfg = tar.extractfile("haproxy.cfg").read().decode()
         keys = tar.extractfile("authorized_keys").read().decode()
-    assert "hooks" not in cfg and "8445" not in keys
+    assert "backend hooks" not in cfg and "use_backend hooks" not in cfg
+    assert keys.count("permitlisten") == len(_FORWARD_PORTS)

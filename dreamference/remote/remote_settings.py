@@ -123,6 +123,10 @@ TUNNEL_UNIT: Final[str] = "ragon-remote-tunnel.service"
 HOOKS_LABEL: Final[str] = "hooks"
 HOOKS_ACCOUNT_ID: Final[str] = "ragon-hooks"
 HOOKS_PORT: Final[int] = 3110
+
+
+
+# Not 8444: that is the public route's listener (send-proxy-v2 with the route TLV).
 BOX_HOOKS_TUNNEL_PORT: Final[int] = 8445
 
 # The node's own peer name in the overlay: its id, so the name is the node's and nobody else's.
