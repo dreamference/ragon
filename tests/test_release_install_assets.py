@@ -6,8 +6,10 @@ list, so a release could ship without the file an installer demands and every on
 the real workflows.
 """
 
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -111,8 +113,8 @@ def test_the_desktop_job_builds_a_deb_for_each_architecture_install_sh_looks_for
         "two legs may not upload under one artifact name"
     )
     flags = _asset_check_flags()
-    assert '--require "ragon_${VERSION}_arm64.deb"' in flags
-    assert '--require "ragon_${VERSION}_amd64.deb"' in flags
+    assert '--require "ragon_${VERSION}_${arch}.deb"' in flags
+    assert "arm64 amd64" in flags
     # install.sh and `ragon update` look for exactly these names.
     assert 'deb_arch="amd64"' in (ROOT / "install.sh").read_text(encoding="utf-8")
     assert "ragon_" in (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
@@ -154,42 +156,88 @@ def test_a_required_deb_is_found_under_the_prerelease_spelling(tmp_path, version
     assert bad.returncode == 1 and "arm64" in bad.stdout
 
 
-def _required_debs(desktop: str, ragon: str, clients: str, runner: str) -> list[str]:
-    """Run the gate's deb block under bash with the inputs filled in; return the --require flags it adds."""
+def _deb_flags(desktop: str, ragon: str, clients: str, runner: str) -> list[str]:
+    """Run the gate's deb block under bash with the step's env set; return the flags it builds."""
     flags = _asset_check_flags()
-    start = flags.index('if [[ "${{ inputs.build_desktop }}"')
-    end = flags.index("flags+=(--require \"ragon-engine-macos", start)
-    block = flags[start:end]
-    for name, value in (
-        ("build_desktop", desktop),
-        ("build_ragon", ragon),
-        ("build_clients", clients),
-        ("desktop_runner", runner),
-    ):
-        block = block.replace("${{ inputs." + name + " }}", value)
-    script = 'VERSION=1.2.3\nflags=()\n' + block + '\nprintf "%s\\n" "${flags[@]}"\n'
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout
-    return [f for f in out.split() if f.endswith(".deb")]
+    start = flags.index("debs=()")
+    end = flags.index('flags+=(--require "ragon-engine-macos', start)
+    env = {
+        "PATH": os.environ["PATH"],
+        "VERSION": "0.9.11",
+        "BUILD_DESKTOP": desktop,
+        "BUILD_RAGON": ragon,
+        "BUILD_CLIENTS": clients,
+        "DESKTOP_RUNNER": runner,
+    }
+    script = "flags=()\n" + flags[start:end] + '\nprintf "%s\\n" "${flags[@]}"\n'
+    out = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=True, env=env
+    ).stdout
+    return out.split()
+
+
+def _run_the_gate(tmp_path, built: list[str], flags: list[str]) -> subprocess.CompletedProcess:
+    """The release_asset_check.py call of the gate, with v0.9.10.1's arm64 and amd64 debs as the previous release."""
+    prev = tmp_path / "previous.txt"
+    prev.write_text("ragon_0.9.10.1_arm64.deb\nragon_0.9.10.1_amd64.deb\n", encoding="utf-8")
+    files = tmp_path / "artifacts"
+    files.mkdir()
+    for name in built:
+        (files / name).write_text("x", encoding="utf-8")
+    return subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "release_asset_check.py"),
+            "--version", "0.9.11",
+            "--previous-version", "0.9.10.1",
+            "--previous-assets", str(prev),
+            "--files", str(files),
+            *flags,
+        ],
+        capture_output=True,
+        text=True,
+    )
 
 
 ARM, X86 = "ubuntu-24.04-arm", "ubuntu-24.04"
+ARM_DEB, X86_DEB = "ragon_0.9.11_arm64.deb", "ragon_0.9.11_amd64.deb"
 
 
 @pytest.mark.parametrize(
-    "desktop,ragon,clients,runner,expected",
+    "desktop,ragon,clients,runner,built",
     [
-        ("true", "true", "false", ARM, ["ragon_1.2.3_arm64.deb"]),
-        ("true", "true", "true", ARM, ["ragon_1.2.3_arm64.deb", "ragon_1.2.3_amd64.deb"]),
-        ("true", "true", "false", X86, ["ragon_1.2.3_amd64.deb"]),
-        ("true", "true", "true", X86, ["ragon_1.2.3_amd64.deb"]),
+        ("true", "true", "false", ARM, [ARM_DEB]),
+        ("true", "true", "true", ARM, [ARM_DEB, X86_DEB]),
+        ("true", "true", "false", X86, [X86_DEB]),
+        ("true", "true", "true", X86, [X86_DEB]),
         ("false", "true", "true", ARM, []),
         ("true", "false", "true", X86, []),
     ],
 )
-def test_the_deb_requirements_follow_the_debs_the_matrix_builds(
-    desktop, ragon, clients, runner, expected
+def test_the_gate_passes_exactly_the_debs_the_matrix_builds(
+    tmp_path, desktop, ragon, clients, runner, built
 ):
-    assert _required_debs(desktop, ragon, clients, runner) == expected
+    """The full gate against a previous release that has both debs: what the matrix builds passes
+    (an x86-only matrix does not owe the previous arm64 deb), and a missing built deb fails."""
+    flags = _deb_flags(desktop, ragon, clients, runner)
+    required = [f for f in flags if f.endswith(".deb")]
+    assert sorted(required) == sorted(built)
+    (tmp_path / "ok").mkdir()
+    ok = _run_the_gate(tmp_path / "ok", built, flags)
+    assert ok.returncode == 0, ok.stdout
+    if built:
+        (tmp_path / "bad").mkdir()
+        bad = _run_the_gate(tmp_path / "bad", built[1:], flags)
+        assert bad.returncode == 1 and built[0] in bad.stdout
+
+
+def test_the_runner_choice_reaches_the_gate_only_through_env():
+    """desktop_runner is a choice, not a boolean: no run: block interpolates it (tests/test_release_dry_run.py)."""
+    text = _asset_check_flags()
+    assert "${{ inputs.desktop_runner }}" not in text.replace(
+        "DESKTOP_RUNNER: ${{ inputs.desktop_runner }}", ""
+    )
+    assert '[[ "$DESKTOP_RUNNER" == *-arm ]]' in text
 
 
 def test_the_desktop_matrix_takes_its_architecture_from_the_runner_and_never_builds_amd64_twice():

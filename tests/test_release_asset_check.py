@@ -236,3 +236,12 @@ def test_without_windows_fails_on_a_windows_file_in_the_new_release(check, tmp_p
     args = [*_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl", name]), "--without-windows"]
     assert check.main(args) == 1
     assert f"Windows files in a release built without Windows: {name}" in capsys.readouterr().out
+
+
+def test_without_deb_drops_only_that_architectures_previous_deb(check, tmp_path):
+    args = _setup(
+        tmp_path, ["ragon_0.9.2_arm64.deb", "ragon_0.9.2_amd64.deb"], ["ragon_0.9.3_amd64.deb"]
+    )
+    assert check.main(args) == 1
+    assert check.main([*args, "--without-deb", "arm64"]) == 0
+    assert check.main([*args, "--without-deb", "arm64", "--without-deb", "amd64"]) == 0
