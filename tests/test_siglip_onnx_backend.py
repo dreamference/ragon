@@ -24,7 +24,9 @@ class _FakeSession:
     def get_outputs(self) -> list[types.SimpleNamespace]:
         return [types.SimpleNamespace(name="embeds")]
 
-    def run(self, output_names: list[str] | None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+    def run(
+        self, output_names: list[str] | None, input_feed: dict[str, np.ndarray]
+    ) -> list[np.ndarray]:
         self.calls.append((output_names, input_feed))
         return [np.asarray(self.rows, dtype=np.float32)]
 
@@ -131,17 +133,26 @@ class _ExportSession(_FakeSession):
     """The SigLIP ONNX export: `last_hidden_state` (batch, seq, 768) first, then the pooled row."""
 
     def get_outputs(self) -> list[types.SimpleNamespace]:
-        return [types.SimpleNamespace(name="last_hidden_state"), types.SimpleNamespace(name="pooler_output")]
+        return [
+            types.SimpleNamespace(name="last_hidden_state"),
+            types.SimpleNamespace(name="pooler_output"),
+        ]
 
-    def run(self, output_names: list[str] | None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+    def run(
+        self, output_names: list[str] | None, input_feed: dict[str, np.ndarray]
+    ) -> list[np.ndarray]:
         pooled = np.asarray(self.rows, dtype=np.float32)
         hidden = np.zeros((pooled.shape[0], 3, pooled.shape[1]), dtype=np.float32)
         outputs = {"last_hidden_state": hidden, "pooler_output": pooled}
         return [outputs[n] for n in (output_names or list(outputs))]
 
 
-def test_the_pooled_output_is_the_embedding_not_the_three_d_hidden_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(siglip_onnx_backend, "preprocess_image", lambda raw: np.zeros((3, 224, 224)))
+def test_the_pooled_output_is_the_embedding_not_the_three_d_hidden_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        siglip_onnx_backend, "preprocess_image", lambda raw: np.zeros((3, 224, 224))
+    )
     backend = OnnxSiglipBackend(
         _ExportSession("input_ids", [[3.0, 4.0]]),
         _ExportSession("pixel_values", [[0.0, 2.0]]),

@@ -1,12 +1,12 @@
 """The macOS image-search embedder (SC7): the Infinity-shaped interface, on stand-ins, no network."""
 
-from pathlib import Path
 import base64
 import io
 import json
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
