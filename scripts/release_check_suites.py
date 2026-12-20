@@ -12,8 +12,11 @@ from the environment of the real node it runs on), runs the suite, and fails whe
 
     release_check_suites.py [--only NAME ...] [--list]
 
+Candidate: RAGON_CANDIDATE_VERSION names the release under test; the binaries RAGON_CONFORM_RAGON and
+RAGON_T9_BINARY must print it from `--version` (the workflow unpacks them from the build's artifacts).
+
 Arming (all on the node): RAGON_CONFORM_RAGON, RAGON_T9_BINARY and RAGON_TEST_MAKENSIS name built
-files; RAGON_SIDECAR_LIVE names the platform, RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
+files; RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
 live node's web port and forge ssh port; RAGON_VOICE_COOKIE is the paired cookie of the speech cases.
 RAGON_KEYCLOAK_CONTAINER_TESTS and RAGON_FORGE_CONTAINER_TESTS are set here.
 """
@@ -40,14 +43,27 @@ class Suite:
     targets: tuple[str, ...]
     needs: tuple[str, ...] = ()
     sets: dict[str, str] = field(default_factory=dict)
+    # Skips that are by design, matched on the junit skip message: the live image-search cases refuse
+    # to reach engines a runner cannot see (tests/sidecar_conformance.py `before`); the same cases
+    # run, and are counted, against the fixture upstreams.
+    allowed_skips: tuple[str, ...] = ()
 
+
+LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
 
 SUITES: tuple[Suite, ...] = (
     Suite("remote-conform", ("tests/test_remote_conform_t*.py",), needs=("RAGON_CONFORM_RAGON",)),
     Suite(
         "sidecars",
         ("tests/test_sidecar_conformance.py", "tests/test_sidecar_conformance_web.py"),
-        needs=("RAGON_SIDECAR_LIVE", "RAGON_SIDECAR_WEB_URL", "RAGON_SIDECAR_FORGE_SSH", "RAGON_VOICE_COOKIE"),
+        needs=(
+            "RAGON_SIDECAR_LIVE",
+            "RAGON_SIDECAR_LIVE_SEARCH_OK",
+            "RAGON_SIDECAR_WEB_URL",
+            "RAGON_SIDECAR_FORGE_SSH",
+            "RAGON_VOICE_COOKIE",
+        ),
+        allowed_skips=(LIVE_IMAGE_SKIP,),
     ),
     Suite(
         "keycloak",
@@ -71,13 +87,17 @@ def unarmed(suite: Suite, environ: dict[str, str]) -> list[str]:
     return missing
 
 
-def junit_counts(path: Path) -> tuple[int, int, int]:
-    """(tests, skipped, failed+errors) of a pytest junit file."""
+def junit_counts(path: Path, allowed: tuple[str, ...] = ()) -> tuple[int, int, int]:
+    """(tests, skipped, failed+errors) of a pytest junit file; skips whose message contains an `allowed` text are not counted."""
     root = ET.parse(path).getroot()
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
     tests = sum(int(s.get("tests", 0)) for s in suites)
-    skipped = sum(int(s.get("skipped", 0)) for s in suites)
     bad = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
+    skipped = sum(int(s.get("skipped", 0)) for s in suites)
+    for case in root.iter("testcase"):
+        for skip in case.findall("skipped"):
+            message = skip.get("message", "") + (skip.text or "")
+            skipped -= any(a in message for a in allowed)
     return tests, skipped, bad
 
 
@@ -96,11 +116,39 @@ def verdict(suite: Suite, missing: list[str], counts: tuple[int, int, int] | Non
     return None
 
 
+CANDIDATE_BINARIES = ("RAGON_CONFORM_RAGON", "RAGON_T9_BINARY")
+
+
+def _normal(version: str) -> str:
+    """`0.9.8+1` and `0.9.8.1` are one release (the published v0.9.8.1 printed Cargo's stamp)."""
+    return version.replace("+", ".")
+
+
+def identity_error(suite: Suite, environ: dict[str, str]) -> str | None:
+    """Why a binary under test is not the candidate's: its `--version` must name RAGON_CANDIDATE_VERSION."""
+    named = [k for k in CANDIDATE_BINARIES if k in suite.needs]
+    if not named:
+        return None
+    want = environ.get("RAGON_CANDIDATE_VERSION", "")
+    if not want:
+        return "not armed: RAGON_CANDIDATE_VERSION not set (the candidate under test is unnamed)"
+    for key in named:
+        done = subprocess.run([environ[key], "--version"], capture_output=True, text=True, check=False, timeout=60)
+        last = (done.stdout.strip().splitlines() or [""])[-1].split()
+        got = last[-1] if last else ""
+        if done.returncode != 0 or _normal(got) != _normal(want):
+            return f"{key} is version '{got}', not the candidate {want}"
+    return None
+
+
 def run(suite: Suite, environ: dict[str, str]) -> str | None:
     """Run one suite; return the failure reason or None."""
     missing = unarmed(suite, environ)
     if missing:
         return verdict(suite, missing, None, None)
+    wrong = identity_error(suite, environ)
+    if wrong:
+        return wrong
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "junit.xml"
         files = sorted(str(p.relative_to(ROOT)) for t in suite.targets for p in ROOT.glob(t))
@@ -108,7 +156,7 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         proc = subprocess.run(cmd, cwd=ROOT, env={**environ, **suite.sets}, check=False)
         if not report.is_file():
             return f"pytest wrote no report (exit {proc.returncode})"
-        return verdict(suite, [], junit_counts(report), proc.returncode)
+        return verdict(suite, [], junit_counts(report, suite.allowed_skips), proc.returncode)
 
 
 def main(argv: list[str]) -> int:

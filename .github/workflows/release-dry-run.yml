@@ -107,7 +107,10 @@ jobs:
     if: ${{ needs.gate.outputs.run == 'true' }}
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/release-check-suites.yml
+    with:
+      version: ${{ needs.gate.outputs.version }}
 
   # One issue for a failing dry run, found by its exact title: opened on the first failure, its body
   # replaced (and a comment added, so watchers hear of it) on each failure after, closed by the

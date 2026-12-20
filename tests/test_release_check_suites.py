@@ -78,3 +78,45 @@ def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> 
     assert "needs.suites.result == 'success'" in release["release"]["if"]
     assert "suites" in dry["report"]["needs"]
     assert "needs.suites.result == 'success'" in dry["report"]["env"]["PASSED"]
+
+
+def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Path) -> None:
+    sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
+    body = '<testsuite tests="3" skipped="{n}" failures="0" errors="0"><testcase name="a"/>{cases}</testsuite>'
+    by_design = f'<testcase name="b"><skipped message="{rcs.LIVE_IMAGE_SKIP}"/></testcase>'
+    other = '<testcase name="c"><skipped message="live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box"/></testcase>'
+    path = tmp_path / "j.xml"
+    path.write_text(body.format(n=1, cases=by_design))
+    assert rcs.junit_counts(path, sidecars.allowed_skips)[1] == 0
+    path.write_text(body.format(n=2, cases=by_design + other))
+    assert rcs.junit_counts(path, sidecars.allowed_skips)[1] == 1
+    assert rcs.junit_counts(path)[1] == 2
+    assert "RAGON_SIDECAR_LIVE_SEARCH_OK" in sidecars.needs
+
+
+def _fake_binary(tmp_path: Path, printed: str) -> str:
+    binary = tmp_path / "ragon"
+    binary.write_text(f"#!/bin/sh\necho 'ragon {printed}'\n")
+    binary.chmod(0o755)
+    return str(binary)
+
+
+def test_a_binary_that_is_not_the_candidate_fails_before_pytest(tmp_path: Path) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "desktop-parity")
+    env = {"RAGON_T9_BINARY": _fake_binary(tmp_path, "0.9.9")}
+    assert "RAGON_CANDIDATE_VERSION" in rcs.identity_error(suite, env)
+    assert "not the candidate 0.9.11" in rcs.identity_error(suite, {**env, "RAGON_CANDIDATE_VERSION": "0.9.11"})
+    ok = {"RAGON_T9_BINARY": _fake_binary(tmp_path, "0.9.8+1"), "RAGON_CANDIDATE_VERSION": "0.9.8.1"}
+    assert rcs.identity_error(suite, ok) is None
+
+
+def test_the_workflow_unpacks_the_candidate_from_the_build_artifacts() -> None:
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / "release-check-suites.yml").read_text())
+    steps = data["jobs"]["suites"]["steps"]
+    download = next(s for s in steps if s.get("uses", "").startswith("actions/download-artifact@"))
+    assert download["with"]["name"] == "ragon-binaries"
+    text = (ROOT / ".github" / "workflows" / "release-check-suites.yml").read_text()
+    assert "RAGON_CANDIDATE_VERSION=$VERSION" in text and "RAGON_CONFORM_RAGON=" in text
+    for name in ("release.yml", "release-dry-run.yml"):
+        job = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"]["suites"]
+        assert job["with"]["version"] and job["permissions"]["actions"] == "read"
