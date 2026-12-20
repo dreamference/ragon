@@ -779,3 +779,4 @@
 /.github/workflows/release-check-suites.yml   @dreamference/release
 /tests/test_release_check_suites.py          @dreamference/release
 /scripts/node_gate_probes/G12.sh             @dreamference/nodes
+/tests/test_release_windows_sidecars_required.py  @dreamference/release
