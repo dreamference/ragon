@@ -61,3 +61,14 @@ jobs:
           printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$PWD/node_modules/electron/dist/electron" > "$RUNNER_TEMP/electron-nosandbox"
           chmod 755 "$RUNNER_TEMP/electron-nosandbox"
           RAGON_E2E_ELECTRON="$RUNNER_TEMP/electron-nosandbox" xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-node
+      - name: Launch from the OS menu (the .deb's own menu entry)
+        working-directory: desktop/electron
+        env:
+          RAGON_E2E_NO_SANDBOX: "1"
+        run: |
+          # The package maker as the release build runs it (forge.config.js's own deb maker), then the
+          # .deb's `.desktop` Exec line is run the way a menu runs it, and its window must load.
+          npx electron-forge make --skip-package
+          deb="$(find out/make -name '*.deb' | head -1)"
+          test -n "$deb"
+          RAGON_E2E_DEB="$PWD/$deb" xvfb-run -a npx playwright test -c e2e/playwright.config.ts os-menu

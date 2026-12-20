@@ -767,4 +767,5 @@
 /.github/workflows/desktop-real-node.yml  @dreamference/release @dreamference/desktop
 /desktop/electron/e2e/real-node.ts           @dreamference/desktop
 /desktop/electron/e2e/real-node.e2e.ts       @dreamference/desktop
+/desktop/electron/e2e/os-menu.e2e.ts          @dreamference/desktop
 /desktop/electron/e2e/real/gate.py           @dreamference/desktop
