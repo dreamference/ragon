@@ -1696,10 +1696,8 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["ok"], true);
 
-    // Revoking the device on `/devices` (or `ragon web revoke`) immediately locks it out.
-    let owner = sign_in(&server).await;
-    let (status, _, _) = call(&server, devices_post("/devices/revoke", &owner, &format!("device={}", devices[0].id))).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    // Revoking the device (`ragon web revoke`) immediately locks it out.
+    auth::revoke_device(&server.config.state_dir, "telegram-app").unwrap();
     assert!(auth::load_devices(&server.config.state_dir).is_empty());
     let after_revoke = Request::builder()
         .uri("/healthz")
@@ -2030,8 +2028,8 @@ async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_kee
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
     std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"ann"}"#).unwrap();
 
-    // Screen 12 (/devices without owner sign-in) and other protected routes: browser gets titled HTML + Sign in / Pair links.
-    for (uri, heading) in [("/devices", "<h1>Devices</h1>"), ("/account", "<h1>Account</h1>")] {
+    // Protected pages without a sign-in: a browser gets titled HTML with the one way in, the sign-in page.
+    for (uri, heading) in [("/status", "<h1>Node status</h1>"), ("/account", "<h1>Account</h1>")] {
         let html_req = request("GET", uri).header(header::ACCEPT, "text/html,application/xhtml+xml").body(Body::empty()).unwrap();
         let (status, headers, body) = call(&server, html_req).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
@@ -2039,7 +2037,7 @@ async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_kee
         assert_eq!(headers[header::VARY], "Accept", "{uri}");
         assert!(body.contains("/pair.css") && body.contains(heading), "{uri}: {body}");
         assert!(body.contains("Sign in first"), "{uri}: {body}");
-        assert!(body.contains("href=\"/signin\"") && body.contains("href=\"/pair\""), "{uri}: {body}");
+        assert!(body.contains("href=\"/\"") && !body.contains("href=\"/pair\""), "{uri}: {body}");
 
         for accept in [Some("application/json"), None] {
             let mut api_req = request("GET", uri);
@@ -2052,40 +2050,6 @@ async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_kee
             assert_eq!(body, server::SIGN_IN_FIRST);
         }
     }
-
-    // Screen 08 (POST /pair cross-site/null-origin refusal): titled HTML with Back to pairing, never claiming an expired code.
-    let bad_pair_html = request("POST", "/pair")
-        .header(header::ORIGIN, "https://other.example")
-        .header(header::ACCEPT, "text/html")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("code=00000000&name=phone"))
-        .unwrap();
-    let (status, headers, body) = call(&server, bad_pair_html).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
-    assert!(body.contains("/pair.css") && body.contains("<h1>"), "{body}");
-    assert!(body.contains("Requests from other sites are refused."), "{body}");
-    assert!(body.contains("href=\"/pair\""), "{body}");
-    assert!(!body.to_ascii_lowercase().contains("expired"), "{body}");
-
-    // Signal bridge pair refusal on an account-bound home: HTML for browser, exact plain text for API/CLI.
-    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let bridge_html = request("POST", "/pair")
-        .header(header::ORIGIN, ORIGIN)
-        .header(header::ACCEPT, "text/html")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(format!("code={code}&name=signal-bridge")))
-        .unwrap();
-    let (status, headers, body) = call(&server, bridge_html).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
-    assert!(body.contains("<h1>") && body.contains("ragon signal setup") && body.contains("href=\"/pair\""), "{body}");
-
-    let bridge_api = pair_form(&code, "signal-bridge");
-    let (status, headers, body) = call(&server, bridge_api).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"));
-    assert_eq!(body, ragon_web_server::server::BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
 
     // Misdirected Host and signed-in 404 also render titled HTML for browsers and keep plain text for API callers.
     let bad_host = Request::builder()
