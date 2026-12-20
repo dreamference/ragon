@@ -175,18 +175,27 @@ impl Reference {
 
     /// Appends the best entries for `query` (`search`) as "- <summary>" lines while `out` stays within `max` bytes.
     pub(crate) fn excerpt_into(&self, out: &mut String, query: &str, page: Option<&str>, control: Option<&str>, max: usize) {
-        Self::append_docs(out, self.search(query, page, control, false), max);
+        self.append_matches(out, query, &[], page, control, max);
     }
 
-    /// The unpicked prompt needs all available proposals before the CLI entries consume its budget.
-    fn page_excerpt_into(&self, out: &mut String, query: &str, page: &str, control: Option<&str>, max: usize) {
-        Self::append_docs(out, self.search(query, Some(page), control, true), max);
+    /// The page's proposal index fits beside the relevant full reference lines, even for actions
+    /// with many paragraphs of CLI help. A full line still supplies its input help when matched.
+    fn page_excerpt_into(&self, out: &mut String, query: &str, history: &[String], page: &str, control: Option<&str>, max: usize) {
+        for doc in self.docs.iter().filter(|doc| doc.proposal_pages.iter().any(|id| id == page)) {
+            let inputs = self.actions[&doc.id]["inputs"].as_object().into_iter().flatten()
+                .map(|(name, spec)| input_shape(name, spec)).collect::<Vec<_>>().join(", ");
+            let line = format!("- proposable {}({inputs})\n", doc.id);
+            if out.len() + line.len() <= max {
+                out.push_str(&line);
+            }
+        }
+        self.append_matches(out, query, history, Some(page), control, max);
     }
 
-    fn append_docs(out: &mut String, docs: Vec<&Doc>, max: usize) {
-        for doc in docs {
+    fn append_matches(&self, out: &mut String, query: &str, history: &[String], page: Option<&str>, control: Option<&str>, max: usize) {
+        for doc in self.search(query, page, control, history) {
             if out.len() + doc.summary.len() + 3 > max {
-                break;
+                continue;
             }
             out.push_str("- ");
             out.push_str(&doc.summary);
@@ -218,7 +227,7 @@ impl Reference {
     /// control of the current page: the box can point at any of them even when the words share none with
     /// its id ("outstanding invitations" for `node.user.invites`, "failed actions" for
     /// `audit.search.result`).
-    fn search(&self, query: &str, page: Option<&str>, control: Option<&str>, include_page_proposals: bool) -> Vec<&Doc> {
+    fn search(&self, query: &str, page: Option<&str>, control: Option<&str>, history: &[String]) -> Vec<&Doc> {
         let words = words(query);
         let mut scored: Vec<_> = self
             .docs
@@ -227,8 +236,8 @@ impl Reference {
             .filter_map(|(order, doc)| {
                 let hits = words.iter().filter(|word| doc.text.contains(word.as_str())).count();
                 let here = usize::from(doc.control_page.is_some() && doc.control_page.as_deref() == page) + 3 * usize::from(control.is_some_and(|id| doc.id == id));
-                let page_proposal = include_page_proposals && doc.proposal_pages.iter().any(|id| Some(id.as_str()) == page);
-                (page_proposal || hits > 0 || here > 0).then_some(((page_proposal, hits * 4 + here), order, doc))
+                let prior_hits = history.iter().filter(|word| doc.text.contains(word.as_str())).count();
+                (hits > 0 || here > 0 || prior_hits > 0).then_some(((hits, prior_hits, here), order, doc))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -1051,8 +1060,8 @@ propose nothing and \"ask\" what it means. \
 Use \"go\" when the administrator wants to find or open something. Use \"propose\" only when they ask you to do \
 something, only for an action marked proposable, with only inputs you are sure of and never a pageOnly input. \
 A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. In FLEET, (primary) marks the local node. A non-primary TARGET NODE is a paired node. \
-For \"Wipe this node.\" or \"Remove this node.\" on that paired node, propose node.remove on the primary, using the paired node's FLEET name \
-as name and wipe true for a wipe or false for removal alone. The review card handles the typed name and step-up. \"This account\", \"this group\" \
+For \"Wipe this node.\" or \"Remove this node.\" on that paired node, propose node.remove on the primary, using the paired node's TARGET NODE id \
+as the name input and wipe true for a wipe or false for removal alone. The review card handles the typed name and step-up. \"This account\", \"this group\" \
 or \"this invitation\" is the SELECTED ROW of that kind; with none, ask which. When something needed is missing, \
 or two nodes or objects fit, leave \"propose\" null and \"ask\" which. \
 Once all required inputs are known, including from earlier turns, propose the action for review without asking for confirmation in chat. \
@@ -1070,8 +1079,8 @@ Set \"dismiss\" true only when the administrator asks to drop, cancel or forget 
 pub fn messages(reference: &Reference, question: &Question, history: &[(String, String)]) -> Vec<Value> {
     let mut context = page_context(question);
     context.push_str("REFERENCE:\n");
-    let query = history.iter().map(|(asked, _)| asked.as_str()).chain(std::iter::once(question.words.as_str())).collect::<Vec<_>>().join(" ");
-    reference.page_excerpt_into(&mut context, &query, &question.page, question.control.as_deref(), EXCERPT_MAX);
+    let prior = words(&history.iter().map(|(asked, _)| asked.as_str()).collect::<Vec<_>>().join(" "));
+    reference.page_excerpt_into(&mut context, &question.words, &prior, &question.page, question.control.as_deref(), EXCERPT_MAX);
     pending_parameters_into(&mut context, question);
     with_history(format!("{INSTRUCTIONS}\n\n{context}"), question, history)
 }
@@ -2017,11 +2026,28 @@ mod tests {
             "actions": [{"id":"invite", "pages":["accounts","nodes"], "proposable":true}],
             "cli": [{"path":"admin", "help":"admin invite"}]
         }).to_string()).unwrap();
-        let line = format!("- {}\n", reference.action_line("invite").unwrap());
+        let line = "- proposable invite()\n";
         for page in ["accounts", "nodes"] {
             let mut excerpt = String::new();
-            reference.page_excerpt_into(&mut excerpt, "admin", page, None, line.len());
+            reference.page_excerpt_into(&mut excerpt, "admin", &[], page, None, line.len());
             assert_eq!(excerpt, line);
+        }
+    }
+
+    #[test]
+    fn full_page_context_leaves_the_matching_controls_and_cross_page_actions_visible() {
+        let reference = reference();
+        for (page, asked, want) in [
+            ("accounts", "where do I set the invite expiry", "control node.user.invite.expires on page accounts"),
+            ("developer", "Remove node bravo and wipe it", "action node.remove:"),
+        ] {
+            let mut context = "x".repeat(EXCERPT_MAX / 2);
+            reference.page_excerpt_into(&mut context, asked, &[], page, None, EXCERPT_MAX);
+            assert!(context.contains(want), "{want}");
+            for doc in reference.docs.iter().filter(|doc| doc.proposal_pages.iter().any(|id| id == page)) {
+                assert!(context.contains(&format!("- proposable {}(", doc.id)), "{}", doc.id);
+            }
+            assert!(context.len() <= EXCERPT_MAX);
         }
     }
 
@@ -2047,9 +2073,13 @@ mod tests {
         let prompt = messages(reference(), &q, &[]);
         let system = prompt[0]["content"].as_str().unwrap();
         for part in ["TARGET NODE: node-2", "(primary) marks the local node", "A non-primary TARGET NODE is a paired node",
-                     "propose node.remove on the primary", "the paired node's FLEET name", "typed name and step-up"] {
+                     "propose node.remove on the primary", "the paired node's TARGET NODE id", "typed name and step-up"] {
             assert!(system.contains(part), "{part}");
         }
+        let reply = r#"{"answer":"Review it.","propose":{"action":"node.remove","node":"node-1","inputs":{"name":"node-2","wipe":true}}}"#;
+        let proposal = checked(reference(), &catalogue(), &q, reply).proposal.unwrap();
+        assert_eq!(proposal.node, "node-1");
+        assert_eq!(proposal.inputs, json!({"name": q.fleet[1].name, "wipe": true}));
     }
 
     #[test]
@@ -2073,10 +2103,10 @@ mod tests {
 
     #[test]
     fn the_search_finds_the_invite_expiry_and_the_cli() {
-        let hits = reference().search("where do I set the invite expiry", Some("accounts"), None, false);
+        let hits = reference().search("where do I set the invite expiry", Some("accounts"), None, &[]);
         let ids: Vec<&str> = hits.iter().take(20).map(|doc| doc.id.as_str()).collect();
         assert!(ids.contains(&"node.user.invite.expires"), "{ids:?}");
-        assert!(!reference().search("backup schedule time", None, None, false).is_empty());
+        assert!(!reference().search("backup schedule time", None, None, &[]).is_empty());
     }
 
     #[test]
@@ -2093,12 +2123,12 @@ mod tests {
             assert!(system.len() <= EXCERPT_MAX + INSTRUCTIONS.len() + 8, "{}", system.len());
         }
         // Matching entries still come first: the page's other controls only follow them.
-        let hits = reference.search("where do I set the invite expiry", Some("accounts"), None, false);
+        let hits = reference.search("where do I set the invite expiry", Some("accounts"), None, &[]);
         let expiry = hits.iter().position(|doc| doc.id == "node.user.invite.expires").unwrap();
         let unmatched = hits.iter().position(|doc| doc.id == "node.user.invites").unwrap();
         assert!(expiry < unmatched, "{expiry} {unmatched}");
         // Another page's controls do not come along unmatched.
-        assert!(reference.search("zzzz", Some("accounts"), None, false).iter().all(|doc| doc.control_page.as_deref() == Some("accounts")));
+        assert!(reference.search("zzzz", Some("accounts"), None, &[]).iter().all(|doc| doc.control_page.as_deref() == Some("accounts")));
     }
 
     #[test]
