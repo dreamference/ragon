@@ -1418,7 +1418,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         # A node updated from 0.9.9.2: the bridges bound there hold keys the accounts service
         # (0.9.10.1 and later) refuses; each gets a new one (nothing to do on any other node).
         if ! admin node user rekey-bridges; then
-            say "⚠️  Some chat bridges kept a binding key the accounts service refuses. Run \`ragon-admin node user rekey-bridges\` to retry."
+            say "⚠️  Some chat bridges are not finished (see the ❌ lines above). One that kept a binding key the accounts service refuses is retried by \`ragon-admin node user rekey-bridges\`; one whose unit did not start again needs the \`sudo systemctl start\` its line names."
         fi
     fi
 
