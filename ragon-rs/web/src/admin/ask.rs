@@ -1931,20 +1931,35 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     Ok((action.to_string(), inputs))
 }
 
+/// Whether the latest earlier turn (the question and its kept answer) names the subject of an action: the word
+/// before the first dot of its id ("forge" for forge.on). Only then can a bare "it" mean that subject.
+fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
+    let subject = action.split('.').next().unwrap_or(action).to_lowercase();
+    history.last().is_some_and(|(question, answer)| format!("{question} {answer}").to_lowercase().contains(&subject))
+}
+
 /// Answers one question that passed `screen`, given the model and the session's history, with what the
 /// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
     // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
     // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
     // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
-    if matches!(question.page.as_str(), "dashboard" | "nodes") && history.is_empty() && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words) {
-        let reply = checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#);
+    let bare_it = matches!(question.page.as_str(), "dashboard" | "nodes") && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words);
+    let ask_what = |question: &Question| checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#);
+    if bare_it && history.is_empty() {
+        let reply = ask_what(question);
         let kept = Some(history_turn(&reply));
         return (reply, kept);
     }
     match model.complete(messages(reference, question, history)).await {
         Ok(raw) => {
-            let reply = checked(reference, catalogue, question, &raw);
+            let mut reply = checked(reference, catalogue, question, &raw);
+            // Earlier turns that never spoke of the subject (a session shared by unrelated questions) give "it" no
+            // referent: the proposal is guessed, so the box asks instead (Ask conformance row 44).
+            if bare_it && reply.proposal.as_ref().is_some_and(|proposed| !last_turn_speaks_of(history, &proposed.action)) {
+                reply = ask_what(question);
+                return (reply.clone(), Some(history_turn(&reply)));
+            }
             let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
             (reply, kept)
         }
@@ -3374,6 +3389,11 @@ mod tests {
         let before = vec![("Is the forge running?".to_string(), "The forge is off.".to_string())];
         let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &before).await;
         assert!(reply.proposal.is_some(), "{}", reply.body);
+        // A session shared by unrelated questions gives "it" no referent either: the guessed proposal becomes a question.
+        let unrelated = vec![("Where are the backups?".to_string(), "Backups are on the Backups page.".to_string())];
+        let (reply, kept) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &unrelated).await;
+        assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{}", reply.body);
+        assert!(kept.is_some());
         // On a page of one subject "it" is that subject: the model decides.
         let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("forge", "Turn it on."), &[]).await;
         assert!(reply.proposal.is_some(), "{}", reply.body);
