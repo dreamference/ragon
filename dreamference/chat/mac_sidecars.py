@@ -11,6 +11,7 @@ import json
 import os
 import plistlib
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -335,10 +336,13 @@ class MacSidecars:
         data_root: Path = DATA_ROOT,
         log_dir: Path = LOG_DIR,
         names: tuple[str, ...] = SIDECAR_NAMES,
-        client_secret: str | None = None,
-        chown: Callable[[int], None] = _chown_role,
+        owner: str | None = None,
     ) -> dict[str, bool]:
         """Writes and bootstraps the named daemons (needs root).
+
+        With `owner` (the role account the daemons run as) the log folder and each daemon's data
+        folder are handed to it: launchd opens the log file as that account, and a root-owned
+        folder ends in exit 78 before the daemon starts.
 
         All plists are rendered first, so a bad layout or cap installs nothing.
 
@@ -352,6 +356,14 @@ class MacSidecars:
             _prepare_images(images_store(str(data_root / "images")), client_secret, chown)
         log_dir.mkdir(parents=True, exist_ok=True)
         launch_daemons.mkdir(parents=True, exist_ok=True)
+        if owner is not None:
+            folders = [log_dir]
+            for name in names:
+                folder = data_root / name
+                folder.mkdir(parents=True, exist_ok=True)
+                folders.append(folder)
+            for folder in folders:
+                shutil.chown(folder, user=owner)
         results: dict[str, bool] = {}
         for name in names:
             path = launch_daemons / f"{_label(name)}.plist"
@@ -458,9 +470,9 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
             LAUNCH_DAEMONS,
             DATA_ROOT,
             LOG_DIR,
-            client_secret=_client_secret(),
+            owner=speech_native.ROLE_ACCOUNT,
         )
-    except (searxng_macos.LayoutError, ValueError, OSError) as exc:
+    except (searxng_macos.LayoutError, ValueError, OSError, LookupError) as exc:
         _err(f"refused: {exc}")
         return 2
     for name, ok in results.items():
