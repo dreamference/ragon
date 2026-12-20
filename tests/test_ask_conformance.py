@@ -640,6 +640,9 @@ def test_the_commands_carry_the_steps_of_every_multi_step_row():
     assert not [c for c in found.values() if "$" in c["words"]]
     assert found["43", "confirm"]["before"] == ["Is the forge running?"]
     assert found["58", "plain"]["before"] == found["59", "plain"]["before"]
+    # Row 59 (phone, r7): the earlier review must be on the page to be judged dismissed.
+    assert found["59", "plain"]["prior"] is True and found["58", "plain"]["prior"] is True
+    assert "prior" not in found["41", "confirm"]
     assert found["60", "cancel"]["before_node"] == "node-c"
     assert found["60", "cancel"]["select"] == "node-b"
     assert found["69", "confirm"]["answer"] == "charlie"

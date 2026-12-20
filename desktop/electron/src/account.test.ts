@@ -15,7 +15,7 @@ import { nodeScript } from "./test-ragon";
 
 const STATE = {
   lang: "de", text: { SignInAction: "Anmelden", CreateFirstTitle: "Das erste Konto auf {0} anlegen" }, reachable: true, accounts: true,
-  setup: true, local: true, node: "box", primary: "box", company: false, signedIn: false, user: null, role: null, apiKey: false, error: null,
+  setup: true, local: true, passwordLogin: true, node: "box", primary: "box", company: false, signedIn: false, user: null, role: null, apiKey: false, error: null,
 };
 
 it("reads the company flag of the status and defaults it to false", () => {

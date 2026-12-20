@@ -137,6 +137,9 @@
         }
         return { ok: false, session: null, body: r.body || {} };
       }
+      if (browserSignIn) {
+        window.ragonDeviceSession.remember(set);
+      }
       return { ok: true, session: session, body: r.body || {} };
     });
   }
@@ -177,7 +180,9 @@
     else if (id === "authorize") setHeading(UI.headingAuthorize);
     else if (id === "done") setHeading(UI.headingSignedIn);
   }
+  var browserSignIn = document.documentElement.dataset && document.documentElement.dataset.browserSignin === "1";
   function afterSignIn() {
+    if (browserSignIn) { location.replace("/"); return; }
     if (path === "/device") { show("device"); return; }
     if (path === "/oauth/authorize") { show("authorize"); return; }
     show("done");
@@ -207,6 +212,7 @@
   }
   function signIn(create) {
     var request = { username: $("username").value, password: $("password").value, create: !!create };
+    if (browserSignIn) request.remember_device = true;
     if (!$("new-password-row").hidden) request.new_password = $("new-password").value;
     post(BASE + "/logins", request).then(function (r) {
       var code = r.body && r.body.error && (r.body.error.code || r.body.error);
@@ -228,6 +234,14 @@
 
   function signOut() {
     var s = saved();
+    if (s && s.device) {
+      post(BASE + "/session", null, s.access_token, "DELETE").then(function (r) {
+        if (!r.ok) { say(t("access.js.requestFailedPlain", "Request failed."), true); return; }
+        window.ragonDeviceSession.clear();
+        location.replace("/");
+      });
+      return;
+    }
     localStorage.removeItem(KEY);
     if (s && s.access_token) post(BASE + "/session", null, s.access_token, "DELETE");
     say(UI.signedOut, false);
@@ -437,6 +451,7 @@
 
   loadAuthorizeContext();
 
+  if (browserSignIn) { show("signin"); return; }
   company().then(function (s) {
     if (s === "pending") return;
     if (s) afterSignIn(); else show("signin");

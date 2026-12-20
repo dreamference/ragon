@@ -1,5 +1,5 @@
 //! The language of the pages `ragon web` serves before sign-in and on the account side: sign-in,
-//! pairing, Account, the Devices page and the refusal frame, in the 20 languages of the apps.
+//! Account, the Devices page and the refusal frame, in the 20 languages of the apps.
 //!
 //! The language is chosen on the server before a page renders: the `ragon_language` cookie when it
 //! names a supported code, else the first supported language of `Accept-Language` in q order, else
@@ -202,7 +202,7 @@ pub fn localize_to(page: &str, code: &str) -> String {
             continue;
         };
         let tag = &rest[..=close];
-        if !block_placed && tag.starts_with("<script") && (tag.contains("src=\"/signin.js\"") || tag.contains("src=\"/account.js\"") || tag.contains("src=\"/pair.js\"")) {
+        if !block_placed && tag.starts_with("<script") && (tag.contains("src=\"/signin.js\"") || tag.contains("src=\"/account.js\"")) {
             out.push_str(&json_block(code));
             block_placed = true;
         }
@@ -252,8 +252,8 @@ mod tests {
 
     const PAGES: [(&str, &str); 6] = [
         ("login", include_str!("../static/login.html")),
-        ("pair", include_str!("../static/pair.html")),
         ("account", include_str!("../static/account.html")),
+        ("locked-form", include_str!("../static/locked-form.html")),
         ("locked", include_str!("../static/locked.html")),
         ("login-failed", include_str!("../static/login-failed.html")),
         ("placeholder", include_str!("../static/placeholder.html")),
@@ -359,15 +359,20 @@ mod tests {
     }
 
     #[test]
-    fn the_japanese_pair_page_keeps_its_form_and_localizes_the_placeholder() {
-        let cookie = headers(&[(header::COOKIE, "ragon_language=ja")]);
-        let page = crate::assets::pair_page(None, Some("01234567"), &cookie);
-        assert!(page.contains("lang=\"ja\""), "{page}");
-        let ja = table("ja");
-        assert!(page.contains(ja["access.pair.heading"].as_str()), "{page}");
-        let placeholder = escape_attribute(&ja["access.pair.namePlaceholder"]);
-        assert!(page.contains(&format!("placeholder=\"{placeholder}\"")), "{page}");
-        assert!(page.contains("value=\"01234567\"") && page.contains("pattern=\"[0-9]{8}\""));
+    fn the_sign_in_page_says_once_in_every_language_that_pairing_was_replaced() {
+        for (code, _) in TABLES {
+            let cookie = headers(&[(header::COOKIE, &format!("ragon_language={code}"))]);
+            let page = crate::assets::locked_page(false, true, true, &cookie);
+            let row = table(code);
+            assert!(page.contains(row["access.locked.pairingReplaced"].as_str()), "{code}: {page}");
+            assert!(page.contains("id=\"signin-form\""), "{code}");
+            assert!(!page.contains("/pair") || page.contains("/pair.css"), "{code}");
+            assert!(!page.contains("href=\"/pair\""), "{code}");
+            let plain = crate::assets::locked_page(false, false, false, &cookie);
+            assert!(plain.contains(row["access.locked.noAccount"].as_str()), "{code}");
+            assert!(!plain.contains(row["access.locked.pairingReplaced"].as_str()), "{code}");
+            assert!(!plain.contains("id=\"signin-form\""), "{code}");
+        }
     }
 
     #[test]
@@ -422,6 +427,11 @@ mod tests {
     fn english_pages_serve_unchanged_but_for_the_root_attributes() {
         for (name, page) in PAGES {
             let served = localize_to(page, "en");
+            if !page.contains("<html") {
+                // A fragment that is placed into a page has no root of its own.
+                assert_eq!(served, *page, "{name}");
+                continue;
+            }
             assert!(served.contains("<html dir=\"ltr\" lang=\"en\""), "{name}");
             assert_eq!(served.replacen("<html dir=\"ltr\" lang=\"en\"", "<html lang=\"en\"", 1), page, "{name}");
         }
@@ -439,7 +449,7 @@ mod tests {
         }
         // `t("access.js.key", "English")` in the scripts says what en.json says.
         let call = regex::Regex::new(r#"\bt\("(access\.js\.[A-Za-z]+)", "((?:[^"\\]|\\.)*)""#).unwrap();
-        for (name, script) in [("login.js", crate::assets::LOGIN_JS), ("account.js", crate::assets::ACCOUNT_JS), ("pair.js", include_str!("../static/pair.js")), ("devices.js", include_str!("../static/devices.js"))] {
+        for (name, script) in [("login.js", crate::assets::LOGIN_JS), ("account.js", crate::assets::ACCOUNT_JS)] {
             let calls: Vec<_> = call.captures_iter(script).collect();
             assert!(!calls.is_empty(), "{name}");
             for found in calls {

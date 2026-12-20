@@ -5,6 +5,7 @@ that is missing or unfinished must stop the release, and the text must survive G
 every newline as a line break.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -322,10 +323,17 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
     wheel = artifacts / "ragon-9.9.9.whl"
-    wheel.touch()
+    wheel.write_bytes(b"wheel")
     # The node engines the release always requires (--require in release.yml).
-    (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").touch()
-    (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").touch()
+    (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").write_bytes(b"win")
+    (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").write_bytes(b"mac")
+    # The asset check also wants a non-empty SHA256SUMS listing every file, and its signature.
+    sums = "".join(
+        f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
+        for f in sorted(artifacts.iterdir())
+    )
+    (tmp_path / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    (tmp_path / "SHA256SUMS.sig").write_bytes(b"sig")
     gh = tmp_path / "gh"
     gh.write_text(
         '#!/bin/sh\nif [ "$2" = list ]; then echo v9.9.8; else '

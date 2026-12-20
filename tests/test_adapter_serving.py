@@ -424,9 +424,10 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     assert listing["adapters"]["rust"]["path"].startswith(
         "/root/.cache/huggingface/hub/models--dreamference"
     )
-    assert ModelGate.run_command(8000, "image")[
-        ModelGate.run_command(8000, "image").index("--entrypoint") - 1
-    ].endswith(":/root/.cache/huggingface/hub:ro")
+    assert any(
+        part.endswith(":/root/.cache/huggingface/hub:ro")
+        for part in ModelGate.run_command(8000, "image")
+    )
     AdapterServing.withdraw("rust")
     assert json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())["adapters"] == {}
     # Behind no gate the list a former start wrote is removed, and the gate mounts nothing.

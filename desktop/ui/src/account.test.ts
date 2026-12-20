@@ -88,6 +88,7 @@ describe("the words", () => {
     expect(refusalText(TABLES.de, { code: -32001, message: "Wrong username or password." })).toBe(TABLES.de.WrongCredentials);
     expect(refusalText(TABLES.pt, { code: -32002, message: "That username is taken." })).toBe(TABLES.pt.NameTaken);
     expect(refusalText(TABLES.es, { code: -32003, message: "main-box answered 503." })).toBe(`${TABLES.es.AccountsUnreachable} main-box answered 503.`);
+    expect(refusalText(TABLES.de, { code: -32004, message: "Your password must be changed first: sign in on the node's web page or ask its admin." })).toBe("Your password must be changed first: sign in on the node's web page or ask its admin.");
     expect(refusalText(TABLES.en, { code: null, message: "the agent's server is not running" })).toBe("the agent's server is not running");
   });
 });
