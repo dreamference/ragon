@@ -1,0 +1,92 @@
+"""Settings > Personalization > Memory in a real browser, against the candidate's real `ragon web serve`.
+
+Fake-tests audit row 72. The page's switches go through the shipped bridge and policy to the real
+`ragon app-server` (`config/value/write`); a disposable CODEX_HOME holds the config. The browser
+toggles the switches and reloads the page; the outcome is then read from `config.toml` on disk (the
+exact key paths), not from the page.
+
+Gated: RAGON_E2E_RAGON is the candidate `ragon` binary, RAGON_E2E_PLAYWRIGHT_DIR a directory whose
+node_modules holds playwright (and a downloaded chromium); RAGON_E2E_REQUIRE=1 turns a missing gate
+into a failure so the release-check job cannot go green without running it.
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+import tomllib
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+DRIVER = Path(__file__).with_name("settings_page_driver.js")
+RAGON = os.environ.get("RAGON_E2E_RAGON", "")
+PLAYWRIGHT_DIR = os.environ.get("RAGON_E2E_PLAYWRIGHT_DIR", "")
+REQUIRED = os.environ.get("RAGON_E2E_REQUIRE") == "1"
+NODE = shutil.which("node")
+GATE = bool(RAGON and PLAYWRIGHT_DIR and NODE and Path(PLAYWRIGHT_DIR, "node_modules", "playwright").is_dir())
+
+pytestmark = [
+    pytest.mark.installed_binary,
+    pytest.mark.skipif(not GATE and not REQUIRED, reason="needs RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGHT_DIR and node"),
+]
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# The launcher puts `-c memories.*=true` on the app-server for every key `config.toml` does not set
+# (ragon-rs/src/memories.rs), so a key the user's file already holds is the one a Settings write wins.
+SEEDED = "[features]\nmemories = true\n[memories]\nuse_memories = true\ngenerate_memories = true\n"
+
+
+@pytest.mark.parametrize("seed", [SEEDED], ids=["config-holds-the-keys"])
+def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed):
+    assert GATE, "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
+    home = tmp_path / "home"
+    codex_home = tmp_path / "codex-home"
+    home.mkdir()
+    codex_home.mkdir()
+    if seed:
+        (codex_home / "config.toml").write_text(seed)
+    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex_home))
+    port = _free_port()
+    web = subprocess.Popen([RAGON, "web", "serve", "--port", str(port)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        base = f"http://127.0.0.1:{port}"
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                urllib.request.urlopen(base + "/login", timeout=2)
+                break
+            except urllib.error.HTTPError:
+                break
+            except OSError:
+                time.sleep(0.3)
+        login_url = subprocess.run([RAGON, "web", "open", "--print-url"], env=env, capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[-1]
+        run = subprocess.run([NODE, str(DRIVER), login_url], env=dict(env, RAGON_E2E_PLAYWRIGHT_DIR=PLAYWRIGHT_DIR), capture_output=True, text=True, timeout=180)
+        assert run.returncode == 0, run.stderr[-2000:]
+        seen = json.loads(run.stdout.strip().splitlines()[-1])
+        config = tomllib.loads((codex_home / "config.toml").read_text())
+    finally:
+        web.terminate()
+        web.wait(timeout=20)
+    # The page started from the defaults (both on) and, after a full reload, shows what it wrote.
+    assert seen["initial"] == {"memories": True, "generate": True}
+    assert seen["afterReloadGenerate"] is False
+    assert seen["afterReloadMemories"] is False
+    assert seen["dependentsDisabled"] is True
+    # The values landed under the exact keys, in the disposable CODEX_HOME's config.toml.
+    assert config["features"]["memories"] is False
+    assert config["memories"]["generate_memories"] is False
+    # Nothing else moved: the untouched key keeps its value and no stray key appeared.
+    assert config["memories"]["use_memories"] is True
+    stray = [k for k in config["memories"] if k not in {"generate_memories", "use_memories"}]
+    assert not stray, f"unexpected keys written under [memories]: {stray}"

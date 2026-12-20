@@ -1,0 +1,54 @@
+// Drives the shipped web UI's Settings page (Personalization > Memory) in a real browser.
+// usage: node settings_page_driver.js <login-url>; prints one JSON line. Playwright comes from
+// RAGON_E2E_PLAYWRIGHT_DIR (a directory holding node_modules/playwright); RAGON_CHROMIUM is optional.
+const path = require("path");
+const { chromium } = require(path.join(process.env.RAGON_E2E_PLAYWRIGHT_DIR, "node_modules", "playwright"));
+
+async function openPersonalization(page) {
+  await page.waitForSelector('button[aria-label="Account"]');
+  // A fresh home shows the welcome page first; dismiss it as a user would.
+  const later = page.locator('.welcome-page button:has-text("Not now")');
+  if (await later.isVisible().catch(() => false)) await later.click();
+  await page.waitForSelector(".welcome-page", { state: "detached" });
+  await page.click('button[aria-label="Account"]');
+  await page.getByRole("menuitem", { name: /Settings/ }).first().click();
+  await page.click('.settings-nav button:has-text("Personalization")');
+  await page.waitForSelector('input[aria-label="Memories"]');
+}
+
+// A control's state after the write: wait for the page to re-read the config, and on a timeout say what the page shows.
+async function expect(locator, what, checked) {
+  try {
+    await locator.page().waitForFunction(([el, want]) => el.checked === want, [await locator.elementHandle(), checked], { timeout: 15000 });
+  } catch (e) {
+    const text = (await locator.page().innerText("body")).slice(-600).replace(/\n+/g, " | ");
+    throw new Error(`${what} did not become ${checked}; page says: ${text}`);
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.RAGON_CHROMIUM || undefined });
+  const page = await (await browser.newContext()).newPage();
+  const out = {};
+  await page.goto(process.argv[2]);
+  await openPersonalization(page);
+  const memories = page.locator('input[aria-label="Memories"]');
+  const generate = page.getByLabel(/add to the memories/);
+  out.initial = { memories: await memories.isChecked(), generate: await generate.isChecked() };
+  // Nested key: memories.generate_memories. The page re-reads the config after the write.
+  await generate.click();
+  await expect(generate, "memories.generate_memories", false);
+  // Reload the whole page: what it shows now comes from the server's config, not from page state.
+  await page.reload();
+  await openPersonalization(page);
+  out.afterReloadGenerate = await page.getByLabel(/add to the memories/).isChecked();
+  // Top-level feature flag: features.memories. Turning it off disables the dependent switches.
+  await page.locator('input[aria-label="Memories"]').click();
+  await expect(memories, "features.memories", false);
+  await page.reload();
+  await openPersonalization(page);
+  out.afterReloadMemories = await page.locator('input[aria-label="Memories"]').isChecked();
+  out.dependentsDisabled = await page.getByLabel(/add to the memories/).isDisabled();
+  console.log(JSON.stringify(out));
+  await browser.close();
+})().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
