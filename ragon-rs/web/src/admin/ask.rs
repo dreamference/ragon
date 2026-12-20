@@ -472,6 +472,15 @@ impl Conversations {
         }
     }
 
+    /// Clears a discarded sequence review if a newer answer has not replaced it.
+    pub(super) fn drop_review_if(&self, session: &str, user_id: &str, id: &str) {
+        if let Some(held) = self.lock().get_mut(session)
+            && held.review.as_ref().is_some_and(|review| review.user_id == user_id && review.id == id)
+        {
+            held.review = None;
+        }
+    }
+
     /// The session's open review with this id, for this administrator, before it expires.
     pub fn review(&self, session: &str, user_id: &str, id: &str, now: u64) -> Option<Review> {
         let sessions = self.lock();
@@ -999,6 +1008,10 @@ pub fn question_of(bytes: &[u8]) -> Result<Asked, Reply> {
     Ok(Asked { node, page, focus, row, words, pending_review, after_review })
 }
 
+fn credential_shaped(text: &str) -> bool {
+    secret_shaped(text) || super::ask_actions::carries_credential_shape(text) || super::ask_actions::pasted_credential(text)
+}
+
 /// The refusals that never reach the model: too long, empty or secret-shaped words, a node outside the
 /// fleet, an unknown page or focused control.
 pub fn screen(reference: &Reference, question: &Question) -> Option<Reply> {
@@ -1009,7 +1022,7 @@ pub fn screen(reference: &Reference, question: &Question) -> Option<Reply> {
         return Some(error(400, "question_empty", "Ask a question.", &[]));
     }
     let words = &question.words;
-    if secret_shaped(words) || crate::admin::ask_actions::carries_credential_shape(words) || crate::admin::ask_actions::pasted_credential(words) {
+    if credential_shaped(words) {
         // Neither echoed nor kept: the page clears the draft and points at its masked control.
         return Some(error(400, "credential_refused", "Passwords, keys and codes go in the page's own masked field, never in the box.", &[]));
     }
@@ -1875,17 +1888,49 @@ fn normal_words(words: &str) -> String {
 }
 
 /// Recognize an explicit selected-group command followed by a second clause.
-pub(super) fn group_then(words: &str) -> Option<GroupFollowUp> {
-    let words = normal_words(words);
+pub(super) fn group_then(original: &str) -> Option<GroupFollowUp> {
+    let words = normal_words(original);
     let next = words.strip_prefix("remove this group, then ")
         .or_else(|| words.strip_prefix("remove this group then "))?;
-    Some(if next == "wipe this node" { GroupFollowUp::Wipe } else { GroupFollowUp::Other })
+    Some(if original.trim_end_matches(|c: char| c.is_whitespace() || c == '.' || c == '!').ends_with('?') {
+        GroupFollowUp::Ambiguous
+    } else {
+        match next {
+            "wipe this node" => GroupFollowUp::Wipe,
+            "show this node's status" | "show this node’s status" => GroupFollowUp::Status,
+            _ => GroupFollowUp::Ambiguous,
+        }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GroupFollowUp {
     Wipe,
-    Other,
+    Status,
+    Ambiguous,
+}
+
+/// A short withdrawal targets the deferred action in the session's active sequence.
+pub(super) fn withdraws_wipe(words: &str) -> bool {
+    if words.trim_end().ends_with('?') {
+        return false;
+    }
+    let words = normal_words(words).replace('’', "'");
+    let command = words.strip_suffix(". keep only the group removal review").unwrap_or(&words);
+    matches!(command, "do not wipe the node" | "do not wipe this node" | "don't wipe the node" | "don't wipe this node")
+}
+
+pub(super) fn review_carries_credential(values: &Value) -> bool {
+    super::ask_actions::value_carries_credential(values, |text| {
+        credential_shaped(text) || super::ask_actions::carries_credential(text)
+    })
+}
+
+fn safe_review(catalogue: &AdminCatalogue, proposal: &Proposed, target_name: &str) -> bool {
+    super::ask_actions::proposal_refusal(catalogue, &proposal.action, &proposal.inputs).is_none()
+        && !review_carries_credential(&json!({
+            "action": proposal.action, "node": proposal.node, "inputs": proposal.inputs, "targetName": target_name,
+        }))
 }
 
 /// A selected group is grounded in the live list. Only an explicit wipe clause queues a second action.
@@ -1898,6 +1943,9 @@ pub(super) fn selected_group_first(
         command.pending = None;
     }
     let checked = |object: Value| checked_object(reference, catalogue, &command, object);
+    if follow_up == GroupFollowUp::Ambiguous {
+        return (checked(json!({ "ask": "Do you want to review removing the selected group, or just learn what removal does?" })), None);
+    }
     let Some(group) = question.row.as_ref().filter(|row| row.kind == "group") else {
         return (checked(json!({ "ask": "Which group should be removed? Select it on Accounts." })), None);
     };
@@ -1905,14 +1953,15 @@ pub(super) fn selected_group_first(
         return (error(409, "ask_stale", "The primary node could not be verified.", &[]), None);
     };
     let group_inputs = json!({ "group": group.id });
-    if super::ask_actions::proposal_refusal(catalogue, "node.group.remove", &group_inputs).is_some() {
-        return (error(400, "credential_refused", "The selected target cannot be used in Ask.", &[]), None);
-    }
     let group_reply = checked(json!({
         "answer": "Review the group removal.",
         "propose": { "action": "node.group.remove", "node": primary.id, "inputs": group_inputs }
     }));
-    if follow_up == GroupFollowUp::Other {
+    let refused = || (error(400, "credential_refused", "The selected target cannot be used in Ask.", &[]), None);
+    if group_reply.proposal.as_ref().is_some_and(|group| !safe_review(catalogue, group, &primary.name)) {
+        return refused();
+    }
+    if follow_up == GroupFollowUp::Status {
         return (group_reply, None);
     }
     let Some(selected) = question.fleet.iter().find(|node| {
@@ -1922,13 +1971,12 @@ pub(super) fn selected_group_first(
         return (checked(json!({ "ask": "Which member node should be wiped? Select it in Admin." })), None);
     };
     let wipe_inputs = json!({ "name": selected.name, "wipe": true });
-    if super::ask_actions::proposal_refusal(catalogue, "node.remove", &wipe_inputs).is_some()
-    {
-        return (error(400, "credential_refused", "The selected target cannot be used in Ask.", &[]), None);
-    }
     let wipe = checked(json!({
         "propose": { "action": "node.remove", "node": primary.id, "inputs": wipe_inputs }
     })).proposal.filter(|wipe| wipe.node == primary.id && wipe.inputs == wipe_inputs);
+    if wipe.as_ref().is_some_and(|wipe| !safe_review(catalogue, wipe, &primary.name)) {
+        return refused();
+    }
     if group_reply.proposal.as_ref().is_some_and(|group| group.node == primary.id && group.inputs == group_inputs)
         && wipe.is_some()
     {

@@ -351,11 +351,11 @@ pub fn page_fields(catalogue: &AdminCatalogue, action: &str) -> Vec<Value> {
         .collect()
 }
 
-fn value_carries_credential(value: &Value) -> bool {
+pub(super) fn value_carries_credential(value: &Value, credential: fn(&str) -> bool) -> bool {
     match value {
-        Value::String(text) => carries_credential(text),
-        Value::Array(items) => items.iter().any(value_carries_credential),
-        Value::Object(fields) => fields.iter().any(|(name, item)| carries_credential(name) || value_carries_credential(item)),
+        Value::String(text) => credential(text),
+        Value::Array(items) => items.iter().any(|item| value_carries_credential(item, credential)),
+        Value::Object(fields) => fields.iter().any(|(name, item)| credential(name) || value_carries_credential(item, credential)),
         _ => false,
     }
 }
@@ -374,7 +374,7 @@ pub fn proposal_refusal(catalogue: &AdminCatalogue, action: &str, inputs: &Value
                 return Some(why);
             }
         }
-        if value_carries_credential(value) {
+        if value_carries_credential(value, carries_credential) {
             return Some("credential");
         }
     }
@@ -709,6 +709,7 @@ struct GroupThenWipe {
     selected: String,
     wipe: super::ask::Proposed,
     stage: GroupThenWipeStage,
+    withdrawn: bool,
 }
 
 enum GroupThenWipeStage {
@@ -719,6 +720,10 @@ enum GroupThenWipeStage {
 }
 
 impl GroupThenWipe {
+    fn aborted(&self, tickets: &HashMap<String, Ticket>) -> bool {
+        matches!(self.stage, GroupThenWipeStage::GroupTicket) && !tickets.contains_key(&self.first.id)
+    }
+
     fn expires_at(&self) -> u64 {
         match &self.stage {
             GroupThenWipeStage::Wipe { review, .. } => review.expires_at,
@@ -766,14 +771,40 @@ impl Desk {
     pub(super) fn start_group_then_wipe(
         &mut self, session: &str, first: super::ask::Review, selected: String, wipe: super::ask::Proposed, now: u64,
     ) -> bool {
-        self.group_then_wipe.retain(|_, sequence| now < sequence.expires_at());
+        self.group_then_wipe.retain(|_, sequence| now < sequence.expires_at() && !sequence.aborted(&self.tickets));
         if self.group_then_wipe.contains_key(session) {
             return false;
         }
         self.group_then_wipe.insert(session.to_owned(), GroupThenWipe {
-            first, selected, wipe, stage: GroupThenWipeStage::Group,
+            first, selected, wipe, stage: GroupThenWipeStage::Group, withdrawn: false,
         });
         true
+    }
+
+    /// The answer route may only replace a sequence's review by advancing that sequence.
+    pub(super) fn holds_group_then_wipe(&self, session: &str, user_id: &str, now: u64) -> bool {
+        self.group_then_wipe.get(session).is_some_and(|sequence| {
+            sequence.first.user_id == user_id && now < sequence.expires_at() && !sequence.aborted(&self.tickets)
+        })
+    }
+
+    /// Withdraws the follow-up while preserving the original card and any unspent first ticket.
+    pub(super) fn withdraw_wipe(&mut self, session: &str, user_id: &str, now: u64) -> Option<String> {
+        if !self.holds_group_then_wipe(session, user_id, now) {
+            return None;
+        }
+        let sequence = self.group_then_wipe.get_mut(session)?;
+        if matches!(sequence.stage, GroupThenWipeStage::Wipe { .. }) {
+            return None;
+        }
+        sequence.withdrawn = true;
+        let id = sequence.first.id.clone();
+        if matches!(sequence.stage, GroupThenWipeStage::Dismissed)
+            || self.tickets.get(&id).is_some_and(|ticket| ticket.used.is_some() && ticket.outcome != Some(TicketOutcome::Running))
+        {
+            self.group_then_wipe.remove(session);
+        }
+        Some(id)
     }
 
     /// Check the exact first review and its terminal outcome before allocating any second review ID.
@@ -782,7 +813,7 @@ impl Desk {
     ) -> Option<super::ask::Review> {
         let sequence = self.group_then_wipe.get_mut(session)?;
         let first = &sequence.first;
-        if first.id != id || first.user_id != user_id
+        if sequence.withdrawn || first.id != id || first.user_id != user_id
             || first.expires_at <= now || self.active.contains(user_id) || sequence.selected != question.node
             || !question.fleet.iter().any(|node| node.id == first.node && node.primary)
             || !question.fleet.iter().any(|node| node.id == sequence.selected && sequence.wipe.inputs["name"] == node.name)
@@ -815,12 +846,15 @@ impl Desk {
     /// The sequential cards each authorize exactly one ticket, with the same identity as the review.
     fn sequence_ticket_id(&mut self, ticket: &Ticket, id: Option<&str>, inputs: &Value, primary: Option<&str>) -> Result<Option<String>, ()> {
         let follow_up = super::ask::group_then(&ticket.words);
-        if follow_up == Some(super::ask::GroupFollowUp::Other) && ticket.action != "node.group.remove" {
+        if follow_up == Some(super::ask::GroupFollowUp::Ambiguous)
+            || (follow_up == Some(super::ask::GroupFollowUp::Status) && ticket.action != "node.group.remove")
+        {
             return Err(());
         }
         let sequence_words = follow_up == Some(super::ask::GroupFollowUp::Wipe);
         let Some(sequence) = self.group_then_wipe.get_mut(&ticket.session)
-            .filter(|sequence| sequence.first.user_id == ticket.user_id && ticket.created < sequence.expires_at())
+            .filter(|sequence| sequence.first.user_id == ticket.user_id && ticket.created < sequence.expires_at()
+                && !sequence.aborted(&self.tickets))
         else {
             return if sequence_words { Err(()) } else { Ok(None) };
         };
@@ -853,30 +887,40 @@ impl Desk {
     }
 
     /// An explicit discard is the only way to skip the first action.
-    fn cancel_group_then_wipe(&mut self, user_id: &str, session: &str, id: &str, now: u64) -> (CancelState, Option<(String, TicketOutcome)>) {
-        let unissued = self.group_then_wipe.get(session).is_some_and(|sequence| {
+    fn cancel_group_then_wipe(
+        &mut self, user_id: &str, session: &str, id: &str, now: u64,
+    ) -> (CancelState, Option<(String, TicketOutcome)>, bool) {
+        let without_ticket = self.group_then_wipe.get(session).is_some_and(|sequence| {
             sequence.first.user_id == user_id && now < sequence.expires_at()
                 && match &sequence.stage {
                     GroupThenWipeStage::Group => sequence.first.id == id,
+                    GroupThenWipeStage::GroupTicket => sequence.first.id == id && sequence.aborted(&self.tickets),
                     GroupThenWipeStage::Wipe { review, issued: false } => review.id == id,
                     _ => false,
                 }
         });
-        let result = if unissued && !self.active.contains(user_id) {
+        let result = if without_ticket && !self.active.contains(user_id) {
             (CancelState::Cancelled, None)
         } else {
             self.cancel(user_id, session, id)
         };
+        let mut ended = false;
         if result.0 == CancelState::Cancelled
             && let Some(sequence) = self.group_then_wipe.get_mut(session).filter(|sequence| sequence.first.user_id == user_id)
         {
             if sequence.first.id == id {
-                sequence.stage = GroupThenWipeStage::Dismissed;
-            } else if matches!(&sequence.stage, GroupThenWipeStage::Wipe { review, .. } if review.id == id) {
+                ended = sequence.withdrawn || (without_ticket && matches!(sequence.stage, GroupThenWipeStage::GroupTicket));
+                if !ended {
+                    sequence.stage = GroupThenWipeStage::Dismissed;
+                }
+            } else {
+                ended = matches!(&sequence.stage, GroupThenWipeStage::Wipe { review, .. } if review.id == id);
+            }
+            if ended {
                 self.group_then_wipe.remove(session);
             }
         }
-        result
+        (result.0, result.1, ended)
     }
 
     /// Keeps `ticket` as the administrator's one pending review, dropping any earlier unused one
@@ -993,7 +1037,8 @@ impl Desk {
         {
             ticket.outcome = Some(outcome);
             if self.group_then_wipe.get(&ticket.session).is_some_and(|sequence|
-                matches!(&sequence.stage, GroupThenWipeStage::Wipe { review, .. } if review.id == id))
+                (sequence.withdrawn && sequence.first.id == id)
+                    || matches!(&sequence.stage, GroupThenWipeStage::Wipe { review, .. } if review.id == id))
             {
                 self.group_then_wipe.remove(&ticket.session);
             }
@@ -1172,6 +1217,14 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     } else {
         json!({ "id": target, "name": target_name, "scope": if accounts { "primary" } else { "node" } })
     };
+    if matches!(super::ask::group_then(&words), Some(super::ask::GroupFollowUp::Wipe | super::ask::GroupFollowUp::Status))
+        && super::ask::review_carries_credential(&json!({
+            "action": action, "node": selected, "inputs": inputs, "confirm": confirm,
+            "targetName": target_name, "members": members.iter().map(|member| &member.name).collect::<Vec<_>>(),
+        }))
+    {
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "refused": "credential" }));
+    }
     let session = session_of(headers);
     let ticket = Ticket {
         user_id: caller.user_id.clone(),
@@ -1240,7 +1293,12 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     if catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     }
-    let (mut cancel_state, mut receipt) = server.admin.ask().cancel_group_then_wipe(&caller.user_id, &session_of(headers), &id, server.admin.clock.now());
+    let session = session_of(headers);
+    let (mut cancel_state, mut receipt, ended) = server.admin.ask()
+        .cancel_group_then_wipe(&caller.user_id, &session, &id, server.admin.clock.now());
+    if ended {
+        server.admin.conversations.drop_review_if(&session, &caller.user_id, &id);
+    }
     if matches!(cancel_state, CancelState::Unknown) {
         // The ticket is gone from memory (a restart): one handed to the runner was used, never "nothing ran".
         let now = server.admin.clock.now();

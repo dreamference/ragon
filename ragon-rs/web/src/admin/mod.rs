@@ -1774,6 +1774,17 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             return throttled;
         }
     };
+    if ask::withdraws_wipe(&question.words)
+        && let Some(id) = server.admin.ask().withdraw_wipe(&session, &caller.user_id, now)
+    {
+        return ask::Reply {
+            status: 200,
+            body: json!({ "summary": "The node wipe was withdrawn. The group removal review is unchanged.",
+                "referenceIds": [], "citations": [], "review": null, "withdrawnFollowUp": id }),
+            retry_after: None,
+            proposal: None,
+        };
+    }
     let checking = async {
         let row = row.as_ref()?;
         let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
@@ -1826,7 +1837,19 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         let (reply, kept) = ask::answer(&model, reference, catalogue, &question, &history).await;
         (reply, kept, None)
     };
-    if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
+    let dismiss = reply.body.get("dismiss") == Some(&Value::Bool(true));
+    if next.is_none() && (reply.proposal.is_some() || dismiss)
+        && server.admin.ask().holds_group_then_wipe(&session, &caller.user_id, server.admin.clock.now())
+    {
+        return ask::Reply {
+            status: 200,
+            body: json!({ "summary": "Use the current review to confirm or discard it.",
+                "referenceIds": [], "citations": [], "review": null }),
+            retry_after: None,
+            proposal: None,
+        };
+    }
+    if dismiss {
         server.admin.conversations.drop_review(&session);
     }
     if reply.status == 200 {
