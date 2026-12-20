@@ -158,6 +158,31 @@ def install_searx(archive: Path, url: str, src: Path, site: Path) -> None:
     )
 
 
+def materialize_links(root: Path) -> None:
+    """Replaces every symlink with a copy of its target: the engine tarball packs no links.
+
+    CPython's `python3 -> python3.12` and the like become regular files (the interpreter finds its
+    library relative to its own directory, so a copy works); a link that leaves the tree is refused.
+    """
+    for link in sorted(p for p in root.rglob("*") if p.is_symlink()):
+        target = link.resolve()
+        if not target.is_relative_to(root.resolve()) or not target.exists():
+            raise fail(f"{link.relative_to(root)} links outside the runtime or to nothing")
+        link.unlink()
+        if target.is_dir():
+            shutil.copytree(target, link, symlinks=False)
+        else:
+            shutil.copy2(target, link)
+
+
+def drop_bytecode(root: Path) -> None:
+    """Removes compiled bytecode: it embeds the build path, so it would make the bundle differ per run."""
+    for pycache in root.rglob("__pycache__"):
+        shutil.rmtree(pycache)
+    for pyc in root.rglob("*.pyc"):
+        pyc.unlink()
+
+
 def site_packages(out: Path) -> Path:
     found = sorted((out / "python" / "lib").glob("python3.*/site-packages"))
     if not found:
@@ -178,7 +203,10 @@ def platform_json(repo: Path) -> str:
         "print(json.dumps({'platform': DARWIN, 'sidecar_memory_bytes': DEFAULT_CAPS}, indent=2, sort_keys=True))"
     )
     done = subprocess.run(
-        [sys.executable, "-I", "-c", code, str(repo)], check=True, capture_output=True, text=True
+        [sys.executable, "-I", "-B", "-c", code, str(repo)],
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return done.stdout
 
@@ -199,6 +227,10 @@ def check_bundle(out: Path) -> list[str]:
     entry = json.loads((out / "platform.json").read_text(encoding="utf-8"))
     if entry.get("platform") != "darwin" or not entry.get("sidecar_memory_bytes"):
         raise fail("platform.json is not the darwin registry entry")
+    if any(p.is_symlink() for p in out.rglob("*")):
+        raise fail("the bundle holds a link: the engine tarball packs none")
+    if any(p.suffix == ".pyc" or p.name == "__pycache__" for p in out.rglob("*")):
+        raise fail("the bundle holds bytecode, which embeds the build path")
     if list((out / "python").rglob("ensurepip")) or list(site.glob("pip")):
         raise fail("the build-time pip is still in the runtime")
     return sorted(
@@ -227,6 +259,7 @@ def build(
         archive, searx = scratch / "cpython.tar.gz", scratch / "searxng.tar.gz"
         fetch(cp_url, cp_sha, archive)
         extract(archive, stage)
+        materialize_links(stage)
         python = stage / PYTHON_RELATIVE
         env = {
             "PATH": "/usr/bin:/bin",
@@ -249,8 +282,6 @@ def build(
         run([str(python), "-I", "-m", "pip", "uninstall", "-y", "pip"], env)
         site = site_packages(stage)
         install_searx(searx, sx_url, scratch / "searxng-src", site)
-        for pycache in stage.rglob("__pycache__"):
-            shutil.rmtree(pycache)
         for ensurepip in (stage / "python").rglob("ensurepip"):
             shutil.rmtree(ensurepip)
         package = site / "dreamference"
@@ -260,6 +291,7 @@ def build(
         for relative in module_closure(repo):
             shutil.copy2(repo / relative, site / relative)
         (stage / "platform.json").write_text(platform_json(site), encoding="utf-8")
+        drop_bytecode(stage)
         members = check_bundle(stage)
         stage.rename(out)
     return members

@@ -29,13 +29,23 @@ tarball = load("mac_engine_tarball")
 HASH = "a" * 64
 
 
-def tar_of(path: Path, files: dict[str, bytes], executable: tuple[str, ...] = ()) -> None:
+def tar_of(
+    path: Path,
+    files: dict[str, bytes],
+    executable: tuple[str, ...] = (),
+    links: dict[str, str] | None = None,
+) -> None:
     with tarfile.open(path, "w:gz") as tar:
         for name, data in files.items():
             info = tarfile.TarInfo(name)
             info.size = len(data)
             info.mode = 0o755 if name in executable else 0o644
             tar.addfile(info, io.BytesIO(data))
+        for name, target in (links or {}).items():
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            tar.addfile(info)
 
 
 def fake_fetch(url: str, sha256: str, dest: Path) -> None:
@@ -44,11 +54,12 @@ def fake_fetch(url: str, sha256: str, dest: Path) -> None:
         tar_of(
             dest,
             {
-                "python/bin/python3": b"#!/bin/sh\n",
+                "python/bin/python3.12": b"#!/bin/sh\n",
                 "python/lib/python3.12/site-packages/README.txt": b"x",
                 "python/lib/python3.12/ensurepip/__init__.py": b"",
             },
-            executable=("python/bin/python3",),
+            executable=("python/bin/python3.12",),
+            links={"python/bin/python3": "python3.12", "python/bin/python": "python3.12"},
         )
     else:
         tar_of(dest, {"searxng-abc/searx/webapp.py": b"", "searxng-abc/searx/__init__.py": b""})
@@ -158,3 +169,30 @@ def test_every_wheel_is_hash_pinned_and_the_pins_are_filled():
     assert all("==" in line and "--hash=sha256:" in line for line in lines)
     pins = json.loads((REPO / "scripts/mac_sidecars/pins.json").read_text())
     assert pins["searxng"]["url"].startswith("https://") and len(pins["searxng"]["sha256"]) == 64
+
+
+def test_the_bundle_has_no_links_and_no_bytecode(built):
+    out, members = built
+    assert not [p for p in out.rglob("*") if p.is_symlink()]
+    assert (out / "python/bin/python3").is_file()
+    assert (out / "python/bin/python3").stat().st_mode & 0o111
+    assert not [m for m in members if "__pycache__" in m or m.endswith(".pyc")]
+
+
+def test_the_packer_accepts_the_bundle_it_would_get(built, tmp_path):
+    out, _ = built
+    stage = tmp_path / "stage"
+    (stage / "bin").mkdir(parents=True)
+    (stage / "bin/ragon-serve").write_bytes(b"x")
+    import shutil
+
+    shutil.copytree(out, stage / "sidecars", symlinks=True)
+    names = tarball.pack(stage, tmp_path / "t.tar.gz")
+    tarball.check_members(names)
+
+
+def test_a_link_leaving_the_runtime_is_refused(tmp_path):
+    (tmp_path / "root").mkdir()
+    (tmp_path / "root/escape").symlink_to("/etc/hosts")
+    with pytest.raises(SystemExit, match="links outside"):
+        bundle.materialize_links(tmp_path / "root")
