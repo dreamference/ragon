@@ -250,6 +250,35 @@ async fn a_login_link_works_once() {
     assert!(headers.get(header::SET_COOKIE).is_none());
 }
 
+/// Audit row 73: the shared sidecar conformance set (`web` cases) is replayed against the real
+/// router, not the Python stand-in: the signed-out front page, every route to a sidecar and a
+/// request from another site must each get the recorded status, text and headers.
+#[tokio::test]
+async fn the_recorded_signed_out_answers_are_what_the_real_router_gives() {
+    let data: Value = serde_json::from_str(include_str!("../../../tests/data/sidecar_conformance/cases.json")).unwrap();
+    let cases = data["web"]["cases"].as_array().unwrap();
+    assert!(cases.len() >= 8, "the recorded set shrank to {}", cases.len());
+    let scratch = scratch("signed-out-conformance");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    for case in cases {
+        let (method, path) = (case["method"].as_str().unwrap(), case["path"].as_str().unwrap());
+        let body = Body::from(case["raw_body"].as_str().unwrap_or("").to_string());
+        let (status, headers, text) = call(&server, request(method, path).body(body).unwrap()).await;
+        let name = case["name"].as_str().unwrap();
+        assert_eq!(status.as_u16() as u64, case["status"].as_u64().unwrap(), "{name}: {text}");
+        if let Some(expected) = case["text"].as_str() {
+            assert_eq!(text.trim(), expected, "{name}");
+        }
+        for needle in case["text_has"].as_array().into_iter().flatten() {
+            assert!(text.contains(needle.as_str().unwrap()), "{name}: no {needle} in the page");
+        }
+        for (header, part) in case["response_headers"].as_object().into_iter().flatten() {
+            let got = headers.get(header.as_str()).and_then(|v| v.to_str().ok()).unwrap_or("");
+            assert!(got.contains(part.as_str().unwrap()), "{name}: {header} is {got:?}, expected {part}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn device_refusal_keeps_its_status_and_styles_only_the_browser_document() {
     let scratch = scratch("refusal-page");
