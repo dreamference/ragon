@@ -4005,3 +4005,21 @@ def test_the_chat_pair_code_action_is_greyed_on_a_real_node_not_run():
     assert out.get("greyed") is True
     assert "prints a secret" in out["reason"]
     assert out["once"] == {}
+
+
+def test_the_rust_pair_code_confirm_test_never_expects_success_from_the_stand_in_runner():
+    """Audit row 127: the stand-in runner answers 200, the real node greys `pair-code` actions."""
+    import re
+
+    src = (Path(__file__).resolve().parent.parent / "ragon-rs/web/tests/admin.rs").read_text(
+        encoding="utf-8"
+    )
+    m = re.search(
+        r"async fn the_unversioned_route_requires_and_accepts_confirm_on_pair_codes\(\) \{(.*?)\n\}\n",
+        src,
+        re.S,
+    )
+    assert m, "pair-code confirm test not found"
+    body = m.group(1)
+    assert "StatusCode::OK" not in body
+    assert "StatusCode::PRECONDITION_REQUIRED" in body

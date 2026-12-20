@@ -1431,14 +1431,16 @@ async fn the_unversioned_route_requires_and_accepts_confirm_on_pair_codes() {
         confirmed_with_token["confirm"] = confirm.clone();
         confirmed_with_token["stepUp"] = json!(token);
         let (status, text) = send(&env, &Spec::post("run", confirmed_with_token)).await;
-        assert_eq!(status, StatusCode::OK, "{action}: {text}");
+        // The stand-in runner answers 200, but a real node greys these actions (secret output, no
+        // handler), so only "the gate let it reach the runner" is asserted, never a success status.
+        assert_ne!(status, StatusCode::PRECONDITION_REQUIRED, "{action}: {text}");
 
         // For a non-admin user, the server accepts the same confirm even though it resolves risky.
         let mut regular = bare_run_body(N1, action, json!({ "user": "ana", "ttl": "1h" }), nonce);
         nonce += 1;
         regular["confirm"] = confirm;
         let (status, text) = send(&env, &Spec::post("run", regular)).await;
-        assert_eq!(status, StatusCode::OK, "{action} regular user: {text}");
+        assert_ne!(status, StatusCode::PRECONDITION_REQUIRED, "{action} regular user: {text}");
     }
     assert_eq!(runs(&env), 4);
 }
