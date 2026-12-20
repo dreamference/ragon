@@ -333,3 +333,35 @@ def test_search_settings_created_during_initialization_are_preserved(tmp_path, m
     mac_sidecars._prepare_search(tmp_path)
     assert settings.read_bytes() == existing
     assert list(tmp_path.iterdir()) == [settings]
+
+
+def test_images_daemon_also_runs_the_8768_image_search_service(tmp_path):
+    """Row 30: the one Image-search LaunchDaemon must start both the 9100 embedder and 8768."""
+    from dreamference.chat import image_search_service
+
+    doc = plistlib.loads(
+        MacSidecars.plists(make_bundle(tmp_path / "b"), PlatformCaps.parse(None))[IMAGES]
+    )
+    args = doc["ProgramArguments"]
+    assert args[args.index("--image-search-port") + 1] == str(image_search_service.SERVICE_PORT)
+    env = doc["EnvironmentVariables"]
+    assert (
+        env[image_search_service.SIGLIP_URL_ENV] == f"http://127.0.0.1:{mac_sidecars.IMAGES_PORT}"
+    )
+    assert env[image_search_service.DATA_DIR_ENV].startswith("/")
+
+
+def test_images_status_checks_that_8768_answers():
+    run = PerLabelLaunchctl({mac_sidecars._label(IMAGES): RUNNING_TEXT})
+    seen = []
+
+    def silent(port):
+        seen.append(port)
+        return False
+
+    down = MacSidecars.status_lines(run, PlatformCaps.parse(None), only=IMAGES, probe=silent)[0]
+    assert seen == [8768] and "running" in down and "port 8768 not answering" in down
+    up = MacSidecars.status_lines(run, PlatformCaps.parse(None), only=IMAGES, probe=lambda p: True)[
+        0
+    ]
+    assert "not answering" not in up and "running (pid 412)" in up

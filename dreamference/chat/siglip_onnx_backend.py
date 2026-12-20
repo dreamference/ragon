@@ -9,6 +9,14 @@ from dreamference.chat.siglip_tokenizer_adapter import TokenizerAdapter
 
 TEXT_LENGTH: Final[int] = 64
 CPU_PROVIDER: Final[str] = "CPUExecutionProvider"
+POOLED_OUTPUT: Final[str] = "pooler_output"
+
+
+def _pooled(session: OnnxSession, feed: dict) -> object:
+    """The tower's 2D `pooler_output` (named, as the Rust embedder does), else its first output."""
+    outputs = session.run(None, feed)
+    names = [o.name for o in session.get_outputs()] if hasattr(session, "get_outputs") else []
+    return outputs[names.index(POOLED_OUTPUT)] if POOLED_OUTPUT in names else outputs[0]
 
 
 class OnnxSiglipBackend:
@@ -72,7 +80,7 @@ class OnnxSiglipBackend:
 
         batch = np.asarray([self._ids(t) for t in texts], dtype=np.int64)
         name = self.text_session.get_inputs()[0].name
-        out = self.text_session.run(None, {name: batch})[0]
+        out = _pooled(self.text_session, {name: batch})
         return [normalize([float(x) for x in row]) for row in out]
 
     def embed_images(self, images: list[bytes]) -> list[list[float]]:
@@ -81,5 +89,5 @@ class OnnxSiglipBackend:
 
         batch = np.stack([preprocess_image(i) for i in images]).astype(np.float32)
         name = self.vision_session.get_inputs()[0].name
-        out = self.vision_session.run(None, {name: batch})[0]
+        out = _pooled(self.vision_session, {name: batch})
         return [normalize([float(x) for x in row]) for row in out]
