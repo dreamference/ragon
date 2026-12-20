@@ -26,6 +26,8 @@ use ragon_web_server::public_session::Tokens;
 use ragon_web_server::public_signin::Accounts;
 use ragon_web_server::public_signin::Grant;
 use ragon_web_server::public_signin::Granted;
+use ragon_web_server::public_signin::PasswordChange;
+use ragon_web_server::public_signin::Upstream;
 use ragon_web_server::public_signin::Service;
 use ragon_web_server::public_signin::Standing;
 use ragon_web_server::public_signin::Timing;
@@ -55,6 +57,20 @@ struct Inner {
     revoke_failures: usize,
     /// The first password change waits on this.
     change_gate: Option<Arc<tokio::sync::Notify>>,
+    /// The client address every grant was counted against, in order.
+    peers: Vec<IpAddr>,
+    /// Accounts whose right password the listener must refuse (another account than the served one).
+    others: Vec<String>,
+    /// Refresh tokens whose session the primary ended (a reset, a password change, a revoke there).
+    ended: Vec<String>,
+    /// Access tokens that have run out: the check renews them.
+    expired: Vec<String>,
+    /// The primary cannot be asked about a session.
+    upstream_down: bool,
+    /// How many upstream checks were made.
+    checks: usize,
+    /// The temporary token set of each password change, for the listener to revoke.
+    change_leftovers: usize,
 }
 
 /// The stand-in primary. Every grant-shaped call (real or dummy) takes `grant_ms` of fake time.
@@ -107,9 +123,10 @@ impl Accounts for StandIn {
     fn standing(&self, account: &str) -> Option<Standing> {
         self.inner.lock().unwrap().accounts.get(account).map(|a| Standing { barred: a.barred, epoch: a.epoch })
     }
-    fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
+    fn grant<'a>(&'a self, addr: IpAddr, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
         Box::pin(async move {
             self.real.fetch_add(1, Ordering::SeqCst);
+            self.inner.lock().unwrap().peers.push(addr);
             let gate = self.inner.lock().unwrap().gate.take();
             if let Some(g) = gate {
                 g.notified().await;
@@ -119,7 +136,11 @@ impl Accounts for StandIn {
                 return Grant::Unavailable;
             }
             let n = self.seq.fetch_add(1, Ordering::SeqCst);
-            match self.inner.lock().unwrap().accounts.get(account) {
+            let g = self.inner.lock().unwrap();
+            match g.accounts.get(account) {
+                Some(a) if a.password == password && g.others.iter().any(|o| o == account) => {
+                    Grant::Refused(Tokens { access: format!("access-secret-{n}"), refresh: format!("refresh-secret-{n}") })
+                }
                 Some(a) if a.password == password => Grant::Granted(Granted {
                     tokens: Tokens { access: format!("access-secret-{n}"), refresh: format!("refresh-secret-{n}") },
                     role: a.role.clone(),
@@ -139,7 +160,7 @@ impl Accounts for StandIn {
             self.spend();
         })
     }
-    fn change_password<'a>(&'a self, account: &'a str, old: &'a str, new: &'a str) -> BoxFuture<'a, bool> {
+    fn change_password<'a>(&'a self, addr: IpAddr, account: &'a str, old: &'a str, new: &'a str) -> BoxFuture<'a, PasswordChange> {
         Box::pin(async move {
             self.changes.fetch_add(1, Ordering::SeqCst);
             let gate = self.inner.lock().unwrap().change_gate.take();
@@ -147,7 +168,12 @@ impl Accounts for StandIn {
                 g.notified().await;
             }
             let mut g = self.inner.lock().unwrap();
-            match g.accounts.get_mut(account) {
+            g.peers.push(addr);
+            let leftover = (g.change_leftovers > 0).then(|| {
+                g.change_leftovers -= 1;
+                Tokens { access: "access-change".into(), refresh: "refresh-change".into() }
+            });
+            let changed = match g.accounts.get_mut(account) {
                 Some(a) if a.password == old => {
                     a.password = new.into();
                     a.epoch += 1;
@@ -155,6 +181,22 @@ impl Accounts for StandIn {
                     true
                 }
                 _ => false,
+            };
+            PasswordChange { changed, leftover }
+        })
+    }
+    fn check<'a>(&'a self, tokens: &'a Tokens) -> BoxFuture<'a, Upstream> {
+        Box::pin(async move {
+            let mut g = self.inner.lock().unwrap();
+            g.checks += 1;
+            if g.upstream_down {
+                Upstream::Unknown
+            } else if g.ended.contains(&tokens.refresh) {
+                Upstream::Ended
+            } else if g.expired.contains(&tokens.access) {
+                Upstream::Renewed(Tokens { access: format!("{}-renewed", tokens.access), refresh: format!("{}-renewed", tokens.refresh) })
+            } else {
+                Upstream::Alive
             }
         })
     }
@@ -1097,4 +1139,132 @@ async fn overlapping_wrong_old_passwords_share_one_failure_budget() {
     let third = send(&app, post_with("/auth/password", &id2, Some(&csrf2), &body)).await;
     assert_ne!(third.status, 403);
     assert_eq!(r.accts.changes.load(Ordering::SeqCst), 1);
+}
+
+// ---- security review round 2 (row 74): one test per fixed finding, each fails without its fix ----
+
+#[tokio::test]
+async fn the_grant_and_the_old_password_check_are_counted_against_the_internet_client_address() {
+    // Both reviews' address finding: the primary must see the PROXY client, never the node itself.
+    let r = rig();
+    let app = r.app();
+    assert_eq!(send(&app, login_req("203.0.113.7", "ann", GOOD)).await.status, 200);
+    let got = send(&app, login_req("203.0.113.7", "ann", GOOD)).await;
+    let (id, csrf) = (got.cookie_id(), got.json()["csrf"].as_str().unwrap().to_string());
+    let mut change = post_with("/auth/password", &id, Some(&csrf), &serde_json::json!({ "old": GOOD, "new": "another long password" }).to_string());
+    change.headers_mut().insert("x-test-addr", "203.0.113.9".parse().unwrap());
+    assert_eq!(send(&app, change).await.status, 200);
+    let want: Vec<IpAddr> = ["203.0.113.7", "203.0.113.7", "203.0.113.9"].iter().map(|a| a.parse().unwrap()).collect();
+    assert_eq!(r.accts.inner.lock().unwrap().peers, want);
+}
+
+#[tokio::test]
+async fn a_session_the_primary_ended_ends_here_within_the_check_interval() {
+    // PW-31 (both reviews): a reset or a password change at the primary ends the internet session.
+    let r = rig();
+    let app = r.app();
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    let (other, _) = signed_in(&r, &app, "root").await;
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    let ann_refresh = "refresh-secret-0".to_string();
+    r.accts.inner.lock().unwrap().ended.push(ann_refresh.clone());
+    r.advance(ragon_web_server::public_signin::UPSTREAM_CHECK_SECS);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert_eq!(r.accts.revoked(), [ann_refresh]);
+    // The other account's session is untouched, and the ended cookie does not come back.
+    assert_eq!(send(&app, get_with("/thing", &other)).await.status, 200);
+    r.accts.inner.lock().unwrap().ended.clear();
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+}
+
+#[tokio::test]
+async fn the_upstream_check_runs_once_per_interval_renews_a_run_out_token_and_fails_closed() {
+    let r = rig();
+    let app = r.app();
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    for _ in 0..5 {
+        assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    }
+    assert_eq!(r.accts.inner.lock().unwrap().checks, 0, "a fresh grant needs no check");
+    // The access token ran out: renewed, the session lives on, the renewed set is what is revoked.
+    r.accts.inner.lock().unwrap().expired.push("access-secret-0".into());
+    r.advance(ragon_web_server::public_signin::UPSTREAM_CHECK_SECS);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    assert_eq!(r.accts.inner.lock().unwrap().checks, 1);
+    // The primary cannot be asked: refused, not ended; it answers again: the session is back.
+    r.accts.inner.lock().unwrap().upstream_down = true;
+    r.advance(ragon_web_server::public_signin::UPSTREAM_CHECK_SECS);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert!(r.accts.revoked().is_empty());
+    r.accts.inner.lock().unwrap().upstream_down = false;
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    assert_eq!(send(&app, post_with("/auth/logout", &id, Some(&csrf_of(&r, &app, &id).await), "")).await.status, 200);
+    assert_eq!(r.accts.revoked(), ["refresh-secret-0-renewed"]);
+}
+
+async fn csrf_of(_r: &Rig, app: &Router, id: &str) -> String {
+    send(app, get_with("/auth/csrf", id)).await.json()["csrf"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn another_accounts_right_password_is_refused_and_its_tokens_are_revoked_even_after_a_failed_revoke() {
+    // Codex review 4: the tokens of a refused grant go through the tracked revoke queue.
+    let r = rig();
+    let app = r.app();
+    r.accts.inner.lock().unwrap().others.push("root".into());
+    r.accts.inner.lock().unwrap().revoke_failures = 1;
+    let got = login(&app, "root", GOOD).await;
+    assert_eq!(got.status, 401);
+    assert!(got.header("set-cookie").is_none());
+    assert!(r.accts.revoked().is_empty(), "the first revoke failed");
+    assert_eq!(r.svc.sessions().pending_revocations(), 1, "kept, not dropped");
+    r.advance(60);
+    r.svc.sweep().await;
+    assert_eq!(r.accts.revoked(), ["refresh-secret-0"]);
+}
+
+#[tokio::test]
+async fn a_password_change_hands_its_check_tokens_to_the_revoke_queue() {
+    // Codex review 4: the temporary grant of a password change is revoked through the queue too.
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    r.accts.inner.lock().unwrap().change_leftovers = 2;
+    let wrong = post_with("/auth/password", &id, Some(&csrf), &serde_json::json!({ "old": "not the password", "new": "another long password" }).to_string());
+    assert_eq!(send(&app, wrong).await.status, 403);
+    let right = post_with("/auth/password", &id, Some(&csrf), &serde_json::json!({ "old": GOOD, "new": "another long password" }).to_string());
+    assert_eq!(send(&app, right).await.status, 200);
+    let revoked = r.accts.revoked();
+    assert_eq!(revoked.iter().filter(|t| *t == "refresh-change").count(), 2, "{revoked:?}");
+}
+
+#[tokio::test]
+async fn a_refused_address_is_answered_before_its_body_is_read() {
+    // Codex review 5: an address the limiter refuses gets no body read and no grant.
+    let limits = public_limits::Config { signin_per_addr_per_min: 10_000, addr_failures: 2, account_failures: 2, pair_failures: 2, ..Default::default() };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let app = r.app();
+    for name in ["ann", "member"] {
+        assert_eq!(send(&app, login_req("203.0.113.5", name, "wrong password here")).await.status, 401);
+    }
+    let calls = r.accts.real.load(Ordering::SeqCst) + r.accts.dummy.load(Ordering::SeqCst);
+    // A body that never ends: answered at once all the same.
+    let endless = Body::from_stream(futures::stream::pending::<Result<axum::body::Bytes, std::io::Error>>());
+    let req = Request::post("/auth/login").header("x-test-addr", "203.0.113.5").body(endless).unwrap();
+    let got = tokio::time::timeout(std::time::Duration::from_secs(5), send(&app, req)).await.expect("answered without the body");
+    assert_eq!(got.status, 429);
+    assert_eq!(r.accts.real.load(Ordering::SeqCst) + r.accts.dummy.load(Ordering::SeqCst), calls);
+}
+
+#[tokio::test]
+async fn a_sign_in_body_that_never_ends_is_given_up_after_the_deadline() {
+    // Codex review 5: the body is read under a deadline, then fails like a wrong password.
+    let r = rig();
+    let app = r.app();
+    let endless = Body::from_stream(futures::stream::pending::<Result<axum::body::Bytes, std::io::Error>>());
+    let req = Request::post("/auth/login").header("x-test-addr", "203.0.113.6").body(endless).unwrap();
+    let limit = std::time::Duration::from_secs(ragon_web_server::public_signin::LOGIN_BODY_SECS + 1);
+    let got = tokio::time::timeout(limit, send(&app, req)).await.expect("given up at the deadline");
+    assert_eq!(got.status, 401);
 }

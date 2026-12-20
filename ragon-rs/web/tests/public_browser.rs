@@ -4,8 +4,10 @@
 //! `public_front::front` builds), in front of a real `ragon web` server whose sign-in goes to the real
 //! accounts service (the Python service, its real store). It checks: a route before sign-in is
 //! refused, the address leads to the sign-in page, a wrong password, a must-change account and
-//! another account's correct password fail, the served account signs in and reaches the app, and
-//! sign-out closes the session.
+//! another account's correct password fail, an internet wrong password is counted by the accounts
+//! service against the internet client's address (never as the node itself), the served account signs in and
+//! reaches the app, a password change on the LAN ends the internet session (PW-31), and sign-out
+//! closes the session.
 //!
 //! No DNS and no network: Chromium maps the name to a loopback forwarder that prepends the tunnel's
 //! PROXY header, as the relay box does. The certificate is checked, not waved through: Chromium
@@ -116,6 +118,22 @@ fn other_account(dir: &Path, store: &Path) -> Value {
         .expect("python3 runs");
     assert!(out.status.success(), "the third account: {}", String::from_utf8_lossy(&out.stderr));
     json!({ "name": "bob", "password": "bob-long-enough-password" })
+}
+
+/// How many wrong passwords from a source other than the node itself the accounts store holds for
+/// `account` (`browser_password_failures` takes only those: the node's own loopback is exempt).
+fn remote_failures(dir: &Path, store: &Path, account: &str) -> i64 {
+    let script = "import sqlite3, sys; \
+        print(sqlite3.connect(sys.argv[1]).execute('SELECT COUNT(*) FROM browser_password_failures WHERE account = ?', (sys.argv[2],)).fetchone()[0])";
+    let out = Command::new(python())
+        .args(["-I", "-c", script])
+        .arg(store)
+        .arg(account)
+        .env("HOME", dir.join("home"))
+        .output()
+        .expect("python3 runs");
+    assert!(out.status.success(), "the store's failures: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().parse().expect("a count")
 }
 
 fn start_accounts(dir: &Path, store: &Path, port: u16) -> Accounts {
@@ -242,7 +260,7 @@ async fn the_public_front_signs_in_reaches_the_app_and_signs_out_in_a_real_brows
     .unwrap();
 
     let leaf = staging_pair(&home);
-    let front = ragon_web_server::public_front::front(server.clone()).expect("the startup front builds");
+    let front = ragon_web_server::public_front::front(server.clone(), &home).expect("the startup front builds");
     let running = public_wiring::start_on(
         &home,
         front,
@@ -305,7 +323,22 @@ async fn the_public_front_signs_in_reaches_the_app_and_signs_out_in_a_real_brows
     let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).map(|(name, _, detail)| format!("{name}: {detail}")).collect();
     assert!(failed.is_empty(), "browser checks failed:\n{}", failed.join("\n"));
     assert!(finished, "the driver did not reach its end");
-    for needed in ["before sign-in", "sign-in page", "certificate", "wrong password", "must change", "another account", "signed in", "app", "signed out"] {
+    // Row 74 security review: the internet's wrong password was counted at the accounts service
+    // against the internet client's address (the PROXY header's 203.0.113.7), not as the node.
+    let counted = remote_failures(&dir, &store, "ann");
+    assert!(counted >= 1, "the internet's wrong password for ann was not counted against the internet address (remote failures: {counted})");
+    for needed in [
+        "before sign-in",
+        "sign-in page",
+        "certificate",
+        "wrong password",
+        "must change",
+        "another account",
+        "signed in",
+        "app",
+        "a password change on the LAN ends the internet session",
+        "signed out",
+    ] {
         assert!(checks.iter().any(|(name, _, _)| name.starts_with(needed)), "no check named {needed}");
     }
 }

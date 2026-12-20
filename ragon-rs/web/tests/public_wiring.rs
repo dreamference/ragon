@@ -513,7 +513,7 @@ impl ragon_web_server::public_signin::Accounts for OneAccount {
     fn standing(&self, account: &str) -> Option<ragon_web_server::public_signin::Standing> {
         (account == "ann").then_some(ragon_web_server::public_signin::Standing { barred: false, epoch: 0 })
     }
-    fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Grant> {
+    fn grant<'a>(&'a self, _: std::net::IpAddr, account: &'a str, password: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Grant> {
         use ragon_web_server::public_signin::{Grant, Granted};
         Box::pin(async move {
             if account == "ann" && password == GOOD {
@@ -527,11 +527,14 @@ impl ragon_web_server::public_signin::Accounts for OneAccount {
     fn dummy_grant<'a>(&'a self, _: &'a str) -> futures::future::BoxFuture<'a, ()> {
         Box::pin(async {})
     }
-    fn change_password<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> futures::future::BoxFuture<'a, bool> {
-        Box::pin(async { false })
+    fn change_password<'a>(&'a self, _: std::net::IpAddr, _: &'a str, _: &'a str, _: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::PasswordChange> {
+        Box::pin(async { ragon_web_server::public_signin::PasswordChange { changed: false, leftover: None } })
     }
     fn revoke<'a>(&'a self, _: ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, bool> {
         Box::pin(async { true })
+    }
+    fn check<'a>(&'a self, _: &'a ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Upstream> {
+        Box::pin(async { ragon_web_server::public_signin::Upstream::Alive })
     }
 }
 

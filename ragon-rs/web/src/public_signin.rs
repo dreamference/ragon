@@ -5,7 +5,8 @@
 //! and the seams to everything outside this crate's pure code: the primary's accounts (`Accounts`),
 //! the clock (whole seconds) and the pause used to even out answer times (`Timing`). Nothing here
 //! opens a socket or starts a process; the tests drive it with stand-ins, and the live account store
-//! is a later row.
+//! is `public_front::LiveAccounts`. A live session is also asked of the primary at most every
+//! [`UPSTREAM_CHECK_SECS`] (PW-31): a reset, a password change or a revoke there ends it here.
 //!
 //! One sign-in path, the same for every outcome (PW-44):
 //! 1. `Limiter::check_signin` (counts the request whatever the answer);
@@ -97,6 +98,29 @@ pub enum Grant {
     Denied,
     /// The primary could not be asked.
     Unavailable,
+    /// The password was right, but this listener refuses the account (another account than the one
+    /// it serves): answered like `Denied`, and the tokens the primary issued are queued for revoke
+    /// like an ended session's, so a failed revoke is retried (PW-30).
+    Refused(Tokens),
+}
+
+/// What the primary says of a live session's tokens (PW-31): a reset, a password change, a removal
+/// or a revoke at the primary ends the internet session.
+pub enum Upstream {
+    Alive,
+    /// The access token had run out and the refresh token was exchanged: keep the new set.
+    Renewed(Tokens),
+    /// The primary ended the session: end it here.
+    Ended,
+    /// The primary could not be asked: refuse the request, keep the session (fail closed).
+    Unknown,
+}
+
+/// The outcome of a password change, with any token set it left behind for revoke.
+pub struct PasswordChange {
+    pub changed: bool,
+    /// A token set issued along the way that the listener must revoke (tracked, retried).
+    pub leftover: Option<Tokens>,
 }
 
 pub struct Granted {
@@ -116,21 +140,31 @@ pub struct Standing {
     pub epoch: u64,
 }
 
-/// The primary's account store as the listener needs it. The live one is a later row.
+/// The primary's account store as the listener needs it (`public_front::LiveAccounts` is the live one).
 pub trait Accounts: Send + Sync + 'static {
     /// None: no such account, a service account, or the store cannot say (fail closed).
     fn standing(&self, account: &str) -> Option<Standing>;
-    /// The password grant of AUTH §5.4 for the canonical name.
-    fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant>;
+    /// The password grant of AUTH §5.4 for the canonical name, counted at the primary against the
+    /// internet client's address `addr` (its persistent limits, PW-43), never as the node itself.
+    fn grant<'a>(&'a self, addr: IpAddr, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant>;
     /// The same work as `grant` against a dummy record, whose answer is discarded.
     fn dummy_grant<'a>(&'a self, password: &'a str) -> BoxFuture<'a, ()>;
     /// Changes the password after checking the old one; false when refused. The store enforces
     /// nothing about length: the listener does (PW-4).
-    fn change_password<'a>(&'a self, account: &'a str, old: &'a str, new: &'a str) -> BoxFuture<'a, bool>;
+    fn change_password<'a>(&'a self, addr: IpAddr, account: &'a str, old: &'a str, new: &'a str) -> BoxFuture<'a, PasswordChange>;
     /// Revokes a refresh token at the primary (PW-30). False when it could not be done: the token
     /// stays queued and is tried again (the primary being down must not leave it live unrecorded).
     fn revoke<'a>(&'a self, tokens: Tokens) -> BoxFuture<'a, bool>;
+    /// Whether the primary still holds the session of `tokens` (PW-31). Asked at most every
+    /// [`UPSTREAM_CHECK_SECS`] per session, one check at a time.
+    fn check<'a>(&'a self, tokens: &'a Tokens) -> BoxFuture<'a, Upstream>;
 }
+
+/// How long a session's upstream check holds: a password change, a reset or a revoke at the
+/// primary ends the internet session within this many seconds.
+pub const UPSTREAM_CHECK_SECS: u64 = 5;
+/// The longest a sign-in or password-change body may take to arrive (Codex review 5).
+pub const LOGIN_BODY_SECS: u64 = 10;
 
 /// The pause that evens out answer times, and the monotonic clock it is measured on.
 pub trait Timing: Send + Sync + 'static {
@@ -309,6 +343,8 @@ pub struct Service {
     cfg: Config,
     in_flight: Arc<Mutex<BTreeSet<String>>>,
     revoke_not_before: Mutex<u64>,
+    /// One upstream check at a time: a refresh rotates the token, so two at once would spend it.
+    upstream: tokio::sync::Mutex<()>,
 }
 
 impl Service {
@@ -330,6 +366,7 @@ impl Service {
             cfg: cfg.validated()?,
             in_flight: Arc::new(Mutex::new(BTreeSet::new())),
             revoke_not_before: Mutex::new(0),
+            upstream: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -448,7 +485,7 @@ impl Service {
             return (Reply::failure(401, None), Why::RevokeBacklog);
         }
 
-        match self.accounts.grant(&key, password).await {
+        match self.accounts.grant(addr, &key, password).await {
             Grant::Granted(g) => {
                 let made = lock(&self.store).create(
                     NewSession { account: key.clone(), role: g.role.clone(), tokens: g.tokens, epoch: standing.epoch, must_change: g.must_change },
@@ -466,6 +503,14 @@ impl Service {
                 (Reply { status: 200, body: body.to_string(), set_cookie: Some(session_cookie(&id)), retry_after: None }, Why::Signed)
             }
             Grant::Denied => {
+                lock(&self.limiter).record_failure(addr, name, self.now());
+                (Reply::failure(401, None), Why::WrongPassword)
+            }
+            Grant::Refused(tokens) => {
+                // Revoked before the answer is padded, so its time hides under the floor like the
+                // rest of the grant (PW-44); a failed revoke stays queued and is retried.
+                lock(&self.store).requeue(vec![tokens]);
+                self.flush_revocations().await;
                 lock(&self.limiter).record_failure(addr, name, self.now());
                 (Reply::failure(401, None), Why::WrongPassword)
             }
@@ -492,7 +537,7 @@ impl Service {
         }
         let view = match found {
             Some(v) => match self.accounts.standing(&v.account) {
-                Some(s) if !s.barred && s.epoch == v.epoch => Some(v),
+                Some(s) if !s.barred && s.epoch == v.epoch => self.upstream_check(v).await,
                 _ => {
                     lock(&self.store).end(&v.key);
                     lock(&self.limiter).end_session(&v.key);
@@ -503,6 +548,36 @@ impl Service {
         };
         self.flush_revocations().await;
         view
+    }
+
+    /// The session if the primary still holds it (PW-31), asked at most every
+    /// [`UPSTREAM_CHECK_SECS`]; ended here when the primary ended it, refused (not ended) when the
+    /// primary cannot be asked.
+    async fn upstream_check(&self, v: View) -> Option<View> {
+        if lock(&self.store).upstream_due(&v.key, self.now(), UPSTREAM_CHECK_SECS).is_none() {
+            return Some(v);
+        }
+        let _one = self.upstream.lock().await;
+        // Checked again under the lock: another request may have done it (and rotated the tokens).
+        let Some(tokens) = lock(&self.store).upstream_due(&v.key, self.now(), UPSTREAM_CHECK_SECS) else {
+            return lock(&self.store).has(&v.key).then_some(v);
+        };
+        match self.accounts.check(&tokens).await {
+            Upstream::Alive => {
+                lock(&self.store).upstream_seen(&v.key, self.now(), None);
+                Some(v)
+            }
+            Upstream::Renewed(t) => {
+                lock(&self.store).upstream_seen(&v.key, self.now(), Some(t));
+                Some(v)
+            }
+            Upstream::Ended => {
+                lock(&self.store).end(&v.key);
+                lock(&self.limiter).end_session(&v.key);
+                None
+            }
+            Upstream::Unknown => None,
+        }
     }
 
     async fn sign_out(&self, view: &View) {
@@ -534,7 +609,8 @@ fn json_body(status: StatusCode, value: Value) -> Response {
 /// The `username`, `password` of a sign-in body; anything else is an empty pair, which fails like a
 /// wrong password (never a 400: the answer must not tell a malformed request from a wrong one).
 async fn read_pair(body: Body, first: &str, second: &str) -> (String, String) {
-    let Ok(bytes) = axum::body::to_bytes(body, BODY_MAX).await else { return (String::new(), String::new()) };
+    let read = tokio::time::timeout(std::time::Duration::from_secs(LOGIN_BODY_SECS), axum::body::to_bytes(body, BODY_MAX));
+    let Ok(Ok(bytes)) = read.await else { return (String::new(), String::new()) };
     let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let get = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     (get(first), get(second))
@@ -546,6 +622,11 @@ async fn login(State(svc): State<Arc<Service>>, request: Request) -> Response {
     }
     // A request with no client address came from nowhere the route made: refuse it.
     let Some(addr) = client_addr(&request) else { return bare(StatusCode::FORBIDDEN) };
+    // An address the limiter already refuses is answered before its body is read (Codex review 5).
+    let refused = lock(&svc.limiter).address_refused(addr, svc.now());
+    if let Some(r) = refused {
+        return Reply::failure(r.public_status(), r.public_retry_after()).into_response();
+    }
     let (name, password) = read_pair(request.into_body(), "username", "password").await;
     svc.signin(addr, &name, &password).await.0.into_response()
 }
@@ -673,8 +754,13 @@ async fn change_password(
         }
         return resp;
     }
-    if !svc.accounts.change_password(&view.account, &old, &new).await {
+    let outcome = svc.accounts.change_password(addr, &view.account, &old, &new).await;
+    if let Some(tokens) = outcome.leftover {
+        lock(&svc.store).requeue(vec![tokens]);
+    }
+    if !outcome.changed {
         lock(&svc.limiter).record_failure(addr, &view.account, svc.now());
+        svc.flush_revocations().await;
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "wrong_password" }));
     }
     lock(&svc.limiter).record_success(addr, &view.account, svc.now());
