@@ -39,7 +39,7 @@ PUBLISHING: Final = (
 
 
 def workflow(name: str) -> dict[Any, Any]:
-    data = yaml.safe_load((WORKFLOWS / name).read_text())
+    data = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -104,7 +104,7 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
     assert set(build["jobs"]) == BUILD_JOBS
     for block in granted(build):
         assert set(block.values()) <= {"read"}, block
-    text = (WORKFLOWS / "release-build.yml").read_text()
+    text = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
     for word in PUBLISHING:
         assert word not in text, word
     # The release's defaults are the shared workflow's, so a dry run that passes none builds them.
@@ -137,7 +137,7 @@ def test_the_dry_run_runs_by_hand_and_the_timer_and_calls_the_same_build_and_cal
 
 def test_the_dry_run_cannot_tag_sign_or_publish() -> None:
     dry = workflow("release-dry-run.yml")
-    text = (WORKFLOWS / "release-dry-run.yml").read_text()
+    text = (WORKFLOWS / "release-dry-run.yml").read_text(encoding="utf-8")
     for word in PUBLISHING:
         assert word not in text, word
     assert "environment:" not in text
@@ -201,7 +201,7 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
 
     root = ROOT / "ragon-rs"
     manifests = {
-        path.parent: tomllib.loads(path.read_text())
+        path.parent: tomllib.loads(path.read_text(encoding="utf-8"))
         for path in [root / "Cargo.toml", *root.glob("*/Cargo.toml")]
     }
     names = {d: m["package"]["name"] for d, m in manifests.items()}
@@ -233,7 +233,7 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
     leaves = {names[d] for d in set(manifests) - reachable - standalone}
     exported = {names[d] for d in standalone}
     # The export excludes exactly the standalone crates from its workspace.
-    builder = (ROOT / "dreamference/runner/codex_branded_builder.py").read_text()
+    builder = (ROOT / "dreamference/runner/codex_branded_builder.py").read_text(encoding="utf-8")
     excluded = set(
         re.findall(r'"ragon/([\w-]+)"', builder.split("exclude = [", 1)[1].split("]", 1)[0])
     )
@@ -241,9 +241,9 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
 
     steps = {
         step["name"]: step["run"]
-        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["ragon"][
-            "steps"
-        ]
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))[
+            "jobs"
+        ]["ragon"]["steps"]
         if "name" in step and "run" in step
     }
     selected = set(re.findall(r"-p (\S+)", steps["Test every ragon-rs crate"]))
@@ -271,9 +271,9 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     """
     run = next(
         step["run"]
-        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"][
-            "desktop"
-        ]["steps"]
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))[
+            "jobs"
+        ]["desktop"]["steps"]
         if step.get("name") == "Electron e2e specs"
     )
     assert 'export RAGON_LOOK_DIR="$RUNNER_TEMP/look"' in run
@@ -284,7 +284,7 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     fixture_specs = {"gate-signin", "node-pieces", "node-chat", "admin-entry", "web-signin"}
     assert set(exempt.group(1).split("|")) == fixture_specs
     e2e = ROOT / "desktop" / "electron" / "e2e"
-    admin = (e2e / "admin-entry.e2e.ts").read_text()
+    admin = (e2e / "admin-entry.e2e.ts").read_text(encoding="utf-8")
     fixture = re.search(r"const (\w+) = process\.env\.RAGON_GATE_ADMIN_CASE;", admin)
     assert fixture and f"test.skip(!{fixture[1]}," in admin
     # Every spec that skips on an env var is either fed here or exempt above.
@@ -292,7 +292,8 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
         path.stem.removesuffix(".e2e")
         for path in e2e.glob("*.e2e.ts")
         if re.search(
-            r"test\.skip\([^)]*(RAGON_GATE_E7_DIR|RAGON_E2E_NODE|\bout\b|dir\b)", path.read_text()
+            r"test\.skip\([^)]*(RAGON_GATE_E7_DIR|RAGON_E2E_NODE|\bout\b|dir\b)",
+            path.read_text(encoding="utf-8"),
         )
     }
     assert skipping - (fixture_specs | {"look", "theme"}) == set()
