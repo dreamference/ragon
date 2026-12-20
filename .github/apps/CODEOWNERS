@@ -775,6 +775,9 @@
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /tests/test_windows_qa_gates.py               @dreamference/release
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
+/tests/test_accounts_key_rollover_through_secondary.py  @dreamference/nodes @dreamference/security
+/tests/test_night_shift_remote_gate_authority.py  @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_recheck_runner_live.py  @dreamference/nodes @dreamference/security
 /tests/test_admin_enterprise_settings.py       @dreamference/nodes
 /tests/test_node_api_command_report.py         @dreamference/nodes
 /tests/account_page_harness.js               @dreamference/web
@@ -790,3 +793,7 @@
 /desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
+/tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
+/tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
+/tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
+/tests/signin_page_driver.js  @dreamference/nodes @dreamference/security
