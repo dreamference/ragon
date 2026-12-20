@@ -10,6 +10,7 @@ import hashlib
 import re
 import secrets
 import time
+from collections.abc import Callable
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
@@ -218,6 +219,84 @@ class AccountsBindings:
             "username": recipient["username"],
             "key": key,
         }
+
+    def legacy(self) -> list[dict[str, str]]:
+        """Bindings made before binding keys were tracked (by 0.9.9.2): no credential record.
+
+        Their key is refused as a binding key (`verified`), so the bridge holding it is cut off
+        until `rekey` issues a new one.
+        """
+        rows = self.store.db.execute(
+            "SELECT b.chat_kind, b.chat_identity, u.username FROM bindings b"
+            " JOIN users u ON u.user_id = b.user_id WHERE u.removed IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM binding_credentials c"
+            " WHERE c.chat_kind = b.chat_kind AND c.chat_identity = b.chat_identity)"
+            " ORDER BY b.chat_kind, b.chat_identity"
+        )
+        return [
+            {
+                "chat_kind": r["chat_kind"],
+                "chat_identity": r["chat_identity"],
+                "username": r["username"],
+            }
+            for r in rows
+        ]
+
+    def rekey(self, kind: str, identity: str, deliver: Callable[[str, str], None]) -> str | None:
+        """Replaces a legacy binding's key by a tracked one, once `deliver` has handed it on.
+
+        The old key (named for the binding, never a person's own or an admin key) is revoked and
+        the new one recorded in one transaction; `deliver(username, key)` runs inside it, so a
+        delivery that raises leaves the old key live and the binding legacy for the next run.
+
+        Args:
+            kind: The chat kind.
+            identity: The chat identity.
+            deliver: Hands the new key to the bridge (the key is a secret: never a command line).
+
+        Returns:
+            str | None: The bound user's name, or None when the binding is gone or already tracked.
+
+        Raises:
+            AccountsError: When the user is unavailable or owns a live key of the binding's name
+                that is not the bridge's (it must be retired by hand).
+        """
+        kind = self.check_kind(kind)
+        db = self.store.db
+        with db:
+            row = db.execute(
+                "SELECT user_id FROM bindings b WHERE chat_kind = ? AND chat_identity = ?"
+                " AND NOT EXISTS (SELECT 1 FROM binding_credentials c"
+                " WHERE c.chat_kind = b.chat_kind AND c.chat_identity = b.chat_identity)",
+                (kind, identity),
+            ).fetchone()
+            if row is None:
+                return None
+            user = db.execute(
+                "SELECT * FROM users WHERE user_id = ? AND removed IS NULL"
+                " AND user_id NOT IN (SELECT user_id FROM provider_suspensions)",
+                (row["user_id"],),
+            ).fetchone()
+            if user is None:
+                raise AccountsError("The binding recipient is unavailable.")
+            name = self.key_name(kind, identity)
+            now = time.time()
+            db.execute(
+                "UPDATE keys SET revoked = ? WHERE user_id = ? AND key_name = ? AND revoked IS NULL"
+                " AND key_hash NOT IN (SELECT key_hash FROM non_binding_keys)"
+                " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry)",
+                (now, user["user_id"], name),
+            )
+            key = self.store._insert_key(user, name, now)
+            db.execute(
+                "INSERT INTO binding_credentials (chat_kind, chat_identity, key_hash)"
+                " VALUES (?, ?, ?)",
+                (kind, identity, self.store._hash(key)),
+            )
+            deliver(user["username"], key)
+        self.store.audit("revoke", user["username"], "admin", "ok")
+        self.store.audit("key", user["username"], "admin", "ok")
+        return str(user["username"])
 
     def list(self, user_id: str) -> list[dict[str, Any]]:
         """The user's bindings, newest first."""
