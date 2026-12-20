@@ -469,11 +469,16 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
           {choices.map(choice => <button type="button" key={choice.id} onClick={() => send(choice.name)}><bdi>{choice.name}</bdi></button>)}
         </div>}{evidenceList(reply.evidence)}</>;
     }
-    case "proposal":
+    case "proposal": {
+      // The cards that ended before the open one keep their place (and their result); only the open one acts.
+      const ended = turn.ended ?? [];
       return <>{said}{notes}
-        <AskReview proposal={reply.proposal} state={turn.proposal ?? "discarded"} outcome={turn.outcome} words={turn.words}
+        {ended.map((card, index) => <AskReview key={index} proposal={card.proposal} state={card.state} outcome={card.outcome} words={turn.words}
+          {...{ transport, session, actions, t, openJob, openArea }} onState={() => {}} />)}
+        <AskReview key={ended.length} proposal={reply.proposal} state={turn.proposal ?? "discarded"} outcome={turn.outcome} words={turn.words}
           {...{ transport, session, actions, t, openJob, openArea }}
           onState={(next, outcome) => store.setProposal(turn.id, next, outcome)} /></>;
+    }
     case "busy":
       return <p data-testid="ask-busy">{t("admin.ask.busy")}</p>;
     case "down":

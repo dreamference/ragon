@@ -728,6 +728,13 @@ fn admit_rate(window: &mut HashMap<String, VecDeque<u64>>, user_id: &str, now: u
 }
 
 impl Desk {
+    /// Whether this session's ticket for `action` on `node` has been used and has a final outcome.
+    pub fn ended(&self, session: &str, user_id: &str, action: &str, node: &str) -> bool {
+        self.tickets.values().any(|ticket| {
+            ticket.session == session && ticket.user_id == user_id && ticket.action == action && ticket.node == node && ticket.used.is_some() && !matches!(ticket.outcome, None | Some(TicketOutcome::Running))
+        })
+    }
+
     /// Counts one review; `Err` holds the seconds until the next is allowed.
     pub fn review_allowed(&mut self, user_id: &str, now: u64) -> Result<(), u64> {
         admit_rate(&mut self.reviews, user_id, now)
@@ -942,10 +949,17 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
     // The conversation's open review of this action on this node holds the switches the administrator was
     // shown: a submitted state switch or safeguard must say what it said, or the card is stale.
-    if let Some(held) = admin.conversations.open_review(&session_of(headers), &caller.user_id, now).filter(|held| held.action == action && held.node == raw_node) {
+    if let Some(held) = admin.conversations.held_review(&session_of(headers), &caller.user_id, &action, raw_node, now) {
         if let Some(changed) = changed_switch(catalogue, &action, &held.inputs, &inputs) {
             write(&unscreened, "-", None, &action, json!({}), "read", "refused: ask_stale");
             return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": format!("{changed} differs from the review") }));
+        }
+    }
+    // The second change of a two-change request waits for the first to have ended, on the server too.
+    if let Some(first) = admin.conversations.first_before(&session_of(headers), &caller.user_id, &action, raw_node, now) {
+        if !admin.ask().ended(&session_of(headers), &caller.user_id, &first.action, &first.node) {
+            write(&unscreened, "-", None, &action, json!({}), "read", "refused: ask_order");
+            return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_order", "detail": "the first review has not ended" }));
         }
     }
     let asked = Caller { ask: Some(words.clone()), ..caller.clone() };
@@ -1298,6 +1312,22 @@ mod tests {
             assert!(catalogue.vet_inputs(action, &inputs, &lists).is_err(), "{action} needs its page input");
             assert_eq!(catalogue.vet_inputs(action, &with_page_placeholders(catalogue, action, &inputs), &lists), Ok(()), "{action}");
         }
+    }
+
+    #[test]
+    fn a_review_has_ended_only_when_it_was_spent_and_finished() {
+        let mut desk = Desk::default();
+        let ticket = Ticket {
+            user_id: "u1".into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), picked_nodes: BTreeMap::new(), action: "node.group.remove".into(), hash: String::new(),
+            risk: "danger".into(), confirm: None, selector: None, members: Vec::new(), snapshot: None, words: "w".into(), created: 0, used: None, outcome: None, wrong: 0,
+        };
+        desk.open("a".into(), ticket);
+        assert!(!desk.ended("s", "u1", "node.group.remove", "n"), "open");
+        assert!(desk.spend("u1", "a", "n1"));
+        assert!(!desk.ended("s", "u1", "node.group.remove", "n"), "running");
+        desk.finish("u1", "a", "n1", TicketOutcome::Succeeded { summary: "done".into() });
+        assert!(desk.ended("s", "u1", "node.group.remove", "n"));
+        assert!(!desk.ended("s", "u2", "node.group.remove", "n") && !desk.ended("s", "u1", "node.remove", "n"));
     }
 
     #[test]

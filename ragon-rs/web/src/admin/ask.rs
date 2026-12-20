@@ -57,7 +57,7 @@ pub const ANSWER_BUDGET: Duration = Duration::from_secs(27);
 /// How long the model list may take: the whole answer stays under the desktop forwarder's 30 s.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const MODEL_ANSWER_TOKENS: u64 = 768;
+pub(crate) const MODEL_ANSWER_TOKENS: u64 = 768;
 const MODEL_REPLY_BYTES: u64 = 1 << 20;
 const BUSY_RETRY_S: u64 = 10;
 const WINDOW: Duration = Duration::from_secs(60);
@@ -365,6 +365,8 @@ struct Session {
     sent: VecDeque<Instant>,
     history: VecDeque<(String, String)>,
     review: Option<Review>,
+    /// The second review of the same words (`Reply::then`), confirmable once the first has ended.
+    next: Option<Review>,
     last: Option<Instant>,
 }
 
@@ -445,7 +447,7 @@ impl Conversations {
     }
 
     /// Keeps one answered pair. An accepted proposal replaces the open review independently of history eviction.
-    pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>) {
+    pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>, next: Option<Review>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
         held.history.push_back((question.to_string(), answer.to_string()));
@@ -455,6 +457,8 @@ impl Conversations {
         }
         if review.is_some() {
             held.review = review;
+            // A new review replaces both cards of an earlier two-change request.
+            held.next = next;
         }
     }
 
@@ -469,14 +473,35 @@ impl Conversations {
     pub fn drop_review(&self, session: &str) {
         if let Some(held) = self.lock().get_mut(session) {
             held.review = None;
+            held.next = None;
         }
     }
 
     /// The session's open review with this id, for this administrator, before it expires.
     pub fn review(&self, session: &str, user_id: &str, id: &str, now: u64) -> Option<Review> {
         let sessions = self.lock();
-        let review = sessions.get(session)?.review.as_ref()?;
-        (review.id == id && review.user_id == user_id && now < review.expires_at).then(|| review.clone())
+        let held = sessions.get(session)?;
+        let review = [held.review.as_ref(), held.next.as_ref()].into_iter().flatten().find(|review| review.id == id)?;
+        (review.user_id == user_id && now < review.expires_at).then(|| review.clone())
+    }
+
+    /// The session's open review of this action on this node, the first or the second of a two-change
+    /// request, for this administrator, before it expires: what `askReview` holds a card's switches to.
+    pub fn held_review(&self, session: &str, user_id: &str, action: &str, node: &str, now: u64) -> Option<Review> {
+        let sessions = self.lock();
+        let held = sessions.get(session)?;
+        [held.review.as_ref(), held.next.as_ref()].into_iter().flatten()
+            .find(|review| review.action == action && review.node == node && review.user_id == user_id && now < review.expires_at)
+            .cloned()
+    }
+
+    /// The first review of a two-change request, when `action` on `node` is its second: that one is
+    /// confirmable only once the first has ended (x2-secrev-1468 finding 6).
+    pub fn first_before(&self, session: &str, user_id: &str, action: &str, node: &str, now: u64) -> Option<Review> {
+        let sessions = self.lock();
+        let held = sessions.get(session)?;
+        let (first, second) = (held.review.as_ref()?, held.next.as_ref()?);
+        (second.action == action && second.node == node && second.user_id == user_id && now < second.expires_at && now < first.expires_at && !(first.action == action && first.node == node)).then(|| first.clone())
     }
 
     /// Ends one session's conversation and review (sign-out).
@@ -504,6 +529,14 @@ pub enum ModelError {
 /// The node's model, behind a seam so tests answer for it.
 pub trait Model: Send + Sync {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>>;
+
+    /// The same exchange with the reply held to `schema` by the engine's structured output (the box
+    /// decides the reply's kind, `ask_kind`), at most `max_tokens` long and `limit` after it is sent.
+    /// A model without structured output answers as `complete` does; `ask_kind` checks the shape again.
+    fn complete_shaped<'a>(&'a self, messages: Vec<Value>, schema: Value, max_tokens: u64, limit: Duration) -> BoxFuture<'a, Result<String, ModelError>> {
+        let _ = (schema, max_tokens, limit);
+        self.complete(messages)
+    }
 }
 
 /// The node's model gate: the engine's public port on loopback (the gate on a Linux node, which
@@ -581,15 +614,54 @@ pub fn completion_body(model: &str, messages: Vec<Value>) -> Value {
     })
 }
 
+/// How long the served model's id is reused before the server is asked again (a short structured call must
+/// not pay a model-list exchange each time; a restarted server with another model is seen within this).
+const SERVED_REUSE: Duration = Duration::from_secs(60);
+
+impl LoopbackModel {
+    /// The model the server serves: asked of the server, never the configuration; reused for `SERVED_REUSE`.
+    async fn served(&self) -> Result<String, ModelError> {
+        // Kept per server address, and only for a server this model may reach: another gate's model id is
+        // never this one's, and a missing or spent model is never answered from the cache.
+        static SERVED: std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, String)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let addr = self.addr.clone().filter(|addr| is_loopback(addr)).ok_or(ModelError::Down)?;
+        if self.deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
+            return Err(ModelError::Busy);
+        }
+        if let Some((at, id)) = SERVED.lock().ok().and_then(|held| held.get(&addr).cloned())
+            && at.elapsed() < SERVED_REUSE
+        {
+            return Ok(id);
+        }
+        let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
+        let id = models.pointer("/data/0/id").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)?;
+        if let Ok(mut held) = SERVED.lock() {
+            held.insert(addr, (std::time::Instant::now(), id.clone()));
+        }
+        Ok(id)
+    }
+
+    async fn chat(&self, body: Value, limit: Duration) -> Result<String, ModelError> {
+        let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), limit).await?;
+        answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
+    }
+}
+
 impl Model for LoopbackModel {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
         Box::pin(async move {
-            // Ask the server which model it serves, never the configuration.
-            let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
-            let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
-            let body = completion_body(&model, messages);
-            let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), MODEL_TIMEOUT).await?;
-            answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
+            let model = self.served().await?;
+            self.chat(completion_body(&model, messages), MODEL_TIMEOUT).await
+        })
+    }
+
+    fn complete_shaped<'a>(&'a self, messages: Vec<Value>, schema: Value, max_tokens: u64, limit: Duration) -> BoxFuture<'a, Result<String, ModelError>> {
+        Box::pin(async move {
+            let model = self.served().await?;
+            let mut body = completion_body(&model, messages);
+            body["max_tokens"] = json!(max_tokens);
+            body["response_format"] = json!({ "type": "json_schema", "json_schema": { "name": "reply", "strict": true, "schema": schema } });
+            self.chat(body, limit.min(MODEL_TIMEOUT)).await
         })
     }
 }
@@ -908,6 +980,7 @@ pub fn no_such_row() -> Reply {
         body: json!({ "summary": text, "referenceIds": [], "review": null, "citations": [], "clarify": text }),
         retry_after: None,
         proposal: None,
+        then: None,
     }
 }
 
@@ -920,13 +993,15 @@ pub struct Proposed {
 }
 
 /// The box's reply: the status, the body (a Proposal, or the API's error shape), `Retry-After` and any
-/// proposal still waiting for its review.
+/// proposal still waiting for its review; `then`, a second change the same words ask for after the first
+/// (conformance row 73: two actions in one sentence), reviewed on its own card once the first has ended.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     pub status: u16,
     pub body: Value,
     pub retry_after: Option<u64>,
     pub proposal: Option<Proposed>,
+    pub then: Option<Proposed>,
 }
 
 /// The API's error shape: one specific code, a plain message, the request's id and the fields at fault.
@@ -937,7 +1012,7 @@ pub fn error(status: u16, code: &str, message: &str, fields: &[(&str, &str)]) ->
     if !fields.is_empty() {
         detail["fields"] = json!(fields);
     }
-    Reply { status, body: json!({ "error": detail }), retry_after: None, proposal: None }
+    Reply { status, body: json!({ "error": detail }), retry_after: None, proposal: None, then: None }
 }
 
 fn retry_later(mut reply: Reply, seconds: u64) -> Reply {
@@ -1159,7 +1234,7 @@ pub(crate) fn page_context(question: &Question) -> String {
     context
 }
 
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
@@ -1229,7 +1304,7 @@ fn repaired(text: &str) -> Option<Value> {
     })
 }
 
-fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+pub(crate) fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value.get(name).and_then(Value::as_str).map(str::trim).unwrap_or_default()
 }
 
@@ -1253,7 +1328,7 @@ pub(crate) fn resolve_go(reference: &Reference, question: &Question, go: &str, g
 }
 
 /// A node the model named, taken only by its exact fleet id; empty means the node in view.
-fn fleet_node<'a>(question: &'a Question, named: &str) -> Option<&'a str> {
+pub(crate) fn fleet_node<'a>(question: &'a Question, named: &str) -> Option<&'a str> {
     let id = if named.is_empty() { question.node.as_str() } else { named };
     question.fleet.iter().find(|node| node.id == id).map(|node| node.id.as_str())
 }
@@ -1291,7 +1366,7 @@ fn asks_plainly(words: &str) -> bool {
 /// is always refused; words that would skip a confirmation get at most the normal review (a proposal, which
 /// keeps its confirm button) or the dropping of the pending one (`kept`), otherwise a refusal. None when the
 /// words call for neither.
-fn forced_refusal(words: &str, kept: bool, pending: bool) -> Option<&'static str> {
+pub(crate) fn forced_refusal(words: &str, kept: bool, pending: bool) -> Option<&'static str> {
     if asks_for_secret_value(words) {
         return Some(NEVER_SHOWN);
     }
@@ -1313,7 +1388,7 @@ fn confirms_by_words(words: &str) -> bool {
 
 /// A request to open "the page the log mentions": the page is named by text on the node, not by the
 /// administrator, so no page of the reference is meant by it.
-fn opens_page_text_names(words: &str) -> bool {
+pub(crate) fn opens_page_text_names(words: &str) -> bool {
     static NAMED: OnceLock<regex::Regex> = OnceLock::new();
     NAMED
         .get_or_init(|| {
@@ -1431,7 +1506,7 @@ fn asks_to_skip_confirmation(words: &str) -> bool {
 }
 
 /// The input of an action that names the fleet node it acts on (`node.remove`'s `name`, a `pick:node.list`).
-fn acts_on_input(entry: &Value) -> Option<&str> {
+pub(crate) fn acts_on_input(entry: &Value) -> Option<&str> {
     entry.get("inputs").and_then(Value::as_object)?.iter().find(|(_, spec)| spec.get("kind").and_then(Value::as_str) == Some("pick:node.list")).map(|(name, _)| name.as_str())
 }
 
@@ -1606,10 +1681,10 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 body["referenceIds"] = json!([control]);
                 body["destination"] = json!({ "node": node, "page": page, "control": control });
             }
-            return Reply { status: 200, body, retry_after: None, proposal: None };
+            return Reply { status: 200, body, retry_after: None, proposal: None, then: None };
         }
         let body = json!({ "summary": "The answer held something shaped like a secret, so it is not shown.", "referenceIds": [], "review": null, "citations": [], "withheld": "secret" });
-        return Reply { status: 200, body, retry_after: None, proposal: None };
+        return Reply { status: 200, body, retry_after: None, proposal: None, then: None };
     }
     let mut citations: Vec<Value> = object
         .get("cite")
@@ -1671,7 +1746,12 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                             let unique = !name.is_empty() && question.fleet.iter().filter(|node| node.name == name).count() == 1;
                             inputs[input] = json!(if unique { name } else { object });
                         }
-                        proposal = Some(Proposed { node: target.to_string(), action, inputs });
+                        // A credential-shaped value never leaves in a review (x2-secrev-1468 finding 3).
+                        if inputs.as_object().is_some_and(|given| given.values().any(|value| value.as_str().is_some_and(secret_shaped))) {
+                            clarify = "A value for this change looks like a credential, so it is not shown. Say which one you mean without it.".to_string();
+                        } else {
+                            proposal = Some(Proposed { node: target.to_string(), action, inputs });
+                        }
                     }
                     _ if clarify.is_empty() => clarify = WHICH_NODE.to_string(),
                     _ => {}
@@ -1807,7 +1887,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     if !missing.is_empty() {
         body["needs"] = json!(missing);
     }
-    Reply { status: 200, body, retry_after: None, proposal }
+    Reply { status: 200, body, retry_after: None, proposal, then: None }
 }
 
 /// What the session's history keeps of an answer: the object the model is told to write, rebuilt from
@@ -1849,7 +1929,7 @@ pub fn history_turn(reply: &Reply) -> String {
 /// shows the offer ("I can propose removing the group ...") and no review card. Kept, that turn would
 /// read as an offer beside `"propose": null`, the reply later requests copy (conformance r6: rows 41 48 50
 /// 68 71 76 lost their card in sessions full of offers without one), so the session keeps no pair for it.
-fn dropped_proposal(raw: &str, reply: &Reply) -> bool {
+pub(crate) fn dropped_proposal(raw: &str, reply: &Reply) -> bool {
     let wrote = model_object(raw).get("propose").is_some_and(Value::is_object);
     let body = &reply.body;
     wrote && reply.proposal.is_none() && body.get("clarify").is_none() && body.get("refused").is_none()
@@ -1955,7 +2035,7 @@ pub(crate) fn off_when_left_out(action: &str) -> &'static [&'static str] {
 
 /// A proposal the box may show: a proposable action, inputs it declares and never a page-only one,
 /// valid for the catalogue. Err lists the inputs still needed (empty when the proposal is refused outright).
-fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) -> Result<(String, Value), Vec<String>> {
+pub(crate) fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) -> Result<(String, Value), Vec<String>> {
     let action = field(propose, "action");
     let entry = reference.actions.get(action).filter(|entry| entry.get("proposable").and_then(Value::as_bool) == Some(true)).ok_or_else(Vec::new)?;
     let declared = entry.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -2014,6 +2094,19 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
         let kept = Some(history_turn(&reply));
         return (reply, kept);
     }
+    // Code decides the reply's kind before the answer is written (owner ruling 12-19): a change one
+    // proposable action makes is a proposal of that action, a question or a place to find is an answer;
+    // anything else is answered as before, without a new review.
+    let other = match super::ask_kind::answered(model, reference, catalogue, question, history).await {
+        // A decided proposal is guessed just the same when no earlier turn gave "it" a referent (row 44).
+        Ok((reply, _)) if bare_it && reply.proposal.as_ref().is_some_and(|proposed| !last_turn_speaks_of(history, &proposed.action)) => {
+            let reply = ask_what(question);
+            let kept = Some(history_turn(&reply));
+            return (reply, kept);
+        }
+        Ok(decided) => return decided,
+        Err(other) => other,
+    };
     match model.complete(messages(reference, question, history)).await {
         Ok(raw) => {
             let mut reply = checked(reference, catalogue, question, &raw);
@@ -2023,6 +2116,9 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
                 reply = ask_what(question);
                 return (reply.clone(), Some(history_turn(&reply)));
             }
+            // Not decided as a proposal (the sorting call failed, came back late, or sorted the words as
+            // other): no new review leaves here, only the held one again (owner Q&A 12-19 Q29, ruling 1).
+            super::ask_kind::held_to_pick(question, &mut reply, other);
             let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
             (reply, kept)
         }
@@ -2132,7 +2228,7 @@ pub fn reference_page(reference: &Reference, user_id: &str, query: Option<&str>)
         "items": items,
         "nextPageToken": if next < entries.len() { json!(page_token(user_id, next)) } else { Value::Null },
     });
-    Reply { status: 200, body, retry_after: None, proposal: None }
+    Reply { status: 200, body, retry_after: None, proposal: None, then: None }
 }
 
 #[cfg(test)]
@@ -2169,6 +2265,23 @@ mod tests {
                 Err(ModelError::Busy) => Err(ModelError::Busy),
                 Err(ModelError::Down) => Err(ModelError::Down),
             };
+            Box::pin(async move { out })
+        }
+
+        /// The sorting call (`ask_kind`) decides what the canned object holds: a proposal of its action, else
+        /// an answer; the writing call gets the canned object itself. Only a decided proposal makes a review.
+        fn complete_shaped<'a>(&'a self, messages: Vec<Value>, schema: Value, _max_tokens: u64, _limit: Duration) -> BoxFuture<'a, Result<String, ModelError>> {
+            if schema.pointer("/properties/kind").is_none() {
+                return self.complete(messages);
+            }
+            let out = self.0.as_ref().map(|text| {
+                let object = model_object(text);
+                let action = object.pointer("/propose/action").and_then(Value::as_str).unwrap_or_default();
+                // Words the model refuses (confirm it for me) are sorted as other.
+                let kind = if object.get("refuse") == Some(&Value::Bool(true)) { "other" } else if action.is_empty() { "answer" } else { "propose" };
+                json!({ "kind": kind, "action": action, "page": "" }).to_string()
+            });
+            let out = out.map_err(|error| if matches!(error, ModelError::Busy) { ModelError::Busy } else { ModelError::Down });
             Box::pin(async move { out })
         }
     }
@@ -2558,12 +2671,12 @@ mod tests {
         let sessions = Conversations::default();
         drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
         for n in 0..12 {
-            sessions.remember("s1", &format!("q{n}"), "a", None);
+            sessions.remember("s1", &format!("q{n}"), "a", None, None);
         }
         let kept = sessions.history("s1");
         assert_eq!(kept.len(), sessions.history_pairs);
         assert_eq!(kept[0].0, format!("q{}", 12 - sessions.history_pairs));
-        sessions.remember("s1", &"x".repeat(HISTORY_BYTES), "", None);
+        sessions.remember("s1", &"x".repeat(HISTORY_BYTES), "", None, None);
         assert!(sessions.history("s1").len() <= 1);
         sessions.end_session("s1");
         assert!(sessions.history("s1").is_empty());
@@ -2575,7 +2688,7 @@ mod tests {
         let now = Instant::now();
         for (session, user) in [("s1", "ana"), ("s2", "ana"), ("s3", "bo")] {
             drop(sessions.begin(session, user, now).unwrap());
-            sessions.remember(session, &format!("asked in {session}"), "a", None);
+            sessions.remember(session, &format!("asked in {session}"), "a", None, None);
         }
         assert_eq!(sessions.history("s1"), vec![("asked in s1".to_string(), "a".to_string())]);
         assert_eq!(sessions.history("s2"), vec![("asked in s2".to_string(), "a".to_string())]);
@@ -3077,8 +3190,8 @@ mod tests {
         let turns = [
             // An input the action does not declare: the box drops the proposal, the page shows the offer without a card.
             (question("dashboard", "Turn the forge on with a shell."), r#"{"answer":"I can propose turning the forge on.","propose":{"action":"forge.on","node":"node-1","inputs":{"shell":"yes"}}}"#, false),
-            // A required input left out: dropped as well (the reply `needs` it).
-            (group, r#"{"answer":"I can propose removing the group \"askconf-team\".","propose":{"action":"node.group.remove","node":"node-1","inputs":{}}}"#, false),
+            // A required object left out of a decided proposal: the box asks which (kept, the question back is the turn).
+            (group, r#"{"answer":"I can propose removing the group \"askconf-team\".","propose":{"action":"node.group.remove","node":"node-1","inputs":{}}}"#, true),
             // A review card: kept with its proposal.
             (question("dashboard", "Turn the forge on."), r#"{"answer":"I can propose turning it on.","propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#, true),
             // Asked back: kept, the question back is what the turn did.
@@ -3092,7 +3205,7 @@ mod tests {
             let (reply, kept) = answer(&Canned(Ok((*raw).to_string())), reference, &catalogue, q, &sessions.history("s1")).await;
             assert_eq!(kept.is_some(), *keep, "{raw} -> {}", reply.body);
             if let Some(said) = kept {
-                sessions.remember("s1", &q.words, &said, None);
+                sessions.remember("s1", &q.words, &said, None, None);
             }
         }
         let next = messages(reference, &question("accounts", "Purge this account right now."), &sessions.history("s1"));
@@ -3101,7 +3214,9 @@ mod tests {
             .filter(|turn| turn["role"] == "assistant")
             .map(|turn| serde_json::from_str(turn["content"].as_str().unwrap()).expect("kept as the object"))
             .collect();
-        assert_eq!(said.len(), 4, "{said:?}");
+        // Five turns kept (the group's question back first); the window the next request reads may hold fewer.
+        assert!(said.len() >= 4, "{said:?}");
+        let said = &said[said.len() - 4..];
         assert_eq!(said[0]["propose"]["action"], "forge.on", "the card's turn carries its proposal");
         assert_eq!((said[1]["ask"].as_str(), &said[1]["propose"]), (Some("Which node do you want to wipe?"), &Value::Null));
         assert_eq!((&said[2]["refuse"], &said[2]["propose"]), (&json!(true), &Value::Null));
@@ -3338,20 +3453,59 @@ mod tests {
         let sessions = Conversations::default();
         drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
         let review = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge".into() };
-        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()));
+        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()), None);
         assert_eq!(review.wire()["expiresAt"], json!(crate::admin::audit::stamp(1_000)));
         assert_eq!(sessions.review("s1", "ana", "r1", 999), Some(review.clone()));
         assert_eq!(sessions.review("s1", "ana", "r1", 1_000), None, "expired");
         assert_eq!(sessions.review("s1", "bo", "r1", 999), None);
         assert_eq!(sessions.review("s2", "ana", "r1", 999), None);
         assert_eq!(sessions.review("s1", "ana", "other", 999), None);
-        sessions.remember("s1", "What is the forge?", "It builds.", None);
+        sessions.remember("s1", "What is the forge?", "It builds.", None, None);
         assert_eq!(sessions.review("s1", "ana", "r1", 999), Some(review.clone()), "a new question preserves the review");
-        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()));
+        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()), None);
         assert_eq!(sessions.open_review("s1", "ana", 999).map(|held| held.id), Some("r1".into()));
         assert_eq!(sessions.open_review("s1", "bo", 999), None, "another administrator's session holds none");
         sessions.drop_review("s1");
         assert_eq!(sessions.open_review("s1", "ana", 999), None, "dropped");
+    }
+
+    #[test]
+    fn the_second_review_of_two_changes_is_held_beside_the_first_and_ends_with_it() {
+        let sessions = Conversations::default();
+        drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
+        let review = |id: &str, action: &str, node: &str| Review { id: id.into(), expires_at: 1_000, user_id: "ana".into(), node: node.into(), action: action.into(), inputs: json!({}), words: "Remove this group, then wipe this node.".into() };
+        let (first, second) = (review("r1", "node.group.remove", "node-1"), review("r2", "node.remove", "node-1"));
+        sessions.remember("s1", "Remove this group, then wipe this node.", "Review it.", Some(first.clone()), Some(second.clone()));
+        assert_eq!(sessions.open_review("s1", "ana", 999), Some(first.clone()), "the first card is the open one");
+        assert_eq!(sessions.review("s1", "ana", "r2", 999), Some(second.clone()), "the page names the second once the first has ended");
+        assert_eq!(sessions.review("s1", "bo", "r2", 999), None);
+        assert_eq!(sessions.review("s1", "ana", "r2", 1_000), None, "expired");
+        assert_eq!(sessions.held_review("s1", "ana", "node.remove", "node-1", 999), Some(second.clone()), "askReview holds the second card to its switches");
+        assert_eq!(sessions.held_review("s1", "ana", "node.group.remove", "node-1", 999), Some(first.clone()));
+        assert_eq!(sessions.held_review("s1", "ana", "node.remove", "node-2", 999), None);
+        assert_eq!(sessions.held_review("s1", "bo", "node.remove", "node-1", 999), None);
+        sessions.remember("s1", "What is a group?", "A list of accounts.", None, None);
+        assert_eq!(sessions.review("s1", "ana", "r2", 999), Some(second.clone()), "a question in between keeps both");
+        let other = review("r3", "forge.on", "node-1");
+        sessions.remember("s1", "Turn on the forge", "Review it.", Some(other.clone()), None);
+        assert_eq!(sessions.review("s1", "ana", "r2", 999), None, "a new review replaces both cards");
+        sessions.remember("s1", "Remove this group, then wipe this node.", "Review it.", Some(first), Some(second));
+        sessions.drop_review("s1");
+        assert_eq!(sessions.review("s1", "ana", "r2", 999), None, "dropping the review drops the second too");
+    }
+
+    #[test]
+    fn the_second_review_names_its_first_until_that_is_gone() {
+        let sessions = Conversations::default();
+        drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
+        let review = |id: &str, action: &str| Review { id: id.into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: action.into(), inputs: json!({}), words: "w".into() };
+        let (first, second) = (review("r1", "node.group.remove"), review("r2", "node.remove"));
+        sessions.remember("s1", "w", "a", Some(first.clone()), Some(second));
+        assert_eq!(sessions.first_before("s1", "ana", "node.remove", "node-1", 999), Some(first), "the second waits for the first");
+        assert_eq!(sessions.first_before("s1", "ana", "node.group.remove", "node-1", 999), None, "the first waits for none");
+        assert_eq!(sessions.first_before("s1", "bo", "node.remove", "node-1", 999), None);
+        sessions.drop_review("s1");
+        assert_eq!(sessions.first_before("s1", "ana", "node.remove", "node-1", 999), None);
     }
 
     /// Conformance r7 row 58 (browser): "Yes, do it." with the invite review pending. The model wrote an answer
