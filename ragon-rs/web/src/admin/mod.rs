@@ -1754,11 +1754,9 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),
     };
-    question.pending = match pending_review {
-        // Older pages omit the field. Current pages identify their open card; its parameters always come from the node.
-        None => server.admin.conversations.open_review(&session, &caller.user_id, now),
-        Some(id) => server.admin.conversations.review(&session, &caller.user_id, &id, now),
-    };
+    // The page identifies the review it still displays. Its parameters always come from the node.
+    question.pending = pending_review
+        .and_then(|id| server.admin.conversations.review(&session, &caller.user_id, &id, now));
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
             ask::RowCheck::Found => question.row = Some(row),
