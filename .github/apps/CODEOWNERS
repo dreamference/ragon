@@ -424,6 +424,8 @@
 /tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
 /tests/test_accounts_limiter.py               @dreamference/nodes @dreamference/security
+/tests/test_web_signin_throttle.py              @dreamference/nodes @dreamference/security
+/tests/test_web_signin_real.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_control_watch.py         @dreamference/nodes @dreamference/security
 /tests/test_accounts_browser_password.py        @dreamference/nodes @dreamference/security
 /tests/test_accounts_service_start.py          @dreamference/nodes
@@ -473,6 +475,9 @@
 /tests/test_mac_engine_tarball.py               @dreamference/nodes
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security
+/scripts/web_signin_release_check.py          @dreamference/nodes @dreamference/security
+/tests/test_web_signin_release_check.py       @dreamference/nodes @dreamference/security
+/scripts/web_signin_browser_run.py            @dreamference/nodes @dreamference/security
 /scripts/placement_box_proof.py                  @dreamference/nodes
 /tests/test_placement_box_proof.py               @dreamference/nodes
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
