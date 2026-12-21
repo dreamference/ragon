@@ -5,6 +5,7 @@
 #
 #   t16.sh --primary HOST --secondary HOST --repo URL [--client HOST] [--phase P] [--out DIR] [--dry-run]
 #          [--primary-down CMD --primary-up CMD] [--secondary-down CMD --secondary-up CMD]
+#          [--env-prefix SH] [--client-env-prefix SH] [--consumer-unit NAME]
 #
 # Phases, each short enough for one box hold of at most 60 minutes (run them in order):
 #   setup    cloud on (and the consumer timer) on both nodes, roles, one environment on the primary
@@ -20,11 +21,16 @@
 # Results go to OUT/results.txt as `T16 PASS|FAIL|SKIP <check> <detail>`; they name roles, never
 # hosts. OUT defaults to ./t16-results, so the phases (one per hold) share their state; placement
 # is read from the primary's task record (its node_id), not from job units on either machine.
+# A side-by-side stand (the node installs untouched): --env-prefix is shell text run before every
+# command on a node (HOME, PATH and RAGON_CLOUD_STAND_DIR of the stand; `$HOME` is read on that
+# node), --client-env-prefix the same for the client (it also carries CODEX_CLOUD_TASKS_BASE_URL),
+# --consumer-unit the stand's consumer timer unit name for the cleanup check.
 # Exit 0 only when no check failed.
 set -uo pipefail
 
 primary="" secondary="" client="local" repo="" phase="all" out="" dry=0
 primary_down="" primary_up="" secondary_down="" secondary_up=""
+env_prefix="" client_env_prefix="" consumer_unit="ragon-cloud-consumer.timer"
 TASK_WAIT_S=${T16_TASK_WAIT_S:-1800}
 POLL_S=15
 OUTBOX_WAIT_S=600   # S24: how long the secondary may take to finish and park its report
@@ -43,6 +49,9 @@ while [ $# -gt 0 ]; do
     --primary-up) primary_up="${2:-}"; shift 2 ;;
     --secondary-down) secondary_down="${2:-}"; shift 2 ;;
     --secondary-up) secondary_up="${2:-}"; shift 2 ;;
+    --env-prefix) env_prefix="${2:-}"; shift 2 ;;
+    --client-env-prefix) client_env_prefix="${2:-}"; shift 2 ;;
+    --consumer-unit) consumer_unit="${2:-}"; shift 2 ;;
     --dry-run) dry=1; shift ;;
     *) usage ;;
   esac
@@ -69,7 +78,11 @@ keep() { grep -v "^$1=" "$state" > "$state.tmp" 2>/dev/null; echo "$1=$2" >> "$s
 # on ROLE CMD: run CMD on the role's machine (ssh, or here for a local client); prints its output.
 on() {
   local role="$1" cmd="$2" host
-  case "$role" in primary) host="$primary" ;; secondary) host="$secondary" ;; client) host="$client" ;; esac
+  case "$role" in
+    primary) host="$primary"; [ -n "$env_prefix" ] && cmd="$env_prefix; $cmd" ;;
+    secondary) host="$secondary"; [ -n "$env_prefix" ] && cmd="$env_prefix; $cmd" ;;
+    client) host="$client"; [ -n "$client_env_prefix" ] && cmd="$client_env_prefix; $cmd" ;;
+  esac
   if [ "$dry" = 1 ]; then echo "[dry-run] $role: $cmd" >&2; return 0; fi
   if [ "$host" = local ]; then bash -lc "$cmd"; else ssh -o BatchMode=yes "$host" "bash -lc $(printf %q "$cmd")"; fi
 }
@@ -234,7 +247,7 @@ phase_cleanup() {
   fi
   for role in primary secondary; do
     on "$role" "ragon-admin cloud off --json" >/dev/null
-    [ "$dry" = 1 ] || { on "$role" "systemctl --user is-active ragon-cloud-consumer.timer" | grep -qx active \
+    [ "$dry" = 1 ] || { on "$role" "systemctl --user is-active $(printf %q "$consumer_unit")" | grep -qx active \
       && record FAIL "consumer-timer-off-$role" || record PASS "consumer-timer-off-$role"; }
   done
 }
