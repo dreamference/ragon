@@ -1694,6 +1694,11 @@ class AdminRunner:
         grey = cls.platform_answer(action, platform)
         if reason is None and grey is not None:
             return grey
+        if reason is None and action == "node.join-code":
+            from dreamference.node.node_settings import NODE_JOIN_CODE, NodeSettings
+
+            if not NodeSettings.features()[NODE_JOIN_CODE]:
+                reason = cls._text("not_wired")
         if reason is None and action in SECRET_OUTPUT and cls.handler(action) is None:
             reason = cls._text("secret_output")
         if reason is None:
@@ -2168,6 +2173,7 @@ class AdminRunner:
         del inputs
         from dreamference import __version__
         from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_settings import NodeSettings
 
         node_id = NodeIdentity.read()
         usage = shutil.disk_usage("/")
@@ -2224,6 +2230,7 @@ class AdminRunner:
             "up": up,
             "version": __version__,
             "platform": cls.platform_name(),
+            "features": NodeSettings.features(),
             "hasSource": sources["hasSource"],
             "sources": {"codex": sources["codex"], "desktop": sources["desktop"]},
             "airgapped": level != AIRGAP_OFF,
