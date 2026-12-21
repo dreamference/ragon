@@ -1416,6 +1416,30 @@ mod tests {
         CallScope::from_params(&json!({ "_meta": meta }))
     }
 
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn new_site_read_setting_cannot_grant_access_without_a_policy_reader() {
+        let home = tempfile::tempdir().unwrap();
+        let reqs = home.path().join("requirements.toml");
+        std::fs::write(home.path().join("browser-policy.toml"), "new_sites = \"read\"\n").unwrap();
+        let gate = OriginGate::with_airgap_reader(home.path().to_path_buf(), reqs, |_| {
+            ragon_airgapped::Level::Off
+        });
+        let asked = std::cell::Cell::new(false);
+        let result = gate.evaluate_with(
+            &validate_navigation_url("https://new-site.example/").unwrap(),
+            &make_scope(Some("thr-1"), Some("turn-1")),
+            || true,
+            |_| {
+                asked.set(true);
+                Outcome::Denied(DenyReason::Declined)
+            },
+        );
+        assert!(asked.get());
+        assert!(matches!(result, OriginVerdict::Deny { .. }));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_new_internet_site_is_read_without_a_prompt_unless_something_decided_otherwise() {
         let dir = tempfile::tempdir().unwrap();
@@ -1515,6 +1539,7 @@ mod tests {
     fn defaults_allow_loopback_lan_link_local_and_file_while_internet_and_metadata_ask() {
         let dir = tempfile::tempdir().unwrap();
         let reqs = dir.path().join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::policy::ask_on_new_sites(dir.path());
         let gate = OriginGate::with_airgap_reader(dir.path().to_path_buf(), reqs, |_| {
             ragon_airgapped::Level::Off
@@ -1701,6 +1726,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::policy::ask_on_new_sites(&home);
         let store = Arc::new(MemorySavedOriginsStore::new());
         let gate = OriginGate::with_airgap_and_store(
@@ -1780,6 +1806,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::policy::ask_on_new_sites(&home);
         let user = home.join("config.toml");
         let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
@@ -1939,6 +1966,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::policy::ask_on_new_sites(&home);
         let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
             ragon_airgapped::Level::Off
@@ -2247,6 +2275,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::policy::ask_on_new_sites(&home);
         let gate = OriginGate::with_airgap_reader(home, reqs, |_| ragon_airgapped::Level::Off);
         let scope = make_scope(Some("thr-norm"), Some("turn-1"));
