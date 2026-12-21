@@ -30,9 +30,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import io
 import getpass
 import http.client
+import io
 import json
 import os
 import shlex
