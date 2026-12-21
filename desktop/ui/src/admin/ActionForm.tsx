@@ -5,7 +5,7 @@ import { en } from "./english";
 import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
 import { Help } from "./help/Help";
-import { AdminAnswerError, InsecureOriginError, inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
+import { AdminAnswerError, InsecureOriginError, inputRisk, needsStepUp, typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 // The last control focused at all and the last one outside a dialog: a dialog that appears after a wait
 // opens with nothing focused.
@@ -139,12 +139,16 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
   const [collected, setCollected] = useState<Inputs>({});
   const danger = stepUp === true || inputRisk(action, inputs) === "danger";
   const askPhrase = phrase !== undefined && !(danger && !accounts && phrase.phrase === node.name);
+  // A protection switched off: with accounts on, the node's name is typed besides the password (owner Q76b);
+  // with accounts off the name is the proof itself. The Ask box asks for it as its phrase.
+  const named = phrase === undefined && accounts && danger && typedNodeName(action.id, inputs);
+  const [name, setName] = useState("");
   const own = fields.filter(name => Object.hasOwn(action.inputs, name));
   const filled = own.every(name => {
     const kind = action.inputs[name].kind;
     return (typeof kind === "string" && kind.endsWith("?")) || collected[name] !== undefined;
   });
-  const ready = !busy && filled && (!danger || (accounts ? proof.length > 0 : proof === node.name)) && (!askPhrase || typed === phrase.phrase);
+  const ready = !busy && filled && (!danger || (accounts ? proof.length > 0 : proof === node.name)) && (!askPhrase || typed === phrase.phrase) && (!named || name.trim() === node.name);
   const dismiss = () => { if (!busy) close(); };
   // Ask Ragon box: what the conformance driver reads before typing (rel11-ask-conf): the phrase to type, whether a
   // typed field exists and is still empty, whether the password step-up is shown or the node asked for it, and
@@ -169,7 +173,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
     {refused && <p role="alert">{refused === "proof" ? (accounts ? en.stepRefused : en.nameRefused) : en.refusal[refused]}</p>}
     <form aria-busy={busy || undefined} {...(box && driverState)} onSubmit={event => {
       event.preventDefault();
-      if (ready) confirm(proof, askPhrase ? typed : danger && !accounts ? proof : undefined, own.length ? collected : undefined);
+      if (ready) confirm(proof, askPhrase ? typed : named ? name.trim() : danger && !accounts ? proof : undefined, own.length ? collected : undefined);
     }}>
       {own.map(name => <Field {...unanchored} key={name} id={`confirm-${name}`} kind={action.inputs[name].kind} label={action.inputs[name].label} value={collected[name]}
         picks={() => []} update={value => setCollected(current => {
@@ -182,6 +186,9 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
           data-testid={box ? accounts ? "ask-step-up" : askPhrase ? "ask-confirm-name" : "ask-confirm-typed" : undefined}
           data-phrase={box && !accounts ? node.name : undefined}
           onChange={event => setProof(event.target.value)} /></label>}
+      {named && <label>{en.nameCheck(node.name)}
+        <input required type="text" value={name} autoComplete="off" spellCheck={false} data-testid="confirm-node-name"
+          onChange={event => setName(event.target.value)} /></label>}
       {askPhrase && <label>{phrase.label}
         <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed" data-phrase={phrase.phrase}
           onChange={event => setTyped(event.target.value)} /></label>}
@@ -536,7 +543,8 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
     {summary && <p role={notDone ? "alert" : "status"}>{summary}{notDone && summary !== en.fieldCheck && <> {en.notDone}</>}</p>}
     {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts} stepUp={required}
       refused={refused} close={() => { setPending(undefined); setRequired(false); setRefused(undefined); }}
-      confirm={proof => void run(pending, required || inputRisk(action, pending.inputs) === "danger" ? proof : undefined)} />}
+      confirm={(proof, typed) => void run(typed !== undefined && typedNodeName(action.id, pending.inputs) ? { ...pending, nodeName: typed } : pending,
+        required || inputRisk(action, pending.inputs) === "danger" ? proof : undefined)} />}
     {once && <Once values={once} close={() => setOnce(undefined)} />}
   </section>;
 }

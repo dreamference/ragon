@@ -265,11 +265,14 @@
       cell(tr, when(k.created || k.createdAt));
       cell(tr, when(k.last_use || k.lastUse));
       var td = document.createElement("td");
-      td.appendChild(button(t("access.js.revoke", "Revoke"), function () {
-        return api("DELETE", V1 + "/account/keys/" + encodeURIComponent(k.name), undefined, {
+      var revoke = button(t("access.js.revoke", "Revoke"), function () {
+        // A browser folds a path segment of `.` or `..` away, so those two names travel as `~1` and `~2`.
+        var seg = k.name === "." ? "~1" : k.name === ".." ? "~2" : encodeURIComponent(k.name);
+        return api("DELETE", V1 + "/account/keys/" + seg, undefined, {
           "Admin-Confirm-Target": String(k.name)
         });
-      }, "danger-button"));
+      }, "danger-button");
+      td.appendChild(revoke);
       tr.appendChild(td);
       return tr;
     }));
@@ -385,19 +388,24 @@
 
   $("signin").addEventListener("submit", function (ev) {
     ev.preventDefault();
+    var grant = { grant_type: "password", username: $("username").value, password: $("password").value };
+    // An invited or reset account must choose its new password in the same request (AUTH 5.4).
+    if (!$("new-password-row").hidden) grant.new_password = $("new-password").value;
     fetch(V1 + "/account/token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        grant_type: "password",
-        username: $("username").value,
-        password: $("password").value
-      })
+      body: JSON.stringify(grant)
     }).then(function (r) {
       // No JSON (or a JSON null) reads as a refusal in the page's language, never as a parser's message.
       return r.json().catch(function () { return null; }).then(function (d) { return { ok: r.ok, data: d }; });
     }).then(function (r) {
       $("password").value = "";
+      if (!r.ok && refused(r.data).code === "password_change_required") {
+        $("new-password-row").hidden = false;
+        say(t("access.js.newPasswordNeeded", "Choose a new password to sign in."), true);
+        return null;
+      }
+      $("new-password").value = "";
       if (!r.ok || !r.data || !r.data.access_token) {
         say(refusal(r.data, t("access.js.signInFailed", "Sign in failed.")), true);
         return null;
@@ -428,7 +436,11 @@
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: refresh_token })
-    }).then(done, done);
+    }).then(function (response) {
+      // A refusal or an unreachable service did not end the session: say so, keep the page signed in.
+      if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
+      done();
+    }).catch(function (error) { say(error.message, true); });
   });
 
   $("revoke-all").addEventListener("click", function () {

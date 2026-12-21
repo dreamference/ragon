@@ -948,7 +948,7 @@ async fn account_surface(
                 &head.headers,
                 &head.uri,
                 body,
-                &["grant_type", "username", "password", "refresh_token"],
+                &["grant_type", "username", "password", "new_password", "refresh_token"],
             )
             .await
             {
@@ -975,12 +975,18 @@ async fn account_surface(
                             "username and password are required.",
                         );
                     };
-                    web_login::form_encode(&[
+                    // The replacement an invited or reset account must send with the grant (AUTH 5.4).
+                    let new_password = fields.get("new_password").and_then(Value::as_str);
+                    let mut form = vec![
                         ("grant_type", "password"),
                         ("username", u),
                         ("password", p),
                         ("client_id", web_login::CLIENT_ID),
-                    ])
+                    ];
+                    if let Some(n) = new_password {
+                        form.push(("new_password", n));
+                    }
+                    web_login::form_encode(&form)
                 }
                 "refresh_token" => {
                     let Some(rt) = fields
@@ -1422,6 +1428,12 @@ async fn account_bearer_surface(
         "revokeOwnKey" => {
             let Some(id) = params.id else {
                 return super::not_found();
+            };
+            // The page names a key of only one or two dots `~1` / `~2` (a browser folds a dot segment away).
+            let id = match id {
+                "~1" => ".",
+                "~2" => "..",
+                other => other,
             };
             if head.uri.query().is_some() {
                 return err(

@@ -43,7 +43,7 @@ def test_every_step_passing_exits_zero_and_the_container_is_removed():
 
 
 def test_the_first_failing_step_stops_the_run_with_exit_one():
-    calls, run = recorder(fail_on="ragon logout")
+    calls, run = recorder(fail_on="user list")
     assert check.main(BASE, run, lambda line: None) == 1
     assert not any("ragon update" in c for c in calls)
     assert "docker rm -f" in calls[-1]
@@ -69,3 +69,81 @@ def test_the_plan_installs_the_previous_release_before_the_upgrade():
     steps = check.plan("0.9.9.1", "0.9.8")
     last = steps[-1].command
     assert last.index("--version 0.9.8") < last.index("ragon update --version 0.9.9.1")
+
+
+# --- row 38 of the fake-tests audit: the plan is checked against the real CLI, not a recorder ----
+
+
+def _words(command):
+    """Every simple command of a step's shell line, as words (the `&&`, `|` and `;` split it)."""
+    import re
+    import shlex
+
+    return [shlex.split(part) for part in re.split(r"&&|\|\||\||;", command) if part.strip()]
+
+
+def test_every_ragon_admin_command_of_the_plan_parses_with_the_real_cli():
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    parser = DreamferenceCLIController.build_parser()
+    admin = [
+        (step.ident, words)
+        for step in check.plan("0.9.9.1", "0.9.8")
+        for words in _words(step.command)
+        if words and words[0] == "ragon-admin"
+    ]
+    for ident, words in admin:
+        try:
+            parser.parse_args(words[1:])
+        except SystemExit as stop:  # argparse exits 2 on an unknown subcommand or flag
+            raise AssertionError(
+                f"{ident}: `{' '.join(words)}` is not a ragon-admin command"
+            ) from stop
+    assert len(admin) >= 2
+
+
+def test_no_step_uses_a_command_or_flag_the_cli_does_not_have():
+    text = " ".join(step.command for step in check.plan("0.9.9.1", "0.9.8"))
+    for invented in ("--stand-in", "accounts first-run", "--password-env", "exec --address"):
+        assert invented not in text
+
+
+def test_the_stand_in_model_really_answers_models_and_a_chat():
+    import json
+    import socket
+    import time
+    import urllib.request
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    source = check.STAND_IN_SOURCE.replace("18555", str(port))
+    server = subprocess.Popen([sys.executable, "-I", "-c", source])
+    try:
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(50):
+            try:
+                models = json.load(urllib.request.urlopen(f"{base}/v1/models", timeout=2))
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise AssertionError("the stand-in never answered")
+        assert models["data"][0]["id"]
+        request = urllib.request.Request(f"{base}/v1/chat/completions", data=b"{}", method="POST")
+        answer = json.load(urllib.request.urlopen(request, timeout=2))
+        assert answer["choices"][0]["message"]["content"] == "pong"
+    finally:
+        server.kill()
+        server.wait()
+
+
+def test_the_container_gets_its_tools_and_the_stand_in_is_started_before_the_steps():
+    calls, run = recorder()
+    assert check.main(BASE, run, lambda line: None) == 0
+    inside = [c for c in calls if "docker exec" in c]
+    setup = inside[0] + inside[1]
+    assert "apt-get install" in setup and "curl" in setup and "python3" in setup
+    started = next(i for i, c in enumerate(inside) if "nohup" in c and "stand-in-model.py" in c)
+    first_step = next(i for i, c in enumerate(inside) if "bash -lc" in c)
+    assert started < first_step
