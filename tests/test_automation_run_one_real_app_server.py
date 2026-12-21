@@ -37,6 +37,19 @@ pytestmark = [
 ]
 
 
+GATE = os.environ.get("RAGON_RELEASE_GATE") == "1"
+
+
+@pytest.fixture(autouse=True)
+def _need_built_ragon():
+    """No built ragon: skip, or fail under the release gate (`RAGON_RELEASE_GATE=1`)."""
+    if not Path(RAGON).exists():
+        message = f"no built ragon at {RAGON}"
+        if GATE:
+            pytest.fail(message)
+        pytest.skip(message)
+
+
 def event(kind: str, **fields) -> bytes:
     return f"data: {json.dumps({'type': kind, **fields})}\n\n".encode()
 

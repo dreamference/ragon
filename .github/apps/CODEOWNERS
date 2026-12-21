@@ -115,6 +115,7 @@
 /tests/test_desk_env.py                          @dreamference/quality
 /tests/test_desk_check_real_tools.py              @dreamference/quality
 /tests/test_automation_run_one_real_app_server.py   @dreamference/quality
+/tests/test_automation_run_one_real_app_server_gate.py   @dreamference/quality
 /tests/test_desk_limits_0911.py                       @dreamference/quality
 /ragon-rs/desk-env/pins/                         @dreamference/agent
 /codex                                          @dreamference/agent
