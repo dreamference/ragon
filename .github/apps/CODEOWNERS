@@ -812,6 +812,7 @@
 /tests/test_advisor_pair.py                     @dreamference/nodes
 /tests/test_advisor_state_types.py            @dreamference/nodes
 /tests/test_node_model_sync_native_probe.py   @dreamference/nodes
+/tests/test_model_gate_share_scope.py @dreamference/models @dreamference/nodes
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
 /tests/test_gmail_service_body.py              @dreamference/web
 /tests/test_audit_config_gaps_0911.py        @dreamference/quality
