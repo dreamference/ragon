@@ -436,6 +436,10 @@ def test_two_gates_node_away_pauses_expiry_on_primary_until_secondary_returns(
     assert json.loads(body(final_get))["current_assistant_turn"]["turn_status"] == "completed"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="cloud_job_consumer.py:439-453 acquires the POSIX spool lock via a directory descriptor",
+)
 def test_consumer_lock_lets_an_oserror_from_the_tick_body_through(tmp_path):
     consumer = CloudJobConsumer(tmp_path, sender=lambda *_: 200)
     with pytest.raises(OSError, match="disk gone"), consumer._locked() as held:
