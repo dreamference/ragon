@@ -260,6 +260,8 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     {
         store.record_retry(&session, "stuck", true);
         state.pending = None;
+        // It passed: the next failure of this command is a first failure again, not a second round.
+        state.commands.remove(&key);
     }
 
     let diff = || {

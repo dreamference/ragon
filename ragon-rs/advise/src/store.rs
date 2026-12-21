@@ -133,8 +133,16 @@ impl Store {
 
     pub fn save(&self, session: &str, state: &State) {
         private_dir(&self.root);
-        if let Some(mut file) = private_file(&self.root.join(format!("{}.state.json", safe(session))), false) {
-            let _ = file.write_all(state.to_json().to_string().as_bytes());
+        let path = self.root.join(format!("{}.state.json", safe(session)));
+        // Written beside it and renamed over it, so a hook that reads at the same moment (the next tool
+        // call's) sees the old state or the new one, never a cut-off file that resets the session.
+        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let staging = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let written = private_file(&staging, false).ok_or(()).and_then(|mut file| {
+            file.write_all(state.to_json().to_string().as_bytes()).and_then(|()| file.sync_all()).map_err(|_| ())
+        });
+        if written.and_then(|()| fs::rename(&staging, &path).map_err(|_| ())).is_err() {
+            let _ = fs::remove_file(&staging);
         }
         self.prune(RETENTION);
     }
@@ -209,6 +217,33 @@ pub fn iso(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_is_never_seen_half_written() {
+        let dir = std::env::temp_dir().join(format!("ragon-advise-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = std::sync::Arc::new(Store::new(&dir));
+        let mut state = State::default();
+        for n in 0..400 {
+            state.commands.insert(format!("pytest tests/test_{n}.py"), CommandState { rounds: 1, at: n, advice: "x".repeat(300), told: false });
+        }
+        store.save("s", &state);
+        let writer = {
+            let (store, state) = (store.clone(), state.clone());
+            std::thread::spawn(move || (0..300).for_each(|_| store.save("s", &state)))
+        };
+        let mut torn = 0;
+        while !writer.is_finished() {
+            if store.load("s").is_none() {
+                torn += 1;
+            }
+        }
+        writer.join().unwrap();
+        assert_eq!(torn, 0, "a concurrent load saw a cut-off state file");
+        assert_eq!(store.load("s"), Some(state));
+        let leftovers = fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
+        assert_eq!(leftovers, 0);
+    }
 
     #[test]
     fn the_time_is_written_in_utc() {
