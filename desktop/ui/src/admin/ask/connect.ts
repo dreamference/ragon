@@ -3,7 +3,7 @@
 // port is the page's own adapter over the connected transport, so a proposal the administrator
 // confirms in the page runs the route a click runs, with its review ticket, step-up and checks.
 import { createAskActionPort } from "../askActions/askActions";
-import type { AdminTransport } from "../transport";
+import { AskAdvisorError, AskModeUnknownError, type AdminTransport, type AskMode } from "../transport";
 import { createAskAnswerPort } from "./answer";
 import type { AskActionPort, AskPorts } from "./port";
 
@@ -18,35 +18,38 @@ export function connectAsk(send: AdminSend, transport: AdminTransport): AskPorts
   };
 }
 
-/** A card's request refused on the page because the node is an advisor (nothing was sent). */
-export class AskAdvisorError extends Error {
-  constructor() {
-    super("ask_advisor");
-  }
-}
+export { AskAdvisorError, AskModeUnknownError } from "../transport";
 
 /**
  * The review card's port, only while the node is acting. Before a card reviews, runs or cancels anything
  * it reads the node's mode again (a read, `admin/nodes`): a card kept from an acting node that has since
- * restarted as an advisor sends nothing, and the box drops it (the read flips the transport's mode).
+ * restarted as an advisor sends nothing, and the box drops it (the read flips the transport's mode). A read
+ * that fails is neither: nothing is sent, the card keeps its ticket and offers to try again, and a cancel is
+ * never reported as done when the node did not receive it.
  */
 export function actingOnly(port: AskActionPort, transport: AdminTransport): AskActionPort {
-  const acting = async () => {
-    if (transport.askMode?.() !== "acting") return false;
-    return (transport.refreshAskMode ? await transport.refreshAskMode() : "advisor") === "acting";
+  const mode = async (): Promise<AskMode | "unknown"> => {
+    if (transport.askMode?.() !== "acting") return "advisor";
+    return transport.refreshAskMode ? await transport.refreshAskMode() : "advisor";
   };
   const { cancel } = port;
   return {
     async review(proposal, words) {
-      return await acting() ? port.review(proposal, words) : { refused: "ask_advisor" };
+      const now = await mode();
+      if (now === "unknown") throw new AskModeUnknownError();
+      return now === "acting" ? port.review(proposal, words) : { refused: "ask_advisor" };
     },
     async execute(request, ticket, typed, proof) {
-      if (!await acting()) throw new AskAdvisorError();
+      const now = await mode();
+      if (now !== "acting") throw now === "unknown" ? new AskModeUnknownError() : new AskAdvisorError();
       return port.execute(request, ticket, typed, proof);
     },
     ...(cancel && {
       async cancel(ticket) {
-        if (await acting()) await cancel(ticket);
+        const now = await mode();
+        if (now === "unknown") throw new AskModeUnknownError();
+        // An advisor node holds no review a kept ticket could still run (it refuses every Ask step).
+        if (now === "acting") await cancel(ticket);
       },
     }),
   };

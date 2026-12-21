@@ -16,7 +16,7 @@ describe("the step-up inputs hash", () => {
         return { status: 200, body: { token: "proof" } };
       }
       return { status: 200, body: message.type === "admin/nodes"
-        ? { primary: "n1", nodes: [{ id: "n1", name: "One" }] }
+        ? { primary: "n1", askMode: "acting", nodes: [{ id: "n1", name: "One" }] }
         : { actions: {} } };
     }, true);
     const sha = async (text: string) => Array.from(new Uint8Array(
@@ -38,7 +38,7 @@ describe("a reviewed Ask request on the web page", () => {
       const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {};
       calls.push({ url, headers: (init.headers ?? {}) as Record<string, string>, body });
       const reply = url === "/api/admin/nodes"
-        ? { primary: "n1", nodes: [{ id: "n1", name: "One" }, { id: "n2", name: "Two" }] }
+        ? { primary: "n1", askMode: "acting", nodes: [{ id: "n1", name: "One" }, { id: "n2", name: "Two" }] }
         : url === "/api/admin/catalogue"
           ? { actions: { "node.user.reset": { risk: "danger", inputs: { name: "text" } } } }
           : url.endsWith("/session/step-ups") ? { token: "proof" } : { id: "feedface00000001", state: "queued" };
@@ -78,7 +78,7 @@ describe("the step-up on a plain-http LAN origin (Ask row 89, r7 class)", () => 
     const transport = await connectAdmin(async message => {
       sent.push(String(message.type));
       return { status: 200, body: message.type === "admin/nodes"
-        ? { primary: "n1", nodes: [{ id: "n1", name: "One" }] }
+        ? { primary: "n1", askMode: "acting", nodes: [{ id: "n1", name: "One" }] }
         : { actions: { "node.user.reset": { risk: "danger", inputs: { name: "text" } } } } };
     }, true);
     const ask = { ticket: "t-1", idempotencyKey: "00000000-0000-4000-8000-000000000001" };

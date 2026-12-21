@@ -50,7 +50,7 @@ import {
   parseJobRecord,
 } from "./pages/jobs/jobs";
 import type { Action, AskMode, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskCancelTarget, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
-import { accountToken, AdminAnswerError, InsecureOriginError } from "./transport";
+import { accountToken, AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, isAskActing } from "./transport";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -829,7 +829,10 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     askMode = next;
     for (const listener of askModeListeners) listener();
   };
+  // Every message leaves through here: an Ask message that acts or controls an action (isAskActing) goes out only
+  // while the node's last reading is `acting`, whatever path sends it (a card, a page form, a replay after unlock).
   const send: Send = async message => {
+    if (isAskActing(message) && askMode !== "acting") throw new AskAdvisorError();
     const reply = await sendRaw(message);
     if (reply.status === 403 && object(reply.body).refused === "ask_advisor") setAskMode("advisor");
     return reply;
@@ -1003,6 +1006,17 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     if (reply.status !== 423 || message.type === "admin/v1/unlock") return reply;
     setIdle({ locked: true, busy: false, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
     return parkLocked(message);
+  };
+  // The node's answer sets the mode (a 2xx without `acting` is an advisor); no answer leaves it as it was.
+  const readAskMode = async (via: (message: AdminMessage) => Promise<Answer>): Promise<AskMode | "unknown"> => {
+    try {
+      const reply = await via({ type: "admin/nodes" });
+      if (reply.status < 200 || reply.status >= 300) return "unknown";
+      setAskMode(object(reply.body).askMode === "acting" ? "acting" : "advisor");
+      return askMode;
+    } catch {
+      return "unknown";
+    }
   };
   const recordSource = (node: string, next: SourceCapability | null) => {
     const prev = nodeSources.get(node);
@@ -1358,16 +1372,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       askModeListeners.add(listener);
       return () => { askModeListeners.delete(listener); };
     },
-    async refreshAskMode() {
-      try {
-        const reply = await call({ type: "admin/nodes" });
-        if (reply.status < 200 || reply.status >= 300) return "advisor";
-        setAskMode(object(reply.body).askMode === "acting" ? "acting" : "advisor");
-        return askMode;
-      } catch {
-        return "advisor";
-      }
-    },
+    refreshAskMode: () => readAskMode(call),
     idleLock: () => idleLock,
     watchIdleLock(listener) {
       idleListeners.add(listener);
@@ -1402,6 +1407,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
         });
         return false;
       }
+      const bootstrapped = bootstrapPending;
       if (bootstrapPending) {
         let loaded: "ok" | "locked";
         try {
@@ -1418,9 +1424,17 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
         for (const listener of sourceListeners) listener();
         notifyJobs();
       }
+      // The lock may have hidden a restart: the node's mode is read again before anything kept is sent, as at
+      // connect. An Ask message kept from before goes out only on `acting`; an advisor (or an unread mode) drops
+      // it unsent, and the box drops its cards on the advisor reading.
+      const mode = bootstrapped ? askMode : await readAskMode(send);
       setIdle({ locked: false, busy: false, error: "" });
       const pending = lockedWaiters.splice(0, lockedWaiters.length);
       for (const item of pending) {
+        if (isAskActing(item.message) && mode !== "acting") {
+          item.reject(mode === "unknown" ? new AskModeUnknownError() : new AskAdvisorError());
+          continue;
+        }
         void call(item.message).then(item.resolve, item.reject);
       }
       return true;

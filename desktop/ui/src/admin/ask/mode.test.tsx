@@ -8,7 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadAdminLocale } from "../../i18n";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type AdminTransport, type AskMode, type Session } from "../transport";
-import { actingOnly, AskAdvisorError } from "./connect";
+import { actingOnly, AskAdvisorError, AskModeUnknownError } from "./connect";
 import type { AskActionPort, AskPorts, AskProposal } from "./port";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,16 +21,19 @@ function node(initial: AskMode) {
   const listeners = new Set<() => void>();
   let mode = initial;
   let reads = 0;
+  let unreadable = false;
   const transport: AdminTransport = {
     ...base,
     preview: false,
     askMode: () => mode,
     watchAskMode: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    refreshAskMode: async () => { reads += 1; return mode; },
+    refreshAskMode: async () => { reads += 1; return unreadable ? "unknown" : mode; },
   };
   return {
     transport,
     reads: () => reads,
+    /** The node's mode cannot be read (a network failure, an error answer): the reading stays as it was. */
+    unreachable(now: boolean) { unreadable = now; },
     restart(next: AskMode) {
       mode = next;
       for (const listener of listeners) listener();
@@ -110,6 +113,46 @@ describe("Ask's mode through the Admin shell", () => {
       expect(box.find('[data-testid="ask-review"]')).toBeNull();
       expect([port.review.mock.calls.length, port.execute.mock.calls.length, port.cancel.mock.calls.length]).toEqual([0, 0, 0]);
     });
+
+    // Review ask-advisor-mode round 2 (P2): an unread mode is not an advisor. The cancel is not reported done,
+    // nothing is sent, the card keeps its ticket and Discard tries again.
+    it(`a review or cancel while the node's mode cannot be read sends nothing, is not acknowledged and can be tried again (${phone ? "phone" : "desktop"})`, async () => {
+      const proposal: AskProposal = { action: "node.user.invite", node: mockPrimary().nodes[0].id, inputs: { role: "user" } };
+      const ticket = { ticket: "rv-1", target: { id: proposal.node, name: "primary" }, risk: "risky" as const };
+      const inner = { review: vi.fn(async () => ticket), execute: vi.fn(), cancel: vi.fn(async () => {}) };
+      const fleet = node("acting");
+      const ask: AskPorts = {
+        answer: { ask: async () => ({ kind: "proposal" as const, text: "I prepared a user invite.", proposal }) },
+        actions: actingOnly(inner as unknown as AskActionPort, fleet.transport),
+      };
+      const box = await mount(fleet.transport, phone, ask);
+      await box.open();
+      await box.question("Invite a user.");
+      // A review the mode read held back is not a refusal: nothing went out and the same button tries again.
+      fleet.unreachable(true);
+      await act(async () => { box.find('[data-testid="ask-review-open"]')!.click(); });
+      await settle();
+      expect(inner.review).not.toHaveBeenCalled();
+      expect(box.find('[data-testid="ask-review-unreached"]')).not.toBeNull();
+      expect(box.find('[data-testid="ask-unavailable"]')).toBeNull();
+      fleet.unreachable(false);
+      await act(async () => { box.find('[data-testid="ask-review-open"]')!.click(); });
+      await settle();
+      expect(inner.review).toHaveBeenCalledTimes(1);
+      expect(box.find('[data-testid="ask-review-unreached"]')).toBeNull();
+      fleet.unreachable(true);
+      await act(async () => { box.find('[data-testid="ask-review-cancel"]')!.click(); });
+      await settle();
+      expect(inner.cancel).not.toHaveBeenCalled();
+      expect(box.find('[data-testid="ask-review-cancelling"]')?.textContent).toBe("The node has not confirmed the cancellation. Try again.");
+      expect(box.find('[data-testid="ask-review-discarded"]')).toBeNull();
+      expect(box.find('[data-testid="ask-review"]')).not.toBeNull();
+      fleet.unreachable(false);
+      await act(async () => { box.find('[data-testid="ask-review-cancel"]')!.click(); });
+      await settle();
+      expect(inner.cancel).toHaveBeenCalledTimes(1);
+      expect(box.find('[data-testid="ask-review-discarded"]')).not.toBeNull();
+    });
   }
 });
 
@@ -141,6 +184,12 @@ describe("the production card port (connect.ts actingOnly)", () => {
     const stale = actingOnly(inner as unknown as AskActionPort, lagging);
     await expect(stale.execute({ action: "node.user.remove", node: "n1", inputs: { name: "ana" } }, ticket, "ana", "pw")).rejects.toBeInstanceOf(AskAdvisorError);
     expect(inner.execute.mock.calls.length).toBe(1);
+    // A read that fails is not an advisor answer: nothing goes out, and a cancel is not reported done.
+    const unread = actingOnly(inner as unknown as AskActionPort, { ...fleet.transport, askMode: () => "acting", refreshAskMode: async () => "unknown" });
+    await expect(unread.review(proposal, "Remove ana.")).rejects.toBeInstanceOf(AskModeUnknownError);
+    await expect(unread.execute({ action: "node.user.remove", node: "n1", inputs: { name: "ana" } }, ticket, "ana")).rejects.toBeInstanceOf(AskModeUnknownError);
+    await expect(unread.cancel!(ticket)).rejects.toBeInstanceOf(AskModeUnknownError);
+    expect([inner.review.mock.calls.length, inner.execute.mock.calls.length, inner.cancel.mock.calls.length]).toEqual([1, 1, 1]);
     read = "acting";
     await stale.execute({ action: "node.user.remove", node: "n1", inputs: { name: "ana" } }, ticket, "ana");
     expect(inner.execute.mock.calls.length).toBe(2);
