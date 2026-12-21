@@ -252,6 +252,19 @@ mod gap_tests {
         assert_eq!(rollback(&s).unwrap(), 0, "no journal: nothing to undo");
         commit(&s).unwrap();
         commit(&s).unwrap(); // a second commit is not an error
+
+    fn rollback_never_touches_a_journal_path_outside_the_store() {
+        let s = store();
+        let outside = s.parent().unwrap().join(format!("outside-{}", crate::unique_suffix()));
+        std::fs::write(&outside, b"keep").unwrap();
+        let name = outside.file_name().unwrap().to_string_lossy().to_string();
+        std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
+        let journal_text = format!(r#"{{"replaced":["../{name}"],"added":["../{name}","whisper/../../{name}"]}}"#);
+        std::fs::write(journal(&s), journal_text).unwrap();
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        assert!(!pending(&s));
+        std::fs::remove_file(outside).unwrap();
         std::fs::remove_dir_all(s).unwrap();
     }
 
@@ -289,6 +302,19 @@ mod gap_tests {
         assert_eq!(rollback(&s).unwrap(), 0);
         assert_eq!(std::fs::read(&outside).unwrap(), b"precious");
         assert!(!pending(&s), "the journal is cleared once handled");
+
+    fn a_rollback_cut_short_after_restoring_is_finished_by_the_next_one() {
+        let s = store();
+        apply(&s, &incoming()).unwrap();
+        // The first rollback put the old model back and removed the added one, then died before
+        // dropping `.rollback`: the journal is still there.
+        std::fs::remove_file(s.join("clip/vit.onnx")).unwrap();
+        std::fs::remove_file(s.join("whisper/small.bin")).unwrap();
+        std::fs::rename(s.join(".rollback/whisper/small.bin"), s.join("whisper/small.bin")).unwrap();
+        assert!(pending(&s));
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        assert!(!pending(&s) && !s.join(ROLLBACK).exists());
         std::fs::remove_dir_all(s).unwrap();
     }
 
@@ -316,6 +342,41 @@ mod gap_tests {
         assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"v2");
         assert_eq!(rollback(&s).unwrap(), 1);
         assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"v1");
+
+    fn an_apply_cut_short_between_two_moves_rolls_back_to_the_old_store() {
+        let s = store();
+        apply(&s, &incoming()).unwrap();
+        // Undo the last move by hand: the added model is back in `.incoming`, never in place.
+        std::fs::create_dir_all(s.join(".incoming/clip")).unwrap();
+        std::fs::rename(s.join("clip/vit.onnx"), s.join(".incoming/clip/vit.onnx")).unwrap();
+        assert!(pending(&s));
+        assert_eq!(rollback(&s).unwrap(), 1);
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        assert!(!s.join("clip/vit.onnx").exists() && !s.join(INCOMING).exists());
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn commit_and_staged_are_harmless_on_a_store_with_nothing_to_do() {
+        let s = store();
+        std::fs::remove_dir_all(s.join(INCOMING)).unwrap();
+        assert!(staged(&s).unwrap().is_empty());
+        commit(&s).unwrap();
+        commit(&s).unwrap();
+        assert!(!pending(&s));
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn a_failed_apply_leaves_the_live_models_alone() {
+        let s = store();
+        let mixed = vec!["whisper/small.bin".to_string(), "whisper/missing.bin".to_string()];
+        assert!(apply(&s, &mixed).unwrap_err().contains("not staged"));
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        assert!(!pending(&s) && !s.join(ROLLBACK).exists());
+        assert!(s.join(".incoming/whisper/small.bin").is_file());
         std::fs::remove_dir_all(s).unwrap();
     }
 }
