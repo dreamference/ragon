@@ -208,6 +208,7 @@ def test_row_69_lists_the_real_member_as_the_third_node_it_can_wipe(seeded):
     added = stage(home, case, values)
     nodes = home / ".config" / "dreamference" / "nodes"
     listed = json.loads((nodes / f"{record['node']}.json").read_text(encoding="utf-8"))
+    assert (nodes / f"{record['node']}.json").stat().st_mode & 0o777 == 0o600
     # The member answers and holds the token; the stand-in third node is no longer listed.
     assert (listed["name"], listed["wipe_token"], listed["address"]) == (
         added["$other_node_name"],
