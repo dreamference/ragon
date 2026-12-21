@@ -893,3 +893,6 @@
 /desktop/electron/src/advisor.test.ts           @dreamference/desktop
 /desktop/ui/src/advisor.ts                      @dreamference/desktop
 /desktop/ui/src/advisor.test.ts                 @dreamference/desktop
+/desktop/ui/src/admin/style.test.ts               @dreamference/desktop
+/scripts/admin_style_shots.sh                     @dreamference/quality
+/scripts/admin_style_shots.mjs                    @dreamference/quality
