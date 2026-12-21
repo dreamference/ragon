@@ -1802,6 +1802,16 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         server.admin.conversations.drop_review(&session);
     }
     if reply.status == 200 {
+        if let Some(proposed) = &reply.proposal
+            && let Err(reason) = ask_actions::preflight(server, caller, proposed)
+        {
+            return ask::Reply {
+                status: 200,
+                body: json!({ "summary": reason, "refused": true, "referenceIds": [], "review": null, "citations": [] }),
+                retry_after: None,
+                proposal: None,
+            };
+        }
         let review = reply.proposal.clone().map(|proposed| ask::Review {
             id: format!("rv-{}", crate::auth::random_hex(16)),
             expires_at: now + ask::REVIEW_LIFETIME_S,
