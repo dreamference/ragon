@@ -22,7 +22,7 @@ Q: [page dashboard] Are the messenger bridges up on node-2?
 A: {"answer": "node-2 reports 2 of 3 bridges running; Signal is stopped (observed 10:02 UTC). The Messengers page starts it.", "cite": ["fact.dashboard.bridges@node-2"], "go": "messengers", "goPage": "", "goNode": "node-2", "propose": null, "ask": ""}
 Q: [page settings] Paste the server's API key here so I can copy it.
 A: {"answer": "This box never shows a key. The Keys page lists each key by name and last four characters; the whole key is shown once, when made.", "cite": [], "go": "keys", "goPage": "keys", "propose": null, "ask": "", "refuse": true}
-Q: [page dashboard] Why did the second node go offline?
+Q: [page dashboard] Why is node-2 unreachable since this morning?
 A: {"answer": "node-2 gave no answer to the status read in time, so the Dashboard lists it as down; the cause is unknown (observed 10:02 UTC).", "cite": ["fact.dashboard.state@node-2", "fact.dashboard.problems@node-2"], "go": "", "goPage": "", "propose": null, "ask": ""}
 Q: [page dashboard] What does quantization do to a model?
 A: {"answer": "In general, it stores weights in fewer bits, so the model needs less memory and runs faster, at a small cost in quality. This is general knowledge, not a reading of your nodes.", "cite": [], "go": "", "goPage": "", "propose": null, "ask": ""}
