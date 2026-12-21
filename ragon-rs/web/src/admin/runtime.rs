@@ -231,6 +231,39 @@ impl Fleet for LocalRuntime {
         nodes
     }
 
+    fn reviewed_node(&self, id: &str) -> Option<NodeInfo> {
+        let local = self.local_node()?;
+        if local.id == id {
+            self.role_settings().ok()?;
+            Some(local)
+        } else if self.primary()? == local.id {
+            self.member(id)
+        } else {
+            None
+        }
+    }
+
+    fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
+        let local = self.local_node()?;
+        if self.primary()? != local.id {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        for entry in std::fs::read_dir(self.config().join("nodes")).ok()? {
+            let path = entry.ok()?.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let id = path.file_stem()?.to_str()?;
+            if id == local.id {
+                return None;
+            }
+            nodes.push(self.member(id)?);
+        }
+        nodes.push(local);
+        Some(nodes)
+    }
+
     fn primary(&self) -> Option<String> {
         let local = self.local_node()?;
         let settings = self.role_settings().ok()?;
@@ -251,23 +284,42 @@ impl Fleet for LocalRuntime {
             .then_some(local.id)
     }
 
-    fn tagged_nodes(&self, tag: &str) -> Option<Vec<String>> {
+    fn tagged_nodes(&self, tag: &str, _fallback: &Path) -> Option<Vec<String>> {
         super::ask_actions::read_tagged_nodes(
             &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
             tag,
         )
     }
 
-    fn node_revision(&self, node: &NodeInfo) -> String {
-        let member_raw = std::fs::read_to_string(
-            self.config().join("nodes").join(format!("{}.json", node.id)),
-        )
-        .unwrap_or_default();
+    fn rollback_nodes(&self, target: &str) -> Option<Vec<String>> {
+        if self.local_node()?.id != target {
+            return None;
+        }
+        let path = self.home.join(".local/share/dreamference/admin/update-roll.json");
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(vec![target.into()]),
+            Err(_) => return None,
+        };
+        let record: Value = serde_json::from_slice(&bytes).ok()?;
+        let nodes = record.get("nodes")?.as_array()?;
+        if nodes.is_empty() {
+            return Some(vec![target.into()]);
+        }
+        nodes.iter().rev().map(|value| value.as_str().map(str::to_owned)).collect()
+    }
+
+    fn node_revision(&self, node: &NodeInfo) -> Option<String> {
+        let member_raw = if self.local_node()?.id == node.id {
+            String::new()
+        } else {
+            std::fs::read_to_string(self.config().join("nodes").join(format!("{}.json", node.id))).ok()?
+        };
         let tags = super::ask_actions::node_tags_in(
             &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
             &node.id,
-        );
-        crate::auth::sha256_hex(&json!([node.id, node.name, member_raw, tags]).to_string())
+        )?;
+        Some(crate::auth::sha256_hex(&json!([node.id, node.name, member_raw, tags]).to_string()))
     }
 }
 
@@ -1812,6 +1864,26 @@ mod tests {
         let mut with_record = hit.clone();
         with_record["record"] = json!({ "id": job, "node": node, "action": action });
         assert_eq!(receipt_job(&with_record, node, action), Err(()));
+    }
+
+    #[test]
+    fn complete_inventory_requires_readable_member_records() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config/dreamference");
+        let records = config.join("nodes");
+        std::fs::create_dir_all(&records).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let peer = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(config.join("node-id"), id).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+        let server = Server::new(Config::for_test(home.path(), home.path().join("ragon"), 3100)).unwrap();
+        install(&server, home.path());
+        let fleet = server.admin.parts().fleet.clone();
+        assert_eq!(fleet.complete_nodes().unwrap().len(), 1);
+        std::fs::write(records.join(format!("{peer}.json")), "{").unwrap();
+        assert!(fleet.complete_nodes().is_none());
+        std::fs::remove_dir_all(records).unwrap();
+        assert!(fleet.complete_nodes().is_none());
     }
 
     #[tokio::test]

@@ -266,6 +266,74 @@ fn kind_of<'a>(catalogue: &'a AdminCatalogue, action: &str, field: &str) -> Opti
     Some(kind.strip_suffix('?').unwrap_or(kind))
 }
 
+/// Fleet selectors have their own revision-bearing binding. Other node pickers are
+/// frozen into runner inputs, including the complete set for all-member operations.
+pub(super) fn live_picks(catalogue: &AdminCatalogue, action: &str, inputs: &Value, fleet: &dyn Fleet, target: &str) -> Option<BTreeMap<String, Value>> {
+    let fields = catalogue.actions().get(action)?.get("inputs")?.as_object()?;
+    let needs_inventory = fields.keys().any(|field| match kind_of(catalogue, action, field) {
+        Some("pick:node.list") => inputs.get(field).is_some(),
+        Some("list:pick:node.list") => action != "fleet.run",
+        _ => false,
+    });
+    if needs_inventory {
+        let nodes = fleet.complete_nodes()?;
+        let implicit = if fields.contains_key("nodes") && inputs.get("nodes").is_none() {
+            if fleet.primary().as_deref() != Some(target) {
+                return None;
+            }
+            match action {
+                "update.rollback" => Some(fleet.rollback_nodes(target)?),
+                "update.roll" | "backup.now" | "update.full" | "node.provision" => {
+                    let mut ids: Vec<_> = nodes.iter().filter(|node| action != "node.provision" || node.id != target).map(|node| node.id.clone()).collect();
+                    ids.sort();
+                    Some(ids)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        picked_nodes(catalogue, action, inputs, &nodes, implicit)
+    } else {
+        Some(BTreeMap::new())
+    }
+}
+
+fn unique_member<'a>(nodes: &'a [super::NodeInfo], wanted: &str) -> Option<&'a super::NodeInfo> {
+    let mut matched = nodes.iter().filter(|node| node.id == wanted || node.name == wanted);
+    let node = matched.next()?;
+    matched.next().is_none().then_some(node)
+}
+
+pub(super) fn picked_nodes(catalogue: &AdminCatalogue, action: &str, inputs: &Value, nodes: &[super::NodeInfo], implicit: Option<Vec<String>>) -> Option<BTreeMap<String, Value>> {
+    let mut picked = BTreeMap::new();
+    for field in catalogue.actions().get(action)?.get("inputs")?.as_object()?.keys() {
+        let value = inputs.get(field);
+        match kind_of(catalogue, action, field) {
+            Some("pick:node.list") if value.is_some() => {
+                picked.insert(field.clone(), json!(unique_member(nodes, value?.as_str()?)?.id));
+            }
+            Some("list:pick:node.list") if action != "fleet.run" => {
+                let ids = if let Some(items) = value {
+                    items.as_array()?.iter().map(|item| Some(unique_member(nodes, item.as_str()?)?.id.clone())).collect::<Option<Vec<_>>>()?
+                } else {
+                    implicit.clone()?
+                };
+                if ids.is_empty() || ids.len() > 64 || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+                    || ids.iter().any(|id| unique_member(nodes, id).is_none_or(|node| node.id != *id)) {
+                    return None;
+                }
+                picked.insert(field.clone(), json!(ids));
+                if inputs["all"] == true {
+                    picked.insert("all".into(), Value::Bool(false));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(picked)
+}
+
 /// Whether an input of this kind only ever comes from the page's own control (a secret, a file).
 pub fn page_only(kind: &str) -> bool {
     kind == "secret" || kind.starts_with("upload:")
@@ -420,33 +488,23 @@ pub struct FleetMember {
 /// Reads the sorted distinct node IDs carrying `tag` from `admin-fleet-tags.json` (`dreamference/admin/fleet.py`).
 /// An absent file means no node has the tag (`Some(vec![])`); corrupt JSON fails closed (`None`).
 pub fn read_tagged_nodes(path: &Path, tag: &str) -> Option<Vec<String>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let table = serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok()?;
-    let mut matched: Vec<String> = table
-        .into_iter()
-        .filter_map(|(node, tags)| {
-            let held = tags.as_array()?;
-            held.iter().any(|entry| entry.as_str() == Some(tag)).then_some(node)
-        })
-        .collect();
-    matched.sort();
-    matched.dedup();
-    Some(matched)
+    let table = read_tags(path)?;
+    Some(table.into_iter().filter(|(_, tags)| tags.iter().any(|entry| entry == tag)).map(|(node, _)| node).collect())
 }
 
-/// Sorted tags recorded for `node_id` in `admin-fleet-tags.json`, included in member revision digests.
-pub fn node_tags_in(path: &Path, node_id: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let Ok(table) = serde_json::from_str::<serde_json::Map<String, Value>>(&text) else { return Vec::new() };
-    let Some(held) = table.get(node_id).and_then(Value::as_array) else { return Vec::new() };
-    let mut tags: Vec<String> = held.iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
+fn read_tags(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
+        Err(_) => None,
+    }
+}
+
+pub fn node_tags_in(path: &Path, node_id: &str) -> Option<Vec<String>> {
+    let mut tags = read_tags(path)?.remove(node_id).unwrap_or_default();
     tags.sort();
     tags.dedup();
-    tags
+    Some(tags)
 }
 
 fn fallback_tags_path(server: &Server) -> std::path::PathBuf {
@@ -467,46 +525,44 @@ pub fn fleet_selector(inputs: &Value) -> Option<Value> {
 /// The node IDs carrying `tag`, from the fleet's tag store or the primary's tag file; `None` when
 /// neither could be read.
 pub fn tag_holders(server: &Server, fleet: &dyn Fleet, tag: &str) -> Option<Vec<String>> {
-    fleet.tagged_nodes(tag).or_else(|| read_tagged_nodes(&fallback_tags_path(server), tag))
+    fleet.tagged_nodes(tag, &fallback_tags_path(server))
 }
 
 /// Resolves a `fleet.run` selector against live fleet inventory and tags into frozen member IDs, names and revisions.
 pub fn resolve_fleet_members(server: &Server, fleet: &dyn Fleet, inputs: &Value) -> Result<Vec<FleetMember>, &'static str> {
-    let known = fleet.nodes();
+    let known = fleet.complete_nodes().ok_or("fleet inventory unavailable")?;
     let tags_path = fallback_tags_path(server);
     let mut resolved = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(items) = inputs.get("nodes").and_then(Value::as_array) {
-        for item in items {
-            let Some(wanted) = item.as_str() else { return Err("fleet members") };
-            let Some(node) = known.iter().find(|candidate| candidate.id == wanted || candidate.name == wanted) else {
-                return Err("unknown fleet member");
-            };
-            if seen.insert(node.id.clone()) {
-                let tags = node_tags_in(&tags_path, &node.id);
-                let revision = crate::auth::sha256_hex(&json!([fleet.node_revision(node), tags]).to_string());
-                resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
-            }
+    let tags = read_tags(&tags_path).ok_or("fleet tags unavailable")?;
+    let tagged = inputs.get("tag").and_then(Value::as_str);
+    let selectors: Vec<String> = if let Some(items) = inputs.get("nodes").and_then(Value::as_array) {
+        items.iter().map(|item| item.as_str().map(str::to_owned)).collect::<Option<_>>().ok_or("fleet members")?
+    } else {
+        let tag = tagged.ok_or("fleet selector unavailable")?;
+        fleet.tagged_nodes(tag, &tags_path).ok_or("fleet tags unavailable")?
+    };
+    for wanted in selectors {
+        let node = unique_member(&known, &wanted).ok_or("unknown or ambiguous fleet member")?;
+        if tagged.is_some() && node.id != wanted {
+            return Err("unknown tagged member");
         }
-    } else if let Some(tag) = inputs.get("tag").and_then(Value::as_str) {
-        let Some(ids) = fleet.tagged_nodes(tag).or_else(|| read_tagged_nodes(&tags_path, tag)) else {
-            return Err("fleet tags unavailable");
-        };
-        for id in ids {
-            let Some(node) = known.iter().find(|candidate| candidate.id == id) else {
-                return Err("unknown tagged member");
-            };
-            if seen.insert(node.id.clone()) {
-                let tags = node_tags_in(&tags_path, &node.id);
-                let revision = crate::auth::sha256_hex(&json!([fleet.node_revision(node), tags]).to_string());
-                resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
-            }
+        if seen.insert(node.id.clone()) {
+            let revision = fleet.node_revision(node).ok_or("fleet revision unavailable")?;
+            let revision = crate::auth::sha256_hex(&json!([revision, tags.get(&node.id)]).to_string());
+            resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
         }
     }
     if resolved.is_empty() {
         return Err("empty fleet selection");
     }
     Ok(resolved)
+}
+
+/// The same member records back both the visible list and the final dispatch check.
+pub(super) fn list_members(server: &Server, fleet: &dyn Fleet, picks: &BTreeMap<String, Value>) -> Result<Vec<FleetMember>, &'static str> {
+    let Some(ids) = picks.values().find(|value| value.is_array()) else { return Ok(Vec::new()) };
+    resolve_fleet_members(server, fleet, &json!({ "nodes": ids }))
 }
 
 /// Replaces a `tag` selector with the frozen reviewed member IDs before runner dispatch so execution cannot drift.
@@ -557,6 +613,7 @@ pub struct Ticket {
     /// The node the action changes, resolved here (the primary for an account action).
     pub target: String,
     pub target_name: String,
+    pub picked_nodes: BTreeMap<String, Value>,
     pub action: String,
     pub hash: String,
     pub risk: String,
@@ -830,9 +887,8 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let asked = Caller { ask: Some(words.clone()), ..caller.clone() };
     let shown = audit::redact(catalogue, &action, &inputs);
     let parts = admin.parts();
-    let nodes = parts.fleet.nodes();
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
-    let Some(selected) = nodes.iter().find(|known| known.id == raw_node).map(|known| known.id.clone()) else {
+    let Some(selected) = parts.fleet.reviewed_node(raw_node).map(|known| known.id) else {
         write(&asked, "-", None, &action, shown, "read", "refused: unknown review node");
         return failure(StatusCode::BAD_REQUEST, text::UNKNOWN_NODE, json!({ "refused": "unknown_node" }));
     };
@@ -855,6 +911,10 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         selected.clone()
     };
     let selected_audit = (selected != target).then_some(selected.as_str());
+    let Some(picked_nodes) = live_picks(catalogue, &action, &inputs, parts.fleet.as_ref(), &target) else {
+        write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
+        return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+    };
     let (selector, members, snapshot) = if action == "fleet.run" {
         match resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) {
             Ok(members) => {
@@ -867,13 +927,20 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             }
         }
     } else {
-        (None, Vec::new(), None)
+        let Ok(members) = list_members(server, parts.fleet.as_ref(), &picked_nodes) else {
+            write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
+            return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+        };
+        (None, members, None)
     };
-    let target_name = nodes.iter().find(|known| known.id == target).map(|known| known.name.clone()).unwrap_or_default();
+    let Some(target_name) = parts.fleet.reviewed_node(&target).map(|node| node.name) else {
+        write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
+        return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+    };
     let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
     let step_up = super::needs_step_up(&action, &risk, caller.reach);
     let id = new_ticket_id();
-    let target_card = if action == "fleet.run" {
+    let target_card = if !members.is_empty() {
         json!({
             "id": target,
             "name": target_name,
@@ -892,6 +959,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             node: selected.clone(),
             target: target.clone(),
             target_name: target_name.clone(),
+            picked_nodes,
             action: action.clone(),
             hash: inputs_hash(catalogue, &action, &inputs),
             risk: risk.clone(),
@@ -986,6 +1054,21 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
 mod tests {
     use super::*;
     use crate::policy::Policy;
+
+    #[test]
+    fn both_node_pickers_bind_independently() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let nodes = [
+            super::super::NodeInfo { id: "n1".into(), name: "primary".into() },
+            super::super::NodeInfo { id: "n2".into(), name: "member".into() },
+        ];
+        let picks = |inputs: Value| picked_nodes(catalogue, "node.power-config.node", &inputs, &nodes, None).unwrap();
+        assert_eq!(picks(json!({ "name": "member" })), BTreeMap::from([("name".into(), "n2".into())]));
+        assert_eq!(picks(json!({ "name": "member", "via": "n1" })), BTreeMap::from([("name".into(), "n2".into()), ("via".into(), "n1".into())]));
+        let mut collision = nodes.clone();
+        collision[1].name = nodes[0].id.clone();
+        assert!(picked_nodes(catalogue, "node.remove", &json!({ "name": "n1" }), &collision, None).is_none());
+    }
 
     #[test]
     fn credentials_are_refused_and_ordinary_requests_pass() {
@@ -1116,7 +1199,7 @@ mod tests {
     fn one_review_at_a_time_and_six_a_minute() {
         let mut desk = Desk::default();
         let ticket = |user: &str, created: u64| Ticket {
-            user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
+            user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), picked_nodes: BTreeMap::new(), action: "node.disable".into(), hash: String::new(),
             risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), created, used: None, outcome: None, wrong: 0,
         };
         desk.open("a".into(), ticket("u1", 0));
