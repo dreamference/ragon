@@ -124,7 +124,6 @@ def test_non_dict_rows_are_skipped_and_purged(tmp_path):
     assert store.purge() == 2
 
 
-
 def test_purging_the_last_entries_leaves_an_empty_list_on_disk(tmp_path):
     clock = Clock()
     store = FeedbackStore(tmp_path, clock)
