@@ -327,6 +327,7 @@
 /desktop/ui/src/admin/v1Send.test.ts             @dreamference/desktop
 /desktop/ui/src/admin/stepUpHash.test.ts          @dreamference/desktop
 /desktop/ui/src/SyncedView.test.tsx           @dreamference/desktop
+/desktop/ui/src/SyncedView.useSynced.test.tsx   @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditText.test.ts @dreamference/desktop
 /desktop/ui/src/admin/developerSmoke.test.ts      @dreamference/desktop
 /desktop/ui/src/admin/palette/paletteKey.test.ts  @dreamference/desktop
