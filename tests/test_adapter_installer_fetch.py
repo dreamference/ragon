@@ -5,13 +5,24 @@ a half-written path; the removal goes through the hub's cache API and touches on
 revision of the one repository, and a cache it cannot scan is left alone.
 """
 
+import shutil
 import sys
 import types
 
 import pytest
 
 from dreamference.hardware.adapter_installer import AdapterInstaller
+from dreamference.hardware.adapter_store import AdapterStore
 from dreamference.hardware.model_downloader import ModelDownloader
+from tests.test_adapters import (  # noqa: F401  (fixtures)
+    ADAPTER_REPO,
+    base_snapshot,
+    catalogued,
+    keys,
+    make_adapter,
+    served,
+    session_keys,
+)
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -116,3 +127,57 @@ def test_a_cache_that_cannot_be_scanned_is_left_alone(monkeypatch, error):
 def test_without_the_library_nothing_is_deleted(monkeypatch):
     monkeypatch.setitem(sys.modules, "huggingface_hub", None)
     assert AdapterInstaller.delete_snapshot("org/adapter", COMMIT) is None
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    """A local folder standing in for the hub: the real `fetch` runs on a fake `snapshot_download`.
+
+    Like the library with `allow_patterns`, it copies only the named files of the repository into
+    the hub cache's snapshot folder at the requested revision.
+    """
+    source = tmp_path / "hub"
+
+    def snapshot_download(repo_id, revision, allow_patterns, token):
+        snapshot = (
+            ModelDownloader.get_hf_cache_dir()
+            / f"models--{repo_id.replace('/', '--')}"
+            / "snapshots"
+            / revision
+        )
+        snapshot.mkdir(parents=True, exist_ok=True)
+        for name in allow_patterns:
+            if (source / name).is_file():
+                shutil.copyfile(source / name, snapshot / name)
+        return str(snapshot)
+
+    _hub(monkeypatch, snapshot_download=snapshot_download)
+    return source
+
+
+def _flip_one_byte(path):
+    data = bytearray(path.read_bytes())
+    data[-1] ^= 0x01
+    path.write_bytes(bytes(data))
+
+
+@pytest.mark.usefixtures("session_keys")
+def test_a_flipped_byte_in_a_fetched_snapshot_stops_the_install_and_leaves_the_store_empty(
+    request, hub
+):
+    request.getfixturevalue("catalogued")(make_adapter(hub, request.getfixturevalue("keys")))
+    _flip_one_byte(hub / "adapter_model.safetensors")
+    with pytest.raises(ValueError, match=r"adapter_model\.safetensors does not match"):
+        AdapterInstaller.install("rust", None, served(base_snapshot()))
+    assert AdapterStore.entries() == {}
+    assert not AdapterStore.path().exists()
+
+
+@pytest.mark.usefixtures("session_keys")
+def test_a_flipped_byte_in_an_installed_snapshot_is_refused_by_verify(request, hub):
+    request.getfixturevalue("catalogued")(make_adapter(hub, request.getfixturevalue("keys")))
+    entry = AdapterInstaller.install("rust", None, served(base_snapshot()))
+    assert AdapterInstaller.verify(entry, served(base_snapshot())) is None
+    _flip_one_byte(AdapterInstaller.folder_of(entry) / "adapter_model.safetensors")
+    problem = AdapterInstaller.verify(entry, served(base_snapshot()))
+    assert problem is not None and "does not match" in problem
