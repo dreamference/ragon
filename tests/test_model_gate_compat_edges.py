@@ -3,6 +3,8 @@
 import base64
 import json
 
+import pytest
+
 from dreamference.vllm_server.model_gate_compat import ModelGateCompat as Compat
 
 
@@ -49,10 +51,17 @@ def test_models_without_data_returns_record_and_skips_taken_aliases() -> None:
 
 
 def test_model_info_context_window_only_for_positive_ints() -> None:
-    assert Compat.model_info("m", {"max_model_len": 4096}, 1)["context_window"] == 4096
+    good = Compat.model_info("m", {"max_model_len": 4096}, 1)
+    assert good["context_window"] == 4096 and good["max_context_window"] == 4096
     for bad in (0, -1, "4096", None, 1.5):
         info = Compat.model_info("m", {"max_model_len": bad}, 1)
         assert "context_window" not in info and "max_context_window" not in info
+
+
+@pytest.mark.xfail(strict=True, reason="bool is an int: JSON true sets both windows to True")
+def test_model_info_ignores_a_json_boolean_window() -> None:
+    info = Compat.model_info("m", {"max_model_len": True}, 1)
+    assert "context_window" not in info and "max_context_window" not in info
 
 
 def test_is_backend_requires_a_path_segment_boundary() -> None:
