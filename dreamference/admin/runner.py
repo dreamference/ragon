@@ -225,11 +225,12 @@ _PICK_FORBIDDEN_CHARS: Final[tuple[str, str]] = ("/", "\\")
 _IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
+NODE_JOIN_CODE_ACTION: Final[str] = "node.join-code"
 # Actions whose output is a secret shown once: greyed until a result function of their own hands
 # the secret over through `emit_once` (a printed line would reach `log` and `summary`).
 SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
-        "node.join-code",
+        NODE_JOIN_CODE_ACTION,
         "node.user.invite",
         "node.user.key",
         "node.user.reset",
@@ -1674,6 +1675,17 @@ class AdminRunner:
         return None
 
     @classmethod
+    def _join_code_answer(cls, action: str) -> dict[str, Any] | None:
+        if action != NODE_JOIN_CODE_ACTION:
+            return None
+        from dreamference.node.node_settings import NODE_JOIN_CODE, NodeSettings
+
+        if NodeSettings.features()[NODE_JOIN_CODE]:
+            return None
+        reason = cls._text("not_wired")
+        return cls._refused(reason, greyed=True, reason=reason, refused="feature_disabled")
+
+    @classmethod
     def _blocked(
         cls,
         action: str,
@@ -1688,17 +1700,16 @@ class AdminRunner:
         if PLANNED in entry:
             reason = cls._text("planned", spec=str(entry[PLANNED]))
         if reason is None:
-            early = cls._cert_mutation_answer(action) or cls.source_answer(action)
+            early = (
+                cls._join_code_answer(action)
+                or cls._cert_mutation_answer(action)
+                or cls.source_answer(action)
+            )
             if early is not None:
                 return early
         grey = cls.platform_answer(action, platform)
         if reason is None and grey is not None:
             return grey
-        if reason is None and action == "node.join-code":
-            from dreamference.node.node_settings import NODE_JOIN_CODE, NodeSettings
-
-            if not NodeSettings.features()[NODE_JOIN_CODE]:
-                reason = cls._text("not_wired")
         if reason is None and action in SECRET_OUTPUT and cls.handler(action) is None:
             reason = cls._text("secret_output")
         if reason is None:
