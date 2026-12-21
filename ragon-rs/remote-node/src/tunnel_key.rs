@@ -53,15 +53,16 @@ pub fn public_key(dirs: &RemoteDirs, ssh_keygen: &Path, run: &mut dyn FnMut(&[St
         }
     }
     let public = PathBuf::from(format!("{}.pub", key.to_string_lossy()));
-    if !public.is_file() {
-        // An interrupted keygen (or a deleted `.pub`) leaves the key without its public half, and
-        // `ssh-keygen` would not overwrite the key: read the public half back from the key.
-        let read = run(&[ssh_keygen.to_string_lossy().into_owned(), "-y".into(), "-f".into(), key.to_string_lossy().into_owned()]);
-        let line = read.stdout.trim();
-        if read.code != 0 || line.is_empty() {
-            return Err(format!("{} is missing and ssh-keygen could not read it from the key: {}", public.display(), read.stderr.trim()));
+    if fs::read_to_string(&public).map_or(true, |text| text.trim().is_empty()) {
+        // The private key is there without its public half (ssh-keygen writes them one after the
+        // other, and a stop or a full disk between them leaves this): the key stays, as the box
+        // may already trust it, and its public half is read back out of it.
+        let derived = run(&[ssh_keygen.to_string_lossy().into_owned(), "-y".into(), "-f".into(), key.to_string_lossy().into_owned()]);
+        let line = derived.stdout.trim();
+        if derived.code != 0 || line.is_empty() {
+            return Err(format!("ssh-keygen could not read the public key out of {}: {}", key.display(), derived.stderr.trim()));
         }
-        fs::write(&public, format!("{line}\n")).map_err(|e| format!("Could not write {}: {e}", public.display()))?;
+        crate::ca::write_private(&public, format!("{line} {KEY_COMMENT}\n").as_bytes()).map_err(|e| e.to_string())?;
     }
     let text = fs::read_to_string(&public).map_err(|e| format!("Could not read {}: {e}", public.display()))?;
     let text = text.trim();
@@ -179,6 +180,24 @@ mod tests {
         let (root, dirs) = scratch();
         let mut failing = |_: &[String]| RunOutput { code: 1, stdout: String::new(), stderr: "no".into() };
         assert!(public_key(&dirs, Path::new("ssh-keygen"), &mut failing).unwrap_err().contains("could not make"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_key_left_without_its_public_half_is_read_back_not_refused_for_good() {
+        let (root, dirs) = scratch();
+        fs::write(dirs.tunnel_key(), "private").unwrap();
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut keygen = |argv: &[String]| {
+            calls.push(argv.to_vec());
+            assert!(argv.iter().any(|a| a == "-y"), "only a read-back may run, never a new key: {argv:?}");
+            RunOutput { code: 0, stdout: "ssh-ed25519 AAAAexample\n".into(), stderr: String::new() }
+        };
+        let line = public_key(&dirs, Path::new("ssh-keygen"), &mut keygen).unwrap();
+        assert_eq!(line, "ssh-ed25519 AAAAexample ragon-remote-tunnel");
+        assert_eq!(fs::read_to_string(dirs.tunnel_key()).unwrap(), "private", "the key the box may trust is kept");
+        public_key(&dirs, Path::new("ssh-keygen"), &mut keygen).unwrap();
+        assert_eq!(calls.len(), 1, "read back once");
         let _ = fs::remove_dir_all(root);
     }
 
