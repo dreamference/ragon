@@ -135,6 +135,11 @@
 /ragon-rs/                                       @dreamference/agent
 /ragon-rs/automations-runner/src/browser_report.rs @dreamference/agent
 /contracts/ragon-rs-automations/v1/browser-denial-result.json @dreamference/agent
+/scripts/qa/post_build_airgapped_sandbox_network.sh @dreamference/quality
+
+# Agent
+/ragon-rs/                                       @dreamference/agent
+/ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
