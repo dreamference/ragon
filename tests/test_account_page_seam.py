@@ -17,6 +17,7 @@ import pytest
 from dreamference.accounts.accounts_oauth import KEY_NAME
 from tests.test_accounts_oauth import (  # noqa: F401  (fixtures)
     ALICE_PW,
+    CODEX_CLIENT,
     call,
     lines,
     oauth,
@@ -39,6 +40,7 @@ def run_page(
     click: str | None = None,
     remove_row: int | None = None,
     click_rows: list | None = None,
+    submits: list | None = None,
     **extra,
 ) -> dict:
     payload = {
@@ -47,6 +49,7 @@ def run_page(
         "answers": answers,
         "kind": kind,
         "click": click,
+        "submits": submits,
         "removeRow": remove_row,
         "clickRows": click_rows,
         **extra,
@@ -109,6 +112,30 @@ def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, s
 def test_a_name_that_cannot_be_revoked_from_the_page_is_not_minted():
     assert not KEY_NAME.match(".") and not KEY_NAME.match("..")
     assert KEY_NAME.match("a.b") and KEY_NAME.match(".hidden") and KEY_NAME.match("ci-1_x")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_a_reset_account_completes_sign_in_from_the_page_with_its_new_password(oauth, store, users):
+    """Audit row 8: the page asks for the replacement and sends it in the same grant, not only the old credentials."""
+    one_time = store.reset_password("t-alice")
+    form = {"grant_type": "password", "username": "t-alice", "password": one_time, "client_id": CODEX_CLIENT}
+    status, _, upstream = post_form(oauth, "/oauth/token", form)
+    assert (status, upstream["error"]) == (400, "password_change_required")  # the real service's refusal
+    token_path = "/api/admin/v1/account/token"
+    # The Admin adapter's shape for it: the upstream error code in {error: {code, message}}.
+    refused = {"__status": 400, "__body": {"error": {"code": upstream["error"], "message": upstream["error_description"]}}}
+    answers = {"POST " + token_path: [refused, {"access_token": "at"}], "GET /api/admin/v1/account": {"username": "t-alice", "role": "user"}}
+    page = run_page(answers, "signal", submits=[
+        {"username": "t-alice", "password": one_time},
+        {"username": "t-alice", "password": one_time, "new_password": "brand-new-pw-3"},
+    ])
+    first, second = [s["body"] for s in page["sent"] if s["path"] == token_path]
+    assert "new_password" not in first and page["newPasswordRowHidden"] is False
+    assert second["new_password"] == "brand-new-pw-3" and second["password"] == one_time
+    # What the page sent in the second grant is what the real service accepts, then the old password is refused.
+    status, _, granted = post_form(oauth, "/oauth/token", {**second, "grant_type": "password", "client_id": CODEX_CLIENT})
+    assert status == 200 and granted["access_token"]
+    assert post_form(oauth, "/oauth/token", {**form, "password": one_time})[0] == 400
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")

@@ -388,19 +388,24 @@
 
   $("signin").addEventListener("submit", function (ev) {
     ev.preventDefault();
+    var grant = { grant_type: "password", username: $("username").value, password: $("password").value };
+    // An invited or reset account must choose its new password in the same request (AUTH 5.4).
+    if (!$("new-password-row").hidden) grant.new_password = $("new-password").value;
     fetch(V1 + "/account/token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        grant_type: "password",
-        username: $("username").value,
-        password: $("password").value
-      })
+      body: JSON.stringify(grant)
     }).then(function (r) {
       // No JSON (or a JSON null) reads as a refusal in the page's language, never as a parser's message.
       return r.json().catch(function () { return null; }).then(function (d) { return { ok: r.ok, data: d }; });
     }).then(function (r) {
       $("password").value = "";
+      if (!r.ok && refused(r.data).code === "password_change_required") {
+        $("new-password-row").hidden = false;
+        say(t("access.js.newPasswordNeeded", "Choose a new password to sign in."), true);
+        return null;
+      }
+      $("new-password").value = "";
       if (!r.ok || !r.data || !r.data.access_token) {
         say(refusal(r.data, t("access.js.signInFailed", "Sign in failed.")), true);
         return null;
