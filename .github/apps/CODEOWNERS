@@ -766,5 +766,6 @@
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
 /tests/test_admin_enterprise_settings.py       @dreamference/nodes
 /tests/test_node_api_command_report.py         @dreamference/nodes
+/tests/test_fleet_askpass_socket_errors.py      @dreamference/nodes
 /tests/account_page_harness.js               @dreamference/web
 /tests/test_account_page_seam.py              @dreamference/web

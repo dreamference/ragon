@@ -67,16 +67,18 @@ def test_fetch_is_none_when_nothing_listens(tmp_path):
     assert mod._fetch_password(str(tmp_path / "gone.sock"), "spark-1") is None
 
 
-def test_fetch_returns_the_decoded_password_the_run_sends(tmp_path):
+def test_fetch_returns_the_decoded_password_the_run_sends(tmp_path, monkeypatch):
     path = str(tmp_path / "s.sock")
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(path)
     server.listen(1)
+    server.settimeout(5)
     asked = []
 
     def answer():
         conn, _ = server.accept()
         with conn:
+            conn.settimeout(5)
             data = b""
             while chunk := conn.recv(64):
                 data += chunk
@@ -85,6 +87,15 @@ def test_fetch_returns_the_decoded_password_the_run_sends(tmp_path):
 
     thread = threading.Thread(target=answer, daemon=True)
     thread.start()
+    # a client that never closes its write half would leave both ends waiting: fail in seconds
+    real = socket.socket
+
+    def bounded(*args, **kwargs):
+        sock = real(*args, **kwargs)
+        sock.settimeout(5)
+        return sock
+
+    monkeypatch.setattr(mod.socket, "socket", bounded)
     try:
         assert mod._fetch_password(path, "spark-1") == "pässword"
     finally:
