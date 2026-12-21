@@ -30,6 +30,13 @@
 #   --rocm DIR         ROCm runtime lib directory for --bare
 #   --gpu-lock FILE    on the box (default $HOME/.ling-gpu.lock)
 #   --lock-wait S      seconds to wait for the GPU lock (default 60, or AMD_LINUX_LOCK_WAIT)
+#   --install-from DIR the RC release directory on the box: install it into a fresh isolated HOME
+#                      (install.sh --role node --from DIR), start the managed server
+#                      (ragon-admin server start) and require --expect-model in /v1/models.
+#   --expect-model ID  model id /v1/models must list after the managed server start
+#   --engine-url URL   where the managed server answers (default http://127.0.0.1:8000)
+#   --skip-install-smoke  run no install smoke; the output line says install=skipped. Without
+#                      this and without --install-from the check FAILs: PASS needs the install proven.
 #   --expect FILE      expected ids file (default scripts/amd_linux_release_check.ids)
 # Environment: AMD_LINUX_SSH names the ssh command (default ssh), AMD_LINUX_LOCK_WAIT, AMD_LINUX_FS a root prefix for /dev
 # and /sys and AMD_LINUX_GROUPS the group list, so the tests can stand in for the box.
@@ -42,6 +49,7 @@ repo="$(dirname "$here")"
 mode=local
 local_only=()
 lock_wait="${AMD_LINUX_LOCK_WAIT:-60}"
+install_from="" expect_model="" engine_url=http://127.0.0.1:8000 skip_install=0
 host="" workdir="" image="" testdir=/opt/ragon/build exclude="" bare="" rocm="" lock='$HOME/.ling-gpu.lock'
 expect="$here/amd_linux_release_check.ids"
 while [ $# -gt 0 ]; do
@@ -53,6 +61,10 @@ while [ $# -gt 0 ]; do
     --image) image="$2"; shift ;;
     --test-dir) testdir="$2"; shift ;;
     --ctest-exclude) exclude="$2"; shift ;;
+    --install-from) install_from="$2"; shift ;;
+    --expect-model) expect_model="$2"; shift ;;
+    --engine-url) engine_url="$2"; shift ;;
+    --skip-install-smoke) skip_install=1 ;;
     --bare) bare="$2"; shift ;;
     --rocm) rocm="$2"; shift ;;
     --gpu-lock) lock="$2"; shift ;;
@@ -64,7 +76,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$mode" = remote ]; then
-  for v in workdir bare rocm expect_ids; do
+  for v in workdir bare rocm expect_ids install_from; do
     case "${!v:-}" in "~"|"~/"*) printf -v "$v" %s "$HOME${!v#\~}" ;; esac
   done
 fi
@@ -87,7 +99,7 @@ if [ "$mode" = local ]; then
   ssh_cmd="${AMD_LINUX_SSH:-ssh}"
   q() { printf '%q ' "$@"; }
   args="$(q --remote "${local_only[@]}" --workdir "$workdir" --image "$image" --test-dir "$testdir" --ctest-exclude "$exclude" \
-    --bare "$bare" --rocm "$rocm" --gpu-lock "$lock" --lock-wait "$lock_wait" --expect-ids "$ids")"
+    --bare "$bare" --rocm "$rocm" --install-from "$install_from" --expect-model "$expect_model" --engine-url "$engine_url" $([ "$skip_install" = 1 ] && echo --skip-install-smoke) --gpu-lock "$lock" --lock-wait "$lock_wait" --expect-ids "$ids")"
   # The script itself is the remote program: no file is copied to the box.
   $ssh_cmd "$host" "bash -s -- $args" < "$self"
   exit $?
@@ -147,7 +159,12 @@ if [ "$res_pull" != FAIL ]; then
   ctest_rc=$?
   sumline="$(grep -E 'tests passed' "$log/ctest" | tail -1 | sed -E 's/.*, ([0-9]+) tests failed out of ([0-9]+).*/\1 \2/' | awk 'NF==2{print "passed " ($2-$1) "/" $2}')"
   [ -n "$sumline" ] || sumline="no summary"
-  if [ $ctest_rc -eq 0 ]; then res_ctest="ok($sumline${exclude:+, excluding $exclude})"; else res_ctest="FAIL($sumline)"; fails+=(ctest); fi
+  ctest_total="$(printf '%s' "$sumline" | sed -nE 's|.*/([0-9]+)$|\1|p')"
+  min_ctest="${AMD_LINUX_MIN_CTEST:-25}"
+  if [ $ctest_rc -eq 0 ] && [ "${ctest_total:-0}" -lt "$min_ctest" ]; then
+    # ctest exits 0 when it ran one test: the documented engine suite is at least 25 (docs/dev/amd-linux-node.md).
+    res_ctest="FAIL(${sumline}, fewer than $min_ctest tests)"; fails+=(ctest)
+  elif [ $ctest_rc -eq 0 ]; then res_ctest="ok($sumline${exclude:+, excluding $exclude})"; else res_ctest="FAIL($sumline)"; fails+=(ctest); fi
 
   if [ -z "$bare" ]; then
     docker run --rm "${amd_args[@]}" "${engine_env[@]}" -v "$workdir/models:/models:ro" -v "$workdir/data:/data:ro" \
@@ -170,6 +187,28 @@ if [ "$res_pull" != FAIL ]; then
   fi
 fi
 
+# Install smoke: the RC installed as a node into an isolated HOME, the managed server started,
+# the expected model listed. A check that only ran ragon-run could PASS with a broken installer.
+if [ "$skip_install" = 1 ]; then res_install=skipped
+elif [ -z "$install_from" ] || [ -z "$expect_model" ]; then
+  res_install="FAIL(--install-from and --expect-model are required, or --skip-install-smoke)"; fails+=(install)
+else
+  iso="$(mktemp -d)"
+  admin="$iso/.local/bin/ragon-admin"   # only the RC-installed executable counts, never one on the operator's PATH
+  ( export HOME="$iso"
+    bash "$install_from/install.sh" --role node --from "$install_from" --no-app --no-advertise > "$log/install" 2>&1 \
+      && [ -x "$admin" ] || { echo "the RC install left no $admin" >> "$log/install"; exit 1; }
+    : > "$log/started"
+    "$admin" server start >> "$log/install" 2>&1 \
+      && curl -fsS --max-time 10 "$engine_url/v1/models" > "$log/models" 2>> "$log/install" \
+      && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" )
+  inst_rc=$?
+  # Stop only the instance this smoke started.
+  [ -e "$log/started" ] && ( export HOME="$iso"; "$admin" server stop > /dev/null 2>&1 )
+  rm -rf "$iso"
+  if [ $inst_rc -eq 0 ]; then res_install="ok($expect_model)"; else res_install="FAIL(rc $inst_rc)"; fails+=(install); fi
+fi
+
 # Quick node checks: no model, no container.
 quick_bad=()
 groups_now="${AMD_LINUX_GROUPS:-$(id -nG)}"
@@ -187,9 +226,9 @@ if [ ${#quick_bad[@]} -eq 0 ]; then res_quick="ok(vram $((${vram:-0} / 100000000
 else res_quick="FAIL(${quick_bad[*]})"; fails+=(quick); fi
 
 verdict=PASS; [ ${#fails[@]} -gt 0 ] && verdict=FAIL
-echo "AMD_LINUX_RELEASE_CHECK $verdict pull=$res_pull ctest=$res_ctest smoke=$res_smoke quick=$res_quick image=${image:-none} bare=$([ -n "$bare" ] && echo 1 || echo 0) kernel=$(uname -r)"
+echo "AMD_LINUX_RELEASE_CHECK $verdict pull=$res_pull ctest=$res_ctest smoke=$res_smoke install=$res_install quick=$res_quick image=${image:-none} bare=$([ -n "$bare" ] && echo 1 || echo 0) kernel=$(uname -r)"
 if [ "$verdict" = FAIL ]; then
-  for f in pull ctest smoke; do [ -s "$log/$f" ] && tail -n 5 "$log/$f" >&2; done
+  for f in pull ctest smoke install; do [ -s "$log/$f" ] && tail -n 5 "$log/$f" >&2; done
   [ -s "$log/smoke.err" ] && tail -n 3 "$log/smoke.err" >&2
   exit 1
 fi

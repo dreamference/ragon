@@ -185,7 +185,7 @@ Run it with `TMPDIR` unset (or `/tmp`). The tests' private temporary directory g
 
 ## The plugin mirror (release build)
 
-`scripts/plugin_mirror.py build --pins .github/release-plugins-mirror.json` runs during packaging
+`scripts/plugin_mirror.py build --pins .github/release-plugins-mirror.json --out dist --notes-out <file>` runs during packaging
 from 0.9.11. The repository pin manifest `.github/release-plugins-mirror.json` (refreshed at each
 Ragon release by `python scripts/plugin_mirror.py refresh`, never by a timer) records the immutable
 upstream commit SHA, snapshot date, approved HTTPS host names, upstream archive SHA-256, and a

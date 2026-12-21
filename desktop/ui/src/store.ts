@@ -18,6 +18,7 @@ import type { TurnPlanStep } from "./protocol/v2/TurnPlanStep";
 import type { TurnStatus } from "./protocol/v2/TurnStatus";
 
 import { isAskThread } from "./ask";
+import { turnErrorText } from "./composer";
 import { isContextText, withoutContext } from "./projects";
 
 export interface TurnView {
@@ -421,11 +422,13 @@ function onError(state: WorkState, params: ErrorNotification): WorkState {
   const { threadId, turnId, error, willRetry } = params;
   const view = state.threads[threadId];
   if (!view) return state;
-  const line = { message: error.message, retrying: willRetry };
+  // A 404 for a model the server does not serve is one plain sentence here too (composer.ts).
+  const said = turnErrorText(error.message);
+  const line = { message: said, retrying: willRetry };
   if (willRetry) return view.thread.status.type === "systemError" ? withThread(state, threadId, (known) => ({ ...known, pause: line })) : state;
   if (turnId !== "") return withThread(state, threadId, (known) => ({ ...withTurn(known, turnId, (turn) => ({ ...turn, error })), pause: null }));
   if (view.thread.status.type === "systemError") return withThread(state, threadId, (known) => ({ ...known, pause: line }));
-  const notices = [...state.notices.filter((message) => message !== error.message), error.message].slice(-5);
+  const notices = [...state.notices.filter((message) => message !== said), said].slice(-5);
   return { ...withThread(state, threadId, (known) => ({ ...known, pause: null })), notices };
 }
 

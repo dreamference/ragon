@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ragon bu yonga neslinde ({chip}) henüz doğrulanmadı; şimdilik Ragon uygulamasını bir düğümün istemcisi olarak kullanabilir.",
   "fc.next_node": "Düğümü install.sh --role node komutuyla kurun (Windows'ta, install.ps1 -Role node).",
   "fc.next_client": "İstemciyi install.sh (veya Windows üzerinde install.ps1) komutuyla kurup ağınızdaki bir düğüme bağlanın.",
-  "fc.next_free_disk": "Düğümü kurmadan önce diskte yaklaşık {disk_short_gb} GB daha yer açın."
+  "fc.next_free_disk": "Düğümü kurmadan önce diskte yaklaşık {disk_short_gb} GB daha yer açın.",
+  "fc.cmd.install_note": "Bu komutlar yalnızca makinenizi denetler, hiçbir şey kurmaz. Kurmak için kurulum sayfasındaki komutu kullanın:"
 }

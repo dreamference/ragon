@@ -79,7 +79,6 @@ PRIVACY_SLUG: Final[str] = "privacy"
 COOKIES_SWITCH: Final[str] = "WEBSITE_COOKIES"
 COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
-RBRB_DATA: Final[Path] = WEBSITE_DIR.parent / "docs" / "rbrb.json"
 FIT_TABLE_FILE: Final[Path] = WEBSITE_DIR.parent / "release" / "fit-table.json"
 FIT_CMD_UNIX: Final[str] = (
     "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh"
@@ -542,39 +541,6 @@ class WebsiteBuilder:
             sys.stderr.write(f"warning: {line}\n")
 
     @classmethod
-    def rbrb_share(cls, point: dict[str, Any]) -> float:
-        """Return one week's share in percent, from its two token counts (as ``scripts/rbrb.py`` computes it)."""
-        ragon = point["ragon_generated_tokens"]
-        total = ragon + point["other_generated_tokens"]
-        return 100.0 * ragon / total if total else 0.0
-
-    @classmethod
-    def rbrb_rows(cls, points: list[dict[str, Any]]) -> str:
-        """Render the weekly shares as selectable text, including the provisional marker."""
-        rows = []
-        for point in points:
-            week = html.escape(point["week"])
-            marker = " ○" if point.get("provisional") else ""
-            rows.append(
-                f'<tr><th scope="row">{week}{marker}</th><td>{cls.rbrb_share(point):.2f} %</td></tr>'
-            )
-        return "".join(rows)
-
-    @classmethod
-    def rbrb_values(cls) -> dict[str, str]:
-        """Return the RBRB tokens of a page: the newest closed week's share, its week and the weekly rows.
-
-        The latest value is the newest point without ``provisional``, as the README's "latest" line shows it.
-        """
-        points = json.loads(RBRB_DATA.read_text(encoding="utf-8"))["points"]
-        latest = [p for p in points if not p.get("provisional")][-1]
-        return {
-            "[[rbrb:latest]]": f"{cls.rbrb_share(latest):.2f} %",
-            "[[rbrb:week]]": latest["week"],
-            "[[rbrb:rows]]": cls.rbrb_rows(points),
-        }
-
-    @classmethod
     def _fit_os_label(
         cls, row: dict[str, Any], families: dict[str, dict[str, Any]], strings: dict[str, str]
     ) -> str:
@@ -799,7 +765,6 @@ class WebsiteBuilder:
         values["[[editor_marks]]"] = cls.editor_marks() if "[[editor_marks]]" in text else ""
         values["[[release]]"] = cls.latest_release()
         values["[[stars]]"] = cls.star_badge()
-        values.update(cls.rbrb_values())
         if "[[fit:rows]]" in text:
             values.update(cls.fit_values(strings))
         for token, value in values.items():

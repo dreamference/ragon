@@ -21,7 +21,7 @@ pub fn stuck(items: &[Item], state: &State) -> Option<Consult> {
         return None;
     }
     let key = last.key()?;
-    let entry = state.commands.get(&key).cloned().unwrap_or_default();
+    let entry = state.commands.get(&crate::store::slot(&key)).cloned().unwrap_or_default();
     let mut failures = 0;
     for item in items.iter().skip(entry.at) {
         if item.key().as_deref() == Some(key.as_str()) {

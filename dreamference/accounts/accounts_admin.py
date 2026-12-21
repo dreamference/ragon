@@ -39,6 +39,7 @@ CREATION_REFUSED_CLI: Final[str] = (
     " their account (`ragon-admin node sso mode` shows the policy)."
 )
 STAMP: Final[str] = "%Y-%m-%d %H:%M"
+CMD_REKEY: Final[str] = "rekey-bridges"
 COMMANDS: Final[tuple[str, ...]] = (
     "list",
     "add",
@@ -49,6 +50,7 @@ COMMANDS: Final[tuple[str, ...]] = (
     "key",
     "bind",
     "unbind",
+    "rekey-bridges",
     "move-threads",
     "home",
     "log",
@@ -57,6 +59,9 @@ COMMANDS: Final[tuple[str, ...]] = (
     "export",
     "import",
 )
+
+
+_KEY_REPLACED_NOTE = "the key was replaced"
 
 
 class AccountsAdmin:
@@ -96,6 +101,11 @@ class AccountsAdmin:
             bind.add_argument("name", help="The account name")
             bind.add_argument("kind", help="The kind of identity to bind")
             bind.add_argument("identity", help="The identity to bind to the account")
+        rekey = sub.add_parser(
+            "rekey-bridges",
+            help="Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it)",
+        )
+        rekey.add_argument("--dry-run", action="store_true", help="Only list the bindings")
         for verb, text in (
             ("reset", "Print a one-time password; the next sign-in must set a new one"),
             ("remove", "Remove a user and revoke tokens, keys and bindings"),
@@ -241,10 +251,18 @@ class AccountsAdmin:
                 f" `ragon-admin node user {command}` on the primary."
             )
             return 1
-        store = store or AccountsStore()
+        # Opening the store creates it, and a node with an accounts file calls itself a primary:
+        # re-keying bridges on a node that has none opens nothing.
+        if store is None and not (
+            command == CMD_REKEY and not AccountsStore.default_path().exists()
+        ):
+            store = AccountsStore()
         handler = getattr(cls, f"_do_{command.replace('-', '_')}")
         try:
-            handler(args, store)
+            if store is None:
+                cls._say("No accounts on this node: no bridge binding to re-issue.")
+            else:
+                handler(args, store)
         except AccountsError as error:
             cls._say(f"❌ {error}")
             return 1
@@ -279,7 +297,7 @@ class AccountsAdmin:
             # password, and that sign-in must set their own.
             password = secrets.token_urlsafe(32)
         else:
-            password = getpass.getpass("Password (may be empty): ")
+            password = getpass.getpass("Password: ")
             if password != getpass.getpass("Again: "):
                 raise AccountsError("The two passwords differ.")
         first = store.first_account_open()
@@ -366,6 +384,22 @@ class AccountsAdmin:
             )
             + "\n"
         )
+
+    @classmethod
+    def _do_rekey_bridges(cls, args: argparse.Namespace, store: AccountsStore) -> None:
+        from dreamference.accounts.accounts_rekey import AccountsRekey
+
+        lines = AccountsRekey(store).rekey_all(dry_run=bool(args.dry_run))
+        for line in lines or ["No binding holds a key from 0.9.9.2."]:
+            cls._say(line)
+        failed = [line for line in lines if line.startswith("❌")]
+        if any(_KEY_REPLACED_NOTE not in line for line in failed):
+            raise AccountsError("Some bridges kept their old key.")
+        if failed:
+            # Restart-only: the new key is in place, so a rerun has nothing to do.
+            raise AccountsError(
+                "Every bridge holds its new key, but a unit is stopped: start it as the line says."
+            )
 
     @classmethod
     def _do_unbind(cls, args: argparse.Namespace, store: AccountsStore) -> None:

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Confirmation, submit } from "../../ActionForm";
 import { en } from "../../english";
 import { askAnchor } from "../../ask/anchors";
-import type { Action, AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
+import { typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Session } from "../../transport";
 import { sidecarsText as text } from "./english";
 import {
   describeSettings,
@@ -89,12 +89,16 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
     else setCardMessages(prev => ({ ...prev, [cardId]: message }));
   }
 
-  async function executeDialog(dialog: PendingDialog, proof?: string) {
+  async function executeDialog(dialog: PendingDialog, proof?: string, nodeName?: string) {
     setPending(null);
     setBusyKey(dialog.request.action);
     const cardId = cardOwnerOf(dialog.request.action);
+    // The node's name typed on the confirmation of a protection switched off rides with the request.
+    const request = nodeName !== undefined && typedNodeName(dialog.request.action, dialog.request.inputs)
+      ? { ...dialog.request, nodeName }
+      : dialog.request;
     try {
-      const result = await submit(transport, dialog.request, proof);
+      const result = await submit(transport, request, proof);
       if (!mounted.current) return;
       if ("stepUp" in result) {
         if (proof !== undefined) throw new Error(en.failed);
@@ -253,12 +257,13 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
         accounts={session.accounts}
         stepUp={pending.stepUp}
         close={() => setPending(null)}
-        confirm={proof =>
+        confirm={(proof, typed) =>
           void executeDialog(
             pending,
             pending.stepUp || (pending.action.when?.(pending.request.inputs) ?? pending.action.risk) === "danger"
               ? proof
               : undefined,
+            typed,
           )
         }
       />

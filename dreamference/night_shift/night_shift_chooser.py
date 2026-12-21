@@ -19,12 +19,13 @@ import json
 import os
 import random
 import re
+import ssl
 import urllib.request
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference.night_shift.chooser_candidate import ChooserCandidate
-from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
 
 # A patch longer than this is cut, with a note, so two patches and the issue fit the context.
 MAX_PATCH_CHARS: Final[int] = 40_000
@@ -266,6 +267,32 @@ class NightShiftChooser:
             "chosen": sorted(i for i, p in points.items() if p == top),
         }
 
+    @staticmethod
+    def gate_credential() -> str | None:
+        """The bearer the Model Gate wants of an unattended caller (AUTH §13), if there is one.
+
+        `RAGON_API_KEY` wins; else the node's service key file. None on a node without accounts.
+        """
+        key = os.environ.get("RAGON_API_KEY", "").strip()
+        if key:
+            return key
+        try:
+            from dreamference.node.service_key import ServiceKey
+        except ImportError:  # the standalone chooser test ships without the package
+            return None
+        return ServiceKey.read()
+
+    @staticmethod
+    def gate_opener() -> urllib.request.OpenerDirector:
+        """An opener with no proxy that trusts the node's own CA for an https gate (AUTH §6)."""
+        context = ssl.create_default_context()
+        ca = Path("~/.local/share/dreamference/tls/ca.pem").expanduser()
+        if ca.is_file():
+            context.load_verify_locations(cafile=str(ca))
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
+        )
+
     @classmethod
     def server_judge(
         cls,
@@ -292,15 +319,15 @@ class NightShiftChooser:
             Compare: (A, B) -> (rating of A, rating of B), or None.
         """
         base = server.rstrip("/").removesuffix("/v1") + "/v1"
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = cls.gate_opener()
+        credential = cls.gate_credential()
         model: dict[str, str] = {}
 
         def request(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
             data = None if payload is None else json.dumps(payload).encode()
             headers = {"Content-Type": "application/json"}
-            key = os.environ.get(KEY_VARIABLE) or ServiceKey.read()
-            if key:
-                headers["Authorization"] = f"Bearer {key}"
+            if credential:
+                headers["Authorization"] = f"Bearer {credential}"
             req = urllib.request.Request(base + path, data=data, headers=headers)
             with opener.open(req, timeout=timeout) as response:
                 return json.loads(response.read())

@@ -89,7 +89,7 @@ fn the_state_file_round_trips_and_a_session_id_cannot_leave_the_directory() {
     let dir = std::env::temp_dir().join(format!("advise-units-{}", std::process::id()));
     let store = Store::new(&dir);
     let mut state = State { head: "h".into(), consult_at: 7, diff_hash: "d".into(), ..State::default() };
-    state.commands.insert("cargo test".into(), CommandState { rounds: 2, at: 5, advice: "try".into(), told: true });
+    state.commands.insert(ragon_advise::store::slot("cargo test"), CommandState { rounds: 2, at: 5, advice: "try".into(), told: true });
     state.blocked_turns = vec![1, 4];
     state.pending = Some(("call".into(), "cargo test".into(), 9));
     store.save("../../evil/id", &state);
@@ -116,7 +116,7 @@ fn stuck_counts_only_after_the_consult_point_and_a_pass_in_between_resets_it() {
     items.extend(failing(2));
     assert_eq!(stuck(&items, &State::default()), None, "2 + pass + 2 is not three in a row");
     let mut state = State::default();
-    state.commands.insert("make".into(), CommandState { rounds: 0, at: 4, ..CommandState::default() });
+    state.commands.insert(ragon_advise::store::slot("make"), CommandState { rounds: 0, at: 4, ..CommandState::default() });
     assert_eq!(stuck(&failing(6), &state), None, "only the two failures after `at` count");
     assert!(matches!(stuck(&failing(3), &State::default()), Some(Consult::Stuck { round: 1, prior: None, .. })));
 }

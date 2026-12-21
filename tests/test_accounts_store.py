@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import secrets
 import sqlite3
 import stat
 
@@ -9,6 +10,22 @@ import pytest
 
 from dreamference.accounts import AccountsError, AccountsStore
 from dreamference.config.ports import ACCOUNTS_PORT
+
+
+def empty_password_account(store, name):
+    """An account as an older node made it, with the empty password (now refused at creation)."""
+    user = store.create_user(name, secrets.token_urlsafe(12))
+    blank_password(store, name)
+    return user
+
+
+def blank_password(store, name):
+    """Gives an existing account the empty password, as an older node left it."""
+    store.db.execute(
+        "UPDATE users SET password_hash = ?, must_change = 0 WHERE username_lower = ?",
+        (store._hasher.hash(""), name.lower()),
+    )
+    store.db.commit()
 
 
 @pytest.fixture
@@ -32,8 +49,8 @@ def test_read_only_active_lookup_never_initializes_a_missing_store(store, tmp_pa
     with pytest.raises(sqlite3.OperationalError):
         AccountsStore.read_active_user(missing, "missing")
     assert not missing.exists()
-    store.create_user("owner", "")
-    user = store.create_user("operator", "")
+    store.create_user("owner", "x")
+    user = store.create_user("operator", "x")
     assert AccountsStore.read_active_user(store.path, user["user_id"]) == user
     store.remove_user("operator")
     assert AccountsStore.read_active_user(store.path, user["user_id"]) is None
@@ -64,9 +81,13 @@ def test_accounts_store_username_unique_ignoring_case(store):
 
 
 def test_accounts_store_password_length_and_empty_password(store):
-    store.create_user("e", "")
-    assert store.verify_password("e", "") is not None
-    assert store.verify_password("e", "x") is None
+    with pytest.raises(AccountsError, match="empty"):
+        store.create_user("e", "")
+    store.create_user("e", "x")
+    with pytest.raises(AccountsError, match="empty"):
+        store.set_password("e", "")
+    assert store.verify_password("e", "x") is not None
+    assert store.verify_password("e", "") is None
     with pytest.raises(AccountsError):
         store.create_user("long", "p" * 257)
     store.create_user("max", "p" * 256)
@@ -83,8 +104,8 @@ def test_accounts_store_hash_is_argon2id(store):
 def test_accounts_store_first_non_service_account_is_admin(store):
     service = store.ensure_service_account("12345678-aaaa-bbbb-cccc-dddddddddddd")
     assert service["username"] == "ragon-node-12345678" and service["role"] == "user"
-    assert store.create_user("first", "")["role"] == "admin"
-    assert store.create_user("second", "")["role"] == "user"
+    assert store.create_user("first", "x")["role"] == "admin"
+    assert store.create_user("second", "x")["role"] == "user"
     assert (
         store.ensure_service_account("12345678-aaaa-bbbb-cccc-dddddddddddd")["user_id"]
         == service["user_id"]
@@ -98,12 +119,12 @@ def test_accounts_store_service_account_refused_at_password_grant(store):
 
 
 def test_accounts_store_last_admin_cannot_be_demoted_or_removed(store):
-    store.create_user("root", "")
+    store.create_user("root", "x")
     with pytest.raises(AccountsError, match=r"^root is the last admin of box\.$"):
         store.set_role("root", "user")
     with pytest.raises(AccountsError, match=r"^root is the last admin of box\.$"):
         store.remove_user("root")
-    store.create_user("two", "")
+    store.create_user("two", "x")
     store.set_role("two", "admin")
     store.set_role("root", "user")
 
@@ -121,7 +142,7 @@ def test_accounts_store_reset_sets_must_change_and_revokes_tokens(store):
 
 
 def test_accounts_store_remove_revokes_everything(store):
-    store.create_user("root", "")
+    store.create_user("root", "x")
     store.create_user("u", "p")
     token = store.issue_refresh_token("u", "cli", "m")
     key = store.mint_key("u")
@@ -132,7 +153,7 @@ def test_accounts_store_remove_revokes_everything(store):
 
 
 def test_accounts_store_keys_are_hashed_and_revocable_by_name(store):
-    store.create_user("u", "")
+    store.create_user("u", "x")
     key = store.mint_key("u", "ci")
     assert key.startswith("sk-ragon-")
     assert (
@@ -147,9 +168,9 @@ def test_accounts_store_keys_are_hashed_and_revocable_by_name(store):
 
 
 def test_regular_key_inventory_has_only_live_regular_key_metadata(store):
-    root = store.create_user("root", "")
-    member = store.create_user("member", "")
-    store.create_user("removed", "")
+    root = store.create_user("root", "x")
+    member = store.create_user("member", "x")
+    store.create_user("removed", "x")
     root_key = store.mint_key("root", "work")
     member_key = store.mint_key("member", "work")
     store.mint_key("member", "old")
@@ -181,7 +202,7 @@ def test_regular_key_inventory_has_only_live_regular_key_metadata(store):
 
 
 def test_regular_key_inventory_backfills_legacy_rows_with_stable_references(store):
-    store.create_user("member", "")
+    store.create_user("member", "x")
     key = store.mint_key("member", "legacy")
     store.db.executescript(
         "DROP TRIGGER assign_key_reference;"
@@ -239,8 +260,8 @@ def test_accounts_store_audit_lines_carry_no_secret(store, lines):
 
 
 def test_accounts_store_sessions_open_refresh_list_and_revoke(store):
-    alice = store.create_user("alice", "")
-    bob = store.create_user("bob", "")
+    alice = store.create_user("alice", "x")
+    bob = store.create_user("bob", "x")
     token, sid = store.open_session("alice", "cli", "laptop")
     other, other_sid = store.open_session("alice", "cli", "desk")
     bob_token, bob_sid = store.open_session("bob", "cli", "m")
@@ -286,3 +307,24 @@ def test_a_forgejo_client_is_kept_once_and_audited(tmp_path):
     moved = AccountsForgejoClient(record.client_id, record.secret_hash, ("http://b/cb",))
     assert store.put_forgejo_client(node, moved) is True
     assert store.forgejo_client(record.client_id).redirect_uris == ("http://b/cb",)
+
+
+def test_accounts_store_password_change_ends_only_the_internet_sessions(store):
+    """Row 74 security review (PW-31): a password change ends every internet session at once."""
+    from dreamference.accounts.accounts_store import PUBLIC_WEB_MACHINE
+
+    store.create_user("u", "old")
+    internet = store.issue_refresh_token("u", "ragon-web", PUBLIC_WEB_MACHINE)
+    lan = store.issue_refresh_token("u", "ragon-web", "Browser")
+    store.set_password("u", "new")
+    assert not store.refresh_token_valid(internet)
+    assert store.refresh_token_valid(lan)
+
+
+def test_the_internet_machine_name_is_the_one_the_node_sends():
+    from pathlib import Path
+
+    from dreamference.accounts.accounts_store import PUBLIC_WEB_MACHINE
+
+    rust = Path(__file__).resolve().parents[1] / "ragon-rs/web/src/public_front.rs"
+    assert f'pub const PUBLIC_MACHINE: &str = "{PUBLIC_WEB_MACHINE}";' in rust.read_text()

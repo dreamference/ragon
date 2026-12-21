@@ -7,10 +7,17 @@ import io
 import json
 import os
 import re
+import sys
 import tarfile
 from pathlib import Path
 
 import pytest
+
+if sys.platform == "win32":
+    pytest.skip(
+        "the distribution builder runs on the Linux CI runner (fcntl directory lock, O_DIRECTORY)",
+        allow_module_level=True,
+    )
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("bwd", ROOT / "scripts" / "build_wsl_distribution.py")
