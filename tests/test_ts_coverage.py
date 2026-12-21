@@ -84,3 +84,49 @@ def test_unknown_package_fails(tmp_path):
     result = run("ts:nope", report(), tmp_path)
     assert result.returncode == 2
     assert "unknown TypeScript package" in result.stderr
+
+
+def test_empty_and_duplicate_inputs_fail(tmp_path):
+    ui = "/work/x/desktop/ui/src/a.ts"
+    cases = {
+        "null total": {"total": None},
+        "fileless positive total": {"total": entry((3, 5), (0, 0))},
+        "duplicate canonical path": {
+            "total": entry((2, 2), (0, 0)),
+            ui: entry((1, 1), (0, 0)),
+            "C:\\work\\x\\desktop\\ui\\src\\a.ts": entry((1, 1), (0, 0)),
+        },
+    }
+    for name, data in cases.items():
+        result = run("ts:desktop-ui", data, tmp_path)
+        assert result.returncode == 2, name
+        assert "invalid coverage input" in result.stderr, name
+        assert not result.stdout, name
+    assert run("ts:desktop-ui", {"total": entry((0, 0), (0, 0))}, tmp_path).returncode == 0
+
+
+def test_repeated_package_flag_fails(tmp_path):
+    path = tmp_path / "coverage-summary.json"
+    path.write_text(json.dumps(report()))
+    flag = f"ts:desktop-ui={path}"
+    result = subprocess.run(
+        [sys.executable, SCRIPT, "table", "--ts-json", flag, "--ts-json", flag],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "given twice" in result.stderr
+    assert not result.stdout
+
+
+def test_json_scope_python_only_and_mixed(tmp_path):
+    python = str(ROOT / "tests/coverage/python_branch.json")
+    only = subprocess.run(
+        [sys.executable, SCRIPT, "table", "--python-json", python, "--json"],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    assert json.loads(only.stdout)["scope"] == "reported Python files"
+    mixed = run("ts:desktop-ui", report(), tmp_path, "--python-json", python, "--json")
+    assert json.loads(mixed.stdout)["scope"] == "reported files"
