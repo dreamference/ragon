@@ -249,6 +249,7 @@ pub struct Member {
     failures: VecDeque<Instant>,
     over_share: u32,
     memory: Option<u64>,
+    sampled_share_bytes: u64,
     /// What the sidecar says of itself (`GET /status`), shown while it is healthy.
     detail: Option<String>,
     /// Why it was last restarted by the fleet itself (over its share), shown while it runs.
@@ -285,6 +286,7 @@ impl Member {
         self.sup.stop();
         self.pid = None;
         self.memory = None;
+        self.sampled_share_bytes = self.plan.share_bytes;
         self.detail = None;
         self.over_share = 0;
         self.hold = hold;
@@ -361,6 +363,7 @@ impl Fleet {
                     sup.stop();
                 }
                 Member {
+                    sampled_share_bytes: plan.share_bytes,
                     plan,
                     sup,
                     hold,
@@ -716,12 +719,27 @@ impl Fleet {
         if let Some(memory_of) = &self.memory_of {
             for m in &mut self.members {
                 m.memory = m.pid.filter(|_| m.running()).and_then(|pid| memory_of(pid));
+            }
+            // CPU voice can borrow unused private memory from the tier budget. Keep the usual
+            // share for a running peer whose memory could not be sampled.
+            let charged = |m: &Member| m.memory.unwrap_or(m.plan.share_bytes);
+            let total = self.members.iter().filter(|m| m.running()).map(charged).fold(0u64, u64::saturating_add);
+            for m in &mut self.members {
+                let mut share = m.plan.share_bytes;
+                if let (Some(cpu), Some((_, budget)), Some(used)) = (m.plan.cpu_share_bytes, self.budget, m.memory) {
+                    let headroom = (budget << 20).saturating_sub(total.saturating_sub(used));
+                    let cpu = cpu.min(headroom);
+                    if m.plan.id == "voice" && cpu > share && crate::sidecar_run::voice_on_cpu(&m.plan) {
+                        share = cpu;
+                    }
+                }
+                m.sampled_share_bytes = share;
                 match m.memory {
-                    Some(used) if used > m.plan.share_bytes => {
+                    Some(used) if used > share => {
                         m.over_share += 1;
                         if m.over_share >= OVER_SHARE_SAMPLES {
                             // Restarted on the next tick; the kill counts as a failure there.
-                            m.note = Some(format!("restarted: over its memory share ({} of {})", mib(used), mib(m.plan.share_bytes)));
+                            m.note = Some(format!("restarted: over its memory share ({} of {})", mib(used), mib(share)));
                             m.over_share = 0;
                             m.sup.stop();
                             m.sup.resume();
@@ -846,7 +864,7 @@ fn status_line(m: &Member, now: Instant, airgapped: bool) -> String {
             line.push_str(&format!(", port {}", ports.join(" and ")));
         }
         if let Some(used) = m.memory {
-            line.push_str(&format!(", {} of {}", mib(used), mib(m.plan.share_bytes)));
+            line.push_str(&format!(", {} of {}", mib(used), mib(m.sampled_share_bytes)));
         }
         if let Some(note) = &m.note {
             line.push_str(&format!(", {note}"));
@@ -923,6 +941,8 @@ mod tests {
         healthy: bool,
         /// Each start waits for what it is handed (`WouldBlock`, with this reason).
         waits: Option<String>,
+        /// Each start fails (the program cannot be spawned).
+        start_fails: bool,
     }
 
     struct FakeEngine(Script);
@@ -933,6 +953,9 @@ mod tests {
             let mut s = self.0.0.lock().unwrap();
             if let Some(why) = s.waits.clone() {
                 return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, why));
+            }
+            if s.start_fails {
+                return Err(std::io::Error::other("cannot spawn"));
             }
             s.starts += 1;
             s.running = true;
@@ -1185,6 +1208,49 @@ mod tests {
             f.request_start("images");
         }
         assert!(f.member("images").unwrap().failures.is_empty());
+    }
+
+    /// A start that fails is no exit: the exit code of the run before it must not be read again as
+    /// "awaiting setup" or "idle", which would hide the failed start and never count it.
+    #[test]
+    fn a_failed_start_after_exit_78_is_a_failure_not_awaiting_setup() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("matrix", 8448, Tier::Large, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        s.0.lock().unwrap().exit_next = Some(EXIT_CONFIG);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert!(matches!(f.member("matrix").unwrap().hold(), Hold::Config(..)));
+        s.0.lock().unwrap().start_fails = true;
+        now += CONFIG_RECHECK;
+        f.tick(now);
+        let m = f.member("matrix").unwrap();
+        assert_eq!(m.hold(), &Hold::None, "a start that failed is not an exit 78");
+        assert_eq!(m.failures.len(), 1);
+        assert!(f.status_lines(now)[0].contains("restarting in"), "{}", f.status_lines(now)[0]);
+    }
+
+    #[test]
+    fn a_failed_start_after_an_idle_exit_is_a_failure_not_an_idle_stop() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("images", 8768, Tier::Small, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now);
+        s.0.lock().unwrap().exit_next = Some(EXIT_IDLE);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert_eq!(f.member("images").unwrap().hold(), &Hold::Demand);
+        s.0.lock().unwrap().start_fails = true;
+        assert_eq!(f.request_start("images"), Answer::Done);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        let m = f.member("images").unwrap();
+        assert_eq!(m.hold(), &Hold::None, "the request's start failed: it is not an idle stop");
+        assert_eq!(m.failures.len(), 1);
+        assert!(f.status_lines(now)[0].contains("restarting in"), "{}", f.status_lines(now)[0]);
     }
 
     #[test]
@@ -1467,6 +1533,73 @@ mod tests {
         f.tick(now);
         assert_eq!(s.0.lock().unwrap().starts, 2);
         assert_eq!(f.member("images").unwrap().failures.len(), 1);
+    }
+
+    #[test]
+    fn voice_memory_restart_uses_the_backend_and_tier_headroom() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let descriptor = Descriptor::parse(include_str!("../sidecars/voice.json"), "voice").unwrap();
+        let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+        let folders = Folders { install: "/i".into(), data_root: "/d".into(), state: "/d/node".into() };
+        for tier in [Tier::Small, Tier::Large] {
+            let budget = policy.budget_mb(tier);
+            for (backend, used, other, restarts) in [
+                ("cpu", 2204, 1317, false),
+                ("cpu", 2560, 1317, false),
+                ("cpu", 2561, 1317, true),
+                ("vulkan", 1536, 1317, false),
+                ("vulkan", 1537, 1317, true),
+                ("cpu", 2204, budget - 2203, true),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        let mut stream = stream.unwrap();
+                        let mut request = BufReader::new(&stream);
+                        let mut line = String::new();
+                        if request.read_line(&mut line).unwrap() == 0 {
+                            break;
+                        }
+                        assert!(line.starts_with("GET /health HTTP/"));
+                        while line != "\r\n" {
+                            line.clear();
+                            assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                        }
+                        let body = format!(r#"{{"status":"ok","backend":"{backend}"}}"#);
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                    }
+                });
+                let settings = Settings::parse(&format!(r#"{{"voice":{{"ports":{{"http":{}}}}}}}"#, addr.port()), "settings").unwrap();
+                let voice = descriptor.plan(&policy, &settings, tier, &folders).unwrap();
+                let voice_script = healthy_script();
+                let other_script = healthy_script();
+                other_script.0.lock().unwrap().starts = 10;
+                let mut f = fleet(
+                    vec![voice, plan("searxng", 8888, tier, "")],
+                    &[voice_script.clone(), other_script],
+                    Arc::default(),
+                )
+                .with_budget(tier, Some(budget))
+                .with_memory(Arc::new(move |pid| Some(if pid < 1010 { used } else { other } << 20)), Box::new(|| None));
+                if tier == Tier::Small {
+                    assert_eq!(f.request_start("voice"), Answer::Done);
+                }
+                let now = Instant::now();
+                for sample in 0..=OVER_SHARE_SAMPLES {
+                    f.tick(now + sample * MEMORY_SAMPLE);
+                }
+                drop(TcpStream::connect(addr).unwrap());
+                server.join().unwrap();
+                assert_eq!(
+                    voice_script.0.lock().unwrap().starts,
+                    if restarts { 2 } else { 1 },
+                    "{tier:?} tier, {backend}, {used} MiB voice memory, {other} MiB other memory"
+                );
+            }
+        }
     }
 
     #[test]

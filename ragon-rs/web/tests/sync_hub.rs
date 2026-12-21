@@ -96,11 +96,7 @@ async fn ask(server: &Arc<Server>, method: &str, uri: &str, credential: &str, bo
 }
 
 async fn sign_in(server: &Arc<Server>) -> String {
-    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST);
-    let response = server::router(server.clone()).oneshot(login.body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
+    format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 /// A paired sync agent: its id and its `Bearer` credential.
@@ -109,9 +105,10 @@ fn agent(server: &Arc<Server>, name: &str) -> (String, String) {
     (id, format!("Bearer {secret}"))
 }
 
-/// A paired browser: its id and its cookie header.
+/// A paired device that is no agent: its id and its cookie header. Only a Signal bridge's device
+/// cookie opens anything now, so it is named like one.
 fn browser(server: &Arc<Server>, name: &str) -> (String, String) {
-    let (id, token) = auth::add_device(&server.config.state_dir, name).unwrap();
+    let (id, token) = auth::add_device(&server.config.state_dir, &format!("signal-{name}")).unwrap();
     (id, format!("{}={token}", auth::DEVICE_COOKIE))
 }
 
@@ -184,7 +181,7 @@ async fn a_caller_is_an_agent_by_its_secret_and_a_browser_or_the_owner_by_cookie
     let (agent_id, secret) = agent(&server, "laptop");
     let (_, control) = browser(&server, "tablet");
     let (watch_id, watch) = browser(&server, "phone");
-    auth::set_scope(&server.config.state_dir, "phone", auth::Scope::Watch).unwrap();
+    auth::set_scope(&server.config.state_dir, "signal-phone", auth::Scope::Watch).unwrap();
     let caller = |body: &Value| (body["caller"]["agent"].as_bool().unwrap(), body["caller"]["scope"].as_str().unwrap().to_string(), body["caller"]["device"].as_str().unwrap().to_string());
 
     let (status, body) = ask(&server, "GET", "/api/sync/status", &secret, "").await;

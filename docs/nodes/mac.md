@@ -88,6 +88,37 @@ What you see:
 - **`ragon`** on any computer that uses the node prints, when a session starts: `Older-Mac mode: the node's Mac is older Apple silicon, so conversations are limited to 64K tokens of context and answers come more slowly than on an M5.` (the cap is the engine's reported `max_model_len`, else `context_length`, in its `/model_info`; in the `slower` mode the line continues ", and it serves one conversation at a time (a second one waits for the first)."). The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
 - **`ragon web` and the desktop app** show the same label beside the node's name ("Older-Mac mode: 64K context", with ", one conversation at a time" in the `slower` modes; the full sentence on hover), from the file the launcher leaves once it has asked the node (the app reads it after the server has answered, and drops the last start's label first); nothing is shown on a node that does not report it.
 
+## Older Macs: what is measured {#older-mac-quality}
+
+Which Macs are at the full bar, and which are supported with the numbers shown here:
+
+| Mac | Status in 0.9.11 |
+| --- | --- |
+| **M5 class** (M5 Max and M5 Pro, 64 GB or more) | At the full bar. The engine's fast path runs; the reference arm of the older-Mac comparison was measured on an M5 Pro. |
+| **M2 Ultra** (the engine's fallback path, [slower mode](#slower-mode)) | Supported with the measured numbers below. Whether its answers are as good as the M5's is decided by the comparison described next; the table shows what that comparison measured, not a promise. |
+| Other pre-M5 chips (M1 to M4) with at least 48 GB | Admitted on the same fallback path; expected, not proven. No quality figure is claimed for them. |
+
+### The method, in plain words
+
+- **Task set:** the same 39 coding tasks from the SWE-bench Verified benchmark on both Macs, one fixed list, run through the same Ragon agent (the 0.9.9.2 launcher), with the same two tool arms (the shell-function tool arm and the patch-tool-off arm) and the same time limit per task (60 minutes).
+- **What is compared:** the same engine build serves the model on both Macs with the same settings (196,608 tokens of context, two sessions, the sparse drafter head, greedy decoding with no temperature). The only difference is the Mac: an M2 Ultra on its fallback path against an M5 Pro on the fast path. Each task is graded by the benchmark's own tests.
+- **How many runs:** a round is one full pass over the 39 tasks, and counts only if the run ended with exit code 0 and all 39 tasks were graded. Round *k* on one Mac is paired with round *k* on the other. A pair is thrown out if the number of tasks that hit the time limit differs by 2 or more between the two Macs, because that measures speed, not quality. At least 2 valid pairs are needed for a verdict; with fewer the result is INVALID.
+- **What "equal" means:** the M2 Ultra's **mean** number of resolved tasks over the valid pairs is compared with the M5's **minimum**. **Equal** means the mean is at least that minimum; **not equal** means it is 3 or more tasks below; anything between is **inconclusive**. The rule was written before the first round. Tasks that flip between resolved and not resolved, and the time-limit counts, are reported beside it.
+
+### The numbers
+
+Every cell comes from the final result line of a finished night; a cell reads `TBD (night N)` until that night has produced one.
+
+| Measure | M5 Pro (reference, fast path) | M2 Ultra (fallback path) |
+| --- | --- | --- |
+| Valid pairs | TBD (night N) | TBD (night N) |
+| Resolved tasks of 39, per round | TBD (night N) | TBD (night N) |
+| Mean resolved (M2 Ultra) against minimum resolved (M5 Pro) | TBD (night N) | TBD (night N) |
+| Tasks that hit the time limit | TBD (night N) | TBD (night N) |
+| Verdict (equal, inconclusive, not equal, invalid) | TBD (night N) | TBD (night N) |
+
+Older Macs are supported with the numbers above shown as measured, and with the speed difference described under [slower mode](#slower-mode): answers on an M2 Ultra come more slowly than on an M5.
+
 ## Where it is slower today
 
 The tables below show every row; in short:

@@ -637,4 +637,27 @@ mod tests {
         r.set("fetched", Value::str("2026-11-25T12:00:00Z"));
         assert_eq!(prune_after(&r).as_deref(), Some("2026-11-26T12:00:00Z"));
     }
+
+    #[test]
+    fn options_that_need_a_value_or_a_number_say_so() {
+        for flag in ["--jobs-dir", "--offset", "--sandbox", "--ragon", "--permission-profile", "--xcode-select", "--socket", "--job-uid"] {
+            let err = parse(&args(&[flag])).unwrap_err();
+            assert_eq!(err, format!("{flag} needs a value"));
+        }
+        assert_eq!(parse(&args(&["--offset", "x"])).unwrap_err(), "--offset needs a number");
+        assert_eq!(parse(&args(&["--job-uid", "-1"])).unwrap_err(), "--job-uid needs a number");
+        assert_eq!(parse(&args(&["--help"])).unwrap_err(), USAGE);
+        let none = parse(&args(&["--sandbox", "none"])).unwrap();
+        assert!(matches!(sandbox_of(&none), Ok(Sandbox::None)));
+        let seatbelt = parse(&args(&["--sandbox", "seatbelt"])).unwrap();
+        assert!(matches!(sandbox_of(&seatbelt), Ok(Sandbox::Seatbelt)));
+        let un = parse(&args(&["--sandbox", "unelevated", "--ragon", "/r"])).unwrap();
+        match sandbox_of(&un) {
+            Ok(Sandbox::Unelevated { ragon, profile }) => {
+                assert_eq!(ragon, PathBuf::from("/r"));
+                assert_eq!(profile, DEFAULT_PERMISSION_PROFILE);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }

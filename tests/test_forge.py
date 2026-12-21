@@ -2511,7 +2511,7 @@ def test_rows_41_43_57_the_user_bus_is_found_without_a_login_session(monkeypatch
     monkeypatch.setattr(os, "getuid", lambda: 4242, raising=False)
     real_is_dir = Path.is_dir
     monkeypatch.setattr(
-        Path, "is_dir", lambda self: str(self) == "/run/user/4242" or real_is_dir(self)
+        Path, "is_dir", lambda self: self == Path("/run/user/4242") or real_is_dir(self)
     )
     assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == "/run/user/4242"
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))

@@ -202,4 +202,49 @@ mod tests {
         assert!(!dir.join("a.zip").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_refused_and_no_archive_is_left() {
+        let dir = tmp();
+        inputs(&dir);
+        std::os::unix::fs::symlink(dir.join("notices/whisper.cpp.txt"), dir.join("notices/link.txt")).unwrap();
+        let (bin, models, notices) = (dir.join("bin"), dir.join("models"), dir.join("notices"));
+        let mut i = Inputs::new("0.9.11", "windows-x86_64", &bin);
+        i.models = Some(&models);
+        i.notices = Some(&notices);
+        let err = pack(&i, &dir.join("a.zip")).unwrap_err();
+        assert!(err.contains("is a link"), "{err}");
+        assert!(!dir.join("a.zip").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn walk_lists_nested_files_sorted_with_slash_separated_paths() {
+        let dir = tmp();
+        for rel in ["b/z.txt", "a/deep/y.txt", "a/x.txt", "top.txt"] {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let listed: Vec<String> = walk(&dir).unwrap().into_iter().map(|(rel, _)| rel).collect();
+        assert_eq!(listed, ["a/deep/y.txt", "a/x.txt", "b/z.txt", "top.txt"]);
+        assert!(walk(&dir.join("missing")).unwrap_err().contains("could not list"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_name_windows_refuses_is_not_packed() {
+        let dir = tmp();
+        inputs(&dir);
+        std::fs::write(dir.join("notices/nul.txt"), b"x").unwrap();
+        let (bin, models, notices) = (dir.join("bin"), dir.join("models"), dir.join("notices"));
+        let mut i = Inputs::new("0.9.11", "windows-x86_64", &bin);
+        i.models = Some(&models);
+        i.notices = Some(&notices);
+        let err = pack(&i, &dir.join("a.zip")).unwrap_err();
+        assert!(err.contains("cannot be placed on a node"), "{err}");
+        assert!(!dir.join("a.zip").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

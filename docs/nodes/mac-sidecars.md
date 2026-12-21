@@ -11,7 +11,7 @@ On macOS every sidecar runs natively. There is no Docker Desktop and no Linux vi
 | Speech-to-text | the speech model on the CPU, so it takes no GPU time or memory from the engine |
 | Forge | the project's own signed build of Forgejo with SQLite, its data under the node's data folder |
 
-Each sidecar is a LaunchDaemon of the node's role account, with a memory limit and a restart rule. `ragon node status` reads their state from launchd.
+Each sidecar is a LaunchDaemon of the node's role account, with a memory limit and a restart rule. `ragon server status` prints one `sidecar:` line for each.
 
 ## Local Network approval
 
