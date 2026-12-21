@@ -163,4 +163,14 @@ mod tests {
         assert!(matches!(Forge::Codeberg.parse("[]"), Err(EngineError::Parse(_))));
         assert!(matches!(Forge::Codeberg.parse("<html>"), Err(EngineError::Parse(_))));
     }
+    #[test]
+    fn only_codeberg_treats_the_rate_limit_notice_as_a_refusal() {
+        let notice = "Search and filtering is seeing a high influx of requests, try later";
+        assert!(matches!(
+            Forge::Codeberg.parse(notice),
+            Err(EngineError::Refused { retry_after: None })
+        ));
+        // GitLab never sends it: the same text is just an unparsable body.
+        assert!(matches!(Forge::GitLab.parse(notice), Err(EngineError::Parse(_))));
+    }
 }

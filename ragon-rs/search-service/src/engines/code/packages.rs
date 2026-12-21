@@ -230,4 +230,17 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].content.is_empty());
     }
+    #[test]
+    fn lib_rs_has_no_second_page_and_others_page_through() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        assert!(Package::LibRs.request(&test_query("serde", 2), &ctx).unwrap().is_none());
+        let (_, p) = pairs(Package::LibRs.request(&test_query("serde", 0), &ctx).unwrap().unwrap());
+        assert!(has(&p, "q", "serde"));
+        let (path, p) = pairs(Package::Packagist.request(&test_query("a b", 3), &ctx).unwrap().unwrap());
+        assert_eq!(path, "packagist.org/search.json");
+        assert!(has(&p, "q", "a b") && has(&p, "page", "3") && has(&p, "per_page", "10"));
+        let (path, p) = pairs(Package::Hex.request(&test_query("plug", 2), &ctx).unwrap().unwrap());
+        assert_eq!(path, "hex.pm/api/packages");
+        assert!(has(&p, "search", "plug") && has(&p, "page", "2") && has(&p, "sort", "downloads"));
+    }
 }
