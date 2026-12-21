@@ -10,6 +10,8 @@
  "accounts.max-sessions": "node.user.limits.sessions",
  "accounts.max-tokens-per-day": "node.user.limits.tokensPerDay",
  "accounts.open-invites": "node.user.invites",
+ "accounts.purge-removed": "node.user.purge",
+ "accounts.remove-group": "node.group.remove",
  "audit.action": "audit.search.action",
  "audit.node": "audit.search.node",
  "audit.result": "audit.search.result",
@@ -30,7 +32,9 @@
  "dashboard.version": "fact.dashboard.version",
  "forge.role": "fact.forge.role",
  "forge.service-state": "fact.forge.service-state",
+ "forge.turn-on": "forge.on",
  "keys.metadata": "keys",
  "models.model-name": "main-model.set",
+ "nodes.remove": "node.remove",
  "sidecars.current-mode": "fact.sidecars.mode"
 }
