@@ -857,13 +857,17 @@ mod tests {
         let mut stale = Bindings::load(&dir);
         let mut other = Bindings::load(&dir);
         assert!(other.remove("telegram", "1"));
+        other.bind("discord", "9", bound("discord:9"));
         other.save(&dir).unwrap();
         stale.bind("kakao", "k", bound("kakao:k"));
+        stale.bind("telegram", "3", bound("telegram:3"));
         stale.save(&dir).unwrap();
         let loaded = Bindings::load(&dir);
         assert!(loaded.get("telegram", "1").is_none(), "the other writer's removal must survive");
         assert!(loaded.get("telegram", "2").is_some());
         assert!(loaded.get("kakao", "k").is_some());
+        assert!(loaded.get("telegram", "3").is_some(), "the stale writer's own new binding is kept");
+        assert!(loaded.get("discord", "9").is_some(), "the other writer's concurrent addition survives");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
