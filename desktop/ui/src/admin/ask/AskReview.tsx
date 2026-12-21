@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Confirmation, Once } from "../ActionForm";
 import { en } from "../english";
-import { needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Session } from "../transport";
+import { AskModeUnknownError, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Session } from "../transport";
 import type { AskActionPort, AskProposal, AskTicket } from "./port";
 import { pageFields, resolveProposal, reviewRows } from "./resolve";
 import { screenText, type ProposalState } from "./session";
@@ -55,6 +55,8 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   const [undo, setUndo] = useState<AskProposal>();
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState<"pending" | "failed">();
+  // The node's mode could not be read before a review or a run: nothing was sent; the card stays to try again.
+  const [unreached, setUnreached] = useState(false);
   const running = useRef(false);
 
   // A newer question, page or node ended this proposal: give its open ticket back to the primary.
@@ -151,11 +153,13 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     if (!actions || checking || running.current) return;
     setChecking(true);
     try {
+      setUnreached(false);
       const answer = await actions.review(proposal, words);
       if ("refused" in answer) setRefused(true);
       else setTicket(answer);
-    } catch {
-      setRefused(true);
+    } catch (error) {
+      if (error instanceof AskModeUnknownError) setUnreached(true);
+      else setRefused(true);
     } finally { setChecking(false); }
   }
 
@@ -193,7 +197,14 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       if (answer.once) setOnce(answer.once);
       onState("done", t("admin.ask.review.result", { node: target.name, summary }));
       setSubmitting(false);
-    } catch {
+    } catch (error) {
+      if (error instanceof AskModeUnknownError) {
+        // Nothing went out: the ticket stays and the same confirmation can be tried again.
+        running.current = false;
+        setSubmitting(false);
+        setUnreached(true);
+        return;
+      }
       setSubmitting(false);
       setTicket(undefined);
       setResult({ summary: en.failed, node: target.name, failed: true });
@@ -226,6 +237,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     </div>
     {cancelling && <p className="ask-note" role="status" data-testid="ask-review-cancelling">
       {t(cancelling === "pending" ? "admin.ask.review.cancelling" : "admin.ask.review.cancelFailed")}</p>}
+    {unreached && <p className="ask-note" role="status" data-testid="ask-review-unreached">{t("admin.ask.review.modeUnknown")}</p>}
     <p className="ask-note">{t("admin.ask.review.noChatConfirm")}</p>
     {ticket && <Confirmation action={action} inputs={inputs} node={target} accounts={session.accounts}
       stepUp={stepUp || ticket.stepUp === true} box busy={submitting || cancelling === "pending"} fields={fields}

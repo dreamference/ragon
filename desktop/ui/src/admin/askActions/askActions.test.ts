@@ -278,7 +278,7 @@ describe("the production transport and AskActionPort adapter", () => {
     const seen: Record<string, unknown>[] = [];
     const transport = await connectAdmin(async message => {
       const fields = message as Record<string, unknown>;
-      if (fields.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] } };
+      if (fields.type === "admin/nodes") return { status: 200, body: { primary: NODE, askMode: "acting", nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] } };
       if (fields.type === "admin/catalogue") return {
         status: 200,
         body: {
@@ -498,7 +498,7 @@ describe("the production transport and AskActionPort adapter", () => {
       const parsedBody = typeof init.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : null;
       calls.push({ url, method: init.method ?? "GET", headers, body: parsedBody });
       if (url === "/api/admin/nodes") {
-        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] }) };
+        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, askMode: "acting", nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] }) };
       }
       if (url === "/api/admin/catalogue") {
         return {
@@ -617,7 +617,7 @@ describe("the production transport and AskActionPort adapter", () => {
 
   it("rv4 (production operation parser and job outcomes): decodes failed fleet.run, interrupted diag.bundle, unknown state, and nonterminal operations through production transport", async () => {
     const jobReply = (record: Record<string, unknown>) => async (message: Record<string, unknown>) => {
-      if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }] } };
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, askMode: "acting", nodes: [{ id: NODE, name: "studio" }] } };
       if (message.type === "admin/catalogue") {
         return {
           status: 200,
@@ -787,7 +787,7 @@ describe("the production transport and AskActionPort adapter", () => {
       const headers = Object.fromEntries(new Headers(init.headers as HeadersInit | undefined).entries());
       calls.push({ url, method: init.method ?? "GET" });
       if (url === "/api/admin/nodes") {
-        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, nodes: [{ id: NODE, name: "studio" }] }) };
+        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, askMode: "acting", nodes: [{ id: NODE, name: "studio" }] }) };
       }
       if (url === "/api/admin/catalogue") {
         return {

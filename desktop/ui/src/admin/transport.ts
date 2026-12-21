@@ -47,6 +47,31 @@ import {
  */
 export type AskMode = "acting" | "advisor";
 
+/**
+ * An Ask message that acts or controls an action (review, cancel, a reviewed run or step-up): only an acting node
+ * is sent one. Questions and the reference (`askAdmin`, `adminReference`) are not acting messages.
+ */
+export function isAskActing(message: { type: string } & Record<string, unknown>): boolean {
+  if (message.type === "admin/v1/askReview" || message.type === "admin/v1/askCancel") return true;
+  return (message.type === "admin/run" || message.type === "admin/stepUp") && message.ask !== undefined;
+}
+
+/** An Ask request refused on the page because the node is an advisor (nothing was sent). */
+export class AskAdvisorError extends Error {
+  readonly refused = "ask_advisor";
+  constructor() {
+    super("ask_advisor");
+  }
+}
+
+/** An Ask request held back because the node's mode could not be read (nothing was sent; it may be tried again). */
+export class AskModeUnknownError extends Error {
+  readonly refused = "ask_mode_unknown";
+  constructor() {
+    super("ask_mode_unknown");
+  }
+}
+
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
 export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
@@ -235,8 +260,11 @@ export interface AdminTransport {
   /** Ask's mode on the node, as last read (at connect, before a card sends, or from an `ask_advisor` refusal). */
   askMode?(): AskMode;
   watchAskMode?(listener: () => void): () => void;
-  /** Reads the node's Ask mode again; a failed read answers `advisor` (nothing is sent on it). */
-  refreshAskMode?(): Promise<AskMode>;
+  /**
+   * Reads the node's Ask mode again. A failed read answers `unknown` and leaves the last reading as it was:
+   * nothing Ask acts on is sent on it, and it is never taken as the node's answer (a cancel is not acknowledged).
+   */
+  refreshAskMode?(): Promise<AskMode | "unknown">;
   /** The Ask Ragon box: the primary resolves a proposal into a single-use review (ADMIN_UI §18.2). */
   askReview?(proposal: AskReviewRequest): Promise<AskReview | AskRefusal>;
   /** The administrator dismissed a review: returns the server's acknowledgement and ticket state. */
