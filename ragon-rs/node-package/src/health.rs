@@ -356,6 +356,7 @@ mod tests {
         let file = probe.state().unwrap().unwrap();
         assert_eq!(file.text, "{\"a\":1}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn state_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-health-{}-{}", std::process::id(), crate::unique_suffix()));
