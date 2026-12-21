@@ -535,17 +535,17 @@ jobs:
           test -x "$RAGON_SANDBOX_TEST"
           RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
             ~/.cargo/bin/cargo test --release --manifest-path "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
-      # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
-      # package settings, so they build only as members of it. The build and the steps above are
+      # Leaf crates no workspace member depends on. Some inherit the Codex workspace's
+      # package settings and build only as members of it. The build and the steps above are
       # done, so this step lists them as members of the export's workspace (the lockfile may gain
       # their entries; no later step reads it) and tests them there.
       - name: Test the leaf ragon-rs crates
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
-          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",|' Cargo.toml
+          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",\n    "ragon/watchdog",|' Cargo.toml
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service
+            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service -p ragon-primary-watchdog
       # The sign-in and Account pages in a real Chromium against a real `ragon web` and the real
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
       # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
