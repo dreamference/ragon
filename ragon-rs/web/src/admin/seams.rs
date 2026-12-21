@@ -281,7 +281,7 @@ mod gap_tests {
         assert_eq!(fleet.nodes().len(), 1);
         assert_eq!(fleet.nodes()[0].id, "n1");
         assert_eq!(fleet.primary().as_deref(), Some("n1"));
-        assert!(fleet.tagged_nodes("any", std::path::Path::new("/nonexistent/tags.json")).is_none());
+        assert_eq!(fleet.tagged_nodes("any", std::path::Path::new("/nonexistent/tags.json")), Some(Vec::new()), "no tag store: no node carries a tag");
     }
 
     #[test]
