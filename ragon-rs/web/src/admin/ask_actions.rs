@@ -861,6 +861,48 @@ impl Desk {
     }
 }
 
+/// A prerequisite that cannot be satisfied by typing a confirmation into the review.
+fn unavailable(server: &Server, caller: &Caller, action: &str, risk: &str) -> Option<(&'static str, &'static str)> {
+    if !caller.owner && super::needs_step_up(action, risk, caller.reach)
+        && !server.admin.parts().step_up.has_password(&caller.user_id)
+    {
+        return Some(("no_password", "Set a password for your account before reviewing this action."));
+    }
+    if matches!(action, "cert.renew" | "cert.revoke") {
+        return Some(("cert_lifecycle_unavailable", super::CERT_LIFECYCLE_UNAVAILABLE_REASON));
+    }
+    None
+}
+
+/// Check the proposal against live inventory after inference and before creating a conversation review.
+/// The ticket route and normal submission still perform their own checks when the user confirms.
+pub(super) fn preflight(server: &Server, caller: &Caller, proposed: &super::ask::Proposed) -> Result<(), &'static str> {
+    let parts = server.admin.parts();
+    let fleet = parts.fleet.as_ref();
+    let selected = fleet.reviewed_node(&proposed.node).ok_or("The selected node is no longer available.")?;
+    let target = if super::is_accounts_action(&proposed.action) {
+        if caller.owner {
+            return Err("Turn on accounts before reviewing this action.");
+        }
+        super::authoritative_primary(fleet).ok_or("The primary node is unavailable.")?
+    } else {
+        selected.id
+    };
+    let effective = super::resolve(server, caller, &proposed.action, &proposed.inputs);
+    if let Some((_, message)) = unavailable(server, caller, &proposed.action, &effective.risk) {
+        return Err(message);
+    }
+    let catalogue = &server.policy.admin_actions;
+    let picks = live_picks(catalogue, &proposed.action, &proposed.inputs, fleet, &target)
+        .ok_or("The selected nodes could not be verified.")?;
+    if proposed.action == "fleet.run" {
+        resolve_fleet_members(server, fleet, &proposed.inputs).map_err(|_| "The selected fleet members could not be verified.")?;
+    } else {
+        list_members(server, fleet, &picks).map_err(|_| "The selected nodes could not be verified.")?;
+    }
+    Ok(())
+}
+
 /// `admin/askReview`: the box's proposal, resolved and bound here, answered with what the trusted
 /// page shows and the phrase it makes the administrator type.
 pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> Response {
@@ -1000,6 +1042,12 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
         return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
     };
+    if let Some((code, message)) = unavailable(server, caller, &action, &risk) {
+        write(&asked, &target, selected_audit, &action, shown, &risk, &format!("refused: {code}"));
+        let status = if code == "no_password" { StatusCode::FORBIDDEN } else { StatusCode::SERVICE_UNAVAILABLE };
+        let key = if code == "no_password" { text::NEEDS_PASSWORD } else { text::NOT_READY };
+        return failure(status, key, json!({ "refused": code, "detail": message }));
+    }
     let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
     let step_up = super::needs_step_up(&action, &risk, caller.reach);
     let id = new_ticket_id();

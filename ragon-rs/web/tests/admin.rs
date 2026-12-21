@@ -1573,6 +1573,33 @@ async fn the_step_up_route_says_why_a_password_was_not_accepted_and_mints_nothin
 }
 
 #[tokio::test]
+async fn ask_checks_password_availability_before_offering_or_issuing_a_review() {
+    let (model, _) = local_model(r#"{"answer":"Review it.","propose":{"action":"node.remove","inputs":{"name":"attic","wipe":true}}}"#).await;
+    let env = env_with_model("ask-password-preflight", true, &[], Some(model)).await;
+    real_step_up(&env);
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["has_password"] = json!(false);
+    let inputs = json!({ "name": "attic", "wipe": true });
+    let words = "Wipe this node.";
+    let proposal = ask(json!({ "node": N2, "page": "nodes", "question": words }));
+    let ticket = Spec::post("v1/assistant/reviews", json!({ "node": N1, "action": "node.remove", "inputs": inputs, "words": words }));
+    let (status, body) = send(&env, &proposal).await;
+    assert_eq!(status, StatusCode::OK);
+    let reply = json_of(&body);
+    assert_eq!(reply["refused"], true);
+    assert!(reply["summary"].as_str().unwrap().contains("Set a password"));
+    assert!(reply["review"].is_null());
+    let (status, body) = send(&env, &ticket).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json_of(&body)["refused"], "no_password");
+    assert_eq!(last_audit(&env)["result"], "refused: no_password");
+
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["has_password"] = json!(true);
+    let (status, body) = send(&env, &ticket).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_of(&body)["stepUp"], true);
+}
+
+#[tokio::test]
 async fn an_account_whose_profile_says_it_has_no_password_cannot_step_up() {
     let env = env("t7-bare", true, &[]).await;
     real_step_up(&env);
