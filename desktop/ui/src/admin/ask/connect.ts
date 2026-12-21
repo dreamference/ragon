@@ -31,7 +31,7 @@ export function actingOnly(port: AskActionPort, transport: AdminTransport): AskA
     if (transport.askMode?.() !== "acting") return "advisor";
     return transport.refreshAskMode ? await transport.refreshAskMode() : "advisor";
   };
-  const { cancel } = port;
+  const { cancel, discard } = port;
   return {
     async review(proposal, words) {
       const now = await mode();
@@ -44,11 +44,19 @@ export function actingOnly(port: AskActionPort, transport: AdminTransport): AskA
       return port.execute(request, ticket, typed, proof);
     },
     ...(cancel && {
-      async cancel(ticket) {
+      async cancel(ticket, review) {
         const now = await mode();
         if (now === "unknown") throw new AskModeUnknownError();
         // An advisor node holds no review a kept ticket could still run (it refuses every Ask step).
-        if (now === "acting") await cancel(ticket);
+        if (now === "acting") await cancel(ticket, review);
+      },
+    }),
+    // Discard before a ticket exists: the primary ends the review itself, and the card waits for its answer.
+    ...(discard && {
+      async discard(review, intent) {
+        const now = await mode();
+        if (now === "unknown") throw new AskModeUnknownError();
+        if (now === "acting") await discard(review, intent);
       },
     }),
   };

@@ -16,6 +16,7 @@ vi.mock("./askSwitch", () => ({
 
 const NODE = "11111111-1111-4111-8111-111111111111";
 const TICKET = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const REVIEW = "rv-0123456789abcdef";
 const REMOVE = { node: NODE, action: "node.user.remove", inputs: { name: "ana" } };
 const ASKED = { ...REMOVE, ask: { ticket: TICKET, idempotencyKey: "0123456789abcdef0123456789abcdef" } };
 const HELD = { ticket: TICKET, target: { id: NODE, name: "studio" }, risk: "danger" as const };
@@ -56,6 +57,9 @@ const operations: Record<string, (transport: AdminTransport) => Promise<unknown>
   "box confirm": transport => connectAsk(transport).actions!.execute(REMOVE, HELD, "ana"),
   "box confirm with a step-up": transport => connectAsk(transport).actions!.execute(REMOVE, HELD, "ana", "password"),
   "box cancel": transport => connectAsk(transport).actions!.cancel!(HELD),
+  "box cancel naming its review": transport => connectAsk(transport).actions!.cancel!(HELD, REVIEW),
+  "box discard before a ticket": transport => connectAsk(transport).actions!.discard!(REVIEW, true),
+  "box discard of a replaced card": transport => connectAsk(transport).actions!.discard!(REVIEW),
   "adapter review": transport => createAskActionPort(transport).review(REMOVE, "Remove ana."),
   "adapter confirm": transport => createAskActionPort(transport).execute(REMOVE, HELD, "ana", "password"),
   "adapter cancel": transport => createAskActionPort(transport).cancel!(HELD),
