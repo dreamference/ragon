@@ -1463,7 +1463,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);
       if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
-      if (send === webAdminMessage) {
+      // The page's own send, not the wrapper above: the browser downloads over its own route.
+      if (sendRaw === webAdminMessage) {
         return webDownloadBundle(node, jobId);
       }
       const body = successful(await send({ type: "admin/bundleDownload", node, job: jobId }));
