@@ -1,6 +1,6 @@
 """Nightly Windows speed digest line: compare two consecutive three-bar reports, flag a drop over 5 %.
 
-A report is a JSON object: ``box``, ``prompt_set``, ``date`` and ``bars`` with the three bars
+A report is a JSON object: ``box``, ``prompt_set``, ``date``, ``rows`` and ``bars`` with the three bars
 ``first_word_s`` (time to first word on long prompts, seconds, lower is better), ``writing_tps``
 (steady generation, tokens/s, higher is better) and ``sessions_tps`` (several sessions at once,
 total tokens/s, higher is better).
@@ -9,7 +9,9 @@ Only two reports of the same box and the same prompt set are compared. A bar tha
 not a positive finite number, or whose reports do not match is shown as UNMEASURED with its reason,
 never as a pass. A bar worse than the previous night by MORE than 5 % is flagged; exactly 5 % is
 not (exact decimals, no float rounding). Reads stored files only. A missing file or a stored null leaves
-every bar UNMEASURED. Both the flat form above and the #313 record of scripts/decode_speed.py
+every bar UNMEASURED. Both the flat form above, which must carry ``rows`` (the row each scalar was read from, per bar,
+equal to the selected row on both nights; a scalar report without it, such as the selector-free
+output of ``decode_speed.py --digest``, is UNMEASURED), and the #313 record of scripts/decode_speed.py
 (``machine_id``, ``prompts_sha256``, bars ``ttft_long_s``, ``steady_tok_s``, ``concurrent_tok_s``
 as maps) are read. The nightly input is the RAW #313 arm, not ``decode_speed.py --digest`` (its
 scalars drop the chosen rows): ``--prompt-tokens`` (default 32768) and ``--sessions`` (default 4)
@@ -95,7 +97,16 @@ def _pick(previous: dict[str, Any], current: dict[str, Any], bar: str, select: d
         old = next(v for k, v in old.items() if str(k) == row)
         new = next(v for k, v in new.items() if str(k) == row)
         return _positive(old), _positive(new), row, None
-    return _positive(old), _positive(new), None, None
+    # a flat scalar is a number whose source row is unknown unless the report records it: the
+    # ``rows`` map must name, per bar, exactly the row selected here (no map: no verdict)
+    for side, report in (("previous", previous), ("current", current)):
+        recorded = report.get("rows")
+        got = recorded.get(bar) if isinstance(recorded, dict) else None
+        if got is None:
+            return None, None, None, f"no row provenance in the {side} report (flat scalar)"
+        if str(got) != select[bar]:
+            return None, None, None, f"{side} report is row {got}, not the selected {select[bar]}"
+    return _positive(old), _positive(new), select[bar], None
 
 
 def compare(
