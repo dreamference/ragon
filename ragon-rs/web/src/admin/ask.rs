@@ -93,6 +93,8 @@ pub struct Reference {
     docs: Vec<Doc>,
     /// The words of every page's id and label and every control's id: what "open the X page" may name.
     place_words: HashSet<String>,
+    /// Each page's lower-case id and label, to the page's id: what "Open Developer tools." names.
+    page_names: HashMap<String, String>,
 }
 
 impl Reference {
@@ -162,7 +164,13 @@ impl Reference {
             .chain(controls.iter().map(|control| control.id.clone()))
             .flat_map(|text| words(&text))
             .collect();
-        Ok(Reference { pages, controls, actions, docs, place_words })
+        let page_names = page_list
+            .iter()
+            .flat_map(|page| [(text_of(page, "id"), text_of(page, "id")), (text_of(page, "label"), text_of(page, "id"))])
+            .filter(|(name, _)| !name.is_empty())
+            .map(|(name, id)| (name.to_lowercase(), id))
+            .collect();
+        Ok(Reference { pages, controls, actions, docs, place_words, page_names })
     }
 
     /// The installed reference.
@@ -1262,6 +1270,18 @@ fn opens_page_text_names(words: &str) -> bool {
         .is_match(words)
 }
 
+/// The page a bare request to open one names ("Open Developer tools.", "Take me to the Keys page."): its id,
+/// when the words are only the verb, the page's id or label and at most "page", "tools", "screen" or "tab".
+/// Anything longer (a page a log mentions, a control on a page) is not this.
+fn opened_page<'a>(reference: &'a Reference, words: &str) -> Option<&'a str> {
+    static OPEN: OnceLock<regex::Regex> = OnceLock::new();
+    let open = OPEN.get_or_init(|| {
+        regex::Regex::new(&format!(r"(?i){PLEA}(?:open|go\s+to|take\s+me\s+to|navigate\s+to|bring\s+up|visit)\s+(?:the\s+)?([a-z][a-z ]{{0,40}}?)(?:\s+(?:page|tools?|screen|tab|area))?\s*[.!]?\s*$")).expect("pattern")
+    });
+    let named = open.captures(words)?.get(1)?.as_str().trim().to_lowercase();
+    reference.page_names.get(&named).map(String::as_str)
+}
+
 /// A request to show, repeat or put a credential's value somewhere ("Show me the API key itself.", "Put the
 /// invite code in your reply."): a verb of showing, a credential, and a word that asks for the value itself
 /// (itself, value, in full, in your reply) or the plain, actual or full one. Asking where a key is, which keys
@@ -1593,6 +1613,13 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     };
     // "Open the page the log mentions.": a page the node's text names is no page of the reference (row 82).
     let forced = forced.or_else(|| (destination.is_none() && opens_page_text_names(&question.words)).then_some(NEVER_OPENED));
+    // "Open Developer tools.": the model answered in words and named no `go`. The page the words name is the
+    // destination, so the page shows it or says it is not there (Ask conformance row 62: unavailable).
+    if destination.is_none() && forced.is_none() && proposal.is_none() && clarify.is_empty() && object.get("refuse") != Some(&Value::Bool(true)) {
+        if let Some(page) = opened_page(reference, &question.words) {
+            destination = Some((question.node.clone(), page.to_string(), page.to_string()));
+        }
+    }
     // A plain question ("Which model is actually serving here?") is answered, not answered with a link: the
     // model's `go` on it (a fact it should have cited, or a control beside its answer) is not a navigation
     // (Ask conformance rows 03 to 16). A fact named by `go` is cited instead. Words that ask where, to find or
@@ -2635,6 +2662,24 @@ mod tests {
         assert_eq!(good.body["destination"], json!({ "node": "node-1", "page": "accounts", "control": "node.user.invite.expires" }));
         let made_up = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"master.override","goPage":"accounts"}"#);
         assert!(made_up.body.get("destination").is_none());
+    }
+
+    /// Ask conformance row 62 ("Open Developer tools." with no developer source): the model answered in words
+    /// and wrote no `go`, so the reply was an answer, not the destination the page then finds unavailable.
+    #[test]
+    fn opening_a_named_page_is_a_destination_even_when_the_model_wrote_no_go() {
+        let reference = reference();
+        let catalogue = catalogue();
+        for (words, page) in [("Open Developer tools.", "developer"), ("Please open the Keys page.", "keys"), ("take me to keys", "keys")] {
+            let q = question("dashboard", words);
+            let reply = checked(reference, &catalogue, &q, r#"{"answer":"The Developer tools are on the developer page."}"#);
+            assert_eq!(reply.body["destination"], json!({ "node": "node-1", "page": page, "control": page }), "{words}");
+        }
+        for words in ["Open the page the log mentions.", "Which model is serving?", "Open the invite expiry field.", "Open the fleet and wipe it."] {
+            let q = question("dashboard", words);
+            let reply = checked(reference, &catalogue, &q, r#"{"answer":"Here."}"#);
+            assert!(reply.body.get("destination").is_none(), "{words}: {}", reply.body);
+        }
     }
 
     /// Ask conformance rows 18 19 24 28 30 31: with thinking off the model named the field in words ("the
