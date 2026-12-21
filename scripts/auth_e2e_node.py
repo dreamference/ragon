@@ -593,6 +593,22 @@ def cmd_forgejo(run: Run) -> None:
     )
 
 
+def night_outcome_ok(record: dict[str, Any], branch_exists: bool) -> tuple[bool, str]:
+    """Whether a finished `ragon night run` record is a success: `done` with its night/<id> branch,
+    or `no-change` (the run's own name for a clean exit that left the repository unchanged, no
+    branch) whose recorded reply says ok. A time-out is also recorded as `no-change`, with no reply."""
+    status = record.get("status")
+    result = record.get("result") if isinstance(record.get("result"), dict) else {}
+    if status == "done":
+        return (branch_exists, "done with a branch" if branch_exists else "done without its branch")
+    if status == "no-change":
+        reply = str(result.get("last_message") or "")
+        if branch_exists:
+            return (False, "no-change but a branch is left")
+        return ("ok" in reply.lower(), "no-change with a reply" if "ok" in reply.lower() else "no-change without an ok reply")
+    return (False, f"status {status!r}")
+
+
 def cmd_night(run: Run) -> None:
     """Queues a Night Shift task as the test user in the run's own queue; the record names U."""
     repo = run.dir / "repo"
@@ -641,6 +657,26 @@ def cmd_night(run: Run) -> None:
     )
     say(show.stdout)
     check(f"Queued by: {run.user}" in show.stdout, "ragon night show names the test user")
+    # The run itself (audit row 159): the real `ragon night run` -> `ragon exec` against the run's
+    # own signed-in home and the real gate, not a stand-in that prints two JSON events.
+    ran = subprocess.run(
+        ["ragon", "night", "run"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=LOCAL_TURN_TIMEOUT_S,
+        check=False,
+    )
+    say(ran.stdout[-2000:] + ran.stderr[-2000:])
+    check(ran.returncode == 0, f"ragon night run exits 0 ({ran.returncode})")
+    record = json.loads(next(p for p in sorted((run.dir / "home" / "night").rglob("*.json")) if p.stem == task_id).read_text())
+    check(record.get("status") not in ("queued", "failed"), f"the task left the queue after the run and did not fail (status {record.get('status')!r})")
+    branches = subprocess.run(
+        ["git", "branch", "--list", f"night/{task_id}"], cwd=repo, capture_output=True, text=True, env=env, timeout=60, check=False
+    ).stdout
+    ok, why = night_outcome_ok(record, bool(branches.strip()))
+    check(ok, f"the run left its night/<id> branch or a successful branchless reply ({why})")
     subprocess.run(
         ["ragon", "night", "drop", task_id],
         cwd=repo,
@@ -854,7 +890,12 @@ def cmd_web(run: Run) -> None:
         "GET", f"{WEB}/ragon/v1/users/me/keys", bearer=str(token), headers={"Cookie": cookie}
     )
     check(status == 200, "the Account page's key list answers 200")
-    status, _, _ = run.http("GET", f"{WEB}/ragon/v1/users/me", bearer=tampered(str(token)))
+    # The same signed-in browser context as the positive control above: without the cookie the outer
+    # web guard answers 401 before the request reaches the accounts service (server.rs), so a bare
+    # request would pass whatever the accounts service does with the bearer.
+    status, _, _ = run.http(
+        "GET", f"{WEB}/ragon/v1/users/me", bearer=tampered(str(token)), headers={"Cookie": cookie}
+    )
     check(status == 401, f"the Account API refuses a tampered token ({status})")
 
 
@@ -891,7 +932,7 @@ def cmd_local_read(run: Run) -> None:
     requests = [
         {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "auth-e2e", "version": "1"}}},
         {"method": "initialized"},
-        {"id": 2, "method": "account/read", "params": {"refreshToken": False}},
+        {"id": 2, "method": "account/read", "params": {"refreshToken": True}},
     ]
     proc = subprocess.run(
         ["ragon", "app-server"],
@@ -906,6 +947,9 @@ def cmd_local_read(run: Run) -> None:
     result = account_read_answer(proc.stdout)
     check(result is not None, "account/read answers with a result, not an error")
     check(bool((result or {}).get("account")), "account/read names the signed-in account")
+    account = (result or {}).get("account") or {}
+    identity = account.get("email") or account.get("username")
+    check(identity == run.user, f"account/read names the run's own user, not another ({identity!r} vs {run.user!r})")
     # One turn in the same home: the request routing (the model provider's half of patch 0046) runs
     # only when a request goes to the model, never on the account read alone.
     last = home / "last.txt"

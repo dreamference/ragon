@@ -1974,4 +1974,49 @@ mod tests {
             Err(DenyReason::TurnEnded)
         );
     }
+
+    #[test]
+    fn every_submission_kind_has_its_stable_approval_category_and_grant_rides_under_submit() {
+        let categories: Vec<_> = [
+            SubmissionKind::Submit,
+            SubmissionKind::Purchase,
+            SubmissionKind::Send,
+            SubmissionKind::Delete,
+            SubmissionKind::GrantAccess,
+        ]
+        .into_iter()
+        .map(SubmissionKind::approval_category)
+        .collect();
+        assert_eq!(categories, ["submit", "purchase", "send", "delete", "grant"]);
+    }
+
+    #[test]
+    fn a_mutation_key_needs_a_real_origin_and_canonicalises_it() {
+        assert!(ApprovalKey::mutation("not an origin", "submit").is_none());
+        assert!(ApprovalKey::mutation("", "submit").is_none());
+        assert_eq!(
+            ApprovalKey::mutation("https://Example.com:443", "send"),
+            ApprovalKey::mutation("https://example.com", "send")
+        );
+        assert_ne!(
+            ApprovalKey::mutation("https://example.com", "send"),
+            ApprovalKey::mutation("https://example.com", "delete")
+        );
+    }
+
+    #[test]
+    fn a_download_prompt_without_type_or_size_has_no_detail_and_cleans_the_file_name() {
+        let prompt = ApprovalPrompt::download_file(
+            "https://example.com",
+            "a\u{202e}b\nc\u{7}.txt",
+            "https://example.com/x",
+            Some(""),
+            None,
+            &policy(ApprovalLifetime::Turn, false),
+        )
+        .unwrap();
+        let message = prompt.message();
+        assert_eq!(message, "download from https://example.com: ab c.txt <- https://example.com/x");
+        assert!(!message.contains('('));
+    }
 }

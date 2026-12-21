@@ -200,13 +200,20 @@ fn decode_single_entity(entity: &str) -> Option<String> {
 pub(super) fn clean_html_text(raw: &str, max_chars: usize) -> String {
     let mut stripped = String::with_capacity(raw.len());
     let mut in_tag = false;
-    for ch in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
-            '<' => {
+            // A `<` that cannot start a tag ("5 < 6") is text, not the start of a tag that
+            // swallows the rest of the string.
+            '<' if !in_tag
+                && chars
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) =>
+            {
                 in_tag = true;
                 stripped.push(' ');
             }
-            '>' => {
+            '>' if in_tag => {
                 in_tag = false;
             }
             _ if !in_tag => stripped.push(ch),
@@ -387,6 +394,15 @@ mod tests {
     }
 
     #[test]
+    fn a_less_than_sign_that_starts_no_tag_stays_text() {
+        assert_eq!(
+            clean_html_text("Fed holds rates as yields fall < 4% and a > b", 200),
+            "Fed holds rates as yields fall < 4% and a > b"
+        );
+        assert_eq!(clean_html_text("x <b>y</b> < z", 200), "x y < z");
+    }
+
+    #[test]
     fn unescapes_entities_across_multibyte_utf8_boundaries() {
         // Byte 14 after `&` lands inside a 3-byte Japanese character and a 4-byte emoji.
         let cjk = "土星 & カッシーニ探査機の観測画像 &amp; リング";
@@ -459,5 +475,89 @@ mod tests {
                 ("bing news", &[crate::Category::News][..], false),
             ]
         );
+    }
+
+    const REFUSED: Result<(), EngineError> = Err(EngineError::Refused { retry_after: None });
+
+    #[test]
+    fn a_challenge_is_found_behind_a_byte_order_mark_and_leading_whitespace() {
+        let mut page = vec![0xEF, 0xBB, 0xBF, b' ', b'\n', b'\t'];
+        page.extend_from_slice(br#"<html><div class="cf-turnstile"></div></html>"#);
+        assert_eq!(check_not_challenged(&page), REFUSED);
+        assert_eq!(check_not_challenged(b" \r\n "), Ok(()));
+        assert_eq!(check_not_challenged(b""), Ok(()));
+    }
+
+    #[test]
+    fn a_feed_or_a_late_marker_is_not_taken_for_a_challenge() {
+        let feed = br#"<feed xmlns="http://www.w3.org/2005/Atom"><title>g-recaptcha</title></feed>"#;
+        assert_eq!(check_not_challenged(feed), Ok(()));
+        let mut late = b"<html><body>".to_vec();
+        late.extend(std::iter::repeat_n(b' ', 40_000));
+        late.extend_from_slice(b"<div class=\"g-recaptcha\"></div></body></html>");
+        assert_eq!(check_not_challenged(&late), Ok(()));
+        let early = br#"<html><title>Just a moment...</title></html>"#;
+        assert_eq!(check_not_challenged(early), REFUSED);
+    }
+
+    #[test]
+    fn a_json_answer_with_results_or_a_long_text_is_not_a_challenge() {
+        let real = br#"{"challenge":"none","results":[]}"#;
+        assert_eq!(check_not_challenged(real), Ok(()));
+        assert_eq!(check_not_challenged(br#"{"query":"x","challenge":1}"#), Ok(()));
+        assert_eq!(check_not_challenged(b"{not json"), Ok(()));
+        let mut long = b"too many requests ".to_vec();
+        long.extend(std::iter::repeat_n(b'x', 600));
+        assert_eq!(check_not_challenged(&long), Ok(()));
+        assert_eq!(check_not_challenged(b"Access denied for this client"), REFUSED);
+        assert_eq!(check_not_challenged(b"429 Too Many Requests"), REFUSED);
+    }
+
+    #[test]
+    fn decoders_name_the_label_and_refuse_a_challenge_before_parsing() {
+        let ok: Result<Vec<u32>, _> = decode_json(b"[1,2]", "demo");
+        assert_eq!(ok, Ok(vec![1, 2]));
+        let bad: Result<Vec<u32>, _> = decode_json(b"[1,", "demo");
+        assert_eq!(bad, Err(EngineError::Parse("invalid demo JSON".into())));
+        let refused: Result<serde_json::Value, _> =
+            decode_json(br#"{"challenge":{"ct":"t"}}"#, "demo");
+        assert_eq!(refused, Err(EngineError::Refused { retry_after: None }));
+        assert_eq!(decode_utf8("caf\u{e9}".as_bytes(), "demo").as_deref(), Ok("caf\u{e9}"));
+        assert_eq!(
+            decode_utf8(&[b'a', 0xFF, 0xFE], "demo"),
+            Err(EngineError::Parse("invalid demo UTF-8".into()))
+        );
+        assert_eq!(
+            decode_utf8(b"<div id=\"challenge-form\"></div>", "demo"),
+            Err(EngineError::Refused { retry_after: None })
+        );
+    }
+
+    #[test]
+    fn rfc2822_offsets_move_the_instant_and_bad_zones_are_rejected() {
+        assert_eq!(
+            parse_rfc2822_offset_date("Sun, 26 Apr 2020 19:00:00 -0530").as_deref(),
+            Some("2020-04-27T00:30:00Z")
+        );
+        assert_eq!(
+            parse_rfc2822_offset_date("Sun, 26 Apr 2020 19:00:00 UTC").as_deref(),
+            Some("2020-04-26T19:00:00Z")
+        );
+        assert_eq!(
+            parse_rfc2822_offset_date("Sun, 26 Apr 2020 19:00:00 Z").as_deref(),
+            Some("2020-04-26T19:00:00Z")
+        );
+        for bad in [
+            "Sun, 26 Apr 2020 19:00:00 +2400",
+            "Sun, 26 Apr 2020 19:00:00 +0060",
+            "Sun, 26 Apr 2020 19:00:00 EST",
+            "Sun, 26 Apr 2020 19:00:00 +02",
+            "Mon, 26 Apr 2020 19:00:00 +0200",
+            "nospace",
+        ] {
+            assert_eq!(parse_rfc2822_offset_date(bad), None, "{bad}");
+        }
+        assert_eq!(unix_to_iso8601(-1), None);
+        assert_eq!(unix_to_iso8601(0).as_deref(), Some("1970-01-01T00:00:00Z"));
     }
 }

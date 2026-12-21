@@ -26,4 +26,4 @@ To see every step without changing anything, add `-WhatIf`.
 - `/airgapped on` keeps sandboxed commands away from `wsl.exe` and Docker.
 - `ragon update` updates the images by digest, and the distribution by tarball when its base changes. A failed update rolls back to the previous tarball.
 
-Check the state with `ragon node status`. The table of sidecars is on [Sidecars on every node](sidecars.md).
+Check the state with `ragon server status`, which prints one `sidecar:` line for each sidecar. The table of sidecars is on [Sidecars on every node](sidecars.md).

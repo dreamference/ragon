@@ -477,7 +477,7 @@ FORGE_HEALTH = {
 }
 FORGE_VERSION = "15.0.11+gitea-1.22.0"
 FORGE_SWAGGER = {"info": {"version": FORGE_VERSION}, "basePath": "/forge/api/v1"}
-WEB_SIGN_IN = "Sign in first: `ragon web open` on this machine, or pair this device."
+WEB_SIGN_IN = "Sign in first with your Ragon username and password."
 WEB_OTHER_SITES = "Requests from other sites are refused."
 
 

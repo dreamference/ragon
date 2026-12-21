@@ -1,121 +1,183 @@
-// New project and Edit project (DESKTOP_PARITY §4.5 item 13): a name, its folders with the primary
-// first (Make primary), standing instructions, and knowledge files (in the desktop app; they live in
-// the app's data, so `ragon web` lists none). Saved through `project/create` or `project/update`.
+// New project and Edit project (owner rulings 2026-12-20, scratch picture "owner-target"): a project is
+// made from its NAME alone. Ragon gives it a folder of its own on the machine the agent runs on (the
+// node that serves the page in a browser, this computer in the desktop app), and the user never types
+// or sees a path. "What do you want to work on?" is the project's standing instructions (editable in
+// full later); the Context box takes files and folders, by drop or with +, and copies them into the
+// project's folder with their layout kept. A second project of the same name is refused.
+// Saved through `project/create` (its one root is the folder Ragon made) or `project/update`.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 
 import * as bridge from "./bridge";
 import { Icon } from "./icons";
-import { INSTRUCTIONS_KEY, instructionsOf, nameFromFolder, withMetadata, withPrimary } from "./projects";
+import { FILE_LIMIT_MB, MAX_FILES, dropEntries, itemsFromEntries, itemsFromFiles, type ContextItem } from "./projectDrop";
+import { projectText as t } from "./projectText";
+import { INSTRUCTIONS_KEY, instructionsOf, primaryFolder, withMetadata } from "./projects";
 import type { Project } from "./protocol/v2/Project";
 import type { RpcClient } from "./rpc";
+
+const LIMIT_BYTES = FILE_LIMIT_MB * 1024 * 1024;
 
 export function ProjectDialog(props: {
   client: RpcClient;
   /** The project edited, or null for a new one. */
   project: Project | null;
-  /** A new project's first folder, when one was chosen already (Ctrl+O, a folder's menu). */
-  folder: string | null;
+  /** The names of the projects the account has: a new one may not take one of them. */
+  names?: string[];
   onSaved: (project: Project) => void;
   onClose: () => void;
   notice: (error: unknown) => void;
 }) {
   const { client, project, notice } = props;
-  const [name, setName] = useState(project?.name ?? (props.folder ? nameFromFolder(props.folder) : ""));
-  const [roots, setRoots] = useState<Project["roots"]>(project?.roots ?? (props.folder ? [{ path: props.folder }] : []));
-  const [typed, setTyped] = useState("");
+  const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project ? instructionsOf(project) : "");
-  const [files, setFiles] = useState<bridge.KnowledgeFile[]>([]);
+  const [items, setItems] = useState<ContextItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [saving, setSaving] = useState(false);
-  const desktop = bridge.knowledge.available();
+  // A project made before the dialog had a folder of its own takes no files here (nothing is copied into a folder the user chose).
+  const [ownFolder, setOwnFolder] = useState<string | null>(null);
+  const chooser = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!project || !desktop) return;
-    bridge.knowledge.list(project.id).then(setFiles).catch(notice);
-  }, [project, desktop, notice]);
+    const folder = project ? primaryFolder(project) : null;
+    if (!folder) return;
+    let live = true;
+    bridge.projectFolders.own(folder).then((own) => live && setOwnFolder(own ? folder : null)).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [project]);
 
-  const addFolder = (path: string) => {
-    const folder = path.trim();
-    if (!folder || roots.some((root) => root.path === folder)) return;
-    setRoots([...roots, { path: folder }]);
-    if (!name.trim()) setName(nameFromFolder(folder));
+  const counted = (list: ContextItem[]) => list.reduce((sum, item) => sum + item.files.length, 0);
+
+  /** Adds rows, leaving out files over the limit (said once) and rows already there. */
+  const add = (incoming: ContextItem[], truncated = false) => {
+    const big = incoming.flatMap((item) => item.files).find((entry) => entry.file.size > LIMIT_BYTES);
+    const kept = incoming
+      .map((item) => ({ ...item, files: item.files.filter((entry) => entry.file.size <= LIMIT_BYTES) }))
+      .filter((item) => item.files.length > 0);
+    setItems((current) => [...current, ...kept.filter((item) => !current.some((each) => each.key === item.key))]);
+    setError(big ? t.tooLarge(big.file.name, FILE_LIMIT_MB) : truncated ? t.tooMany(MAX_FILES) : null);
+  };
+
+  const onDrop = (event: DragEvent) => {
+    event.preventDefault();
+    setDragging(false);
+    const entries = dropEntries(event.dataTransfer);
+    if (!entries) return add(itemsFromFiles(Array.from(event.dataTransfer.files)));
+    void itemsFromEntries(entries, counted(items)).then(({ items: dropped, truncated }) => add(dropped, truncated)).catch(notice);
+  };
+
+  /** Copies the rows into the project's folder; answers how many files were not written. */
+  const copyIn = async (folder: string): Promise<number> => {
+    let failed = 0;
+    for (const entry of items.flatMap((item) => item.files)) {
+      try {
+        await bridge.projectFolders.write(folder, entry.path, entry.file);
+      } catch {
+        failed++;
+      }
+    }
+    return failed;
   };
 
   const save = async () => {
-    if (!name.trim()) return notice("Give the project a name.");
-    // A folder typed but not yet added with Enter is saved too, not dropped.
-    const pending = typed.trim();
-    const sent = pending && !roots.some((root) => root.path === pending) ? [...roots, { path: pending }] : roots;
+    const wanted = name.trim();
+    if (!wanted) return setError(t.needsName);
+    if (!project && (props.names ?? []).some((each) => each.trim().toLowerCase() === wanted.toLowerCase())) return setError(t.taken(wanted));
     setSaving(true);
+    setError(null);
     try {
-      const answer = project
-        ? await client.request("project/update", { projectId: project.id, name: name.trim(), roots: sent, metadata: withMetadata(project.metadata, { [INSTRUCTIONS_KEY]: instructions.trim() }) })
-        : await client.request("project/create", { name: name.trim(), roots: sent, metadata: withMetadata({}, { [INSTRUCTIONS_KEY]: instructions.trim() }), idempotencyKey: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` });
-      props.onSaved((answer as { project: Project }).project);
-    } catch (error) {
-      notice(error);
+      if (project) {
+        const answer = await client.request("project/update", { projectId: project.id, name: wanted, metadata: withMetadata(project.metadata, { [INSTRUCTIONS_KEY]: instructions.trim() }) });
+        const failed = ownFolder && items.length ? await copyIn(ownFolder) : 0;
+        if (failed) notice(t.notAdded(failed));
+        props.onSaved((answer as { project: Project }).project);
+        return;
+      }
+      let folder: string;
+      try {
+        folder = await bridge.projectFolders.create(wanted);
+      } catch (refused) {
+        if (refused instanceof bridge.ProjectFolderError) return setError(refused.message);
+        throw refused;
+      }
+      let created: Project;
+      try {
+        const answer = await client.request("project/create", {
+          name: wanted, roots: [{ path: folder }], metadata: withMetadata({}, { [INSTRUCTIONS_KEY]: instructions.trim() }),
+          idempotencyKey: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+        });
+        created = (answer as { project: Project }).project;
+      } catch (failure) {
+        // The folder is still empty: take it back, so the name is free again.
+        await bridge.projectFolders.remove(folder).catch(() => undefined);
+        throw failure;
+      }
+      const failed = items.length ? await copyIn(folder) : 0;
+      if (failed) notice(t.notAdded(failed));
+      props.onSaved(created);
+    } catch (failure) {
+      notice(failure);
     } finally {
       setSaving(false);
     }
   };
 
+  const takesFiles = !project || ownFolder !== null;
+  const title = project ? t.editTitle : t.newTitle;
   return (
     <div className="dialog-backdrop" onClick={props.onClose}>
-      <section className="dialog project-dialog" role="dialog" aria-label={project ? "Edit project" : "New project"} onClick={(event) => event.stopPropagation()}>
-        <header><h2>{project ? "Edit project" : "New project"}</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
+      <section className="dialog project-dialog" role="dialog" aria-label={title} onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.key === "Escape" && props.onClose()}>
+        <header><h2>{title}</h2><button className="icon" aria-label={t.close} title={t.close} onClick={props.onClose}><Icon name="x" size={16} /></button></header>
         <label className="field">
-          <span>Name</span>
-          <input value={name} autoFocus onChange={(event) => setName(event.target.value)} aria-label="Project name" />
+          <span>{t.name}</span>
+          <input value={name} autoFocus placeholder={t.namePlaceholder} aria-label={t.name} aria-invalid={error === t.needsName || undefined}
+            onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === "Enter" && !saving && void save()} />
         </label>
-        <h3>Folders</h3>
-        <p className="dialog-note">New chats start in the primary folder, and git and AGENTS.md come from it; the agent may read and change the others too. A project with no folder is for questions (Ask).</p>
-        {roots.length === 0 ? <p className="empty small">No folders.</p> : (
-          <ul className="project-folders">
-            {roots.map((root, index) => (
-              <li key={root.path}>
-                <Icon name="folder" size={14} /> <code title={root.path}>{root.path}</code>
-                {index === 0 ? <span className="planned-note"> primary</span> : <button className="link-button" onClick={() => setRoots(withPrimary(roots, root.path))}>Make primary</button>}
-                <button className="link-button" onClick={() => setRoots(roots.filter((each) => each.path !== root.path))} aria-label={`Remove ${root.path}`}>Remove</button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="project-add-folder">
-          {desktop ? (
-            <button onClick={() => void bridge.chooseFolder().then((folder) => folder && addFolder(folder)).catch(notice)}>Add folder…</button>
-          ) : null}
-          <input value={typed} placeholder="/path/to/folder" aria-label="Folder to add" onChange={(event) => setTyped(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
-              addFolder(typed);
-              setTyped("");
-            }} />
-        </div>
-        <h3>Instructions</h3>
-        <textarea className="project-instructions" value={instructions} rows={5} aria-label="Project instructions"
-          placeholder="What every conversation in this project should know or do: the audience, the tone, the conventions, what to avoid."
-          onChange={(event) => setInstructions(event.target.value)} />
-        <h3>Knowledge files</h3>
-        {!desktop ? <p className="dialog-note">Knowledge files are added in the desktop app.</p> : !project ? (
-          <p className="dialog-note">Save the project first, then add files here: they are copied into Ragon's own folder for the project, and its chats read them when they bear on a request.</p>
-        ) : (
-          <>
-            {files.length === 0 ? <p className="empty small">No knowledge files.</p> : (
-              <ul className="project-files">
-                {files.map((file) => (
-                  <li key={file.name}>
-                    <Icon name="file" size={14} /> {file.name} <span className="planned-note">{Math.max(1, Math.round(file.size / 1024))} KB</span>
-                    <button className="link-button" aria-label={`Remove ${file.name}`} onClick={() => void bridge.knowledge.remove(project.id, file.name).then(setFiles).catch(notice)}>Remove</button>
+        <label className="field">
+          <span>{project ? t.instructions : <>{t.goal} <span className="optional">{t.optional}</span></>}</span>
+          <textarea className="project-instructions" value={instructions} rows={project ? 6 : 3} aria-label={project ? t.instructions : t.goal}
+            placeholder={project ? undefined : t.goalPlaceholder} onChange={(event) => setInstructions(event.target.value)} />
+        </label>
+        {takesFiles ? (
+          <div className={`project-context${dragging ? " dragging" : ""}`} role="group" aria-label={t.context}
+            onDragOver={(event) => {
+              event.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)} onDrop={onDrop}>
+            <div className="project-context-head">
+              <span>{t.context} <span className="optional">{t.optional}</span></span>
+              <button className="icon" aria-label={t.addFiles} title={t.addFiles} onClick={() => chooser.current?.click()}><Icon name="plus" size={16} /></button>
+            </div>
+            <input ref={chooser} type="file" multiple hidden aria-hidden="true" tabIndex={-1}
+              onChange={(event) => {
+                add(itemsFromFiles(Array.from(event.target.files ?? [])));
+                event.target.value = "";
+              }} />
+            {items.length ? (
+              <ul className="project-context-items">
+                {items.map((item) => (
+                  <li key={item.key}>
+                    <Icon name={item.folder ? "folder" : "file"} size={14} />
+                    <span className="project-context-name" title={item.name}>{item.name}</span>
+                    {item.folder ? <span className="planned-note">{t.files(item.files.length)}</span> : null}
+                    <button className="icon" aria-label={t.remove(item.name)} title={t.remove(item.name)}
+                      onClick={() => setItems(items.filter((each) => each.key !== item.key))}><Icon name="x" size={12} /></button>
                   </li>
                 ))}
               </ul>
-            )}
-            <button onClick={() => void bridge.knowledge.add(project.id).then(setFiles).catch(notice)}>Add files…</button>
-          </>
-        )}
-        <div className="buttons">
-          <button className="primary" disabled={saving} onClick={() => void save()}>{project ? "Save" : "Create project"}</button>
-          <button onClick={props.onClose}>Cancel</button>
+            ) : null}
+            <button className="project-drop" onClick={() => chooser.current?.click()}>{t.drop}</button>
+          </div>
+        ) : null}
+        {error ? <p className="dialog-note warning" role="alert">{error}</p> : null}
+        <div className="buttons project-buttons">
+          <button onClick={props.onClose}>{t.cancel}</button>
+          <button className="primary" disabled={saving} onClick={() => void save()}>{project ? t.save : t.create}</button>
         </div>
       </section>
     </div>

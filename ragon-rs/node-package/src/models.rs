@@ -199,4 +199,37 @@ mod tests {
         assert!(!pending(&s));
         std::fs::remove_dir_all(s).unwrap();
     }
+
+    #[test]
+    fn rollback_without_a_journal_undoes_nothing_and_clears_the_staging_dir() {
+        let store = store();
+        assert_eq!(rollback(&store).unwrap(), 0);
+        assert!(!store.join(INCOMING).exists());
+        assert_eq!(std::fs::read(store.join("whisper/small.bin")).unwrap(), b"old");
+        assert!(commit(&store).is_ok(), "commit with no rollback dir is fine");
+    }
+
+    #[test]
+    fn a_journal_that_is_not_json_fails_the_rollback_and_keeps_the_kept_models() {
+        let store = store();
+        std::fs::create_dir_all(store.join(ROLLBACK)).unwrap();
+        std::fs::write(store.join(ROLLBACK).join(JOURNAL), b"{not json").unwrap();
+        let err = rollback(&store).unwrap_err();
+        assert!(err.contains("not JSON"), "{err}");
+        assert!(store.join(ROLLBACK).exists());
+    }
+
+    #[test]
+    fn rollback_ignores_journal_entries_that_are_not_model_paths() {
+        let store = store();
+        let outside = store.parent().unwrap().join(format!("outside-{}", crate::unique_suffix()));
+        std::fs::write(&outside, b"keep").unwrap();
+        let rel = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+        std::fs::create_dir_all(store.join(ROLLBACK)).unwrap();
+        let journal = serde_json::json!({"added": [rel], "replaced": []});
+        std::fs::write(store.join(ROLLBACK).join(JOURNAL), journal.to_string()).unwrap();
+        assert_eq!(rollback(&store).unwrap(), 0);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        let _ = std::fs::remove_file(&outside);
+    }
 }

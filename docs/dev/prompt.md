@@ -14,6 +14,6 @@ A new session's system prompt is chosen by name (`ragon-rs/src/prompt.rs`):
 
 The choice is `DREAMFERENCE_RAGON_PROMPT`, then `ragon_prompt`, then `default` (`ragon prompt list|show|use`, `[night] prompt`, `swe-bench run --prompt`).
 
-Codex fixes the prompt when a session starts and a resumed session keeps the one it recorded, so the launcher never overrides it: `model_catalog.json` always carries `default`, and another prompt gets `model_catalog.<name>.json`, named with `-c model_catalog_json=` for that process only (`model_instructions_file` would also replace the prompt of every session the launch resumes).
+Codex fixes the prompt when a session starts and a resumed session keeps the one it recorded, so the launcher never overrides it: `model_catalog.json` always carries `default`, and another prompt gets `model_catalog.<name>.json`, named with `-c model_catalog_json=` for that process only (`model_instructions_file` would also replace the prompt of every session the launch resumes). `model_catalog.json` is named the same way for `default` too: a `.codex/config.toml` in a trusted folder (plain Codex's own home, when Ragon runs from a trusted home) is a project layer whose `model_catalog_json` would otherwise replace the launcher's, and the agent would offer a model the server does not serve.
 
 Switching the prompt of a running session (`/prompt` in the TUI) is Phase 2 and needs a patch; it is not built.

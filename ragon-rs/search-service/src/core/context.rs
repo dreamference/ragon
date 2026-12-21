@@ -315,3 +315,285 @@ mod credential_tests {
         assert!(ctx.configured("google cse images"));
     }
 }
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use axum::{Router, http::StatusCode as Code, routing::get};
+    use std::net::Ipv4Addr;
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    fn ctx() -> EngineCtx {
+        EngineCtx::new(BTreeMap::new()).unwrap()
+    }
+
+    async fn fetch(base: &str, path: &str) -> Result<Vec<u8>, EngineError> {
+        let ctx = ctx();
+        ctx.send(ctx.get(&format!("{base}{path}"))).await
+    }
+
+    fn refused(err: EngineError) -> Option<Duration> {
+        match err {
+            EngineError::Refused { retry_after } => retry_after,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn refusal_statuses_and_redirects_are_refused_but_other_failures_keep_their_code() {
+        let app = Router::new()
+            .route("/a", get(|| async { (Code::TOO_MANY_REQUESTS, "x") }))
+            .route("/b", get(|| async { (Code::FORBIDDEN, "x") }))
+            .route("/c", get(|| async { (Code::UNAUTHORIZED, "x") }))
+            .route("/d", get(|| async { (Code::PAYMENT_REQUIRED, "x") }))
+            .route("/e", get(|| async { (Code::UNAVAILABLE_FOR_LEGAL_REASONS, "x") }))
+            .route("/f", get(|| async { (Code::PROXY_AUTHENTICATION_REQUIRED, "x") }))
+            .route("/g", get(|| async { (Code::NETWORK_AUTHENTICATION_REQUIRED, "x") }))
+            .route(
+                "/redirect",
+                get(|| async { (Code::FOUND, [("location", "/ok")], "") }),
+            )
+            .route("/ok", get(|| async { "fine" }))
+            .route("/404", get(|| async { (Code::NOT_FOUND, "x") }))
+            .route("/500", get(|| async { (Code::INTERNAL_SERVER_ERROR, "x") }));
+        let base = serve(app).await;
+        for path in ["/a", "/b", "/c", "/d", "/e", "/f", "/g", "/redirect"] {
+            let err = fetch(&base, path).await.unwrap_err();
+            assert_eq!(refused(err), None, "{path}");
+        }
+        assert!(matches!(fetch(&base, "/404").await, Err(EngineError::Http(404))));
+        // A server error without Retry-After is a plain HTTP failure, not a refusal.
+        assert!(matches!(fetch(&base, "/500").await, Err(EngineError::Http(500))));
+        assert_eq!(fetch(&base, "/ok").await.unwrap(), b"fine");
+    }
+
+    #[tokio::test]
+    async fn retry_after_is_read_as_seconds_or_a_future_date_and_ignored_otherwise() {
+        let future = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(3600));
+        let past = httpdate::fmt_http_date(SystemTime::now() - Duration::from_secs(3600));
+        let app = Router::new()
+            .route(
+                "/secs",
+                get(|| async { (Code::TOO_MANY_REQUESTS, [("retry-after", "120")], "") }),
+            )
+            .route(
+                "/date",
+                get(move || {
+                    let future = future.clone();
+                    async move { (Code::TOO_MANY_REQUESTS, [("retry-after", future)], "") }
+                }),
+            )
+            .route(
+                "/past",
+                get(move || {
+                    let past = past.clone();
+                    async move { (Code::TOO_MANY_REQUESTS, [("retry-after", past)], "") }
+                }),
+            )
+            .route(
+                "/junk",
+                get(|| async { (Code::TOO_MANY_REQUESTS, [("retry-after", "soon")], "") }),
+            )
+            .route(
+                "/five03",
+                get(|| async { (Code::SERVICE_UNAVAILABLE, [("retry-after", "7")], "") }),
+            );
+        let base = serve(app).await;
+        let secs = refused(fetch(&base, "/secs").await.unwrap_err());
+        assert_eq!(secs, Some(Duration::from_secs(120)));
+        let date = refused(fetch(&base, "/date").await.unwrap_err()).unwrap();
+        assert!(date > Duration::from_secs(3000) && date <= Duration::from_secs(3600));
+        assert_eq!(refused(fetch(&base, "/past").await.unwrap_err()), None);
+        assert_eq!(refused(fetch(&base, "/junk").await.unwrap_err()), None);
+        // A server error that names a retry time is a refusal carrying it.
+        let five03 = refused(fetch(&base, "/five03").await.unwrap_err());
+        assert_eq!(five03, Some(Duration::from_secs(7)));
+    }
+
+    #[tokio::test]
+    async fn a_body_is_capped_at_two_mebibytes() {
+        let app = Router::new()
+            .route("/exact", get(|| async { vec![b'a'; MAX_BYTES] }))
+            .route("/over", get(|| async { vec![b'a'; MAX_BYTES + 1] }));
+        let base = serve(app).await;
+        assert_eq!(fetch(&base, "/exact").await.unwrap().len(), MAX_BYTES);
+        match fetch(&base, "/over").await {
+            Err(EngineError::Parse(msg)) => assert_eq!(msg, "provider response too large"),
+            other => panic!("expected the size refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_challenge_page_is_refused_for_an_hour_whatever_its_status_while_json_is_data() {
+        let page = "<html><div class=\"g-recaptcha\"></div></html>";
+        let app = Router::new()
+            .route("/ok", get(move || async move { page }))
+            .route("/err", get(move || async move { (Code::BAD_GATEWAY, page) }))
+            .route(
+                "/json",
+                get(|| async { r#"{"title":"how to solve a captcha-form","h":"g-recaptcha"}"# }),
+            );
+        let base = serve(app).await;
+        for path in ["/ok", "/err"] {
+            let err = fetch(&base, path).await.unwrap_err();
+            assert_eq!(refused(err), Some(Duration::from_secs(3600)), "{path}");
+        }
+        assert!(fetch(&base, "/json").await.unwrap().starts_with(b"{"));
+    }
+
+    #[tokio::test]
+    async fn json_and_text_helpers_turn_bad_bodies_into_parse_errors_not_http_errors() {
+        let app = Router::new()
+            .route("/obj", get(|| async { r#"{"n":3}"# }))
+            .route("/bad", get(|| async { "not json" }))
+            .route("/latin", get(|| async { vec![0xff_u8, 0xfe, b'x'] }))
+            .route("/gone", get(|| async { (Code::GONE, r#"{"n":3}"#) }));
+        let base = serve(app).await;
+        let ctx = ctx();
+        let value: serde_json::Value = ctx.json(ctx.get(&format!("{base}/obj"))).await.unwrap();
+        assert_eq!(value["n"], 3);
+        let err = ctx
+            .json::<serde_json::Value>(ctx.get(&format!("{base}/bad")))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Parse(ref m) if m == "invalid JSON"));
+        let err = ctx.text(ctx.get(&format!("{base}/latin"))).await.unwrap_err();
+        assert!(matches!(err, EngineError::Parse(ref m) if m == "invalid response text"));
+        // The status is checked before the body is decoded.
+        let err = ctx
+            .json::<serde_json::Value>(ctx.get(&format!("{base}/gone")))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Http(410)));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_provider_is_a_bad_gateway_without_its_address() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let err = fetch(&format!("http://{addr}"), "/").await.unwrap_err();
+        assert!(matches!(err, EngineError::Http(502)), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod snapshot_and_key_tests {
+    use super::*;
+    use std::io::Write;
+
+    const RECORD_JSON: &str = r#"{"brave":"b","yep":"y","google cse":"g","google cse cx":"cx"}"#;
+
+    fn node_ctx(dir: &std::path::Path) -> EngineCtx {
+        let mut ctx = EngineCtx::new(Keys::new()).unwrap();
+        ctx.store = Some(Arc::new(NodeStore {
+            roots: vec![dir.to_owned()],
+            current: Mutex::new((ctx.keys.clone(), 0)),
+        }));
+        ctx
+    }
+
+    fn store_record(dir: &std::path::Path, body: &str) {
+        let mut staged = tempfile::NamedTempFile::new_in(dir).unwrap();
+        staged.write_all(body.as_bytes()).unwrap();
+        staged.persist(dir.join("search-test-keys.json")).unwrap();
+    }
+
+    #[test]
+    fn a_context_without_a_store_snapshots_to_revision_zero_with_its_own_keys() {
+        let ctx = EngineCtx::new(Keys::from([("yep".into(), "k".into())])).unwrap();
+        let (copy, revision) = ctx.snapshot().unwrap();
+        assert_eq!(revision, 0);
+        assert_eq!(copy.key("yep"), Some("k"));
+    }
+
+    #[test]
+    fn rewriting_the_record_with_the_same_content_keeps_the_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = node_ctx(dir.path());
+        store_record(dir.path(), RECORD_JSON);
+        let (_, first) = ctx.snapshot().unwrap();
+        assert_eq!(first, 1);
+        store_record(dir.path(), RECORD_JSON);
+        assert_eq!(ctx.snapshot().unwrap().1, first);
+        store_record(
+            dir.path(),
+            r#"{"brave":"b2","yep":"y","google cse":"g","google cse cx":"cx"}"#,
+        );
+        let (changed, second) = ctx.snapshot().unwrap();
+        assert_eq!(second, first + 1);
+        assert_eq!(changed.key("brave.news"), Some("b2"));
+    }
+
+    #[test]
+    fn a_snapshot_is_detached_from_the_store_so_it_never_rereads_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = node_ctx(dir.path());
+        store_record(dir.path(), RECORD_JSON);
+        let (request_ctx, _) = ctx.snapshot().unwrap();
+        assert!(request_ctx.store.is_none());
+        std::fs::remove_file(dir.path().join("search-test-keys.json")).unwrap();
+        let (again, revision) = request_ctx.snapshot().unwrap();
+        assert_eq!(revision, 0);
+        assert!(again.configured("google cse"));
+    }
+
+    #[test]
+    fn a_malformed_record_fails_the_snapshot_and_a_repaired_one_resumes_at_the_next_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = node_ctx(dir.path());
+        store_record(dir.path(), RECORD_JSON);
+        assert_eq!(ctx.snapshot().unwrap().1, 1);
+        store_record(dir.path(), r#"{"brave":"b","yep":"y"}"#);
+        assert!(ctx.snapshot().is_err());
+        store_record(dir.path(), "not json");
+        assert!(ctx.snapshot().is_err());
+        // The failed reads did not advance or reset the revision.
+        store_record(dir.path(), RECORD_JSON);
+        assert_eq!(ctx.snapshot().unwrap().1, 1);
+        store_record(
+            dir.path(),
+            r#"{"brave":"b3","yep":"y","google cse":"g","google cse cx":"cx"}"#,
+        );
+        assert_eq!(ctx.snapshot().unwrap().1, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_readable_by_other_users_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = node_ctx(dir.path());
+        store_record(dir.path(), RECORD_JSON);
+        let path = dir.path().join("search-test-keys.json");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(ctx.snapshot().is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(ctx.snapshot().unwrap().1, 1);
+    }
+
+    #[test]
+    fn an_empty_override_falls_through_to_the_shared_key_and_the_underscore_cx_alias_works() {
+        let keys = Keys::from([
+            ("brave".into(), "shared".into()),
+            ("brave.images".into(), String::new()),
+            ("google cse images".into(), "k".into()),
+            ("google_cse_cx".into(), "alias-cx".into()),
+        ]);
+        let ctx = EngineCtx::new(keys).unwrap();
+        assert_eq!(ctx.key("brave.images"), Some("shared"));
+        assert_eq!(ctx.key("google cse images cx"), Some("alias-cx"));
+        assert!(ctx.configured("google cse images"));
+        let ctx = EngineCtx::new(Keys::from([("brave".into(), String::new())])).unwrap();
+        assert_eq!(ctx.key("brave.news"), None);
+        assert!(!ctx.configured("brave.news"));
+    }
+}

@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from node_gate_provenance import install_proving_writer
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX shell scripts; the gate runs on macOS"
@@ -48,8 +49,8 @@ THRESHOLDS = {
     "G7_TURN_LIMIT_S": "600",
     "G16_RESTART_LIMIT_S": "180",
 }
-# Not in 0.9.10's scope (owner ruling 12-11; release notes, Known limitations): recorded, never run.
-SCOPE_CHECKS = {"G8", "G17"}
+# 0.9.11 ships G8 (image input) and G17 (the macOS egress audit): no check is exempt.
+SCOPE_CHECKS: set[str] = set()
 
 GOOD_G6 = (
     "candidate=abc123\ntop1_flips=60\nmax_flip_gap_nats=1.2\ntop5_agreement=1.0\n"
@@ -68,6 +69,12 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args: object) -> None:
         return
+
+
+@pytest.fixture(autouse=True)
+def _evidence_with_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence files written by these tests stand for an honest probe's output."""
+    install_proving_writer(monkeypatch)
 
 
 @pytest.fixture
@@ -206,40 +213,30 @@ def test_preview_dry_run_skips_the_engine_checks_with_a_reason(
     assert _ran(tmp_path) == "", "a dry run ran a command"
 
 
-def test_the_scope_is_g8_and_g17_and_names_the_release_that_brings_them() -> None:
-    """The scoped set is a visible constant; widening it is a loosening this test shows."""
+def test_no_check_is_exempt_in_0911() -> None:
+    """0.9.10 exempted G8 and G17; 0.9.11 ships both, so the scoped set is empty and says 0.9.11."""
     text = GATE.read_text()
     found = dict(re.findall(r"^([A-Z][A-Z0-9_]+)=(\S+)", text, re.MULTILINE))
-    assert found["SCOPE_RELEASE"] == '"0.9.10"'
-    assert re.search(r'^SCOPE_CHECKS="G8 G17"$', text, re.MULTILINE)
+    assert found["SCOPE_RELEASE"] == '"0.9.11"'
+    assert re.search(r'^SCOPE_CHECKS=""$', text, re.MULTILINE)
 
 
 @pytest.mark.parametrize("stage", ["preview", "full"])
-def test_scope_rows_are_recorded_with_their_reason_and_never_fail(
-    tmp_path: Path, stand_in: str, stage: str
-) -> None:
-    """G8 and G17 read 'not in 0.9.10 scope ... 0.9.11' at both stages; the egress audit is not planned."""
+def test_g8_and_g17_are_planned_not_exempted(tmp_path: Path, stand_in: str, stage: str) -> None:
+    """In a dry run G8 reads its evidence and G17 lists `ragon audit egress`; neither reads 'scope'."""
     _, rows, text = _gate(tmp_path, "--dry-run", "--stage", stage, "--engine-url", stand_in)
-    for check in SCOPE_CHECKS:
-        status, detail = rows[check]
-        assert status == "scope", (check, detail)
-        assert detail.startswith("not in 0.9.10 scope"), detail
-        assert "0.9.11" in detail
-    assert "image attachments" in rows["G8"][1]
-    assert "egress audit" in rows["G17"][1]
-    assert "audit egress listed" not in text
-    assert "not in 0.9.10 scope (recorded, not run, not a failure): G8 G17" in text
+    assert rows["G17"][0] == "dry" and "audit egress" in rows["G17"][1]
+    assert rows["G8"][0] in ("dry", "skip") and "scope" not in rows["G8"][1]
+    assert "not in 0.9" not in text
 
 
-def test_a_real_run_never_runs_the_egress_audit_and_scope_does_not_fail_it(
-    tmp_path: Path,
-) -> None:
-    """A real run on a Mac records G17 as scope without calling `ragon audit egress`."""
+def test_a_real_run_runs_the_egress_audit_and_fails_without_it(tmp_path: Path) -> None:
+    """A real run on a Mac calls `ragon audit egress`; the stubbed audit exits 1, so G17 fails."""
     env = _mac_stand_ins(tmp_path, "137438953472", "root")
     _, rows, _ = _gate(tmp_path, "--stage", "full", env_extra=env)
-    assert rows["G17"][0] == "scope"
-    assert rows["G8"][0] == "scope"
-    assert "audit egress" not in _ran(tmp_path)
+    assert rows["G17"][0] == "fail"
+    assert "RAGON audit egress" in _ran(tmp_path)
+    assert rows["G8"][0] == "fail" and "no evidence file" in rows["G8"][1]
 
 
 def test_one_report_per_run(tmp_path: Path, stand_in: str) -> None:
@@ -591,3 +588,126 @@ def test_twin_g2_needs_the_node_found_and_its_model_reached(tmp_path: Path) -> N
         and "did not answer over the LAN" in rows["unreached"][2]
     )
     assert rows["absent"] == ["G2", "fail", "gate-box not in ragon node list --json"]
+
+
+def test_client_g3_pairs_with_the_ragon_cli_not_ragon_admin(tmp_path: Path) -> None:
+    """A client install has no ragon-admin (install.sh / install.ps1 install no Python): G3 uses `ragon node pair`."""
+    env = _env(tmp_path)
+    env["RAGON_ADMIN"] = str(tmp_path / "no-such-ragon-admin")
+    out = tmp_path / "evidence"
+    out.mkdir()
+    proc = subprocess.run(
+        ["bash", str(TWIN), "--node", "gate-box", "--checks", "G3", "--evidence", str(out)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert "RAGON node pair gate-box" in _ran(tmp_path), proc.stdout + proc.stderr
+    assert "command not found" not in proc.stderr and "ragon-admin" not in proc.stdout
+    assert "node pair failed" in proc.stdout
+
+
+def _g18(
+    tmp_path: Path,
+    stand_in: str,
+    *,
+    moves: bool = True,
+    fail_cmd: str | None = "echo 'rolled back to 0.9.11'; exit 1",
+    listener_exe: str | None = None,
+) -> tuple[str, str]:
+    """Run G18 against stubs that stand for the node.
+
+    An update that moves the link, the node's ragon and
+    the listener, and `G18_FAIL_CMD`, the release that fails.
+    """
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    prefix = (tmp_path / "prefix").resolve()
+    (prefix / "bin").mkdir(parents=True)
+    for version in ("0.9.10", "0.9.11", "0.9.12"):
+        (prefix / f"engine-{version}" / "bin").mkdir(parents=True)
+    link = prefix / "engine"
+    link.symlink_to("engine-0.9.10")
+    ragon = prefix / "bin" / "ragon"
+    ragon.write_text("old ragon")
+    done = tmp_path / "updated"
+    update = tmp_path / "ragon_update"
+    flip = (
+        f'ln -sfn engine-0.9.11 "{link}"; echo new ragon > "{ragon}"; touch "{done}"'
+        if moves
+        else "true"
+    )
+    update.write_text(f'#!/bin/sh\n[ "$1" = update ] || exit 1\n{flip}\nexit 0\n')
+    update.chmod(0o755)
+    lsof = tmp_path / "lsof"
+    lsof.write_text(f'#!/bin/sh\nif [ -f "{done}" ]; then echo p222; else echo p111; fi\n')
+    lsof.chmod(0o755)
+    ps = tmp_path / "ps"
+    new_exe = listener_exe or f"{prefix}/engine-0.9.11/bin/ragon-serve"
+    ps.write_text(
+        f'#!/bin/sh\nwhile [ "$1" != "-p" ]; do shift; done\n'
+        f'if [ "$2" = 222 ]; then echo "  {new_exe}"; else echo "{prefix}/engine-0.9.10/bin/ragon-serve"; fi\n'
+    )
+    ps.chmod(0o755)
+    env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
+    env.update(
+        RAGON=str(update),
+        LSOF=str(lsof),
+        PS=str(ps),
+        SHASUM="cksum",
+        ENGINE_LINK=str(link),
+        NODE_RAGON=str(ragon),
+    )
+    if fail_cmd is not None:
+        env["G18_FAIL_CMD"] = fail_cmd.replace("LINK", str(link))
+    _, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", stand_in, env_extra=env)
+    return rows["G18"]
+
+
+def test_real_run_g18_passes_only_when_link_ragon_listener_move_and_a_failing_release_rolls_back(
+    tmp_path: Path, stand_in: str
+) -> None:
+    status, detail = _g18(tmp_path, stand_in)
+    assert status == "pass", detail
+    assert (
+        "engine-0.9.10->engine-0.9.11" in detail
+        and "pid=111->222" in detail
+        and "rollback=ok" in detail
+    )
+
+
+def test_real_run_g18_fails_an_update_that_left_the_old_engine_serving(
+    tmp_path: Path, stand_in: str
+) -> None:
+    """The client-only update exits 0 and the untouched old engine still answers /v1/models."""
+    status, detail = _g18(tmp_path, stand_in, moves=False)
+    assert status == "fail" and "node was not updated" in detail, detail
+
+
+def test_real_run_g18_fails_a_listener_that_is_not_the_new_engine(
+    tmp_path: Path, stand_in: str
+) -> None:
+    status, detail = _g18(tmp_path, stand_in, listener_exe="/usr/bin/python3")
+    assert status == "fail" and "not the new engine" in detail, detail
+
+
+def test_real_run_g18_needs_a_real_failing_release_not_a_flag(
+    tmp_path: Path, stand_in: str
+) -> None:
+    status, detail = _g18(tmp_path, stand_in, fail_cmd=None)
+    assert status == "fail" and "G18_FAIL_CMD" in detail, detail
+
+
+def test_real_run_g18_fails_a_failing_release_that_was_accepted_or_did_not_roll_back(
+    tmp_path: Path, stand_in: str
+) -> None:
+    status, detail = _g18(tmp_path / "a", stand_in, fail_cmd="exit 0")
+    assert status == "fail" and "was accepted" in detail, detail
+    status, detail = _g18(tmp_path / "b", stand_in, fail_cmd="echo boom; exit 1")
+    assert status == "fail" and "did not report a rollback" in detail, detail
+    status, detail = _g18(
+        tmp_path / "c", stand_in, fail_cmd='ln -sfn engine-0.9.12 "LINK"; echo rolled back; exit 1'
+    )
+    assert status == "fail" and "engine link is engine-0.9.12" in detail, detail

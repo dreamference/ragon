@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "اس چپ نسل ({chip}) پر ابھی Ragon کی جانچ نہیں ہوئی؛ فی الحال یہ کسی نوڈ کے کلائنٹ کے طور پر Ragon استعمال کر سکتی ہے۔",
   "fc.next_node": "install.sh --role node کے ذریعے نوڈ انسٹال کریں (Windows پر، install.ps1 -Role node)۔",
   "fc.next_client": "install.sh (یا Windows پر install.ps1) کے ذریعے کلائنٹ انسٹال کریں اور اپنے نیٹ ورک کے کسی نوڈ سے جڑیں۔",
-  "fc.next_free_disk": "نوڈ انسٹال کرنے سے پہلے ڈسک پر تقریباً {disk_short_gb} GB مزید جگہ خالی کریں۔"
+  "fc.next_free_disk": "نوڈ انسٹال کرنے سے پہلے ڈسک پر تقریباً {disk_short_gb} GB مزید جگہ خالی کریں۔",
+  "fc.cmd.install_note": "یہ کمانڈ صرف آپ کی مشین کو جانچتے ہیں، کچھ انسٹال نہیں کرتے۔ انسٹال کرنے کے لیے انسٹال صفحے کا کمانڈ استعمال کریں:"
 }
