@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import urllib.error
 from pathlib import Path
 from typing import ClassVar
 
@@ -915,6 +916,28 @@ def test_a_run_refuses_a_node_whose_mode_cannot_be_read(tmp_path, monkeypatch, m
         RUN["main"](argv)
     assert "could not be read" in str(stop.value.code)
     assert not out.exists()
+
+
+def test_an_idle_lock_during_a_long_row_is_unlocked_before_the_mode_is_read(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.cases = [CASES["41"]]
+    locked, unlocks = [], []
+
+    def nodes(path):
+        if locked:
+            raise urllib.error.HTTPError(path, 423, "Locked", None, None)
+        return {"askMode": "acting"}
+
+    def unlock(url, path, token, body):
+        unlocks.append(path)
+        locked.clear()
+
+    run.page_get = nodes
+    monkeypatch.setattr(RUN["Run"], "attempt", lambda self, command: locked.append(True) or {})
+    monkeypatch.setitem(RUN["main"].__globals__, "post_json", unlock)
+    rows = list(run.rows())
+    assert rows and not any("driver_error" in row for row in rows)
+    assert set(unlocks) == {"/api/admin/v1/session:unlock"} and run.stale != "41 plain"
 
 
 @pytest.mark.parametrize("driven_first", [False, True])

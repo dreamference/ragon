@@ -278,7 +278,7 @@ class Run:
     def require_mode(self) -> None:
         """Ends the run unless the node in view states, itself, the mode the run judges."""
         # The route the page itself learns the mode from; the official node list does not state it.
-        stated = self.page_get("/nodes").get("askMode")
+        stated = self.unlocked(self.page_get, "/nodes").get("askMode")
         if stated != self.options.mode:
             raise ModeMismatchError(
                 f"the node at {self.options.url} says Ask's mode is {stated or 'not stated'}, "
@@ -419,15 +419,19 @@ class Run:
         return {**state, "forge": {"service": "on" if forge["enabled"] else "off", "role": forge["role"]}}
 
     def read_operation(self, path: str) -> dict[str, Any]:
-        """A GET of the operation; a reader the idle lock shut out (423) is unlocked with its password."""
+        """A GET of the operation, past the reader's idle lock."""
+        return self.unlocked(self.get, path)
+
+    def unlocked(self, get: Callable[[str], Any], path: str) -> dict[str, Any]:
+        """One read; a reader the idle lock shut out (423) is unlocked with its password."""
         try:
-            return self.get(path)
+            return get(path)
         except urllib.error.HTTPError as error:
             if error.code != 423:
                 raise
         # The lock is the account's, so a new token would not clear it: the password does.
         post_json(self.options.url, "/api/admin/v1/session:unlock", self.token, {"password": self.seeded["$step_up_password"]})
-        return self.get(path)
+        return get(path)
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:
         """The reader's account, another administrator, asks first: its words reach no one else."""
