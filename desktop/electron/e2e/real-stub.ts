@@ -1,4 +1,4 @@
-// A model server for the real-app specs (real-app.e2e.ts, real-app-approval.e2e.ts): `GET /v1/models`
+// A model server for the real-app specs (real-app.e2e.ts, real-gate-approval.e2e.ts): `GET /v1/models`
 // names one model, `POST /v1/responses` streams one assistant message (or a scripted response item,
 // such as a shell tool call) and completes, and every request body is kept so a spec can see what
 // the real `ragon app-server` sent. The same wire as .github/scripts/stub_model_server.py.
