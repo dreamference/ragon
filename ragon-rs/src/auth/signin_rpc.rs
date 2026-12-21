@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::commands::connect;
+use super::commands::{TokenRefusal, connect};
 
 /// JSON-RPC code: the username or password was wrong.
 pub const WRONG_CREDENTIALS: i64 = -32001;
@@ -13,11 +13,13 @@ pub const WRONG_CREDENTIALS: i64 = -32001;
 pub const NAME_TAKEN: i64 = -32002;
 /// JSON-RPC code: the accounts server could not be reached.
 pub const UNREACHABLE: i64 = -32003;
+/// JSON-RPC code: the node accepted the current password and requires a replacement.
+pub const PASSWORD_CHANGE_REQUIRED: i64 = -32005;
 
 /// A refusal, with the code the app-server sends and the screen's own text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
-    /// One of the three codes above.
+    /// One of the codes above.
     pub code: i64,
     /// The text the screens show.
     pub message: String,
@@ -30,7 +32,7 @@ pub struct SignedIn {
     pub username: String,
     /// `admin` or `user`.
     pub role: String,
-    /// Always false here: a grant refuses while the must-change flag is set (§5.4).
+    /// Always false here: a grant succeeds only after any required replacement (§5.4).
     pub must_change_password: bool,
     /// The gate this app-server used for the sign-in.
     pub issuer: String,
@@ -57,14 +59,31 @@ fn refusal(code: i64, message: impl Into<String>) -> Refusal {
 /// # Errors
 /// A [`Refusal`] with the code the app-server answers with.
 pub async fn sign_in(codex_home: &Path, create: bool, username: &str, password: &str) -> Result<SignedIn, Refusal> {
+    sign_in_with_replacement(codex_home, create, username, password, None).await
+}
+
+/// Runs the account grant, passing a replacement password when the node requires one.
+///
+/// # Errors
+/// A [`Refusal`] with the code the app-server answers with.
+pub async fn sign_in_with_replacement(
+    codex_home: &Path, create: bool, username: &str, password: &str, new_password: Option<&str>,
+) -> Result<SignedIn, Refusal> {
     let Some(gate) = issuer() else { return Err(refusal(UNREACHABLE, "No accounts server is set.")) };
     let primary = connect(&gate, codex_home).await.map_err(|error| refusal(UNREACHABLE, format!("{error:#}")))?;
-    let done = if create { primary.create_account(username, password).await } else { primary.sign_in(username, password).await };
+    let done = if create {
+        primary.create_account(username, password).await.map(|result| result.map_err(TokenRefusal::Other))
+    } else {
+        primary.password_sign_in(username, password, new_password).await
+    };
     match done {
         Err(error) => Err(refusal(UNREACHABLE, format!("{error:#}"))),
-        Ok(Err(text)) if text.contains(" answered ") => Err(refusal(UNREACHABLE, text)),
-        Ok(Err(text)) if create && (text.starts_with("That username") || text.starts_with("Usernames are")) => Err(refusal(NAME_TAKEN, text)),
-        Ok(Err(text)) => Err(refusal(WRONG_CREDENTIALS, text)),
+        Ok(Err(TokenRefusal::Other(text))) if text.contains(" answered ") => Err(refusal(UNREACHABLE, text)),
+        Ok(Err(TokenRefusal::Other(text))) if create && (text.starts_with("That username") || text.starts_with("Usernames are")) => Err(refusal(NAME_TAKEN, text)),
+        Ok(Err(TokenRefusal::Other(text))) => Err(refusal(WRONG_CREDENTIALS, text)),
+        Ok(Err(TokenRefusal::PasswordChangeRequired)) => {
+            Err(refusal(PASSWORD_CHANGE_REQUIRED, "Choose a new password to sign in."))
+        }
         Ok(Ok(())) => {
             let (username, role) = primary.identity().unwrap_or_else(|| (username.to_string(), "user".to_string()));
             Ok(SignedIn { username, role, must_change_password: false, issuer: primary.gate, node_id: primary.verified_node_id })

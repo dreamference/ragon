@@ -17,6 +17,20 @@ use super::{Info, pin, switcher};
 /// The OAuth client id the launcher sends; the primary records and counts it.
 const CLIENT_ID: &str = "ragon-cli";
 
+pub(super) enum TokenRefusal {
+    PasswordChangeRequired,
+    Other(String),
+}
+
+impl TokenRefusal {
+    fn message(self) -> String {
+        match self {
+            Self::PasswordChangeRequired => "Your password must be changed first: sign in on the node's web page or ask its admin.".to_string(),
+            Self::Other(text) => text,
+        }
+    }
+}
+
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
@@ -350,10 +364,10 @@ impl Primary {
         Ok(response)
     }
 
-    async fn token_request(&self, path: &str, body: Value) -> anyhow::Result<Result<Value, String>> {
+    async fn token_request(&self, path: &str, body: Value) -> anyhow::Result<Result<Value, TokenRefusal>> {
         // A password never goes to another machine over plain HTTP (AUTH §6).
         if super::plain_to_another_machine(&self.gate) {
-            return Ok(Err(https_only_line(&self.primary_name(), &self.gate)));
+            return Ok(Err(TokenRefusal::Other(https_only_line(&self.primary_name(), &self.gate))));
         }
         let response = self.client.post(format!("{}{path}", self.gate)).json(&body).send().await.map_err(http_error)?;
         let status = response.status();
@@ -363,14 +377,16 @@ impl Primary {
             return Ok(Ok(json));
         }
         let code = json.get("error").and_then(Value::as_str).unwrap_or("");
-        Ok(Err(match (status.as_u16(), code) {
-            (_, "password_change_required") => "Your password must be changed first: sign in on the node's web page or ask its admin.".to_string(),
+        if status.as_u16() == 400 && code == "password_change_required" && path == "/oauth/token" {
+            return Ok(Err(TokenRefusal::PasswordChangeRequired));
+        }
+        Ok(Err(TokenRefusal::Other(match (status.as_u16(), code) {
             (409, _) => "That username is taken.".to_string(),
             (400 | 422, _) if path.contains("/users") => "Usernames are 1-32 letters, digits, '.', '_' or '-'.".to_string(),
             (400 | 401, _) => "Wrong username or password.".to_string(),
             (403, _) if super::https_required(403, &text) => https_only_line(&self.primary_name(), &self.gate),
             (code, _) => format!("{} answered {code}.", self.primary_name()),
-        }))
+        })))
     }
 
     /// Signs in with the password grant and stores the entry.
@@ -378,10 +394,19 @@ impl Primary {
     /// # Errors
     /// The accounts server is unreachable or the entry cannot be written; a refusal is `Ok(Err(text))`.
     pub async fn sign_in(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        let body = json!({
+        Ok(self.password_sign_in(username, password, None).await?.map_err(TokenRefusal::message))
+    }
+
+    pub(super) async fn password_sign_in(
+        &self, username: &str, password: &str, new_password: Option<&str>,
+    ) -> anyhow::Result<Result<(), TokenRefusal>> {
+        let mut body = json!({
             "grant_type": "password", "username": username, "password": password,
             "client_id": CLIENT_ID, "machine": machine_name(),
         });
+        if let Some(new_password) = new_password {
+            body["new_password"] = json!(new_password);
+        }
         self.store(self.token_request("/oauth/token", body).await?)
     }
 
@@ -391,10 +416,10 @@ impl Primary {
     /// As [`Primary::sign_in`].
     pub async fn create_account(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
         let body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
-        self.store(self.token_request("/ragon/v1/users", body).await?)
+        Ok(self.store(self.token_request("/ragon/v1/users", body).await?)?.map_err(TokenRefusal::message))
     }
 
-    fn store(&self, tokens: Result<Value, String>) -> anyhow::Result<Result<(), String>> {
+    fn store(&self, tokens: Result<Value, TokenRefusal>) -> anyhow::Result<Result<(), TokenRefusal>> {
         let tokens = match tokens {
             Ok(tokens) => tokens,
             Err(text) => return Ok(Err(text)),
