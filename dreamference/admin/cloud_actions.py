@@ -3,7 +3,6 @@
 import json
 import os
 import plistlib
-import pwd
 import secrets
 import shutil
 import stat
@@ -296,7 +295,12 @@ class ConsumerTimer:
     @classmethod
     def unit_dir(cls) -> Path:
         """Returns: Path: The user's systemd unit folder."""
-        home = Path(pwd.getpwuid(os.getuid()).pw_dir) if cls.stand() else Path.home()
+        if cls.stand():
+            import pwd
+
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        else:
+            home = Path.home()
         return home / ".config" / "systemd" / "user"
 
     @classmethod

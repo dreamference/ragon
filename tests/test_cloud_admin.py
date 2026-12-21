@@ -1,6 +1,7 @@
 """Tests for `ragon-admin cloud` actions, CLI dispatch and Docker gate cloud mounts (row 7)."""
 
 import asyncio
+import importlib
 import json
 import os
 import plistlib
@@ -17,6 +18,11 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
 REPO = "https://forge.example/acme/app.git"
+
+
+def test_cloud_actions_imports_without_pwd(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pwd", None)
+    importlib.reload(cloud_actions)
 
 
 def test_cloud_on_off_status_and_gate_mounts(tmp_path, monkeypatch):
