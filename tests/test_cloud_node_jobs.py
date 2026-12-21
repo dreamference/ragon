@@ -1,15 +1,21 @@
 """Cloud tasks as node jobs (remote sessions RS4, spec 7.5, RS-1): the whole flow on stand-ins."""
 
 import asyncio
+import contextlib
+import ipaddress
+import itertools
 import json
 import os
+import secrets
 import shutil
 import socket
 import stat
 import subprocess
 import sys
 import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -17,8 +23,9 @@ from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_node_job import NodeJob
 from dreamference.remote.cloud_task_egress import TaskEgress
 from dreamference.remote.cloud_task_isolation import Isolation
+from dreamference.remote.cloud_task_outcome import Outcome
 from dreamference.remote.cloud_task_result import Result
-from dreamference.remote.cloud_task_rules import repo_url_ok
+from dreamference.remote.cloud_task_rules import IMAGE, repo_url_ok
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
@@ -842,52 +849,144 @@ def test_a_folder_that_cannot_be_removed_still_reports_the_finished_task(tmp_pat
 
 
 # -- the real `ip netns` fence (TG160-1) ---------------------------------------------------------
-# Runs only where the namespace can really be made (Linux, root, ip and nft, forwarding on); every
-# other runner skips with the reason. Names and addresses are synthetic; the namespace, veth and the
-# host table are removed again in `finally`.
+# Live kernel tests require explicit opt-in (`RAGON_NETNS_FENCE_TESTS=1`) and fail closed (never
+# silently skip) when opted in or under `RAGON_RELEASE_GATE=1`. All network traffic stays local to
+# disposable kernel interfaces and namespaces (`10.200.x.y/30` task veth + `198.18.x.y/30` routed
+# off-host peer veth), and every namespace, veth and nft table/rule is verified absent on teardown.
 
-FENCE_NAME = "ragon-task-fence296"
-PROBE = (
-    "import socket,sys\n"
+FENCE_OPT_IN_ENV: Final[str] = "RAGON_NETNS_FENCE_TESTS"
+RELEASE_GATE_ENV: Final[str] = "RAGON_RELEASE_GATE"
+FENCE_TOOLS: Final[tuple[str, ...]] = ("ip", "nft", "sysctl", "git")
+PEER_SLOTS: Final[int] = 256
+_PEER_SEQ = itertools.count()
+
+# Exit codes:
+#   0 -> TCP connect succeeded (and optional expected banner matched)
+#   2 -> invalid host/port argument or unexpected non-refusal error
+#   3 -> TCP connect refused / timed out / unreachable at `create_connection`
+#   4 -> TCP connect succeeded, but post-connect banner read failed or mismatched
+PROBE: Final[str] = (
+    "import errno,ipaddress,socket,sys\n"
+    "REFUSED={errno.EACCES,errno.ECONNREFUSED,errno.EHOSTDOWN,errno.EHOSTUNREACH,"
+    "errno.ENETDOWN,errno.ENETUNREACH,errno.EPERM,errno.ETIMEDOUT}\n"
+    "if len(sys.argv)<3:\n"
+    "    sys.exit(2)\n"
     "try:\n"
-    "    s=socket.create_connection((sys.argv[1],int(sys.argv[2])),timeout=3)\n"
-    "    print(s.recv(16).decode())\n"
-    "except OSError:\n"
+    "    host=str(ipaddress.ip_address(sys.argv[1]))\n"
+    "    port=int(sys.argv[2])\n"
+    "except ValueError:\n"
+    "    sys.exit(2)\n"
+    "if not 1<=port<=65535:\n"
+    "    sys.exit(2)\n"
+    "expect=sys.argv[3] if len(sys.argv)>3 else ''\n"
+    "try:\n"
+    "    sock=socket.create_connection((host,port),timeout=1.5)\n"
+    "except TimeoutError:\n"
     "    sys.exit(3)\n"
+    "except OSError as exc:\n"
+    "    sys.exit(3 if exc.errno in REFUSED else 2)\n"
+    "with sock:\n"
+    "    if not expect:\n"
+    "        sys.exit(0)\n"
+    "    try:\n"
+    "        banner=sock.recv(64).decode('utf-8',errors='replace').strip()\n"
+    "    except OSError:\n"
+    "        sys.exit(4)\n"
+    "    if banner!=expect:\n"
+    "        sys.exit(4)\n"
+    "    sys.stdout.write(banner+'\\n')\n"
+)
+
+PEER_SERVER: Final[str] = (
+    "import socket,sys\n"
+    "srv=socket.socket()\n"
+    "srv.bind((sys.argv[1],0))\n"
+    "srv.listen(16)\n"
+    "sys.stdout.write(f'{srv.getsockname()[1]}\\n')\n"
+    "sys.stdout.flush()\n"
+    "held=[]\n"
+    "while True:\n"
+    "    conn,_=srv.accept()\n"
+    "    held.append(conn)\n"
+    "    if len(held)>32:\n"
+    "        held.pop(0).close()\n"
+)
+
+FAKE_CLOUD_TASK: Final[str] = (
+    "import json,os,pathlib,subprocess,sys,urllib.parse\n"
+    "PROBE=" + repr(PROBE) + "\n"
+    "def run_probe(host,port,expect=''):\n"
+    "    argv=[sys.executable,'-c',PROBE,str(host),str(port)]\n"
+    "    if expect:\n"
+    "        argv.append(expect)\n"
+    "    ran=subprocess.run(argv,capture_output=True,text=True,timeout=15,check=False)\n"
+    "    return [ran.returncode,ran.stdout.strip()]\n"
+    "assert 'AWS_TOKEN' not in os.environ\n"
+    "(pathlib.Path(os.environ['HOME'])/'.task_home_ok').write_text('ok\\n',encoding='utf-8')\n"
+    "targets=json.loads(sys.stdin.read())\n"
+    "api=urllib.parse.urlsplit(os.environ['RAGON_API_BASE'])\n"
+    "seen={\n"
+    "    'gate':run_probe(api.hostname,api.port,'gate'),\n"
+    "    'non-gate':run_probe(targets['non_gate'][0],targets['non_gate'][1]),\n"
+    "    'routed':run_probe(targets['routed'][0],targets['routed'][1]),\n"
+    "}\n"
+    "payload=json.dumps(seen,sort_keys=True)\n"
+    "(pathlib.Path.cwd()/'probe.json').write_text(payload+'\\n',encoding='utf-8')\n"
+    "sys.stdout.write(payload+'\\n')\n"
+    "ok=seen['gate']==[0,'gate'] and seen['non-gate'][0]==3 and seen['routed'][0]==3\n"
+    "sys.exit(0 if ok else 1)\n"
 )
 
 
-def _fence_capable() -> str:
-    """The reason the real fence cannot run here, or an empty string."""
-    if not sys.platform.startswith("linux"):
+def _fence_missing(
+    platform: str | None = None,
+    euid: int | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    forward_file: Path = Path("/proc/sys/net/ipv4/ip_forward"),
+) -> str:
+    """Why the real `ip netns` fence cannot run here, or an empty string when ready."""
+    active_platform = sys.platform if platform is None else platform
+    if not active_platform.startswith("linux"):
         return "needs Linux"
-    if os.geteuid() != 0:
+    active_euid = getattr(os, "geteuid", lambda: -1)() if euid is None else euid
+    if active_euid != 0:
         return "needs root for ip netns"
-    if not (shutil.which("ip") and shutil.which("nft")):
-        return "needs ip and nft"
+    missing = [tool for tool in FENCE_TOOLS if not which(tool)]
+    if missing:
+        return f"needs {', '.join(missing)}"
     try:
-        with Path("/proc/sys/net/ipv4/ip_forward").open(encoding="ascii") as forward:
-            if forward.read().strip() != "1":
-                return "needs net.ipv4.ip_forward=1"
+        if forward_file.read_text(encoding="ascii").strip() != "1":
+            return "needs net.ipv4.ip_forward=1"
     except OSError:
-        return "needs /proc/sys/net/ipv4/ip_forward"
+        return f"needs {forward_file}"
     return ""
 
 
-needs_netns = pytest.mark.skipif(bool(_fence_capable()), reason=_fence_capable() or "ok")
+def _require_netns_fence(
+    env: dict[str, str] | None = None,
+    missing_reason: str | None = None,
+) -> None:
+    """Skip unless opted in; fail closed when opted in or under `RAGON_RELEASE_GATE=1`."""
+    active_env = os.environ if env is None else env
+    if active_env.get(FENCE_OPT_IN_ENV) != "1":
+        if active_env.get(RELEASE_GATE_ENV) == "1":
+            pytest.fail(
+                f"{RELEASE_GATE_ENV}=1 but {FENCE_OPT_IN_ENV} is not 1: "
+                "live ip netns fence tests would not run"
+            )
+        pytest.skip(f"set {FENCE_OPT_IN_ENV}=1 to run live ip netns fence tests")
+    reason = _fence_missing() if missing_reason is None else missing_reason
+    if reason:
+        pytest.fail(f"{FENCE_OPT_IN_ENV}=1 cannot run live ip netns fence tests: {reason}")
 
 
-def _host_ip() -> str:
-    out = subprocess.run(
-        ["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True, check=True
-    ).stdout.split()
-    return out[out.index("src") + 1]
-
-
-def _listener(host: str, banner: bytes) -> tuple[socket.socket, int]:
+@contextlib.contextmanager
+def _tcp_listener(host: str, banner: bytes | None) -> Iterator[int]:
+    """Bind a TCP listener on `host`; send `banner` on accept, or stay silent when `None`."""
     server = socket.socket()
     server.bind((host, 0))
-    server.listen(8)
+    server.listen(16)
+    held: list[socket.socket] = []
 
     def serve() -> None:
         while True:
@@ -895,67 +994,454 @@ def _listener(host: str, banner: bytes) -> tuple[socket.socket, int]:
                 conn, _ = server.accept()
             except OSError:
                 return
-            with conn:
-                conn.sendall(banner)
+            if banner is None:
+                held.append(conn)
+            else:
+                with conn, contextlib.suppress(OSError):
+                    conn.sendall(banner)
 
-    threading.Thread(target=serve, daemon=True).start()
-    return server, server.getsockname()[1]
-
-
-def _probe(name: str, address: str, port: int) -> tuple[int, str]:
-    run = subprocess.run(
-        ["ip", "netns", "exec", name, sys.executable, "-c", PROBE, address, str(port)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    return run.returncode, run.stdout.strip()
-
-
-def _assert_fenced(name: str, host: str, gate_port: int, other_port: int) -> None:
-    seen = {
-        "gate": _probe(name, host, gate_port),
-        "non-gate": _probe(name, host, other_port),
-        "internet": _probe(name, "1.1.1.1", 443),
-    }
-    assert seen["gate"] == (0, "gate"), seen
-    assert seen["non-gate"][0] == 3, seen
-    assert seen["internet"][0] == 3, seen
-
-
-def _with_fence(check) -> None:
-    host = _host_ip()
-    gate, gate_port = _listener(host, b"gate")
-    other, other_port = _listener(host, b"other")
-    egress = TaskEgress(host, gate_port)
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
     try:
-        assert egress.make(FENCE_NAME)
-        check(egress, host, gate_port, other_port)
+        yield server.getsockname()[1]
     finally:
-        egress.drop(FENCE_NAME)
-        gate.close()
-        other.close()
-    assert (
-        FENCE_NAME
-        not in subprocess.run(
-            ["ip", "netns", "list"], capture_output=True, text=True, check=True
-        ).stdout
+        server.close()
+        thread.join(timeout=2)
+        for conn in held:
+            with contextlib.suppress(OSError):
+                conn.close()
+
+
+def _run_probe(netns: str | None, address: str, port: int, expect: str = "") -> tuple[int, str]:
+    argv = [sys.executable, "-c", PROBE, address, str(port)]
+    if expect:
+        argv.append(expect)
+    if netns is not None:
+        argv = ["ip", "netns", "exec", netns, *argv]
+    ran = subprocess.run(argv, capture_output=True, text=True, timeout=15, check=False)
+    return ran.returncode, ran.stdout.strip()
+
+
+def _netns_names() -> set[str]:
+    out = subprocess.run(
+        ["ip", "-j", "netns", "list"], capture_output=True, text=True, check=True
+    ).stdout
+    rows = json.loads(out) if out.strip() else []
+    return {
+        row["name"] for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)
+    }
+
+
+def _link_names() -> set[str]:
+    out = subprocess.run(
+        ["ip", "-j", "link", "show"], capture_output=True, text=True, check=True
+    ).stdout
+    rows = json.loads(out) if out.strip() else []
+    return {
+        row["ifname"]
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("ifname"), str)
+    }
+
+
+def _nft_tables() -> set[tuple[str, str]]:
+    out = subprocess.run(
+        ["nft", "-j", "list", "tables"], capture_output=True, text=True, check=True
+    ).stdout
+    data = json.loads(out) if out.strip() else {}
+    return {
+        (row["table"]["family"], row["table"]["name"])
+        for row in data.get("nftables", [])
+        if isinstance(row, dict) and isinstance(row.get("table"), dict)
+    }
+
+
+def _host_ipv4_networks() -> list[ipaddress.IPv4Network]:
+    out = subprocess.run(
+        ["ip", "-j", "-4", "route", "show"], capture_output=True, text=True, check=True
+    ).stdout
+    networks: list[ipaddress.IPv4Network] = []
+    for row in json.loads(out) if out.strip() else []:
+        dst = row.get("dst") if isinstance(row, dict) else None
+        if not isinstance(dst, str) or dst == "default":
+            continue
+        with contextlib.suppress(ValueError):
+            net = ipaddress.ip_network(dst if "/" in dst else f"{dst}/32", strict=False)
+            if isinstance(net, ipaddress.IPv4Network):
+                networks.append(net)
+    return networks
+
+
+def _claim_peer_slot() -> tuple[str, str, str, str, str]:
+    existing = _host_ipv4_networks()
+    start = (os.getpid() * 17 + next(_PEER_SEQ)) % PEER_SLOTS
+    for offset in range(PEER_SLOTS):
+        slot = (start + offset) % PEER_SLOTS
+        head = f"198.18.{slot // 64}.{(slot % 64) * 4}"
+        subnet = ipaddress.IPv4Network(f"{head}/30")
+        if any(subnet.overlaps(net) for net in existing):
+            continue
+        peer_ns = f"ragon-peer-{slot}"
+        added = subprocess.run(
+            ["ip", "netns", "add", peer_ns], capture_output=True, text=True, check=False
+        )
+        if added.returncode == 0:
+            host_addr = f"198.18.{slot // 64}.{(slot % 64) * 4 + 1}"
+            peer_addr = f"198.18.{slot // 64}.{(slot % 64) * 4 + 2}"
+            return peer_ns, f"rph{slot}", f"rpc{slot}", host_addr, peer_addr
+    raise RuntimeError("no free routed peer slot in 198.18.0.0/16")
+
+
+@contextlib.contextmanager
+def _peer_forward_passthrough(host_veth: str) -> Iterator[None]:
+    """Allow `host_veth` past any host-wide `filter FORWARD` drop (e.g. Docker) while active."""
+    handles: list[tuple[str, str, str, int]] = []
+    chains = (
+        ("ip", "filter", "FORWARD"),
+        ("ip", "filter", "forward"),
+        ("inet", "filter", "FORWARD"),
+        ("inet", "filter", "forward"),
     )
+    try:
+        for family, table, chain in chains:
+            shown = subprocess.run(
+                ["nft", "list", "chain", family, table, chain],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if shown.returncode != 0 or "policy drop" not in shown.stdout:
+                continue
+            for direction in ("iifname", "oifname"):
+                added = subprocess.run(
+                    [
+                        "nft",
+                        "-e",
+                        "-j",
+                        "insert",
+                        "rule",
+                        family,
+                        table,
+                        chain,
+                        direction,
+                        host_veth,
+                        "accept",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                handle = next(
+                    row["insert"]["rule"]["handle"]
+                    for row in json.loads(added.stdout)["nftables"]
+                    if isinstance(row, dict) and "insert" in row
+                )
+                handles.append((family, table, chain, int(handle)))
+        yield
+    finally:
+        touched: set[tuple[str, str, str]] = set()
+        for family, table, chain, handle in reversed(handles):
+            touched.add((family, table, chain))
+            subprocess.run(
+                ["nft", "delete", "rule", family, table, chain, "handle", str(handle)],
+                check=False,
+                capture_output=True,
+            )
+        for family, table, chain in touched:
+            after = subprocess.run(
+                ["nft", "list", "chain", family, table, chain],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            assert host_veth not in after
 
 
-@needs_netns
-def test_task_runs_under_the_real_netns_fence() -> None:
-    _with_fence(lambda egress, host, gate, other: _assert_fenced(FENCE_NAME, host, gate, other))
+@contextlib.contextmanager
+def _routed_peer() -> Iterator[tuple[str, int, int, str, int]]:
+    """Create a disposable routed peer namespace + veth and verify unfenced reachability first."""
+    peer_ns, host_veth, peer_veth, host_addr, peer_addr = _claim_peer_slot()
+    peer_proc: subprocess.Popen[str] | None = None
+    try:
+        for argv in (
+            ["ip", "link", "add", host_veth, "type", "veth", "peer", "name", peer_veth],
+            ["ip", "link", "set", peer_veth, "netns", peer_ns],
+            ["ip", "addr", "add", f"{host_addr}/30", "dev", host_veth],
+            ["sysctl", "-q", "-w", f"net.ipv6.conf.{host_veth}.disable_ipv6=1"],
+            ["ip", "link", "set", host_veth, "up"],
+            [
+                "ip",
+                "netns",
+                "exec",
+                peer_ns,
+                "ip",
+                "addr",
+                "add",
+                f"{peer_addr}/30",
+                "dev",
+                peer_veth,
+            ],
+            ["ip", "netns", "exec", peer_ns, "ip", "link", "set", "lo", "up"],
+            ["ip", "netns", "exec", peer_ns, "ip", "link", "set", peer_veth, "up"],
+            ["ip", "netns", "exec", peer_ns, "ip", "route", "add", "default", "via", host_addr],
+        ):
+            subprocess.run(argv, check=True, capture_output=True, text=True)
+        with (
+            _peer_forward_passthrough(host_veth),
+            _tcp_listener(host_addr, b"gate\n") as gate_port,
+            _tcp_listener(host_addr, b"other\n") as other_port,
+        ):
+            peer_proc = subprocess.Popen(
+                ["ip", "netns", "exec", peer_ns, sys.executable, "-c", PEER_SERVER, peer_addr],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            assert peer_proc.stdout is not None
+            peer_port = int(peer_proc.stdout.readline().strip())
+            # Unfenced host control: all three endpoints must answer before testing the fence.
+            assert _run_probe(None, host_addr, gate_port, "gate") == (0, "gate")
+            assert _run_probe(None, host_addr, other_port) == (0, "")
+            assert _run_probe(None, peer_addr, peer_port) == (0, "")
+            yield host_addr, gate_port, other_port, peer_addr, peer_port
+    finally:
+        if peer_proc is not None:
+            peer_proc.kill()
+            peer_proc.wait(timeout=5)
+        subprocess.run(["ip", "link", "delete", host_veth], capture_output=True, check=False)
+        subprocess.run(["ip", "netns", "delete", peer_ns], capture_output=True, check=False)
+    assert peer_ns not in _netns_names()
+    links = _link_names()
+    assert host_veth not in links and peer_veth not in links
 
 
-@needs_netns
-def test_the_fence_probe_fails_when_the_fence_is_not_applied() -> None:
-    def unfenced(egress: TaskEgress, host: str, gate: int, other: int) -> None:
-        slot = egress.slots[FENCE_NAME]
-        subprocess.run(["ip", "netns", "exec", FENCE_NAME, "nft", "flush", "ruleset"], check=True)
-        subprocess.run(["nft", "delete", "table", "ip", f"ragon_task_{slot}"], check=True)
-        with pytest.raises(AssertionError):
-            _assert_fenced(FENCE_NAME, host, gate, other)
+def _local_git_fixture(root: Path) -> Path:
+    repo = root / "origin-repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    if (repo / ".git").exists():
+        return repo
+    for argv in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "config", "user.name", "test"],
+        ["git", "config", "user.email", "test@example.invalid"],
+    ):
+        subprocess.run(argv, cwd=repo, check=True, capture_output=True, text=True)
+    (repo / "README.md").write_text("cloud task fixture\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    return repo
 
-    _with_fence(unfenced)
+
+def _run_fenced_node_job(
+    tmp_path: Path,
+    endpoints: tuple[str, int, int, str, int],
+    tamper: Callable[[str, int], None] | None = None,
+) -> tuple[Outcome, dict[str, list[object]]]:
+    """Execute one real `NodeJob.run` + `Isolation` + `Sandbox` + `TaskEgress` lifecycle."""
+    host_addr, gate_port, other_port, peer_addr, peer_port = endpoints
+    fixture_repo = _local_git_fixture(tmp_path)
+    task_script = tmp_path / "fake_ragon_task.py"
+    task_script.write_text(FAKE_CLOUD_TASK, encoding="utf-8")
+    task_id = f"fence296_{os.getpid()}_{secrets.token_hex(4)}"
+    expected_netns = f"ragon-task-{task_id}"
+    api_base = f"http://{host_addr}:{gate_port}/v1"
+    jobs_root = tmp_path / f"jobs_{task_id}"
+    egress = TaskEgress(host_addr, gate_port)
+    isolation = Isolation(str(jobs_root), egress.make, egress.drop)
+    sandbox = Sandbox(
+        "linux",
+        {"RAGON_API_BASE": api_base, "AWS_TOKEN": "host-secret"},
+        which=lambda tool: shutil.which("ip") if tool == "podman" else shutil.which(tool),
+    )
+    observed_slots: list[int] = []
+    tampered = False
+
+    def runner(argv, *, cwd, env, stdin, timeout) -> Result:
+        nonlocal tampered
+        assert stat.S_IMODE(Path(cwd).stat().st_mode) == 0o700
+        assert stat.S_IMODE(Path(env["HOME"]).stat().st_mode) == 0o700
+        assert "AWS_TOKEN" not in env
+        assert env.get("RAGON_API_BASE") == api_base
+        if argv[0] != "podman":
+            assert "clone" in argv
+            cloned = subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "clone",
+                    "--quiet",
+                    "--branch",
+                    "main",
+                    str(fixture_repo),
+                    ".",
+                ],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+            return Result(cloned.returncode, cloned.stdout, cloned.stderr)
+        assert f"--network=ns:/run/netns/{expected_netns}" in argv
+        slot = egress.slots[expected_netns]
+        if not observed_slots:
+            observed_slots.append(slot)
+        if tamper is not None and not tampered:
+            tampered = True
+            tamper(expected_netns, slot)
+        inner = list(argv[argv.index(IMAGE) + 1 :])
+        if inner == ["ragon", "exec", "-"]:
+            inner = [sys.executable, str(task_script)]
+        ran = subprocess.run(
+            ["ip", "netns", "exec", expected_netns, *inner],
+            cwd=cwd,
+            env=env,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return Result(ran.returncode, ran.stdout, ran.stderr)
+
+    sent: list[dict[str, object]] = []
+    prompt = json.dumps(
+        {"non_gate": [host_addr, other_port], "routed": [peer_addr, peer_port]}, sort_keys=True
+    )
+    outcome = NodeJob(isolation, sandbox, runner).run(
+        job(
+            task_id=task_id,
+            setup_script="test -f README.md && ip link show lo >/dev/null",
+            prompt=prompt,
+        ),
+        lambda doc: sent.append(doc) is None,
+    )
+    assert sent == [outcome.document()]
+    assert not (jobs_root / task_id).exists()
+    assert isolation.live == {}
+    assert egress.slots == {}
+    assert len(observed_slots) == 1
+    slot = observed_slots[0]
+    host_dev, task_dev = TaskEgress.devices(slot)
+    assert expected_netns not in _netns_names()
+    links = _link_names()
+    assert host_dev not in links and task_dev not in links
+    assert ("ip", f"ragon_task_{slot}") not in _nft_tables()
+    seen = json.loads(outcome.turns[-1]["text"])
+    return outcome, seen
+
+
+def test_netns_fence_opt_in_skips_by_default_and_fails_closed_when_gated(tmp_path: Path) -> None:
+    forward_on = tmp_path / "ip_forward_on"
+    forward_on.write_text("1\n", encoding="ascii")
+    forward_off = tmp_path / "ip_forward_off"
+    forward_off.write_text("0\n", encoding="ascii")
+    all_tools = lambda tool: f"/sbin/{tool}"  # noqa: E731
+
+    assert _fence_missing("darwin", 0, all_tools, forward_on) == "needs Linux"
+    assert _fence_missing("linux", 1000, all_tools, forward_on) == "needs root for ip netns"
+    assert (
+        _fence_missing("linux", 0, lambda tool: None if tool == "nft" else "/bin/x", forward_on)
+        == "needs nft"
+    )
+    assert _fence_missing("linux", 0, all_tools, forward_off) == "needs net.ipv4.ip_forward=1"
+    assert _fence_missing("linux", 0, all_tools, tmp_path / "missing").startswith("needs ")
+    assert _fence_missing("linux", 0, all_tools, forward_on) == ""
+
+    # Unopted default skips even when root prerequisites are present (never mutates live host).
+    with pytest.raises(pytest.skip.Exception, match=FENCE_OPT_IN_ENV):
+        _require_netns_fence({}, missing_reason="")
+    # Release-gate mode fails closed rather than skipping when opt-in is missing.
+    with pytest.raises(pytest.fail.Exception, match=RELEASE_GATE_ENV):
+        _require_netns_fence({RELEASE_GATE_ENV: "1"}, missing_reason="")
+    # Explicit opt-in fails closed rather than skipping when prerequisites are missing.
+    with pytest.raises(pytest.fail.Exception, match="needs root for ip netns"):
+        _require_netns_fence({FENCE_OPT_IN_ENV: "1"}, missing_reason="needs root for ip netns")
+    # Explicit opt-in with satisfied prerequisites proceeds.
+    _require_netns_fence({FENCE_OPT_IN_ENV: "1", RELEASE_GATE_ENV: "1"}, missing_reason="")
+
+
+def test_netns_fence_probe_separates_connect_refusal_from_post_connect_and_arg_errors() -> None:
+    with socket.socket() as closed_sock:
+        closed_sock.bind(("127.0.0.1", 0))
+        closed_port = closed_sock.getsockname()[1]
+
+    with (
+        _tcp_listener("127.0.0.1", b"gate\n") as gate_port,
+        _tcp_listener("127.0.0.1", b"other\n") as other_port,
+        _tcp_listener("127.0.0.1", None) as silent_port,
+    ):
+        # Connect-only against a silent client-speaks-first server succeeds (0), never false-3.
+        assert _run_probe(None, "127.0.0.1", silent_port) == (0, "")
+        assert _run_probe(None, "127.0.0.1", gate_port, "gate") == (0, "gate")
+        # Post-connect banner mismatch or read timeout exits 4 (non-0 and non-3).
+        assert _run_probe(None, "127.0.0.1", other_port, "gate") == (4, "")
+        assert _run_probe(None, "127.0.0.1", silent_port, "gate") == (4, "")
+        # Genuine connect-level refusal exits 3.
+        assert _run_probe(None, "127.0.0.1", closed_port) == (3, "")
+        # Invalid host or port arguments exit 2, never 3.
+        assert _run_probe(None, "256.256.256.256", 443) == (2, "")
+        assert _run_probe(None, "127.0.0.1", 70000) == (2, "")
+
+
+def test_task_runs_under_the_real_netns_fence(tmp_path: Path) -> None:
+    _require_netns_fence()
+    with _routed_peer() as endpoints:
+        outcome, seen = _run_fenced_node_job(tmp_path, endpoints)
+        assert outcome.status == "completed", outcome.document()
+        assert "probe.json" in outcome.diff
+        assert seen == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [3, ""]}
+
+        # Defense-in-depth: even if inside-netns nft rules are flushed, host input+forward drop.
+        outcome_host_only, seen_host_only = _run_fenced_node_job(
+            tmp_path,
+            endpoints,
+            tamper=lambda netns, _slot: subprocess.run(
+                ["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True
+            ),
+        )
+        assert outcome_host_only.status == "completed", outcome_host_only.document()
+        assert seen_host_only == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [3, ""]}
+
+
+def test_the_fence_probe_fails_when_the_fence_is_not_applied(tmp_path: Path) -> None:
+    _require_netns_fence()
+    with _routed_peer() as endpoints:
+        # 1. Both inside rules and host table flushed: BOTH non-gate (input) and routed (forward)
+        #    must individually connect (exit 0), and NodeJob.run must fail closed and clean up.
+        def flush_both(netns: str, slot: int) -> None:
+            subprocess.run(["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True)
+            subprocess.run(["nft", "flush", "table", "ip", f"ragon_task_{slot}"], check=True)
+
+        unfenced_outcome, unfenced_seen = _run_fenced_node_job(tmp_path, endpoints, flush_both)
+        assert unfenced_outcome.status == "failed"
+        assert unfenced_outcome.error == "ragon exec failed."
+        assert unfenced_seen["gate"] == [0, "gate"], unfenced_seen
+        assert unfenced_seen["non-gate"] == [0, ""], unfenced_seen
+        assert unfenced_seen["routed"] == [0, ""], unfenced_seen
+
+        # 2. Breaking only host `input` (with inside flushed) opens non-gate and fails the task.
+        def flush_input_only(netns: str, slot: int) -> None:
+            subprocess.run(["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True)
+            subprocess.run(
+                ["nft", "flush", "chain", "ip", f"ragon_task_{slot}", "input"], check=True
+            )
+
+        input_outcome, input_seen = _run_fenced_node_job(tmp_path, endpoints, flush_input_only)
+        assert input_outcome.status == "failed"
+        assert input_seen == {"gate": [0, "gate"], "non-gate": [0, ""], "routed": [3, ""]}
+
+        # 3. Breaking only host `forward` (with inside flushed) opens routed and fails the task.
+        def flush_forward_only(netns: str, slot: int) -> None:
+            subprocess.run(["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True)
+            subprocess.run(
+                ["nft", "flush", "chain", "ip", f"ragon_task_{slot}", "forward"], check=True
+            )
+
+        forward_outcome, forward_seen = _run_fenced_node_job(
+            tmp_path, endpoints, flush_forward_only
+        )
+        assert forward_outcome.status == "failed"
+        assert forward_seen == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [0, ""]}
