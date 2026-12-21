@@ -377,7 +377,11 @@ class ConsumerTimer:
         Returns:
             str: `on`, `off` or `failed`.
         """
-        domain = f"user/{os.getuid()}"
+        uid = os.getuid()
+        # macOS refuses `bootstrap user/<uid>` to a non-root caller (rc 5): the gui domain takes
+        # it from any session of that user while they are logged in at the console.
+        gui = cls.run(["launchctl", "print", f"gui/{uid}"]) == 0
+        domain = f"gui/{uid}" if gui else f"user/{uid}"
         definition = cls.agent_path()
         cls.run(["launchctl", "bootout", f"{domain}/{CONSUMER_AGENT}"])  # a stale one first
         if not enabled:

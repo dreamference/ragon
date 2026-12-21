@@ -226,3 +226,21 @@ def test_a_proof_stand_gets_its_own_unit_names_and_runs_its_own_ragon_admin(monk
     monkeypatch.delenv(cloud_actions.STAND_ENV)
     assert timer.timer_name() == cloud_actions.CONSUMER_TIMER
     assert "ExecStart=%h/.local/bin/ragon-admin" in timer.units()[cloud_actions.CONSUMER_SERVICE]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the switch asks for the user id Windows lacks")
+def test_cloud_on_a_mac_bootstraps_into_the_gui_domain_when_a_login_exists(tmp_path, monkeypatch):
+    """A non-root caller cannot use the user domain on macOS; a login gets the gui domain."""
+    calls = _record_systemctl(monkeypatch, tmp_path / "units")
+    agent = tmp_path / "LaunchAgents" / "ai.ragon.cloud-consumer.plist"
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "agent_path", classmethod(lambda cls: agent))
+    assert cloud_actions.ConsumerTimer.switch(True, "darwin") == "on"
+    bootstrap = next(call for call in calls if call[:2] == ["launchctl", "bootstrap"])
+    assert bootstrap[2] == f"gui/{os.getuid()}"
+    bootout = next(call for call in calls if call[:2] == ["launchctl", "bootout"])
+    assert bootout[2].startswith(f"gui/{os.getuid()}/")
+    # Without a graphical login there is no gui domain: the user domain is the fallback.
+    calls = _record_systemctl(monkeypatch, tmp_path / "units", {"print": 113})
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "agent_path", classmethod(lambda cls: agent))
+    cloud_actions.ConsumerTimer.switch(True, "darwin")
+    assert next(c for c in calls if c[1] == "bootstrap")[2] == f"user/{os.getuid()}"
