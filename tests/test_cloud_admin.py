@@ -205,3 +205,18 @@ def test_cli_controller_cloud_commands_and_symlink_refusal(tmp_path, monkeypatch
         (gate_dir / mgc.CLOUD_FILE).symlink_to(victim)
         assert cloud_actions.set_cloud_enabled(False)[0] == 1
         assert victim.read_text() == "keep"
+
+
+def test_a_proof_stand_gets_its_own_unit_names_and_runs_its_own_ragon_admin(monkeypatch, tmp_path):
+    monkeypatch.setenv(cloud_actions.STAND_ENV, "/stand/dir")
+    timer = cloud_actions.ConsumerTimer
+    assert timer.timer_name() == "ragon-cloud-consumer-stand.timer"
+    assert timer.service_name() == "ragon-cloud-consumer-stand.service"
+    units = timer.units()
+    assert set(units) == {timer.service_name(), timer.timer_name()}
+    service = units[timer.service_name()]
+    assert "ExecStart=/stand/dir/bin/ragon-admin cloud tick --json" in service
+    assert f"Environment=HOME={cloud_actions.Path.home()}" in service
+    monkeypatch.delenv(cloud_actions.STAND_ENV)
+    assert timer.timer_name() == cloud_actions.CONSUMER_TIMER
+    assert "ExecStart=%h/.local/bin/ragon-admin" in timer.units()[cloud_actions.CONSUMER_SERVICE]

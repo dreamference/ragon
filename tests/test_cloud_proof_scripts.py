@@ -45,6 +45,21 @@ def test_t16_dry_run_walks_every_phase_and_records_roles_not_hosts(tmp_path):
 
 
 @needs_bash
+def test_t16_stand_prefixes_reach_every_command_of_each_role(tmp_path):
+    done = t16(tmp_path, "--repo", "https://forge.example/t/p.git", "--dry-run", "--out", str(tmp_path / "o"),
+               "--env-prefix", "export HOME=NODESTAND", "--client-env-prefix", "export HOME=CLIENTSTAND",
+               "--consumer-unit", "stand.timer")  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    lines = [line for line in done.stderr.splitlines() if line.startswith("[dry-run] ")]
+    assert lines
+    for line in lines:
+        role = line.split()[1].rstrip(":")
+        want = "CLIENTSTAND" if role == "client" else "NODESTAND"
+        assert f"export HOME={want}; " in line, line
+        assert ("NODESTAND" if want == "CLIENTSTAND" else "CLIENTSTAND") not in line
+
+
+@needs_bash
 def test_t16_phases_share_their_state_without_an_out_argument(tmp_path):
     repo = ("--repo", "https://forge.example/t/p.git", "--dry-run")
     assert t16(tmp_path, *repo, "--phase", "setup").returncode == 0
