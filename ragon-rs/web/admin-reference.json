@@ -18278,7 +18278,7 @@
     {
      "name": "--half",
      "dest": "half",
-     "help": "",
+     "help": "Which half of the model this box fetches (0 or 1)",
      "choices": [
       "0",
       "1"
@@ -18322,7 +18322,7 @@
     {
      "name": "state",
      "dest": "state",
-     "help": "",
+     "help": "on for text-only, off to return to the desktop",
      "choices": [
       "on",
       "off"
@@ -18996,7 +18996,7 @@
     {
      "name": "user",
      "dest": "user",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": null
@@ -19008,7 +19008,7 @@
     {
      "name": "user",
      "dest": "user",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": null
