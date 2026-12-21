@@ -622,6 +622,24 @@ mod tests {
         assert!(split_http_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nok\r\n0\r\n\r\n").is_err());
     }
 
+    #[test]
+    fn content_length_must_be_plain_digits_matching_the_body() {
+        let resp = |len: &str, body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n{body}");
+        // Digits only, equal to the body: accepted (surrounding space is trimmed by the header parser).
+        assert!(split_http_response(resp(" 2 ", "ok").as_bytes()).is_ok());
+        assert!(split_http_response(resp("0", "").as_bytes()).is_ok());
+        // Empty, signed, hex, decimal, inner-space and mismatched lengths are refused.
+        for bad in ["", "-2", "0x2", "2.0", "2 2", "3", "1"] {
+            assert!(split_http_response(resp(bad, "ok").as_bytes()).is_err(), "length {bad:?}");
+        }
+        // Every Content-Length header is checked, so a bad duplicate cannot hide behind a good one.
+        let dup = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: +2\r\n\r\nok";
+        assert!(split_http_response(dup).is_err());
+        // A chunked response ignores Content-Length.
+        let chunked = b"HTTP/1.1 200 OK\r\nContent-Length: +9\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n";
+        assert_eq!(split_http_response(chunked).unwrap().2, b"ok");
+    }
+
     fn test_env(home: &Path) -> Environment {
         Environment {
             home: home.to_path_buf(),
