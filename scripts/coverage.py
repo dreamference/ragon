@@ -17,6 +17,7 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 REGISTRY: Final = ROOT / "tests/coverage/components.toml"
 RUST_ROOT: Final = ROOT / "ragon-rs"
 TS_TOTAL: Final = "total"
+DIRECTORY_TAILS: Final = ("", os.curdir, os.pardir)
 COUNT_KEYS: Final = ("lines", "lines_covered", "branches", "branches_covered")
 
 
@@ -261,21 +262,78 @@ def ts_count(entry: object, key: str, path: str) -> tuple[int, int]:
     return covered, total
 
 
-def ts_path(raw: str, root: str) -> PurePosixPath:
-    """Make a report path repository-relative; absolute paths are cut at the package directory."""
-    path = PurePosixPath(raw.replace("\\", "/"))
+def parse_ts_file_path(raw: str) -> tuple[PurePosixPath, bool]:
+    """Normalize slashes and classify a report file path, rejecting directory or `..` spellings."""
+    normalized = raw.replace("\\", "/")
+    if not raw or normalized.split("/")[-1] in DIRECTORY_TAILS:
+        raise ValueError(f"expected a file path, got {raw!r}")
+    path = PurePosixPath(normalized)
     if os.pardir in path.parts:
         raise ValueError("expected paths without parent segments")
-    if not (path.is_absolute() or PureWindowsPath(raw).drive):
-        if not str(path).startswith(root + "/"):
-            raise ValueError(f"{raw} is outside {root}")
-        return path
-    parts, marker = path.parts, tuple(root.split("/"))
-    # The package directory is the LAST occurrence: a checkout may sit below an ancestor of that name.
-    for at in range(len(parts) - len(marker), -1, -1):
-        if parts[at : at + len(marker)] == marker:
-            return PurePosixPath(*parts[at:])
-    raise ValueError(f"{raw} is outside {root}")
+    return path, path.is_absolute() or PureWindowsPath(raw).is_absolute()
+
+
+def ts_package_candidates(
+    path: PurePosixPath, root: PurePosixPath, source: PurePosixPath
+) -> tuple[PurePosixPath, ...]:
+    """All candidate absolute package directories in `path` that contain a covered source file."""
+    parts = path.parts
+    prefix = (*root.parts, *source.parts)
+    limit = len(parts) - len(prefix)
+    return tuple(
+        PurePosixPath(*parts[: at + len(root.parts)])
+        for at in range(1, limit)
+        if parts[at : at + len(prefix)] == prefix
+    )
+
+
+def parse_ts_package_root(raw: str, root: PurePosixPath) -> PurePosixPath:
+    """Validate an explicit absolute package directory ending with `root`."""
+    normalized = raw.replace("\\", "/").rstrip("/")
+    if not normalized or any(seg in (os.curdir, os.pardir) for seg in normalized.split("/")):
+        raise ValueError(f"invalid package directory {raw!r}")
+    path = PurePosixPath(normalized)
+    if not (path.is_absolute() or PureWindowsPath(raw).is_absolute()):
+        raise ValueError(f"expected an absolute package directory, got {raw!r}")
+    if path.parts[1:][-len(root.parts) :] != root.parts:
+        raise ValueError(f"package directory {raw} does not end with {root}")
+    return path
+
+
+def resolve_ts_paths(
+    package: str,
+    raw_paths: list[str],
+    root: PurePosixPath,
+    source: PurePosixPath,
+    package_root: str | None = None,
+) -> list[PurePosixPath]:
+    """Resolve report keys to repository-relative paths against the package directory."""
+    source_root = root / source
+    explicit_dir = parse_ts_package_root(package_root, root) if package_root is not None else None
+    parsed = [(raw, *parse_ts_file_path(raw)) for raw in raw_paths]
+    candidates_by_abs: list[set[PurePosixPath]] = []
+    for raw, path, is_abs in parsed:
+        if not is_abs:
+            if not path.is_relative_to(source_root) or path == source_root:
+                raise ValueError(f"{raw} is outside {source_root}")
+            continue
+        candidates = set(ts_package_candidates(path, root, source))
+        if not candidates or (explicit_dir is not None and explicit_dir not in candidates):
+            target = explicit_dir / source if explicit_dir is not None else source_root
+            raise ValueError(f"{raw} is outside {target}")
+        candidates_by_abs.append(candidates)
+    pkg_dir = explicit_dir
+    if pkg_dir is None and candidates_by_abs:
+        common = set.intersection(*candidates_by_abs)
+        if not common:
+            raise ValueError(f"conflicting package directories for {package}")
+        if len(common) > 1:
+            raise ValueError(f"ambiguous package directory for {package}")
+        pkg_dir = next(iter(common))
+    return [
+        root / path.relative_to(pkg_dir) if is_abs and pkg_dir is not None else path
+        for _, path, is_abs in parsed
+    ]
 
 
 def ts_file(path: PurePosixPath, record: object) -> dict:
@@ -293,7 +351,7 @@ def ts_file(path: PurePosixPath, record: object) -> dict:
     }
 
 
-def ts_rows(package: str, data: dict) -> dict:
+def ts_rows(package: str, data: dict, package_root: str | None = None) -> dict:
     """One component row from a vitest `json-summary` report (coverage-summary.json).
 
     Keys other than the report's own total are files; that total must equal the sum of its files.
@@ -304,11 +362,15 @@ def ts_rows(package: str, data: dict) -> dict:
     spec = registry[package]
     if not isinstance(data, dict) or TS_TOTAL not in data:
         raise ValueError("expected a vitest json-summary report with a total entry")
-    files = [
-        ts_file(ts_path(raw, spec["root"]), record)
-        for raw, record in data.items()
-        if raw != TS_TOTAL
-    ]
+    entries = [(raw, record) for raw, record in data.items() if raw != TS_TOTAL]
+    resolved = resolve_ts_paths(
+        package,
+        [raw for raw, _ in entries],
+        PurePosixPath(spec["root"]),
+        PurePosixPath(spec["source"]),
+        package_root,
+    )
+    files = [ts_file(path, record) for path, (_, record) in zip(resolved, entries, strict=True)]
     paths = [file["path"] for file in files]
     if len(set(paths)) != len(paths):
         raise ValueError("duplicate file path in the report")
@@ -327,6 +389,19 @@ def ts_rows(package: str, data: dict) -> dict:
         "totals": result,
         "mutation": None,
     }
+
+
+def parse_package_map(specs: list[str], flag: str) -> dict[str, str]:
+    """Parse repeatable `PACKAGE=PATH` arguments, rejecting malformed or duplicate packages."""
+    mapping: dict[str, str] = {}
+    for spec in specs:
+        package, sep, value = spec.partition("=")
+        if not sep or not package or not value:
+            raise ValueError(f"expected PACKAGE=PATH for {flag}, got {spec!r}")
+        if package in mapping:
+            raise ValueError(f"package {package} given twice for {flag}")
+        mapping[package] = value
+    return mapping
 
 
 def ratio(covered: int | None, total: int | None) -> str:
@@ -369,6 +444,13 @@ def main() -> None:
         help="vitest json-summary report of a TypeScript package, e.g. ts:desktop-ui=PATH",
     )
     table.add_argument(
+        "--ts-package-root",
+        action="append",
+        default=[],
+        metavar="PACKAGE=DIR",
+        help="explicit absolute package directory for a --ts-json report when paths are ambiguous",
+    )
+    table.add_argument(
         "--json", action="store_true", help="include per-file counts and missing lines and arcs"
     )
     args = parser.parse_args()
@@ -385,12 +467,15 @@ def main() -> None:
                 rust_rows(args.rust_json, recorded_path(args.rust_source_root), args.rust_metric)
             )
             scopes.append(f"reported Rust files ({args.rust_metric})")
-        for spec in args.ts_json:
-            package, _, report = spec.partition("=")
-            if any(row["id"] == package for row in rows):
-                raise ValueError(f"package {package} given twice")
+        ts_reports = parse_package_map(args.ts_json, "--ts-json")
+        ts_roots = parse_package_map(args.ts_package_root, "--ts-package-root")
+        extra_roots = sorted(set(ts_roots) - set(ts_reports))
+        if extra_roots:
+            raise ValueError(f"--ts-package-root without --ts-json for {', '.join(extra_roots)}")
+        for package, report in ts_reports.items():
             text = Path(report).read_text(encoding="utf-8")
-            rows.append(ts_rows(package, json.loads(text, object_pairs_hook=unique_object)))
+            data = json.loads(text, object_pairs_hook=unique_object)
+            rows.append(ts_rows(package, data, ts_roots.get(package)))
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(2, f"invalid coverage input: {error}\n")
     if args.json:

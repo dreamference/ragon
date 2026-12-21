@@ -319,14 +319,16 @@ package = "ragon-web-server"
 paths = ["ragon-rs/web/src/"]
 
 # TypeScript packages measured by vitest (json-summary reporter). `root` is the package directory
-# that absolute report paths are cut at.
+# and `source` is its covered source tree (`coverage.include` in vitest).
 
 [typescript."ts:desktop-electron"]
 class = "P"
 teams = ["desktop"]
 root = "desktop/electron"
+source = "src"
 
 [typescript."ts:desktop-ui"]
 class = "P"
 teams = ["desktop"]
 root = "desktop/ui"
+source = "src"
