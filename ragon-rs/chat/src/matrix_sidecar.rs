@@ -216,4 +216,32 @@ mod tests {
         args[2] = "0".into();
         assert!(MatrixSidecar::parse(&args).is_err());
     }
+
+    #[test]
+    fn the_overlay_may_carry_a_client_port_and_must_be_unicast() {
+        let args = |overlay: &str, dir: &str| {
+            vec![
+                "serve".to_owned(),
+                "--matrix-sidecar".to_owned(),
+                "6168".to_owned(),
+                dir.to_owned(),
+                overlay.to_owned(),
+            ]
+        };
+        let dir = std::env::temp_dir().display().to_string();
+        let sidecar = MatrixSidecar::parse(&args("192.0.2.1:8448", &dir)).unwrap();
+        assert_eq!(sidecar.client_port, Some(8448));
+        assert_eq!(sidecar.overlay, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
+        // A zero port in the address is ignored when the bare address still parses.
+        assert!(MatrixSidecar::parse(&args("192.0.2.1:0", &dir)).is_err());
+        assert_eq!(MatrixSidecar::parse(&args("192.0.2.1", &dir)).unwrap().client_port, None);
+        // IPv4-mapped loopback is canonicalised before the unicast check.
+        for bad in ["::ffff:127.0.0.1", "224.0.0.1", "255.255.255.255", "::", "::1", "not-an-ip"] {
+            assert!(MatrixSidecar::parse(&args(bad, &dir)).is_err(), "{bad}");
+        }
+        assert!(MatrixSidecar::parse(&args("192.0.2.1", "relative/dir")).is_err());
+        assert!(MatrixSidecar::parse(&args("192.0.2.1", &dir)[..4]).is_err());
+        assert!(!MatrixSidecar::matches(&["serve".to_owned(), "--other".to_owned()]));
+        assert!(MatrixSidecar::matches(&args("192.0.2.1", &dir)));
+    }
 }
