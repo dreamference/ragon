@@ -76,6 +76,10 @@ fn rig(tag: &str, accounts: bool) -> Rig {
 }
 
 fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
+    rig_tweaked(tag, accounts, airgapped, |_| {})
+}
+
+fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&mut HubConfig)) -> Rig {
     let dir = std::env::temp_dir().join(format!("ragon-chat-groups-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (agent, mut commands) = AgentHandle::channel();
@@ -96,7 +100,7 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
                             threads += 1;
                             Ok(json!({ "thread": { "id": format!("th{threads}") } }))
                         }
-                        "turn/start" if params_text(&params) == "boom" => Err("the model is down".to_string()),
+                        "turn/start" if params_text(&params) == "boom" || params_text(&params).contains("without running any tool") => Err("the model is down".to_string()),
                         "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
                         _ => Ok(json!({})),
                     };
@@ -114,6 +118,7 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
     });
     let mut config = HubConfig::new(dir.clone());
     config.draft_interval = std::time::Duration::from_millis(10);
+    tweak(&mut config);
     let air_for_hub = air.clone();
     let mut hub = Hub::new(config, agent, Box::new(move || air_for_hub.load(std::sync::atomic::Ordering::SeqCst)));
     if accounts {
@@ -344,6 +349,29 @@ async fn a_turn_that_fails_to_start_does_not_strand_the_ones_behind_it() {
     rig.finish("th1", "one").await;
     assert_eq!(rig.texts("turn/start"), vec!["first", "boom", "third"]);
     assert_eq!(rig.hub.turn_role("th1"), Some(Role::Member));
+}
+
+#[tokio::test]
+async fn a_cut_off_turn_whose_final_turn_fails_to_start_does_not_strand_the_waiting_messages() {
+    let mut rig = rig_tweaked("cutoff-stranded", false, false, |config| {
+        config.settings.answer_budget = Some(std::time::Duration::from_millis(40));
+        config.grace = std::time::Duration::from_millis(40);
+        config.final_budget = std::time::Duration::from_millis(40);
+    });
+    rig.allow(&["42"]);
+    rig.say("42", true, "first").await;
+    rig.say("42", true, "second").await;
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    rig.hub.on_tick();
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    rig.hub.on_tick();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let done = json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "interrupted", "items": [] } });
+    rig.hub.on_event(json!({ "method": "turn/completed", "params": done })).await;
+    let starts = rig.texts("turn/start");
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    assert!(starts[1].contains("without running any tool"), "{starts:?}");
+    assert_eq!(starts[2], "second", "the waiting message must start once the final turn could not");
 }
 
 #[tokio::test]

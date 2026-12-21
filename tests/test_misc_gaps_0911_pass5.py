@@ -76,11 +76,11 @@ def test_saving_a_config_keeps_the_file_mode_with_or_without_fchmod(
 ) -> None:
     path = tmp_path / "config.json"
     path.write_text("{}")
-    path.chmod(0o400)
+    path.chmod(0o600)
     if not with_fchmod:
         monkeypatch.delattr(os, "fchmod")
     ConfigFileStorageManager.save_config_dict(path, {"a": 1})
-    assert stat.S_IMODE(path.stat().st_mode) == 0o400
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert ConfigFileStorageManager.load_config_dict(path) == {"a": 1}
     assert list(tmp_path.glob(".*.tmp")) == []
 

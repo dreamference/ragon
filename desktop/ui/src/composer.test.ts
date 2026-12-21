@@ -10,7 +10,7 @@ import launcher from "../../../ragon-rs/src/adapter.rs?raw";
 import { ModelPicker } from "./ComposerView";
 
 import {
-  PromptHistory, reviewTarget, activeTrigger, collaborationMode, applyCompletion, composeInput, effortChoices, effortFor, enterSends, keyAnswer,
+  PromptHistory, reviewTarget, activeTrigger, collaborationMode, applyCompletion, composeInput, effortChoices, effortFor, modelChipLabel, enterSends, keyAnswer,
   lastUserTurn, matchCommands, matchSkills, mentionPath, modelEntries, parseShell, parseSlash, rememberModel, slashSkills, THIRD_PARTY_ADAPTER_WARNING, userTexts,
 } from "./composer";
 import { DEFAULT_PREFS, cleanAppearance, sanitize } from "./prefs";
@@ -212,6 +212,34 @@ describe("editing, forking and the picker", () => {
     const picker = (models: Model[], recentModels: string[] = [], state: "open" | "recent" = "open") => renderToStaticMarkup(createElement(ModelPicker, {
       models, model: models[0]?.id ?? null, effort: null, recentModels, picker: state, setPicker: () => undefined, onPick: () => undefined,
     }));
+
+    const plain = (levels: string[]) => ({ id: "m", model: "m", displayName: "Intel/Qwen3.5-122B-A10B-int4-AutoRound", description: "", supportedReasoningEfforts: levels.map((reasoningEffort) => ({ reasoningEffort, description: "" })), defaultReasoningEffort: levels.length ? levels[0] : null } as unknown as Model);
+
+    it("hides the whole Reasoning effort section, and the word None, for a model with no levels (or only none)", () => {
+      for (const levels of [[], ["none"]]) {
+        const html = picker([plain(levels)]);
+        expect(html).not.toContain("Reasoning effort");
+        expect(html).not.toContain("None");
+        expect(html).toContain("One model is served at a time.");
+        expect(html).not.toContain("the efforts are the ones");
+        expect(modelChipLabel(plain(levels), null, null)).toBe("Intel/Qwen3.5-122B-A10B-int4-AutoRound");
+      }
+    });
+
+    it("keeps the section, with the default marked, for a model with real levels", () => {
+      const html = picker([model]);
+      expect(html).toContain("Reasoning effort");
+      expect(html).toContain("Medium (default)");
+      expect(html).toContain("the efforts are the ones its catalog entry allows");
+    });
+
+    it("sends no effort for a model without levels, even when a stale one was chosen", async () => {
+      const server = new ScriptedServer({ "turn/start": () => ({ turn: { id: "turn-9" } }) });
+      const effort = effortFor(plain(["none"]), "high");
+      expect(effort).toBeNull();
+      await sendMessage(server.client, { threadId: "t", activeTurnId: null, input: [text("go")], followUp: "queue", effort });
+      expect(server.sent[0].params).not.toHaveProperty("effort");
+    });
 
     it("tells an adapter from a base by an id on a listed base, and takes its own name out of the display name", () => {
       expect(modelEntries(catalog).map(({ label, adapter, thirdParty }) => ({ label, adapter, thirdParty }))).toEqual([

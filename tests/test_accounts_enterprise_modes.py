@@ -17,6 +17,7 @@ import pytest
 from test_accounts_enterprise import Node, parse
 from test_accounts_enterprise_clients import APPROVE, as_json
 from test_accounts_enterprise_links import PASSWORD, Primary
+from test_accounts_store import empty_password_account
 
 from dreamference.accounts import AccountsAdmin
 from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
@@ -445,7 +446,7 @@ def test_the_preview_names_members_anonymous_use_and_the_admins_verdicts(p):
     # An account from before company sign-in: the password policy refuses an empty one now.
     with p.store.db:
         p.store.db.execute("UPDATE enterprise_state SET value = 'off' WHERE name = 'mode'")
-    p.store.create_user("emma", "")
+    empty_password_account(p.store, "emma")
     with p.store.db:
         p.store.db.execute("UPDATE enterprise_state SET value = 'optional' WHERE name = 'mode'")
     p.store.db.execute(

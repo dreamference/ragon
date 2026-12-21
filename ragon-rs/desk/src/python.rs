@@ -89,3 +89,15 @@ mod tests {
         assert_eq!(run_python(&env, &[]), 128 + 15);
     }
 }
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+
+    #[test]
+    fn the_launcher_is_the_environments_own_bin_python3() {
+        let root = Path::new("desk-root");
+        let expected = if cfg!(windows) { "python3.exe" } else { "python3" };
+        assert_eq!(launcher(root), root.join("bin").join(expected));
+    }
+}

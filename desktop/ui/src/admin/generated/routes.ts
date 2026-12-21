@@ -204,7 +204,7 @@ export const ADMIN_ROUTES = {
   "monitor.history": {"method": "GET", "path": "/nodes/{nodeId}/monitor/history", "binding": "catalogue", "scope": "read"},
   "audit.egress": {"method": "POST", "path": "/nodes/{nodeId}/audit:egress", "binding": "catalogue", "scope": "operate", "answers": "operation"},
   "airgap.status": {"method": "GET", "path": "/nodes/{nodeId}/air-gap", "binding": "catalogue", "scope": "read"},
-  "airgap.set": {"method": "POST", "path": "/nodes/{nodeId}/air-gap:set", "binding": "catalogue", "answers": "outcome"},
+  "airgap.set": {"method": "POST", "path": "/nodes/{nodeId}/air-gap:set", "binding": "catalogue", "answers": "outcome", "dangerWhen": [{"field": "level", "equals": "off"}]},
   "searxng.start": {"method": "POST", "path": "/nodes/{nodeId}/sidecars/searxng:start", "binding": "catalogue", "scope": "operate", "answers": "operation"},
   "searxng.status": {"method": "GET", "path": "/nodes/{nodeId}/sidecars/searxng", "binding": "catalogue", "scope": "read"},
   "google.start": {"method": "POST", "path": "/nodes/{nodeId}/sidecars/google:start", "binding": "catalogue", "scope": "operate", "answers": "outcome"},
