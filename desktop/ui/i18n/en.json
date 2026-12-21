@@ -1099,7 +1099,7 @@
   "admin.shell.en.connectFailed": "Admin could not connect to the primary.",
   "admin.ask.title": "Ask Ragon",
   "admin.ask.preview": "Preview",
-  "admin.ask.previewNotice": "Ask is a preview. It can be wrong. It never acts without your confirmation. Check what it proposes before you confirm.",
+  "admin.ask.previewNotice": "Ask is a preview. Ask explains and takes you to the right page; it does not change settings itself. It can be wrong: check what it says.",
   "admin.ask.testedEnglish": "Ask was tested in English.",
   "admin.ask.shortcut": "Shortcut: {keys}",
   "admin.ask.close": "Close Ask Ragon",
