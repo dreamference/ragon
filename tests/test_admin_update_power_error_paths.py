@@ -186,6 +186,16 @@ def test_remote_update_call_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(NodeApiRoute, "send", reply(502, b"<html>"))
     assert "HTTP 502" in Updates._call_remote_update(MEMBER, "updates:run", {})["summary"]
 
-    monkeypatch.setattr(NodeApiRoute, "send", reply(202, b'{"result": {"version": "9"}}'))
+    monkeypatch.setattr(NodeApiRoute, "send", reply(200, b'{"result": {"version": "9"}}'))
     ok = Updates._call_remote_update(MEMBER, "updates:run", {})
     assert ok["ok"] is True and ok["fields"] == {"version": "9"}
+
+    # 202 is an accepted Operation: without an id there is nothing to wait for.
+    monkeypatch.setattr(NodeApiRoute, "send", reply(202, b'{"result": {"version": "9"}}'))
+    lost = Updates._call_remote_update(MEMBER, "updates:run", {})
+    assert lost["ok"] is False and "without an operation id" in lost["summary"]
+
+    done = b'{"id": "op-1", "state": "succeeded", "result": {"version": "9"}}'
+    monkeypatch.setattr(NodeApiRoute, "send", reply(202, done))
+    ran = Updates._call_remote_update(MEMBER, "updates:run", {})
+    assert ran["ok"] is True and ran["fields"] == {"version": "9"}
