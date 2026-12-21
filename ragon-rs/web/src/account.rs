@@ -39,6 +39,9 @@ pub const RELAY_HEADER: &str = "x-ragon-peer";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The primary's polling and approval route for an account-bound messenger.
+pub const PAIRING_MESSENGER_PATH: &str = "/ragon/v1/nodes/pairing/messenger";
+
 /// Whether a path hands a one-time export to the person it was sent to (`/ragon/v1/export/<token>`).
 pub fn is_export_path(path: &str) -> bool {
     path.strip_prefix("/ragon/v1/export/").is_some_and(|token| !token.is_empty() && !token.contains('/'))
@@ -47,7 +50,7 @@ pub fn is_export_path(path: &str) -> bool {
 /// Whether an answer must never be kept by a browser or a cache: a one-time link's content, and the
 /// account lifecycle's notices (a person's "An admin signed out this device", RQ-53.2).
 pub fn is_uncached_path(path: &str) -> bool {
-    is_export_path(path) || path == "/ragon/v1/users/me/notices"
+    is_export_path(path) || matches!(path, "/ragon/v1/users/me/notices" | PAIRING_MESSENGER_PATH)
 }
 
 /// Where the accounts service answers: host and port of the configured URL (plain HTTP only).
