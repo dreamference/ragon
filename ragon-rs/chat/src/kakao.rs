@@ -630,7 +630,7 @@ impl Shared {
         if !self.same_setup(&setup) { return None; }
         // KW-5: channel chatbots are one-to-one only. A group-shaped request is never passed on; to the
         // configured bot it gets one fixed line, to anyone else nothing.
-        if crate::groups::body_is_group_shaped(body) {
+        if crate::no_groups::body_is_group_shaped(body) {
             if hooks::gate(body, Some(&self.bot_id), &|_| true) != Gate::Pass {
                 return None;
             }

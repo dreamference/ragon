@@ -23,6 +23,7 @@ pub mod limits;
 pub mod lines;
 pub mod matrix;
 pub mod msglog;
+pub mod no_groups;
 pub mod relay;
 pub mod relay_client;
 pub mod render;
