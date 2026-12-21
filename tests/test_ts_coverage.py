@@ -130,3 +130,50 @@ def test_json_scope_python_only_and_mixed(tmp_path):
     assert json.loads(only.stdout)["scope"] == "reported Python files"
     mixed = run("ts:desktop-ui", report(), tmp_path, "--python-json", python, "--json")
     assert json.loads(mixed.stdout)["scope"] == "reported files"
+
+
+def run_raw(text: str, tmp_path: Path) -> subprocess.CompletedProcess:
+    path = tmp_path / "raw-summary.json"
+    path.write_text(text)
+    return subprocess.run(
+        [sys.executable, SCRIPT, "table", "--ts-json", f"ts:desktop-ui={path}"],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_repeated_json_member_names_fail(tmp_path):
+    one, two = json.dumps(entry((1, 2), (0, 0))), json.dumps(entry((2, 2), (0, 0)))
+    text = (
+        '{"total": '
+        + two
+        + ', "desktop/ui/src/a.ts": '
+        + one
+        + ', "desktop/ui/src/a.ts": '
+        + two
+        + "}"
+    )
+    result = run_raw(text, tmp_path)
+    assert result.returncode == 2
+    assert "repeated member" in result.stderr
+    assert not result.stdout
+    good = '{"total": ' + two + ', "desktop/ui/src/a.ts": ' + two + "}"
+    assert run_raw(good, tmp_path).returncode == 0
+
+
+def test_absolute_path_under_an_ancestor_named_like_the_package(tmp_path):
+    nested = "/work/desktop/ui/repo/desktop/ui/src/a.ts"
+    data = {"total": entry((1, 1), (0, 0)), nested: entry((1, 1), (0, 0))}
+    result = run("ts:desktop-ui", data, tmp_path, "--json")
+    assert result.returncode == 0, result.stderr
+    files = json.loads(result.stdout)["components"][0]["files"]
+    assert [f["path"] for f in files] == ["desktop/ui/src/a.ts"]
+    both = {
+        "total": entry((2, 2), (0, 0)),
+        nested: entry((1, 1), (0, 0)),
+        "desktop/ui/src/a.ts": entry((1, 1), (0, 0)),
+    }
+    result = run("ts:desktop-ui", both, tmp_path)
+    assert result.returncode == 2
+    assert "duplicate file path" in result.stderr
+    assert not result.stdout
