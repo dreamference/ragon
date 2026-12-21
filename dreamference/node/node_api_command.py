@@ -57,7 +57,7 @@ class NodeApiCommand:
         """
         try:
             body: Any = json.loads(answer)
-        except ValueError:
+        except (ValueError, RecursionError):
             body = None
         fields = body if isinstance(body, dict) else {}
         if status == http.client.OK and fields:

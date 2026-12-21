@@ -112,3 +112,12 @@ def test_the_fallback_is_said():
     assert NodeApiRoute.fallback_line("member", "not reachable") == (
         "member: no Admin API (not reachable); used SSH."
     )
+
+
+def test_a_reply_nested_too_deep_to_read_is_a_stop_not_a_crash(held, monkeypatch):
+    held()
+    answering(monkeypatch, (200, b"[" * 100_000))
+    assert NodeApiRoute.settle(NODE, "server.start") == (
+        "stop",
+        "its list of operations is not readable",
+    )
