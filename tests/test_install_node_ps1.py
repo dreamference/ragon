@@ -163,3 +163,25 @@ def test_the_phone_hint_names_a_real_command_on_the_nodes_own_copy() -> None:
     assert not [
         line for line in INSTALL.splitlines() if "Say " in line and "ragon web --lan" in line
     ]
+
+
+def test_windows_node_install_reads_the_user_pairing_switch_and_undo_bypasses_download() -> None:
+    reader = r'Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml")'
+    assert reader in INSTALL
+    call = INSTALL.index("$Healthy = Install-RagonNode $NodePaths", INSTALL.index(reader))
+    assert INSTALL[call : INSTALL.index("\n", call)].endswith("$PairingV2")
+    fetch = INSTALL.index("$Release = Invoke-RestMethod")
+    assert INSTALL.index("if (-not ($Uninstall -or $UndoSsh))") < fetch
+    undo = INSTALL.index("if ($UndoSsh) {")
+    assert (
+        "Remove-NodeSshConsent $NodePaths.SshConsent $NodeHooks.SshControl"
+        in INSTALL[undo : INSTALL.index("if ($Uninstall)", undo)]
+    )
+
+
+def test_windows_node_install_keeps_legacy_ssh_and_consent_paths_exclusive() -> None:
+    install = INSTALL[INSTALL.index("function Install-RagonNode") :]
+    install = install[: install.index("function Uninstall-RagonNode")]
+    assert "if (-not $PairingV2 -and $SshdConfig -and (Set-NodeSshdBlock" in install
+    assert "if (-not $HasJobUser -and (-not $PairingV2 -or $SshPrior))" in install
+    assert "if ($SshPrior) {\n            Invoke-NodeSshConsent" in install

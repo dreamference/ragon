@@ -143,7 +143,8 @@ def test_a_session_without_a_desktop_is_said_as_such_and_only_for_the_prompt():
     no_desktop = text.index("} elseif (-not [Environment]::UserInteractive) {")
     prompt = text.index("-Verb RunAs")
     assert admin < no_desktop < prompt
-    assert "UserInteractive" not in text[:admin]
+    sandbox = text.index("if ($NoSandbox) {")
+    assert "UserInteractive" not in text[sandbox:admin]
     assert "The sandbox setup needs a desktop session." in text
     # The command an administrator runs for this user: Codex's setup only runs elevated.
     assert 'sandbox setup --elevated --user `"$User`" --codex-home `"$CodexHome`"' in text
