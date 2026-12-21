@@ -9,9 +9,11 @@ a secondary's web address sends your browser on to the primary's page.
 
 ## First sign-in
 
-The first time you start `ragon` on a node that has no account yet, a one-line note says that Ragon uses
-accounts, that your repositories and settings are unchanged and that phones need to pair.
-Enter continues to the sign-in screen, which has four choices:
+On a node that has no account yet, `ragon` opens the "Create an account" form directly; see
+[The first account on a node](#the-first-account-on-a-node). On a node that already runs and has just
+gained accounts through an upgrade, a one-line note comes first: it says that Ragon uses accounts, that
+your repositories and settings are unchanged and that phones need to pair again. Enter continues to the
+sign-in screen, which has four choices:
 
 | Choice | Use it when |
 |---|---|

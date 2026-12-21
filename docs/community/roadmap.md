@@ -18,7 +18,7 @@ Available now: node platforms (Linux on AMD Ryzen AI Max alongside DGX Spark, an
 ## Code signing and editor marketplaces
 
 - **Signed macOS and Windows desktop builds**: Apple Developer ID notarization for the macOS `.dmg` and Authenticode signing for the Windows 11 installer.
-- **VS Code Marketplace listing**: publishing `dreamference.ragon` on the stock VS Code Marketplace alongside Open VSX and the release `.vsix` (planned for version 1.0).
+- **VS Code Marketplace listing**: publishing `dreamference.ragon` on the stock VS Code Marketplace alongside Open VSX and the release `.vsix`.
 
 ## The Work window, continued
 
