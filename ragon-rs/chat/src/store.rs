@@ -1103,4 +1103,77 @@ mod tests {
         assert!(WechatConfig::load_unchecked(&dir).is_none(), "an empty token is none");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_secret_that_is_not_a_bot_token_is_skipped_for_the_next_candidate() {
+        let dir = scratch("secret-skip");
+        let root = dir.join("node");
+        let own = TelegramConfig::secret_path(&dir);
+        let node = root.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+        for bad in ["", "   \n", "no-colon-here", "12:ab cd", "12:ab\ncd"] {
+            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+            std::fs::write(&own, bad).unwrap();
+            std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+            std::fs::write(&node, "  77:good \n").unwrap();
+            let config = TelegramConfig::load_supervised(&dir, &[root.clone()]).expect(bad);
+            assert_eq!(config.token, "77:good", "{bad:?} must fall through to the node secret");
+            std::fs::remove_file(&node).unwrap();
+            assert_eq!(TelegramConfig::load_supervised(&dir, &[root.clone()]), None, "{bad:?} alone is no token");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_secret_trims_the_token_and_remove_all_clears_every_secret_path() {
+        let dir = scratch("secret-save");
+        let root = dir.join("node");
+        let path = TelegramConfig::save_secret(&dir, "  5:tok \n\n").unwrap();
+        assert_eq!(path, TelegramConfig::secret_path(&dir));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "5:tok\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let user = root.join(".config").join("dreamference").join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET);
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, "6:other\n").unwrap();
+        std::fs::write(TelegramConfig::path(&dir), "{}").unwrap();
+        TelegramConfig::remove_all(&dir, &[root.clone()]);
+        assert!(!path.exists() && !user.exists() && !TelegramConfig::path(&dir).exists());
+        assert_eq!(TelegramConfig::load_supervised(&dir, &[root]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wechat_state_defaults_on_a_missing_or_broken_file_and_only_a_true_flag_counts() {
+        let dir = scratch("wechat-state-load");
+        assert_eq!(WechatState::load(&dir), WechatState::default());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(WechatState::path(&dir), "{not json").unwrap();
+        assert_eq!(WechatState::load(&dir), WechatState::default());
+        std::fs::write(WechatState::path(&dir), r#"{"cursor":"c1","paused_until":"9","version_refused":"true"}"#).unwrap();
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c1", 0, false));
+        std::fs::write(WechatState::path(&dir), r#"{"cursor":"c2","paused_until":9,"version_refused":true}"#).unwrap();
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c2", 9, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wechat_state_update_keeps_other_fields_and_skips_a_write_when_nothing_changed() {
+        let dir = scratch("wechat-state-update");
+        WechatState::update(&dir, |_| {});
+        assert!(!WechatState::path(&dir).exists(), "an unchanged state is not written");
+        WechatState::update(&dir, |s| s.cursor = "a".into());
+        WechatState::update(&dir, |s| s.paused_until = 123);
+        WechatState::update(&dir, |s| s.version_refused = true);
+        assert_eq!(WechatState::load(&dir), WechatState { cursor: "a".into(), paused_until: 123, version_refused: true });
+        let before = std::fs::read_to_string(WechatState::path(&dir)).unwrap();
+        std::fs::write(WechatState::path(&dir), format!("{before} ")).unwrap();
+        WechatState::update(&dir, |s| s.cursor = "a".into());
+        assert_eq!(std::fs::read_to_string(WechatState::path(&dir)).unwrap(), format!("{before} "), "no rewrite when equal");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
