@@ -12,6 +12,7 @@ import threading
 import pytest
 from enterprise_fake_provider import ISSUER
 from test_accounts_enterprise import Node
+from test_accounts_store import blank_password
 
 from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
@@ -307,8 +308,9 @@ def test_an_empty_password_cannot_link_until_an_admin_sets_a_temporary_one(
     primary, monkeypatch, capsys
 ):
     primary.state.set_state("mode", "off")
-    primary.store.create_user("eve", "")
-    tokens = primary.session("eve", "")
+    primary.store.create_user("eve", PASSWORD)
+    tokens = primary.session("eve")
+    blank_password(primary.store, "eve")
     primary.state.set_state("mode", "optional")
     status, refusal = primary.start_link(tokens, "")
     assert (status, refusal["error"]) == (403, "no-password")

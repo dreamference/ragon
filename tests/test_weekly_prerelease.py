@@ -9,6 +9,7 @@ dispatches only the commit whose quality verdict records that very commit.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -345,7 +346,7 @@ def _release_job(tmp_path, extra=()):
         ),
         "ragon": ("ragon-aarch64-unknown-linux-gnu.gz",),
         "clients": ("ragon-aarch64-apple-darwin.gz",),
-        "deb": ("ragon_0.9.11~beta.1_arm64.deb",),
+        "deb": ("ragon_0.9.11~beta.1_arm64.deb", "ragon_0.9.11~beta.1_amd64.deb"),
         "engine": ("ragon-engine-macos-arm64-0.9.11-beta.1.tar.gz",),
         "stray": tuple(extra),
     }
@@ -384,14 +385,22 @@ def _release_job(tmp_path, extra=()):
     return job, env
 
 
-def _run_release(job, env, names=RELEASE_STEPS, **inputs):
+def _run_release(job, env, weekly, names=RELEASE_STEPS, **inputs):
     """Run the named release-job steps in order, as GitHub runs them; the first failure is returned."""
-    steps = _release_workflow()["jobs"]["release"]["steps"]
+    workflow = _release_workflow()
+    declared = workflow[True]["workflow_dispatch"]["inputs"]
+    dispatch = weekly.DISPATCH_INPUTS | inputs
+    steps = workflow["jobs"]["release"]["steps"]
     for name in names:
         step = _step({"steps": steps}, name)
         assert step.get("env", {}).get("PRERELEASE") in (None, "${{ inputs.prerelease }}")
         run = step["run"].replace("${{ inputs.allow_fewer_assets }}", "false")
-        result = _run_step({"run": run}, job, **env, **inputs)
+        step_inputs = {}
+        for key, expression in step.get("env", {}).items():
+            if match := re.fullmatch(r"\$\{\{ inputs\.(\w+) \}\}", expression):
+                field = match.group(1)
+                step_inputs[key] = dispatch.get(field, declared[field].get("default"))
+        result = _run_step({"run": run}, job, **env, **step_inputs)
         if result.returncode != 0:
             return name, result
     return None, result
@@ -401,9 +410,9 @@ def _published(job):
     return sorted(p.name for p in (job / "artifacts").rglob("*") if p.is_file())
 
 
-def test_a_linux_and_mac_pre_release_is_signed_without_any_windows_file(tmp_path):
+def test_a_linux_and_mac_pre_release_is_signed_without_any_windows_file(tmp_path, weekly):
     job, env = _release_job(tmp_path)
-    failed, result = _run_release(job, env, PRERELEASE="true", BUILD_WINDOWS="false")
+    failed, result = _run_release(job, env, weekly)
     assert failed is None, f"{failed}: {result.stdout}{result.stderr}"
     sums = (job / "SHA256SUMS").read_text()
     assert ".ps1" not in sums and "install.sh" in sums and "fit.sh" in sums
@@ -413,9 +422,18 @@ def test_a_linux_and_mac_pre_release_is_signed_without_any_windows_file(tmp_path
     assert "5 Windows assets" in result.stdout
 
 
-def test_any_other_windows_file_stops_the_pre_release_before_it_is_published(tmp_path):
+@pytest.mark.parametrize("arch", ["arm64", "amd64"])
+def test_a_weekly_release_without_a_desktop_deb_is_stopped(tmp_path, weekly, arch):
+    job, env = _release_job(tmp_path)
+    (job / "artifacts" / "deb" / f"ragon_0.9.11~beta.1_{arch}.deb").unlink()
+    failed, result = _run_release(job, env, weekly)
+    assert failed == "Check the assets against the previous release"
+    assert f"ragon_0.9.11-beta.1_{arch}.deb" in result.stdout
+
+
+def test_any_other_windows_file_stops_the_pre_release_before_it_is_published(tmp_path, weekly):
     job, env = _release_job(tmp_path, extra=("Ragon-Setup-0.9.11-beta.1-x64.exe",))
-    failed, result = _run_release(job, env, PRERELEASE="true", BUILD_WINDOWS="false")
+    failed, result = _run_release(job, env, weekly)
     assert failed == "Check the assets against the previous release"
     assert (
         "Windows files in a release built without Windows: Ragon-Setup-0.9.11-beta.1-x64.exe"
@@ -423,31 +441,31 @@ def test_any_other_windows_file_stops_the_pre_release_before_it_is_published(tmp
     )
 
 
-def test_a_pre_release_without_a_linux_or_mac_asset_is_stopped(tmp_path):
+def test_a_pre_release_without_a_linux_or_mac_asset_is_stopped(tmp_path, weekly):
     job, env = _release_job(tmp_path)
     (job / "artifacts" / "clients" / "ragon-aarch64-apple-darwin.gz").unlink()
-    failed, result = _run_release(job, env, PRERELEASE="true", BUILD_WINDOWS="false")
+    failed, result = _run_release(job, env, weekly)
     assert failed == "Check the assets against the previous release"
     assert "ragon-aarch64-apple-darwin.gz" in result.stdout
 
 
 @pytest.mark.parametrize(("prerelease", "build_windows"), [("false", "true"), ("true", "true")])
 def test_a_release_with_windows_keeps_and_signs_its_powershell_scripts(
-    tmp_path, prerelease, build_windows
+    tmp_path, weekly, prerelease, build_windows
 ):
     job, env = _release_job(tmp_path)
     steps = RELEASE_STEPS[:4]
     failed, result = _run_release(
-        job, env, steps, PRERELEASE=prerelease, BUILD_WINDOWS=build_windows
+        job, env, weekly, steps, prerelease=prerelease, build_windows=build_windows
     )
     assert failed is None, f"{failed}: {result.stdout}{result.stderr}"
     sums = (job / "SHA256SUMS").read_text()
     assert "install.ps1" in sums and "fit.ps1" in sums
 
 
-def test_a_full_release_still_needs_every_windows_asset(tmp_path):
+def test_a_full_release_still_needs_every_windows_asset(tmp_path, weekly):
     job, env = _release_job(tmp_path)
-    failed, result = _run_release(job, env, PRERELEASE="false", BUILD_WINDOWS="false")
+    failed, result = _run_release(job, env, weekly, prerelease="false", build_windows="false")
     assert failed == "Check the assets against the previous release"
     assert "windows-gfx1151.zip" in result.stdout
 

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+from node_gate_provenance import install_proving_writer
 
 from dreamference.hardware.gpu_platform import (
     KFD_SVM_CAPABILITY,
@@ -40,6 +41,8 @@ pytestmark = pytest.mark.skipif(
 
 REPO: Final[Path] = Path(__file__).resolve().parent.parent
 GATE: Final[Path] = REPO / "scripts" / "amd_linux_node_gate.sh"
+REAL_GATE: Final[Path] = GATE
+PASSING_G12_PROBE: Final[str] = "#!/bin/sh\nprintf 'search_ok=1\\nvoice_ok=1\\nimages_ok=1\\n'\n"
 ENGINE_CHECKS: Final[set[str]] = {"G4", "G5", "G6", "G8", "G15", "G19", "G20"}
 ALL_CHECKS: Final[list[str]] = [f"G{n}" for n in range(1, 21)]
 ROW: Final[re.Pattern[str]] = re.compile(r"^\| (G\d+) \| (\w+) \| (.*) \|$", re.MULTILINE)
@@ -137,6 +140,18 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args: object) -> None:
         return
+
+
+@pytest.fixture(autouse=True)
+def _evidence_with_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence files written by these tests stand for an honest probe's output."""
+    install_proving_writer(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _gate_with_a_stand_in_g12_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live G12 probe needs a node's sidecars: unit runs use a copy of the gate whose G12 probe passes."""
+    _gate_copy_with_probe(tmp_path, monkeypatch, PASSING_G12_PROBE)
 
 
 @pytest.fixture
@@ -670,3 +685,138 @@ def test_usage_and_non_linux_refusal(tmp_path: Path) -> None:
 
     non_linux = _run_gate(tmp_path, stub_spec=_StubSpec(os_name="Darwin"))
     assert non_linux[0] == 2
+
+
+def _gate_with_evidence_file(
+    tmp_path: Path, stand_in: str, rewrite, row: str = "G12"
+) -> dict[str, tuple[str, str]]:
+    _StandIn.expected_token = "test-gate-token"
+    token_file = tmp_path / "token"
+    token_file.write_text("test-gate-token\n")
+    fs_root = _write_fake_strix_fs(tmp_path / "fs")
+    evidence = _write_full_evidence(tmp_path / "evidence")
+    rewrite(evidence / f"{row}.env")
+    _, rows, _, _ = _run_gate(
+        tmp_path,
+        "--stage",
+        "full",
+        "--engine-url",
+        stand_in,
+        "--evidence",
+        str(evidence),
+        "--candidate",
+        CANDIDATE,
+        "--auth-token-file",
+        str(token_file),
+        env_overrides={"AMD_LINUX_FS": str(fs_root)},
+    )
+    return rows
+
+
+def _mutate(old: bytes, new: bytes):
+    return lambda p: Path.write_bytes(p, p.read_bytes().replace(old, new))
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        # typed by hand: the keys, no run provenance
+        lambda p: Path.write_bytes(p, b"forge_ok=1\n"),
+        # the probe ran and failed
+        _mutate(b"probe_exit=0", b"probe_exit=1"),
+        # content edited after the probe recorded it
+        lambda p: Path.write_bytes(
+            p, p.read_bytes().replace(b"forge_ok=1\n", b"forge_ok=1\nforge_extra=1\n")
+        ),
+        # the probe's raw output edited (its digest no longer matches)
+        lambda p: Path.write_text(p.with_suffix(".out"), "forge_ok=1\nextra=1\n"),
+        # no raw output kept
+        lambda p: p.with_suffix(".out").unlink(),
+        # recorded by an earlier run
+        _mutate(b"probe_run=test-run-1", b"probe_run=yesterday"),
+        # recorded for another candidate (the previous release)
+        _mutate(b"probe_candidate=0.0.0-test", b"probe_candidate=0.9.9"),
+    ],
+    ids=[
+        "hand-written",
+        "probe-failed",
+        "edited-after",
+        "out-edited",
+        "no-out",
+        "earlier-run",
+        "other-candidate",
+    ],
+)
+def test_evidence_without_run_provenance_fails_its_check(
+    tmp_path: Path, stand_in: str, rewrite
+) -> None:
+    rows = _gate_with_evidence_file(tmp_path, stand_in, rewrite, row="G13")
+    assert rows["G13"][0] == "fail", rows["G13"]
+
+
+def _gate_copy_with_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_body: str) -> None:
+    """A copy of the gate, its evidence library and a probe for G12: the checked-in gate cannot be redirected."""
+    scripts = tmp_path / "gate-copy"
+    (scripts / "node_gate_probes").mkdir(parents=True, exist_ok=True)
+    for name in ("amd_linux_node_gate.sh", "node_gate_evidence.sh"):
+        (scripts / name).write_text((REAL_GATE.parent / name).read_text())
+        (scripts / name).chmod(0o755)
+    probe = scripts / "node_gate_probes" / "G12.sh"
+    probe.write_text(probe_body)
+    probe.chmod(0o755)
+    monkeypatch.setattr(sys.modules[__name__], "GATE", scripts / "amd_linux_node_gate.sh")
+
+
+def test_the_gate_runs_the_rows_probe_itself_and_a_passing_probe_passes(
+    tmp_path: Path, stand_in: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _gate_with_evidence_file(
+        tmp_path, stand_in, lambda p: Path.write_bytes(p, b"search_ok=0\n")
+    )
+    # the file the caller supplied (here failing) is dropped: the gate's own run of the probe decides
+    assert rows["G12"][0] == "pass", rows["G12"]
+
+
+def test_supplied_g12_evidence_cannot_stand_in_for_the_live_probe(
+    tmp_path: Path, stand_in: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "GATE", REAL_GATE)
+    # fully valid, provenance-bearing evidence for G12, but the checked-in probe (the live sidecar
+    # suites) runs instead and fails on this unarmed box
+    rows = _gate_with_evidence_file(tmp_path, stand_in, lambda p: None)
+    assert rows["G12"][0] == "fail", rows["G12"]
+
+
+def test_a_failing_probe_fails_the_row(
+    tmp_path: Path, stand_in: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _gate_copy_with_probe(
+        tmp_path,
+        monkeypatch,
+        "#!/bin/sh\nprintf 'search_ok=1\\nvoice_ok=1\\nimages_ok=1\\n'\nexit 3\n",
+    )
+    rows = _gate_with_evidence_file(tmp_path, stand_in, lambda p: None)
+    assert rows["G12"][0] == "fail", rows["G12"]
+
+
+def test_a_row_without_a_probe_script_cannot_be_recorded(tmp_path: Path) -> None:
+    recorder = REAL_GATE.parent / "node_gate_evidence.sh"
+    env = {**os.environ, "NODE_GATE_RUN_ID": "r", "NODE_GATE_CANDIDATE": "c"}
+    done = subprocess.run(
+        ["bash", str(recorder), "record", str(tmp_path), "G2"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 2 and "no probe for G2" in done.stderr
+
+
+def test_the_g12_probe_is_the_live_sidecar_suite_and_fails_unarmed(tmp_path: Path) -> None:
+    probe = REAL_GATE.parent / "node_gate_probes" / "G12.sh"
+    assert 'release_check_suites.py" --only sidecars' in probe.read_text()
+    env = {"PATH": os.environ["PATH"]}
+    done = subprocess.run(
+        ["bash", str(probe)], env=env, capture_output=True, text=True, check=False
+    )
+    assert done.returncode != 0 and "search_ok=1" not in done.stdout

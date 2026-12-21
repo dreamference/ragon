@@ -238,7 +238,7 @@ fn status_base(lang: Lang) -> Value {
         Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
     json!({
         "lang": lang.code(), "text": text, "reachable": false, "accounts": false, "setup": false, "local": false,
-        "node": null, "primary": null, "company": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null,
+        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null,
     })
 }
 
@@ -257,6 +257,7 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         doc["setup"] = Value::Bool(setup.open);
         doc["local"] = Value::Bool(setup.local);
         doc["company"] = Value::Bool(setup.company);
+        doc["passwordLogin"] = Value::Bool(setup.password_login);
     }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
@@ -366,7 +367,7 @@ impl Primary {
         }
         let code = json.get("error").and_then(Value::as_str).unwrap_or("");
         Ok(Err(match (status.as_u16(), code) {
-            (_, "password_change_required") => "Your password must be changed first: sign in on the node's web page or ask its admin.".to_string(),
+            (_, "password_change_required") => PASSWORD_CHANGE_LINE.to_string(),
             (409, _) => "That username is taken.".to_string(),
             (400 | 422, _) if path.contains("/users") => "Usernames are 1-32 letters, digits, '.', '_' or '-'.".to_string(),
             (400 | 401, _) => "Wrong username or password.".to_string(),
@@ -380,10 +381,19 @@ impl Primary {
     /// # Errors
     /// The accounts server is unreachable or the entry cannot be written; a refusal is `Ok(Err(text))`.
     pub async fn sign_in(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        let body = json!({
+        self.password_sign_in(username, password, false).await
+    }
+
+    /// The app's policy-checked password message uses the same source restriction and failure
+    /// counter as a browser. The issued account credential keeps the launcher's client id.
+    pub(super) async fn password_sign_in(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
+        let mut body = json!({
             "grant_type": "password", "username": username, "password": password,
             "client_id": CLIENT_ID, "machine": machine_name(),
         });
+        if desktop {
+            body["surface"] = json!("desktop");
+        }
         self.store(self.token_request("/oauth/token", body).await?)
     }
 
@@ -392,7 +402,12 @@ impl Primary {
     /// # Errors
     /// As [`Primary::sign_in`].
     pub async fn create_account(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        let body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
+        self.create_account_for(username, password, false).await
+    }
+
+    pub(super) async fn create_account_for(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
+        let mut body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
+        if desktop { body["surface"] = json!("desktop"); }
         self.store(self.token_request("/ragon/v1/users", body).await?)
     }
 
@@ -713,7 +728,7 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
     Ok(Outcome::done(code))
 }
 
-/// Lists the user's sessions and bindings, or revokes one.
+/// Lists the user's sessions, or revokes one by the numeric id the list prints.
 async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> anyhow::Result<i32> {
     if primary.bearer().is_none() {
         writeln!(io.out, "Not signed in. Run ragon login.")?;
@@ -734,20 +749,28 @@ async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> a
         return Ok(1);
     }
     let doc: Value = response.json().await.unwrap_or(Value::Null);
-    let list = |key: &str| doc.get(key).and_then(Value::as_array).cloned().or_else(|| doc.as_array().cloned().filter(|_| key == "sessions")).unwrap_or_default();
-    let field = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).unwrap_or("-").to_string();
-    for item in list("sessions") {
+    // The accounts service's shape (accounts_store.py `sessions`, accounts_oauth.py `session_list`):
+    // {"sessions": [{"id": <integer>, "client_id", "machine", "created", "last_use": <number|null>, "current"}]}.
+    let sessions = doc.get("sessions").and_then(Value::as_array).cloned().or_else(|| doc.as_array().cloned()).unwrap_or_default();
+    let text = |item: &Value, keys: &[&str], missing: &str| {
+        keys.iter()
+            .find_map(|key| match item.get(*key) {
+                Some(Value::String(value)) => Some(value.clone()),
+                Some(Value::Number(value)) => Some(value.to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| missing.to_string())
+    };
+    for item in sessions {
+        let mark = if item.get("current").and_then(Value::as_bool).unwrap_or(false) { "  (this session)" } else { "" };
         writeln!(
             io.out,
-            "session {}  {}  {}  last used {}",
-            field(&item, "id"),
-            field(&item, "machine"),
-            field(&item, "client"),
-            field(&item, "last_used")
+            "session {}  {}  {}  last used {}{mark}",
+            text(&item, &["id"], "-"),
+            text(&item, &["machine"], "-"),
+            text(&item, &["client_id", "client"], "-"),
+            text(&item, &["last_use", "last_used"], "never")
         )?;
-    }
-    for item in list("bindings") {
-        writeln!(io.out, "binding {}  {}  {}", field(&item, "id"), field(&item, "kind"), field(&item, "last_used"))?;
     }
     Ok(0)
 }
@@ -1009,6 +1032,13 @@ mod secret_dacl {
 fn asks_for_a_password(cmd: &Cmd) -> bool {
     matches!(cmd, Cmd::Screen | Cmd::CreateScreen | Cmd::Password { .. })
 }
+
+/// What a sign-in says when the account's password must be changed first (AUTH §5.4); the
+/// desktop's sign-in tells it from a wrong password by this text ([`super::signin_rpc`]).
+pub const PASSWORD_CHANGE_LINE: &str = "Your password must be changed first: sign in on the node's web page or ask its admin.";
+
+/// The words every [`https_only_line`] carries, for telling it from a wrong password.
+pub const HTTPS_ONLY_MARK: &str = " takes sign-in over https only";
 
 /// What a sign-in refused over plain HTTP (403 `https_required`, AUTH §6) prints, instead of the
 /// bare status: the gate is reached at a plain address, which a discovered node no longer is.

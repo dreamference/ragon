@@ -112,9 +112,15 @@ impl Provider {
                         self.result(
                             url.into(),
                             p.title,
+                            // The API HTML-escapes the snippet: drop the match markup, then decode.
                             p.snippet
                                 .replace("<span class=\"searchmatch\">", "")
-                                .replace("</span>", ""),
+                                .replace("</span>", "")
+                                .replace("&lt;", "<")
+                                .replace("&gt;", ">")
+                                .replace("&quot;", "\"")
+                                .replace("&#039;", "'")
+                                .replace("&amp;", "&"),
                         )
                     })
                     .collect())
@@ -200,6 +206,13 @@ mod tests {
             categories: vec![Category::General],
             time_range: None,
         }
+    }
+
+    #[test]
+    fn wikipedia_snippet_entities_are_decoded_after_the_match_markup_is_removed() {
+        let body = br#"{"query":{"search":[{"title":"Rock","snippet":"The <span class=\"searchmatch\">rock</span> &quot;basalt&quot; &amp; Tom&#039;s &lt;b&gt; &amp;amp;"}]}}"#;
+        let rows = Provider::Wikipedia.parse(body, "en").unwrap();
+        assert_eq!(rows[0].content, "The rock \"basalt\" & Tom's <b> &amp;");
     }
 
     #[test]

@@ -111,7 +111,7 @@ for (const entry of ["module-serving dev", "built"]) {
       assert.deepEqual(await page.evaluate(() => navigator.languages), ["it-IT"]);
       // The app's own mode button (outside Admin's tables) or Admin's translated one.
       await page.getByRole("button", { name: new RegExp(`^(Admin|${table["mode.admin"]})$`) }).first().click();
-      await page.getByRole("button", { name: table["admin.area.server"], exact: true }).click();
+      await page.getByRole("link", { name: table["admin.area.server"], exact: true }).click();
       await page.getByText("Serveur démarré").waitFor();
       const shell = page.locator(".admin-shell");
       assert.equal(await page.evaluate(() => document.documentElement.lang), "fr");

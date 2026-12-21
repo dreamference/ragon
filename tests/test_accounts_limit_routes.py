@@ -72,8 +72,11 @@ def test_sign_in_respects_wait_and_records_outcome() -> None:
     oauth.store.verify_password.assert_not_called()
     oauth.limiter.password_wait.return_value = 0
     oauth.store.verify_password.return_value = None
+    oauth.store.loopback_source.return_value = False
     assert routes.sign_in("example.invalid", "acct-a", "bad") == (None, 0)
-    oauth.store.verify_password.assert_called_once_with("acct-a", "bad", client="ragon")
+    oauth.store.verify_password.assert_called_once_with(
+        "acct-a", "bad", client="ragon", may_set=False
+    )
     oauth.limiter.password_failed.assert_called_once_with("example.invalid", "acct-a")
     oauth.limiter.password_succeeded.assert_not_called()
     oauth.store.verify_password.return_value = {"username": "acct-a"}

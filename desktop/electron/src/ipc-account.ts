@@ -1,0 +1,44 @@
+// The window's `account/*` messages, routed to what answers them. main.ts's `handle` sends every
+// `account/` message here (it was four cases of its switch, which no test could reach), so a test
+// runs the router with the real modules behind it. No Electron here.
+
+import type { Requester, SignInMode, SignInResult } from "../../shared/login";
+import { POLICY, vetDesktopAccount } from "../../shared/policy";
+import { accountState, signOut, type AccountState } from "./account";
+import type { CompanyLogin, CompanyStart } from "./company-login";
+
+export interface AccountIpc {
+  server: Requester;
+  /** The bundled or installed ragon, or null. */
+  ragon: () => string | null;
+  locale: () => string;
+  session: { signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult>; clear(): void };
+  companyLogin: CompanyLogin;
+}
+
+export type AccountMessage = { type: string; [field: string]: unknown };
+
+export async function accountMessage(message: AccountMessage, ipc: AccountIpc): Promise<AccountState | SignInResult | CompanyStart | { ok: boolean; message?: string | null }> {
+  // The account messages carry a password: the shared policy names their every field (desktopAccount).
+  if (POLICY.desktopAccount.has(message.type)) vetDesktopAccount(message);
+  switch (message.type) {
+    case "account/state": {
+      const ragon = ipc.ragon();
+      if (!ragon) throw new Error("ragon is not installed");
+      return accountState(ragon, ipc.locale());
+    }
+    case "account/signIn":
+      return ipc.session.signIn(ipc.server, message.mode as SignInMode, message.username as string, message.password as string);
+    case "account/companyStart":
+      return ipc.companyLogin.start(ipc.server);
+    case "account/companyCancel":
+      await ipc.companyLogin.cancel(ipc.server);
+      return { ok: true };
+    case "account/signOut":
+      ipc.session.clear();
+      await ipc.companyLogin.cancel(ipc.server);
+      return signOut(ipc.server, ipc.ragon());
+    default:
+      throw new Error(`unknown account message ${message.type}`);
+  }
+}

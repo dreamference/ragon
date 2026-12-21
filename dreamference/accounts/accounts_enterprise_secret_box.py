@@ -15,6 +15,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.node.service_key import set_windows_acl
 
 SECRET_KEY_FILE: Final[str] = "enterprise-secret.key"
 SECRET_KEY_BYTES: Final[int] = 32
@@ -45,6 +46,7 @@ class EnterpriseSecretBox:
             finally:
                 made.unlink()
         self.path.chmod(SECRET_KEY_MODE)
+        set_windows_acl(self.path, private=True)
         key = self.path.read_bytes()
         if len(key) != SECRET_KEY_BYTES:
             raise EnterpriseError("secret-key", "The enterprise secret key file is damaged.")
