@@ -1,17 +1,49 @@
-"""`ragon-admin audit egress --docs` run end to end on a stand-in for strace (specs/DREAMFERENCE_RAGON_EGRESS.md).
-
-No test here runs strace or `ragon-docs`: a stand-in on PATH plays strace and writes the trace.
-"""
+"""`ragon-admin audit egress --docs` and its release-build gate (specs/DREAMFERENCE_RAGON_EGRESS.md)."""
 
 import json
+import os
+import pathlib
 import shutil
+import subprocess
 import sys
 
 import pytest
+import yaml
 
 from dreamference.audit import DocsEgressAudit
 
 GITHUB = "140.82.112.3:443"
+TEST_NET_TARGET = "192.0.2.1:443"
+_PASS_OUT = (
+    "Docs egress audit: pass\n"
+    "Network destinations: none\n"
+    "Processes started: ragon-docs (4), systemd-run (2), bwrap (2)\n"
+)
+_SYSTEMD_RUN_PASSTHROUGH = (
+    "#!/bin/sh\n"
+    "while [ $# -gt 0 ]; do\n"
+    '  case "$1" in\n'
+    "    --) shift; break ;;\n"
+    "    -p) shift 2 ;;\n"
+    "    --*) shift ;;\n"
+    "    *) break ;;\n"
+    "  esac\n"
+    "done\n"
+    'exec "$@"\n'
+)
+_BWRAP_PASSTHROUGH = (
+    "#!/bin/sh\n"
+    "while [ $# -gt 0 ]; do\n"
+    '  case "$1" in\n'
+    "    --) shift; break ;;\n"
+    "    --ro-bind|--bind|--setenv) shift 3 ;;\n"
+    "    --dev|--proc|--tmpfs|--chdir) shift 2 ;;\n"
+    "    --*) shift ;;\n"
+    "    *) break ;;\n"
+    "  esac\n"
+    "done\n"
+    'exec "$@"\n'
+)
 
 
 def _strace(tmp_path, monkeypatch, body: str, alone: bool = False) -> None:
@@ -128,10 +160,6 @@ def test_an_unbuilt_or_failing_ragon_docs_never_passes_the_audit(tmp_path, monke
 
 
 def _release_step():
-    import pathlib
-
-    import yaml
-
     path = pathlib.Path(__file__).parent.parent / ".github" / "workflows" / "release-build.yml"
     steps = yaml.safe_load(path.read_text())["jobs"]["ragon"]["steps"]
     [step] = [s for s in steps if s.get("name") == "Egress audit of the local file index"]
@@ -142,41 +170,88 @@ def _release_step():
 def test_the_release_build_runs_the_docs_egress_audit_on_the_built_ragon_docs():
     step, names = _release_step()
     run = step["run"]
-    for need in ("strace", "bubblewrap", "systemd-run --user --scope", "bwrap --unshare-net"):
+    required = (
+        "apt-get update",
+        "strace",
+        "bubblewrap",
+        "kernel.apparmor_restrict_unprivileged_userns=0",
+        "systemd-run --user --scope",
+        "bwrap --unshare-net",
+        'execve\\("[^"]*/bwrap"',
+        "audit egress --docs --ragon-docs-bin",
+        "systemd-run (",
+        "bwrap (",
+    )
+    for need in required:
         assert need in run
-    assert "audit egress --docs --ragon-docs-bin" in run
-    assert names.index(step["name"]) < names.index("Package")
+    assert names.index("Build ragon") < names.index(step["name"]) < names.index("Package")
 
 
-def _run_step(tmp_path, admin_exit: int, make_binary: bool):
-    """Runs the step's script with the host tools and ragon-admin stubbed.
+def _write_host_stubs(stubs: pathlib.Path, built_bin: pathlib.Path, stub_workers: bool) -> None:
+    stubs.mkdir(parents=True, exist_ok=True)
+    plain = "#!/bin/sh\nexit 0\n"
+    for name in ("apt-get", "sysctl", "loginctl"):
+        (stubs / name).write_text(plain)
+    (stubs / "sudo").write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  apt-get|sysctl|loginctl|systemctl) exit 0 ;;\n"
+        '  *) exec "$@" ;;\n'
+        "esac\n"
+    )
+    (stubs / "python").write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        f'  *CodexBrandedBuilder*) echo "{built_bin}/ragon" ;;\n'
+        f'  *) exec "{sys.executable}" "$@" ;;\n'
+        "esac\n"
+    )
+    if stub_workers:
+        (stubs / "systemctl").write_text(plain)
+        (stubs / "systemd-run").write_text(_SYSTEMD_RUN_PASSTHROUGH)
+        (stubs / "bwrap").write_text(_BWRAP_PASSTHROUGH)
+        if shutil.which("strace") is None:
+            (stubs / "strace").write_text(
+                '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\n'
+                'out="$2"; shift 2\n'
+                f'printf \'1 execve("%s/bwrap", ["bwrap"], 0x0) = 0\\n\' "{stubs}" > "$out"\n'
+                'exec "$@"\n'
+            )
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
 
-    Returns:
-        tuple: The exit code, the ragon-admin calls, and the built binary's path.
-    """
-    import os
-    import subprocess
 
+def _run_step(
+    tmp_path: pathlib.Path,
+    admin_exit: int,
+    make_binary: bool,
+    audit_output: str = _PASS_OUT,
+):
+    """Run the release step's script with host setup tools and ragon-admin stubbed."""
     step, _ = _release_step()
     stubs = tmp_path / "stubs"
-    stubs.mkdir(parents=True)
     built = tmp_path / "built" / "bin"
     built.mkdir(parents=True)
     if make_binary:
         (built / "ragon-docs").write_text("#!/bin/sh\n")
         (built / "ragon-docs").chmod(0o755)
+    _write_host_stubs(stubs, built, stub_workers=True)
     log = tmp_path / "calls.txt"
-    plain = "#!/bin/sh\nexit 0\n"
-    for name in ("systemctl", "loginctl", "systemd-run", "bwrap", "apt-get"):
-        (stubs / name).write_text(plain)
-    (stubs / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
-    (stubs / "python").write_text(f'#!/bin/sh\necho "{built}/ragon"\n')
-    (stubs / "ragon-admin").write_text(
-        f'#!/bin/sh\necho "$@" >> {log}\ncase "$1 $2" in "audit egress") exit {admin_exit};; esac\n'
+    out_file = tmp_path / "audit_stdout.txt"
+    out_file.write_text(audit_output)
+    ragon_admin = stubs / "ragon-admin"
+    ragon_admin.write_text(
+        f'#!/bin/sh\necho "$@" >> "{log}"\n'
+        'case "$1 $2" in\n'
+        f'  "audit egress") cat "{out_file}"; exit {admin_exit} ;;\n'
+        "esac\n"
     )
-    for stub in stubs.iterdir():
-        stub.chmod(0o755)
-    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"}
+    ragon_admin.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}:{os.environ['PATH']}",
+        "CODEX_HOME": str(tmp_path / "codex-home"),
+    }
     result = subprocess.run(
         ["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False
     )
@@ -187,12 +262,125 @@ def _run_step(tmp_path, admin_exit: int, make_binary: bool):
 def test_the_release_step_hands_the_built_binary_to_the_audit_and_takes_its_verdict(tmp_path):
     code, calls, binary = _run_step(tmp_path / "ok", admin_exit=0, make_binary=True)
     assert code == 0 and f"audit egress --docs --ragon-docs-bin {binary}" in calls
-    # The audit's failure (1: a socket was opened) turns the step red.
+    # The audit's failure (1: a socket was opened) or trace error (2) turns the step red.
     for sub, exit_code in (("red", 1), ("untraced", 2)):
         code, calls, _ = _run_step(tmp_path / sub, admin_exit=exit_code, make_binary=True)
         assert code == exit_code and "audit egress --docs" in calls
+    # Missing traced worker scopes in `Processes started:` also turns the step red.
+    unscoped_out = "Docs egress audit: pass\nProcesses started: ragon-docs (2)\n"
+    code, _, _ = _run_step(
+        tmp_path / "no-scopes", admin_exit=0, make_binary=True, audit_output=unscoped_out
+    )
+    assert code != 0
 
 
 def test_the_release_step_is_red_when_the_built_ragon_docs_is_missing(tmp_path):
     code, calls, _ = _run_step(tmp_path / "nobin", admin_exit=0, make_binary=False)
     assert code != 0 and "audit egress" not in calls
+
+
+def _execute_step_with_real_audit(
+    case_dir: pathlib.Path, built_bin: pathlib.Path, stub_workers: bool
+) -> subprocess.CompletedProcess[str]:
+    step, _ = _release_step()
+    stubs = case_dir / "stubs"
+    _write_host_stubs(stubs, built_bin, stub_workers=stub_workers)
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    ragon_admin = stubs / "ragon-admin"
+    ragon_admin.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "docs" ] && [ "$2" = "setup" ]; then exit 0; fi\n'
+        f'PYTHONPATH="{repo_root}${{PYTHONPATH:+:$PYTHONPATH}}" '
+        f'exec "{sys.executable}" -c '
+        '"from dreamference.cli import main; raise SystemExit(main())" "$@"\n'
+    )
+    ragon_admin.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}:{os.environ['PATH']}",
+        "CODEX_HOME": str(case_dir / "codex-home"),
+    }
+    return subprocess.run(
+        ["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False
+    )
+
+
+@_REAL_STRACE
+def test_the_release_step_runs_real_audit_and_turns_red_on_worker_egress_or_untraced_scope(
+    tmp_path,
+):
+    connect_py = (
+        f'"{sys.executable}" -c "import socket; s = socket.socket(); '
+        "s.setblocking(False); s.connect_ex(('192.0.2.1', 443))\"\n"
+    )
+    for name, scoped, connect, expected_rc in (
+        ("clean", True, False, 0),
+        ("egress", True, True, 1),
+        ("unscoped", False, False, 1),
+    ):
+        case_dir = tmp_path / name
+        built_bin = case_dir / "built" / "bin"
+        built_bin.mkdir(parents=True)
+        worker_hook = connect_py if connect else ""
+        index_cmd = (
+            'systemd-run --user --scope --quiet -- bwrap --unshare-net -- "$0" worker'
+            if scoped
+            else 'echo "documents: ok"'
+        )
+        binary = built_bin / "ragon-docs"
+        binary.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            f"  index) {index_cmd} ;;\n"
+            f'  worker) {worker_hook}echo "documents: ok" ;;\n'
+            '  search) echo "Petrels nest in burrows." ;;\n'
+            "esac\n"
+        )
+        binary.chmod(0o755)
+        result = _execute_step_with_real_audit(case_dir, built_bin, stub_workers=True)
+        if name == "clean":
+            assert result.returncode == expected_rc, result.stdout + result.stderr
+            assert "Docs egress audit: pass" in result.stdout
+        elif name == "egress":
+            assert result.returncode == expected_rc, result.stdout + result.stderr
+            assert "Docs egress audit: fail" in result.stdout
+            assert TEST_NET_TARGET in result.stdout
+        else:
+            assert result.returncode != 0, result.stdout + result.stderr
+
+
+def test_built_ragon_docs_clean_and_fault_index_builds_in_release_step(tmp_path):
+    """Run the release step against built clean and index-fault ragon-docs artifacts."""
+    clean_env = os.environ.get("RAGON_DOCS_BUILT_BIN", "").strip()
+    fault_env = os.environ.get("RAGON_DOCS_FAULT_BIN", "").strip()
+    require = os.environ.get("RAGON_REQUIRE_BUILT_DOCS", "").strip() == "1"
+    if not clean_env and not fault_env and not require:
+        pytest.skip(
+            "set RAGON_DOCS_BUILT_BIN and RAGON_DOCS_FAULT_BIN to verify built ragon-docs artifacts"
+        )
+    for tool in ("strace", "bwrap", "systemd-run"):
+        if shutil.which(tool) is None:
+            pytest.fail(f"required host tool {tool!r} is not installed")
+    clean_bin = pathlib.Path(clean_env)
+    fault_bin = pathlib.Path(fault_env)
+    if not (clean_bin.is_file() and os.access(clean_bin, os.X_OK)):
+        pytest.fail(f"RAGON_DOCS_BUILT_BIN is missing or not executable: {clean_env!r}")
+    if not (fault_bin.is_file() and os.access(fault_bin, os.X_OK)):
+        pytest.fail(f"RAGON_DOCS_FAULT_BIN is missing or not executable: {fault_env!r}")
+
+    clean_res = _execute_step_with_real_audit(
+        tmp_path / "clean-built", clean_bin.parent, stub_workers=False
+    )
+    assert clean_res.returncode == 0, clean_res.stdout + clean_res.stderr
+    assert "Docs egress audit: pass" in clean_res.stdout
+    assert "Network destinations: none" in clean_res.stdout
+    assert "DNS queries: none" in clean_res.stdout
+    assert "systemd-run (" in clean_res.stdout and "bwrap (" in clean_res.stdout
+
+    fault_res = _execute_step_with_real_audit(
+        tmp_path / "fault-built", fault_bin.parent, stub_workers=False
+    )
+    assert fault_res.returncode == 1, fault_res.stdout + fault_res.stderr
+    assert "Docs egress audit: fail" in fault_res.stdout
+    assert f"connected or sent to {TEST_NET_TARGET}" in fault_res.stdout
+    assert f"Network destinations: {TEST_NET_TARGET}" in fault_res.stdout
