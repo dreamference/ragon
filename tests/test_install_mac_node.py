@@ -252,13 +252,15 @@ def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server
     ("env", "reason"),
     [
         (
-            {"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "16"},
+            {"FAKE_CHIP": "Apple M3", "FAKE_MEM_GB": "16"},
             "older Apple silicon needs at least 48 GB",
         ),
         (
-            {"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "32"},
+            {"FAKE_CHIP": "Apple M3 Ultra", "FAKE_MEM_GB": "32"},
             "older Apple silicon needs at least 48 GB",
         ),
+        ({"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "64"}, "needs an Apple M3 or later chip"),
+        ({"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "192"}, "needs an Apple M3 or later chip"),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
         ({"FAKE_CHIP": "Apple"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),
@@ -281,10 +283,10 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
 
 
 def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, release_server):
-    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M2 Ultra", FAKE_MEM_GB="192")
+    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M3 Ultra", FAKE_MEM_GB="192")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "✅ Apple M2 Ultra (supported, slower" in result.stdout
-    assert "proven on M2 Ultra; other chips expected, not proven" in result.stdout
+    assert "✅ Apple M3 Ultra (supported, slower" in result.stdout
+    assert "M3 and M4 with enough memory: supported, slower (expected, not proven)" in result.stdout
     assert "❌" not in result.stdout
 
 
@@ -299,7 +301,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     standard = dry_run(
         tmp_path,
         release_server,
-        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="standard",
     )
@@ -307,7 +309,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     slower = dry_run(
         tmp_path,
         release_server,
-        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="slower",
     )
@@ -321,7 +323,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     older_run = dry_run(
         tmp_path,
         release_server,
-        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="older",
     )
@@ -335,14 +337,14 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
         not in older_run.stdout.split("Older-Mac mode")[1].split("\n")[0]
     )
     # The class decides: an older chip with no variable gets the cap, an M5 does not.
-    default = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M2 Ultra", FAKE_MEM_GB="192")
+    default = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M3 Ultra", FAKE_MEM_GB="192")
     assert "limited to 64K tokens of context (older)" in default.stdout, default.stdout
     m5 = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max", FAKE_MEM_GB="192")
     assert "Older-Mac mode" not in m5.stdout
     bad = dry_run(
         tmp_path,
         release_server,
-        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="fast",
     )
@@ -369,7 +371,7 @@ def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mod
         tmp_path,
         release_server,
         "--no-model",
-        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE=mode,
     )
@@ -390,7 +392,7 @@ def test_an_m5_is_full_speed(tmp_path, release_server):
 
 def test_a_real_install_refuses_the_same_way_before_downloading(tmp_path, release_server):
     server = release_server(mac_release())
-    env = prepare(tmp_path, FAKE_CHIP="Apple M2 Max", FAKE_MEM_GB="16")
+    env = prepare(tmp_path, FAKE_CHIP="Apple M3 Max", FAKE_MEM_GB="16")
     result = run_install(
         tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64", env_extra=env
     )

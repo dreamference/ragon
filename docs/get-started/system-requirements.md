@@ -7,7 +7,7 @@ Ragon runs the model on a machine called a node. Any other computer can use Rago
 | Machine | Memory | Operating system | Free disk (default model) |
 | --- | --- | --- | --- |
 | **NVIDIA DGX Spark** and compatible machines | **128 GB** unified (full tier) | DGX OS 7 (Ubuntu 24.04) | 44 GB |
-| **Apple silicon Mac**: M5 family at full speed, measured on M5 Max and M5 Pro (older Apple silicon with at least 48 GB is accepted, slower) | **64 GB** entry tier · **128 GB** full tier | macOS 27.2 or newer | 44 GB |
+| **Apple silicon Mac**: M5 family at full speed, measured on M5 Max and M5 Pro (a node needs M3 or later; M3 and M4 with at least 48 GB are accepted, slower) | **64 GB** entry tier · **128 GB** full tier | macOS 27.2 or newer | 44 GB |
 | **AMD Ryzen AI Max+ 395** (Radeon 8060S, `gfx1151`), x86-64 | **64 GB** entry tier · **128 GB** full tier | Ubuntu 24.04 or Windows 11 | 44 GB |
 | **Any other computer** (client only) | none for the model | Linux (`arm64`, `x86-64`), macOS (Apple silicon and Intel), Windows 11 (`x64`, `arm64`) | small |
 

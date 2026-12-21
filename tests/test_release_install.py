@@ -854,15 +854,15 @@ def test_an_unknown_argument_is_refused_before_anything_is_downloaded(tmp_path, 
     assert server.requests == []
 
 
-def _an_m2_mac(home):
-    """A stand-in sysctl for an Apple M2 Max with 32 GB, which the Mac node checks refuse on any host."""
+def _a_small_m3_mac(home):
+    """A stand-in sysctl for an Apple M3 Max with 32 GB, which the Mac node checks refuse on any host."""
     if os.name == "nt":
         pytest.skip("install.sh targets POSIX hosts (Linux/macOS); Windows uses install.ps1")
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     (fake_bin / "sysctl").write_text(
         "#!/bin/bash\n"
-        'case "$*" in *brand_string*) echo "Apple M2 Max";; *arm64*) echo 1;;'
+        'case "$*" in *brand_string*) echo "Apple M3 Max";; *arm64*) echo 1;;'
         " *memsize*) echo 34359738368;; *) exit 1;; esac\n"
     )
     (fake_bin / "sysctl").chmod(0o755)
@@ -870,7 +870,7 @@ def _an_m2_mac(home):
 
 def test_role_both_is_the_node(tmp_path, release_server):
     # A node is a client of itself too, so `both` is taken as the node: the Mac node checks run.
-    _an_m2_mac(tmp_path)
+    _a_small_m3_mac(tmp_path)
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "both", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1 and "this Mac cannot be a Ragon node" in result.stderr
@@ -949,7 +949,7 @@ def test_a_mac_that_fails_the_node_checks_is_refused_before_the_release_is_asked
 ):
     # No opt-in variable since the node gate G1 passed (tests/test_install_mac_node.py has the rest):
     # the checks run first, and a refusal asks nothing of the release.
-    _an_m2_mac(tmp_path)
+    _a_small_m3_mac(tmp_path)
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
