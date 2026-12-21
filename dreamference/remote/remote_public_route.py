@@ -560,14 +560,13 @@ echo {PUBLIC_REMOVED_MARK}
                 )
             config = cls.haproxy_config(control_name, public_name, box_log, secret, hooks_name)
             line = cls.authorized_line(tunnel_public_key, hooks=hooks_name is not None)
+            if hooks_name and not cls._tunnel_forwards_hooks():
+                raise PublicRouteError(
+                    "the installed tunnel does not forward the hooks port "
+                    f"{BOX_HOOKS_TUNNEL_PORT}. Run `ragon-admin remote hooks on` again to migrate it, then retry."
+                )
         except PublicRouteError as error:
             LOG.error(f"❌ Not setting up the public route: {error}")
-            return False
-        if hooks_name and not cls._tunnel_forwards_hooks():
-            LOG.error(
-                "❌ Not setting up the public route: the installed tunnel does not forward the hooks port "
-                f"{BOX_HOOKS_TUNNEL_PORT}. Run `ragon-admin remote hooks on` again to migrate it, then retry."
-            )
             return False
         from dreamference.remote.remote_access import RemoteAccess
 
