@@ -298,8 +298,11 @@ jobs:
 
   # The env-gated conformance suites, switched on, on the release node: a suite that skips or a node
   # that is not armed fails the release (scripts/release_check_suites.py).
+  # They test the ragon-binaries artifact, which only the ragon build uploads: with build_ragon off
+  # there is nothing to test, the job is skipped and the release does not wait on it.
   suites:
     needs: [validate, build]
+    if: ${{ inputs.build_ragon }}
     permissions:
       contents: read
       actions: read
@@ -316,7 +319,7 @@ jobs:
       attestations: write
     # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
     # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && needs.suites.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || needs.suites.result == 'skipped') }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release
@@ -504,8 +507,8 @@ jobs:
             flags+=(--without-windows)
           else
             flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
-            # install.ps1 -Role node imports the WSL distribution from 0.9.11 on and refuses a release without it.
-            flags+=(--require "ragon-wsl-amd64.tar.gz" --require "ragon-wsl-arm64.tar.gz")
+            # The node's sidecars (SearXNG, speech, image search): install.ps1 and `ragon update` fetch it.
+            flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
           fi
           # install.sh and `ragon update` install the desktop app of the machine's architecture.
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),

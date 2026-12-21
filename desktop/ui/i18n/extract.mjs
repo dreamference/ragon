@@ -16,6 +16,8 @@ import ts from "typescript";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ADMIN = join(HERE, "..", "src", "admin");
+// The app's own text modules outside Admin (the New project dialog): keys app.<export>.<property>.
+const APP_TEXT = [join(HERE, "..", "src", "projectText.ts")];
 const KEEP = /i18n:\s*keep/;
 // The shell and area keys of the first translation pass: kept even before a source reads them.
 const ORIGINAL = /^(mode\.admin|admin\.(area|node|confirm|job)\.[A-Za-z]+|admin\.ask\..+|admin\.(navigation|nodePicker|pageTitle|areaUnavailable|cancel|close|copy|showCommand))$/;
@@ -69,9 +71,9 @@ function hasKeepComment(source, node) {
 export function collect() {
   const found = [];
   const leaks = [];
-  for (const path of files(ADMIN)) {
+  for (const path of [...files(ADMIN), ...APP_TEXT]) {
     const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-    const module = `admin.${moduleName(path)}`;
+    const module = APP_TEXT.includes(path) ? "app" : `admin.${moduleName(path)}`;
     const claimed = new Set();
     const where = (node) => `${relative(join(HERE, ".."), path)}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
 

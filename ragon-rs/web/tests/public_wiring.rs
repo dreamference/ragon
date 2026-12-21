@@ -1,7 +1,8 @@
 //! PW3 wiring: `ragon web serve` starts the public listeners only from the node's setting, serves the
-//! certificate of the right authority folder, answers the challenge on port 80, serves nothing but 401 on
-//! TLS until sign-in exists, and closes at once when the air-gap level turns on. Loopback only; test
-//! certificates; no network.
+//! certificate of the right authority folder, answers the challenge on port 80, serves the front it is
+//! given on TLS (the deny front: 401 everywhere; the startup front: the sign-in and nothing else before
+//! it), and closes at once when the air-gap level turns on. Loopback only; test certificates; no
+//! network. The startup front over the real accounts service in a real browser: `public_browser.rs`.
 
 #![cfg(unix)]
 
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ragon_web_server::public_wiring::{self, Running};
+use ragon_web_server::public_wiring::{self, Front, Running};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -92,7 +93,7 @@ fn loopback() -> SocketAddr {
 
 async fn start(home: &Home, airgap: Arc<AtomicBool>) -> Result<Option<Running>, String> {
     let level = airgap.clone();
-    public_wiring::start_on(&home.0, loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25)).await
+    public_wiring::start_on(&home.0, Front::deny(), loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25)).await
 }
 
 fn proxy_v2() -> Vec<u8> {
@@ -294,14 +295,14 @@ async fn a_config_file_that_becomes_unreadable_closes_a_running_page_and_blocks_
         let config = config.clone();
         Arc::new(move || airgap_on_strict(None, std::slice::from_ref(&config)))
     };
-    let running = public_wiring::start_on(&home.0, loopback(), loopback(), gate.clone(), Duration::from_millis(50), Duration::from_millis(25)).await.unwrap().expect("started");
+    let running = public_wiring::start_on(&home.0, Front::deny(), loopback(), loopback(), gate.clone(), Duration::from_millis(50), Duration::from_millis(25)).await.unwrap().expect("started");
     // The file turns unreadable while the page runs (here: replaced by a directory).
     std::fs::remove_file(&config).unwrap();
     std::fs::create_dir(&config).unwrap();
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("an unreadable level closes the running page");
     running.stop().await.unwrap();
     home.settings(&enabled(false));
-    assert!(public_wiring::start_on(&home.0, loopback(), loopback(), gate, Duration::from_millis(50), Duration::from_millis(25)).await.is_err(), "and does not start");
+    assert!(public_wiring::start_on(&home.0, Front::deny(), loopback(), loopback(), gate, Duration::from_millis(50), Duration::from_millis(25)).await.is_err(), "and does not start");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -499,5 +500,134 @@ async fn both_recorded_domains_are_served_with_distinct_certificates() {
         assert!(answer.starts_with("HTTP/1.1 401"));
         assert!(plain_for(running.http_addr, "/", name).await.contains(&format!("https://{name}/")));
     }
+    running.stop().await.unwrap();
+}
+
+
+/// One account behind the startup front's sign-in, for the wiring test (the real accounts service
+/// is driven by `public_browser.rs`).
+struct OneAccount;
+const GOOD: &str = "a-long-enough-password";
+
+impl ragon_web_server::public_signin::Accounts for OneAccount {
+    fn standing(&self, account: &str) -> Option<ragon_web_server::public_signin::Standing> {
+        (account == "ann").then_some(ragon_web_server::public_signin::Standing { barred: false, epoch: 0 })
+    }
+    fn grant<'a>(&'a self, _: std::net::IpAddr, account: &'a str, password: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Grant> {
+        use ragon_web_server::public_signin::{Grant, Granted};
+        Box::pin(async move {
+            if account == "ann" && password == GOOD {
+                let tokens = ragon_web_server::public_session::Tokens { access: "access-token-1".into(), refresh: "refresh-token-1".into() };
+                Grant::Granted(Granted { tokens, role: "user".into(), must_change: false })
+            } else {
+                Grant::Denied
+            }
+        })
+    }
+    fn dummy_grant<'a>(&'a self, _: &'a str) -> futures::future::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    fn change_password<'a>(&'a self, _: std::net::IpAddr, _: &'a str, _: &'a str, _: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::PasswordChange> {
+        Box::pin(async { ragon_web_server::public_signin::PasswordChange { changed: false, leftover: None } })
+    }
+    fn revoke<'a>(&'a self, _: ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+    fn check<'a>(&'a self, _: &'a ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Upstream> {
+        Box::pin(async { ragon_web_server::public_signin::Upstream::Alive })
+    }
+}
+
+/// One raw request over TLS through the route's PROXY header; the whole answer.
+async fn tls_raw(addr: SocketAddr, request: String) -> String {
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAny))
+        .with_no_client_auth();
+    let mut tcp = TcpStream::connect(addr).await.unwrap();
+    tcp.write_all(&proxy_v2()).await.unwrap();
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(ServerName::try_from(NAME.to_string()).unwrap(), tcp).await.unwrap();
+    tls.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), tls.read_to_end(&mut answer)).await;
+    String::from_utf8_lossy(&answer).to_string()
+}
+
+fn get_with(path: &str, cookie: Option<&str>) -> String {
+    let cookie = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
+    format!("GET {path} HTTP/1.1\r\nHost: {NAME}\r\n{cookie}Connection: close\r\n\r\n")
+}
+
+fn post_with(path: &str, cookie: Option<&str>, extra: &str, body: &str) -> String {
+    let cookie = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\n{cookie}{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn body_of(answer: &str) -> &str {
+    answer.split_once("\r\n\r\n").map_or("", |(_, body)| body)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_startup_front_serves_the_sign_in_and_reaches_the_app_only_through_a_session() {
+    use axum::routing::get;
+    let home = Home::new();
+    home.settings(&enabled(true));
+    home.certificate(true);
+    let service = ragon_web_server::public_front::service(Arc::new(OneAccount)).unwrap();
+    let app = axum::Router::new().route("/", get(|| async { "the app" })).route("/api/notes", get(|| async { "the notes" }));
+    let level = Arc::new(AtomicBool::new(false));
+    let gate = level.clone();
+    let running = public_wiring::start_on(&home.0, Front::signin(service, app), loopback(), loopback(), Arc::new(move || gate.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25))
+        .await
+        .unwrap()
+        .expect("started");
+    let tls = running.tls_addr().unwrap();
+
+    // Before sign-in: the page and its two files are open, the address sends a person there, and
+    // everything else answers 401 with no body.
+    let page = tls_raw(tls, get_with("/auth/signin", None)).await;
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("id=\"signin\""), "{page}");
+    assert!(!body_of(&page).contains(NAME), "the page names nothing of the node");
+    for open in ["/auth/signin.js", "/auth/signin.css"] {
+        assert!(tls_raw(tls, get_with(open, None)).await.starts_with("HTTP/1.1 200"), "{open}");
+    }
+    let root = tls_raw(tls, get_with("/", None)).await;
+    assert!(root.starts_with("HTTP/1.1 303") && root.to_lowercase().contains("location: /auth/signin"), "{root}");
+    for closed in ["/api/notes", "/auth/csrf", "/auth/signout", "/auth/sessions", "/healthz", "/index.html", "/api/monitor/notices"] {
+        let answer = tls_raw(tls, get_with(closed, None)).await;
+        assert!(answer.starts_with("HTTP/1.1 401") && body_of(&answer).is_empty(), "{closed}: {answer}");
+    }
+
+    // A wrong password fails; the right one gives a session cookie and nothing else.
+    let wrong = tls_raw(tls, post_with("/auth/login", None, "", &format!(r#"{{"username":"ann","password":"{GOOD}-not"}}"#))).await;
+    assert!(wrong.starts_with("HTTP/1.1 401") && !wrong.to_lowercase().contains("set-cookie"), "{wrong}");
+    let signed = tls_raw(tls, post_with("/auth/login", None, "", &format!(r#"{{"username":"ann","password":"{GOOD}"}}"#))).await;
+    assert!(signed.starts_with("HTTP/1.1 200"), "{signed}");
+    let cookie = signed
+        .lines()
+        .find_map(|line| line.to_ascii_lowercase().starts_with("set-cookie:").then(|| line[11..].trim().split(';').next().unwrap().to_string()))
+        .expect("a session cookie");
+    assert!(cookie.starts_with("__Host-ragon_session="), "{cookie}");
+    assert!(!signed.contains("access-token-1") && !signed.contains("refresh-token-1"), "the tokens stay on the node");
+
+    // The session reaches the app.
+    let app = tls_raw(tls, get_with("/", Some(&cookie))).await;
+    assert!(app.starts_with("HTTP/1.1 200") && body_of(&app).ends_with("the app"), "{app}");
+    assert!(body_of(&tls_raw(tls, get_with("/api/notes", Some(&cookie))).await).ends_with("the notes"));
+
+    // Sign-out ends it: the address sends to the sign-in page again and the app answers 401.
+    let csrf = tls_raw(tls, get_with("/auth/csrf", Some(&cookie))).await;
+    let token = serde_json::from_str::<serde_json::Value>(body_of(&csrf).trim()).unwrap()["csrf"].as_str().unwrap().to_string();
+    let refused = tls_raw(tls, post_with("/auth/logout", Some(&cookie), "", "")).await;
+    assert!(refused.starts_with("HTTP/1.1 403"), "sign-out needs the session's token: {refused}");
+    let out = tls_raw(tls, post_with("/auth/logout", Some(&cookie), &format!("x-ragon-csrf: {token}\r\n"), "")).await;
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    assert!(tls_raw(tls, get_with("/", Some(&cookie))).await.starts_with("HTTP/1.1 303"));
+    assert!(tls_raw(tls, get_with("/api/notes", Some(&cookie))).await.starts_with("HTTP/1.1 401"));
     running.stop().await.unwrap();
 }

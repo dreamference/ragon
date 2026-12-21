@@ -1312,3 +1312,57 @@ def test_remembered_browser_uses_the_listed_revocable_password_session(oauth, st
     )
     assert oauth.handle("POST", "/oauth/browser/session", headers, b"")[0] == 401
     assert store.sessions(user["user_id"]) == []
+
+
+def test_dot_only_key_names_are_refused_at_mint_and_dotted_names_revoke(oauth, users):
+    """Audit row 21: a name of only dots cannot be revoked from the page (dot segments), so it is never minted."""
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    for bad in (".", "..", "..."):
+        status, _, body = call(oauth, "POST", KEYS, token, {"name": bad})
+        assert (status, body["error"]["code"]) == (400, "invalid_request")
+    assert call(oauth, "GET", KEYS, token)[2] == {"keys": []}
+    for good in ("a.b", ".hidden", "v1.."):
+        assert call(oauth, "POST", KEYS, token, {"name": good})[0] == 200
+        assert call(oauth, "DELETE", KEYS + "/" + good, token) == (200, {}, {"revoked": 1})
+
+
+def test_an_internet_session_refreshes_and_a_password_change_ends_it(oauth, users, store):
+    """Row 74 security review: the node's internet sign-in (`public_front.rs`) as the primary sees it.
+
+    The grant, the session check (`/oauth/userinfo`), the refresh with exactly the fields
+    `LiveAccounts::refresh` sends, the end at a password change (the LAN session kept), and a
+    revoke of an ended token answering 200 every time, so the node's revoke queue never stalls.
+    """
+    from dreamference.accounts.accounts_store import PUBLIC_WEB_MACHINE
+
+    grant = {
+        "grant_type": "password",
+        "username": "t-alice",
+        "password": ALICE_PW,
+        "client_id": "ragon-web",
+        "machine": PUBLIC_WEB_MACHINE,
+    }
+    status, _, first = post_form(oauth, "/oauth/token", grant)
+    assert status == 200, first
+    assert call(oauth, "GET", "/oauth/userinfo", first["access_token"])[0] == 200
+    refresh = {
+        "grant_type": "refresh_token",
+        "refresh_token": first["refresh_token"],
+        "client_id": "ragon-web",
+    }
+    status, _, renewed = post_form(oauth, "/oauth/token", refresh)
+    assert status == 200, renewed
+    assert renewed["access_token"] and renewed["refresh_token"] != first["refresh_token"]
+    assert call(oauth, "GET", "/oauth/userinfo", renewed["access_token"])[0] == 200
+    status, _, lan = post_form(oauth, "/oauth/token", {**grant, "machine": "Browser"})
+    assert status == 200, lan
+    store.set_password("t-alice", "alice-new-pass-3")
+    assert call(oauth, "GET", "/oauth/userinfo", renewed["access_token"])[0] == 401
+    status, _, _ = post_form(
+        oauth, "/oauth/token", {**refresh, "refresh_token": renewed["refresh_token"]}
+    )
+    assert status in (400, 401, 403)
+    assert call(oauth, "GET", "/oauth/userinfo", lan["access_token"])[0] == 200
+    for _ in range(2):
+        ended = {"token": renewed["refresh_token"], "client_id": "ragon-web"}
+        assert post_form(oauth, "/oauth/revoke", ended)[0] == 200

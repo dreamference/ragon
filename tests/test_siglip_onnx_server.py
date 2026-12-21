@@ -290,6 +290,12 @@ def test_text_budget_precedes_tokenization(monkeypatch):
     backend.embed_texts.assert_not_called()
 
 
+@pytest.mark.parametrize("model_dir", ["relative/model", ""])
+def test_main_refuses_non_absolute_model_directories(model_dir: str, capsys) -> None:
+    assert siglip_onnx_server.main(["--model-dir", model_dir]) == 2
+    assert capsys.readouterr().err == "--model-dir must be an absolute path\n"
+
+
 def test_main_accepts_the_shipped_model_file_names(tmp_path, monkeypatch) -> None:
     """Row 30: ragon-rs/image-search/model.json ships text_model.onnx and vision_model.onnx."""
     import json
