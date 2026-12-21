@@ -106,8 +106,10 @@ def arm(engine, ttft=10.0, steady=80.0, conc=90.0, **over):
         "engine": engine,
         "machine_id": "box-1",
         "prompts_sha256": "p1",
-        "model": "w1",
+        "model": "m1",
+        "weights": "w1",
         "precision": "NVFP4",
+        "date": "2026-12-21",
         "quality": {"check": "paired-v1", "passed": True},
         "bars": {
             "ttft_long_s": {"32768": ttft},
@@ -137,11 +139,16 @@ def test_each_bar_is_compared_in_its_own_direction():
     [
         ({"machine_id": "box-2"}, "machine_id differs"),
         ({"prompts_sha256": "p2"}, "prompts_sha256 differs"),
-        ({"model": "w2"}, "model differs"),
+        ({"model": "other-model"}, "model differs"),
+        ({"weights": "w2"}, "weights differ"),
         ({"model": ""}, "model missing"),
+        ({"precision": None}, "precision missing"),
         ({"quality": None}, "quality proof missing"),
         ({"quality": {"check": "paired-v1", "passed": False}}, "quality proof missing"),
         ({"quality": {"check": "other", "passed": True}}, "same check"),
+        ({"quality": {"passed": True}}, "check missing"),
+        ({"bars": None}, "missing or empty"),
+        ({"bars": {"ttft_long_s": {"32768": float("inf")}}}, r"missing or empty|positive finite"),
         ({"precision": "Q4_K_M"}, "no recorded reason"),
     ],
 )
@@ -157,22 +164,79 @@ def test_a_precision_difference_with_a_reason_is_allowed_and_recorded():
 
 
 def test_different_weight_files_need_a_recorded_reason():
-    other = arm("b", model="w2", precision_reason="engine cannot load w1")
-    assert decode_speed.compare_bars(arm("a"), other)["all_met"] is not None
+    other = arm("b", weights="w2", precision_reason="engine cannot load w1")
+    assert decode_speed.compare_bars(arm("a"), other)["precision_reason"]
 
 
-def test_a_bar_with_no_common_row_is_refused():
+def test_a_different_model_is_refused_even_with_a_reason():
+    other = arm("b", model="different-model", precision_reason="format unsupported")
+    with pytest.raises(ValueError, match="model differs"):
+        decode_speed.compare_bars(arm("a"), other)
+
+
+def test_both_arms_without_a_check_name_are_refused():
+    ours, other = arm("a", quality={"passed": True}), arm("b", quality={"passed": True})
+    with pytest.raises(ValueError, match="check missing"):
+        decode_speed.compare_bars(ours, other)
+
+
+def test_rows_present_in_only_one_arm_are_unmeasured_not_dropped():
     other = arm("b")
     other["bars"]["ttft_long_s"] = {"8192": 5.0}
-    with pytest.raises(ValueError, match="no row in common"):
+    with pytest.raises(ValueError, match="rows differ"):
         decode_speed.compare_bars(arm("a"), other)
+    ours = arm("a")
+    ours["bars"]["concurrent_tok_s"]["1"] = 50.0
+    with pytest.raises(ValueError, match="rows differ"):
+        decode_speed.compare_bars(ours, arm("b"))
+
+
+def test_a_near_miss_is_not_met_and_not_finite_is_refused():
+    out = decode_speed.compare_bars(arm("a", steady=99.999), arm("b", steady=100.0))
+    row = out["bars"]["steady_tok_s"]["rows"]["all"]
+    assert row["ratio"] == 1.0 and row["met"] is False and not out["all_met"]
+    for bad in (float("inf"), float("nan"), 0, -1, True, "5"):
+        with pytest.raises(ValueError, match=r"positive finite|not a number"):
+            decode_speed.compare_bars(arm("a", steady=bad), arm("b"))
+
+
+def test_the_result_carries_machine_and_prompt_identity():
+    out = decode_speed.compare_bars(arm("a"), arm("b"))
+    assert (out["machine_id"], out["prompts_sha256"], out["model"]) == ("box-1", "p1", "m1")
+
+
+def test_steady_is_the_median_of_per_repeat_rates_on_decode_rows_only():
+    def row(i, rep, tokens, secs, kind="decode"):
+        return {
+            "id": f"code-{i:02d}",
+            "rep": rep,
+            "rows": kind,
+            "usage": {"completion_tokens": tokens},
+            "decode_s": secs,
+        }
+
+    # per repeat: 100, 100 and 300/2.5 = 120 tok/s -> median 100; pooled would be 111.1.
+    rows = [row(1, 0, 101, 1.0), row(1, 1, 101, 1.0), row(1, 2, 301, 2.0), row(2, 2, 1, 0.5)]
+    rows += [row(3, 0, 9999, 1.0, "smoke")]
+    steady = decode_speed.bars_from_rows(rows)["steady_tok_s"]["all"]
+    assert steady == 100.0  # reps: 100, 100, 300/2.5 = 120
+    pooled = (100 + 100 + 300 + 0) / (1.0 + 1.0 + 2.0 + 0.5)
+    assert pooled != steady
 
 
 def test_bars_fold_from_bench_rows():
     rows = []
     for rep, t in enumerate((10.0, 12.0, 11.0)):
         rows.append({"id": f"cold-1024-r{rep}", "ttft": t})
-    rows.append({"id": "code-01", "usage": {"completion_tokens": 101}, "decode_s": 2.0})
+    rows.append(
+        {
+            "id": "code-01",
+            "rep": 0,
+            "rows": "decode",
+            "usage": {"completion_tokens": 101},
+            "decode_s": 2.0,
+        }
+    )
     for i in range(2):
         rows.append(
             {
@@ -199,3 +263,31 @@ def test_compare_cli_exit_codes(tmp_path, capsys):
     b.write_text(json.dumps(arm("b", machine_id="x")))
     assert decode_speed.main(["--compare", str(a), str(b)]) == 2
     assert "refused" in capsys.readouterr().err
+
+
+def test_a_record_without_bars_or_not_json_is_refused_with_exit_two(tmp_path, capsys):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(arm("a")))
+    broken = arm("b")
+    del broken["bars"]
+    b.write_text(json.dumps(broken))
+    assert decode_speed.main(["--compare", str(a), str(b)]) == 2
+    b.write_text("[1]")
+    assert decode_speed.main(["--compare", str(a), str(b)]) == 2
+    b.write_text("{nope")
+    assert decode_speed.main(["--compare", str(a), str(b)]) == 2
+    assert "refused" in capsys.readouterr().err
+
+
+def test_digest_report_feeds_the_nightly_digest(tmp_path, capsys):
+    record = tmp_path / "a.json"
+    record.write_text(json.dumps(arm("a", 50, 80, 90)))
+    assert decode_speed.main(["--digest", str(record)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report == {
+        "box": "box-1",
+        "prompt_set": "p1",
+        "date": "2026-12-21",
+        "bars": {"first_word_s": 50, "writing_tps": 80, "sessions_tps": 90},
+    }
+    assert decode_speed.main(["--digest", str(record), "--sessions", "9"]) == 2
