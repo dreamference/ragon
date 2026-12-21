@@ -1,3 +1,4 @@
+import { pairingApi } from "./pages/nodes/pairing/api";
 import { en } from "./english";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
@@ -46,7 +47,7 @@ function object(value: unknown): ObjectValue {
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
 // for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs|pairingRequests|pairingApprove)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
@@ -328,6 +329,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   };
   return {
     nodes, primary,
+    pairing: accounts ? pairingApi(send) : undefined,
     sourceCapability: node => nodeSources.get(node) ?? null,
     watchSourceCapability(listener) {
       sourceListeners.add(listener);

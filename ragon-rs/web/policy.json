@@ -245,6 +245,10 @@
     "messages": {
       "admin/catalogue": {},
       "admin/nodes": {},
+      "admin/pairingRequests": {},
+      "admin/pairingApprove": {
+        "id": "text:32"
+      },
       "admin/run": {
         "node": "nodeId",
         "action": "action",

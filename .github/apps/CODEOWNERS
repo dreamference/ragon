@@ -436,3 +436,5 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+
+/desktop/ui/src/admin/pages/nodes/pairing/        @dreamference/desktop

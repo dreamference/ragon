@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
-import type { AdminTransport, NodeInfo, Session } from "./transport";
+import { canAdmin, type AdminTransport, type NodeInfo, type Session } from "./transport";
+import { PairingPanel } from "./pages/nodes/pairing/PairingPanel";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
@@ -58,7 +59,11 @@ export function AdminPage({
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
   return <><h1>{en.page(areas[area], node.name)}</h1>
-    {area === "dashboard" ? <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
+    {area === "dashboard" ? <>
+      {node.id === transport.primary && session.accounts && canAdmin(session) && transport.pairing &&
+        <PairingPanel key={session.user} api={transport.pairing} />}
+      <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
+    </>
     : area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : area === "accounts" && actions.some(action => action.id === "node.user.list")
