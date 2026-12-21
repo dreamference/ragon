@@ -2,7 +2,7 @@
 // reference and a confirmed proposal, and the web page's v1 routes for them.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectAdmin, webAdminMessage } from "../production";
-import { connectAsk, type AdminSend } from "./connect";
+import { AskAdvisorError, AskModeUnknownError, connectAsk, type AdminSend } from "./connect";
 
 const NODE = "11111111-1111-4111-8111-111111111111";
 const TICKET = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -117,5 +117,95 @@ describe("production Ask ports (connect.ts)", () => {
     expect(new URL(calls[1].url, "https://node.invalid").searchParams.get("pageToken")).toBe("p2");
     expect(calls[1].init.body).toBeUndefined();
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe("Bearer jwt-token");
+  });
+
+  // Review ask-advisor-mode round 2 (P1): a reviewed run or step-up the idle lock kept is sent again after unlock
+  // only once the node, read again, says acting. Seen at the page's own send (sendRaw), not at a card port.
+  describe("a request the idle lock kept", () => {
+    const REMOVE = { node: NODE, action: "node.user.remove", inputs: { name: "ana" } };
+    const ASKED = { ...REMOVE, ask: { ticket: TICKET, idempotencyKey: "0123456789abcdef0123456789abcdef" } };
+    async function lockedNode(after: unknown) {
+      let mode: unknown = "acting";
+      let locked = true;
+      const seen: Message[] = [];
+      const transport = await connectAdmin(async message => {
+        seen.push(message);
+        if (message.type === "admin/nodes") {
+          if (mode === "unreadable") return { status: 500, body: {} };
+          return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: mode } };
+        }
+        if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" } } } };
+        if (message.type === "admin/v1/unlock") { locked = false; mode = after; return { status: 200, body: { ok: true } }; }
+        if (locked) return { status: 423, body: { refused: "locked" } };
+        if (message.type === "admin/stepUp") return { status: 200, body: { token: "step-up-token" } };
+        return { status: 200, body: { ok: true, summary: "Removed.", result: {} } };
+      }, true);
+      const sentAsk = () => seen.filter(message => message.ask !== undefined).length;
+      return { transport, seen, sentAsk };
+    }
+
+    for (const kind of ["run", "step-up"] as const) {
+      it(`a kept reviewed ${kind} is dropped unsent when the node is an advisor after unlock, and the box is told`, async () => {
+        const node = await lockedNode("advisor");
+        const told = vi.fn();
+        node.transport.watchAskMode!(told);
+        const kept = kind === "run" ? node.transport.run(ASKED) : node.transport.stepUp(ASKED, "password");
+        const settled = kept.then(() => "sent", (error: unknown) => error);
+        await vi.waitFor(() => expect(node.sentAsk()).toBe(1));
+        expect(await node.transport.unlock!("password")).toBe(true);
+        expect(await settled).toBeInstanceOf(AskAdvisorError);
+        expect(node.sentAsk()).toBe(1);
+        expect(node.transport.askMode!()).toBe("advisor");
+        expect(told).toHaveBeenCalled();
+      });
+    }
+
+    it("an unreadable mode after unlock keeps the kept run unsent and is not taken for advisor; an acting node runs it", async () => {
+      const unread = await lockedNode("unreadable");
+      const kept = unread.transport.run(ASKED).then(() => "sent", (error: unknown) => error);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await unread.transport.unlock!("password");
+      expect(await kept).toBeInstanceOf(AskModeUnknownError);
+      expect(unread.sentAsk()).toBe(1);
+      expect(unread.transport.askMode!()).toBe("acting");
+      // A page's own request (no review) still goes out after unlock.
+      expect(unread.seen.filter(message => message.type === "admin/run" && message.ask === undefined)).toHaveLength(0);
+
+      const acting = await lockedNode("acting");
+      const replayed = acting.transport.run(ASKED);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await acting.transport.unlock!("password");
+      expect(await replayed).toHaveProperty("summary");
+      expect(acting.sentAsk()).toBe(2);
+    });
+
+    it("no path sends an Ask review, cancel, reviewed run or step-up while the last reading is advisor", async () => {
+      const node = await lockedNode("advisor");
+      await node.transport.unlock!("password");
+      const before = node.seen.length;
+      for (const attempt of [
+        () => node.transport.askReview!({ node: NODE, action: "node.user.remove", inputs: { name: "ana" }, words: "" }),
+        () => node.transport.askCancel!(TICKET),
+        () => node.transport.run(ASKED),
+        () => node.transport.stepUp(ASKED, "password"),
+      ]) await expect(attempt()).rejects.toBeInstanceOf(AskAdvisorError);
+      expect(node.seen.slice(before)).toEqual([]);
+      expect(await node.transport.run(REMOVE)).toHaveProperty("summary");
+    });
+  });
+
+  // Review ask-advisor-mode round 2 (P2): a failed mode read is `unknown`, never `advisor`.
+  it("a mode read that fails answers unknown and leaves the last reading", async () => {
+    let fail = false;
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        if (fail) throw new Error("offline");
+        return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: "acting" } };
+      }
+      return { status: 200, body: { actions: {} } };
+    }, true);
+    fail = true;
+    expect(await transport.refreshAskMode!()).toBe("unknown");
+    expect(transport.askMode!()).toBe("acting");
   });
 });
