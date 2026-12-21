@@ -1061,3 +1061,62 @@ fn project_metric_samples(raw: Option<&Value>) -> Vec<Value> {
         _ => Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    #[test]
+    fn audit_ndjson_prefers_the_ready_text_then_items_lines_events() {
+        let ready = json!({"result": {"fields": {"ndjson": "{\"a\":1}\n", "items": [{"b": 2}]}}});
+        assert_eq!(audit_ndjson(&ready), "{\"a\":1}\n");
+        for key in ["items", "lines", "events"] {
+            let body = json!({"fields": {key: [{"n": 1}, {"n": 2}]}});
+            assert_eq!(audit_ndjson(&body), "{\"n\":1}\n{\"n\":2}\n", "{key}");
+        }
+        let both = json!({"fields": {"lines": [{"l": 1}], "events": [{"e": 1}]}});
+        assert_eq!(audit_ndjson(&both), "{\"l\":1}\n");
+    }
+
+    #[test]
+    fn audit_ndjson_is_empty_without_rows() {
+        assert_eq!(audit_ndjson(&json!({})), "");
+        assert_eq!(audit_ndjson(&json!({"fields": {"items": "not a list"}})), "");
+        assert_eq!(audit_ndjson(&json!({"result": {"fields": {"items": []}}})), "");
+    }
+
+    #[test]
+    fn removed_accounts_reads_both_spellings_and_defaults_missing_fields() {
+        let fields = json!({"removed": [
+            {"id": "u1", "name": "ann", "removedAt": "t1", "keptUntil": "t2", "hasChat": true},
+            {"username": "bob", "removed": "t3"},
+            "not an object"
+        ]});
+        let out = project_removed_accounts(fields.as_object().unwrap());
+        assert_eq!(out["nextPageToken"], Value::Null);
+        assert_eq!(out["items"], json!([
+            {"id": "u1", "name": "ann", "removedAt": "t1", "keptUntil": "t2", "hasChat": true},
+            {"id": "bob", "name": "bob", "removedAt": "t3", "keptUntil": "", "hasChat": false},
+        ]));
+        let items = json!({"items": [{"name": "cy"}]});
+        let out = project_removed_accounts(items.as_object().unwrap());
+        assert_eq!(out["items"][0]["id"], "cy");
+        assert_eq!(project_removed_accounts(&Map::new())["items"], json!([]));
+    }
+
+    #[test]
+    fn operation_started_takes_job_or_id_and_starts_queued() {
+        let a = project_operation_started("act", "n1", &json!({"job": "j1", "id": "i1"}), 5, true);
+        assert_eq!((a["id"].as_str(), a["job"].as_str()), (Some("j1"), Some("j1")));
+        assert_eq!(a["state"], "queued");
+        assert_eq!(a["cancellable"], true);
+        assert_eq!(a["node"], "n1");
+        assert_eq!(a["action"], "act");
+        let b = project_operation_started("act", "n1", &json!({"id": "i1"}), 5, false);
+        assert_eq!(b["job"], "i1");
+        assert_eq!(b["cancellable"], false);
+        let c = project_operation_started("act", "n1", &json!({}), 5, false);
+        assert_eq!(c["job"], "");
+        assert!(c["startedAt"].is_null() && c["endedAt"].is_null());
+    }
+}
