@@ -23,6 +23,9 @@ from tests.test_adapters import (  # noqa: F401  (fixtures)
     served,
     session_keys,
 )
+from tests.test_adapters import (
+    COMMIT as PINNED,
+)
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -129,16 +132,19 @@ def test_without_the_library_nothing_is_deleted(monkeypatch):
     assert AdapterInstaller.delete_snapshot("org/adapter", COMMIT) is None
 
 
-@pytest.fixture
-def hub(tmp_path, monkeypatch):
-    """A local folder standing in for the hub: the real `fetch` runs on a fake `snapshot_download`.
+class Hub:
+    """A revision-selecting local hub: it serves a folder only for the exact (repository, commit)."""
 
-    Like the library with `allow_patterns`, it copies only the named files of the repository into
-    the hub cache's snapshot folder at the requested revision.
-    """
-    source = tmp_path / "hub"
+    def __init__(self, source):
+        self.source = source
+        self.revisions = {(ADAPTER_REPO, PINNED): source}
+        self.calls = []
 
-    def snapshot_download(repo_id, revision, allow_patterns, token):
+    def snapshot_download(self, repo_id, revision, allow_patterns, token):
+        self.calls.append((repo_id, revision))
+        source = self.revisions.get((repo_id, revision))
+        if source is None:
+            raise ValueError(f"revision {revision} of {repo_id} not found")
         snapshot = (
             ModelDownloader.get_hf_cache_dir()
             / f"models--{repo_id.replace('/', '--')}"
@@ -151,8 +157,17 @@ def hub(tmp_path, monkeypatch):
                 shutil.copyfile(source / name, snapshot / name)
         return str(snapshot)
 
-    _hub(monkeypatch, snapshot_download=snapshot_download)
-    return source
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    """A local folder standing in for the hub: the real `fetch` runs on a fake `snapshot_download`.
+
+    Like the library with `allow_patterns`, it copies only the named files of the repository into
+    the hub cache's snapshot folder, and only at the revision it holds.
+    """
+    fake = Hub(tmp_path / "hub")
+    _hub(monkeypatch, snapshot_download=fake.snapshot_download)
+    return fake
 
 
 def _flip_one_byte(path):
@@ -165,8 +180,8 @@ def _flip_one_byte(path):
 def test_a_flipped_byte_in_a_fetched_snapshot_stops_the_install_and_leaves_the_store_empty(
     request, hub
 ):
-    request.getfixturevalue("catalogued")(make_adapter(hub, request.getfixturevalue("keys")))
-    _flip_one_byte(hub / "adapter_model.safetensors")
+    request.getfixturevalue("catalogued")(make_adapter(hub.source, request.getfixturevalue("keys")))
+    _flip_one_byte(hub.source / "adapter_model.safetensors")
     with pytest.raises(ValueError, match=r"adapter_model\.safetensors does not match"):
         AdapterInstaller.install("rust", None, served(base_snapshot()))
     assert AdapterStore.entries() == {}
@@ -175,9 +190,38 @@ def test_a_flipped_byte_in_a_fetched_snapshot_stops_the_install_and_leaves_the_s
 
 @pytest.mark.usefixtures("session_keys")
 def test_a_flipped_byte_in_an_installed_snapshot_is_refused_by_verify(request, hub):
-    request.getfixturevalue("catalogued")(make_adapter(hub, request.getfixturevalue("keys")))
+    request.getfixturevalue("catalogued")(make_adapter(hub.source, request.getfixturevalue("keys")))
     entry = AdapterInstaller.install("rust", None, served(base_snapshot()))
     assert AdapterInstaller.verify(entry, served(base_snapshot())) is None
     _flip_one_byte(AdapterInstaller.folder_of(entry) / "adapter_model.safetensors")
     problem = AdapterInstaller.verify(entry, served(base_snapshot()))
     assert problem is not None and "does not match" in problem
+
+
+@pytest.mark.usefixtures("session_keys")
+def test_both_fetches_of_an_install_use_the_catalogues_pinned_revision(request, hub):
+    request.getfixturevalue("catalogued")(make_adapter(hub.source, request.getfixturevalue("keys")))
+    AdapterInstaller.install("rust", None, served(base_snapshot()))
+    assert hub.calls == [(ADAPTER_REPO, PINNED)] * 2
+
+
+@pytest.mark.usefixtures("session_keys")
+def test_a_revision_the_hub_does_not_hold_is_refused_and_installs_nothing(request, hub):
+    request.getfixturevalue("catalogued")(make_adapter(hub.source, request.getfixturevalue("keys")))
+    hub.revisions = {(ADAPTER_REPO, "f" * 40): hub.source}
+    with pytest.raises(ValueError, match=r"download from .* failed"):
+        AdapterInstaller.install("rust", None, served(base_snapshot()))
+    assert hub.calls == [(ADAPTER_REPO, PINNED)]
+    assert AdapterStore.entries() == {}
+    assert not AdapterStore.path().exists()
+
+
+@pytest.mark.usefixtures("session_keys")
+def test_verify_refuses_a_flipped_byte_and_keeps_the_installed_record_as_it_was(request, hub):
+    request.getfixturevalue("catalogued")(make_adapter(hub.source, request.getfixturevalue("keys")))
+    entry = AdapterInstaller.install("rust", None, served(base_snapshot()))
+    before = AdapterStore.path().read_bytes()
+    _flip_one_byte(AdapterInstaller.folder_of(entry) / "adapter_model.safetensors")
+    assert "does not match" in (AdapterInstaller.verify(entry, served(base_snapshot())) or "")
+    assert AdapterStore.path().read_bytes() == before
+    assert AdapterStore.entries() == {"rust": entry}
