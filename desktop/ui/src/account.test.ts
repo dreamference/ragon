@@ -149,6 +149,40 @@ describe("pressing the dialog's button", () => {
     expect(done).toEqual({ status: { mode: "create", error: null, field: null, askEmpty: false, busy: false }, clear: true, done: true });
   });
 
+  it("opens the new-password step when the node requires replacement", async () => {
+    const required: SignInAnswer = { ok: false, code: -32005, message: "Choose a new password to sign in." };
+    const submit = vi.fn<Submit>().mockResolvedValue(required);
+    const replace = vi.fn<NonNullable<Parameters<typeof pressSend>[5]>>().mockResolvedValue(ok);
+    const initial = await pressSend(
+      TABLES.en, fresh("signIn"), { username: "ann", password: "fixture-temporary", confirm: "" }, false, submit, replace,
+    );
+    expect(initial).toMatchObject({
+      status: { changePassword: true, error: null, field: "password" }, clear: true, done: false,
+    });
+    expect(replace).not.toHaveBeenCalled();
+    const form = gate(state(), initial.status);
+    expect(form).toContain("New password");
+    expect(form).toContain('id="account-confirm"');
+    expect(form).not.toContain("fixture-temporary");
+    const next = await pressSend(
+      TABLES.en, initial.status, { username: "ann", password: "fixture-new", confirm: "fixture-new" },
+      false, submit, replace, "fixture-temporary",
+    );
+    expect(replace).toHaveBeenCalledExactlyOnceWith("ann", "fixture-temporary", "fixture-new");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(next).toMatchObject({ clear: true, done: true });
+  });
+
+  it("shows a refusal when the host does not support replacement", async () => {
+    const message = "Choose a new password to sign in.";
+    const refused = await pressSend(
+      TABLES.en, fresh("signIn"), { username: "ann", password: "fixture-temporary", confirm: "" }, false,
+      async () => ({ ok: false, code: -32005, message }),
+    );
+    expect(refused.status.changePassword).toBeUndefined();
+    expect(refused).toMatchObject({ status: { error: message }, clear: true, done: false });
+  });
+
   it("empties the passwords after a refusal and points at the field", async () => {
     const wrong = await pressSend(TABLES.es, fresh("signIn"), { username: "ann", password: "nope", confirm: "" }, false, async () => ({ ok: false, code: -32001, message: "Wrong username or password." }));
     expect(wrong).toEqual({ status: { mode: "signIn", error: TABLES.es.WrongCredentials, field: "password", askEmpty: false, busy: false }, clear: true, done: false });
