@@ -602,7 +602,14 @@ import urllib.error  # noqa: E402
 def forge_command(node, audit_lines, **extra):
     send = {"method": "POST", "path": f"/api/admin/v1/nodes/{node}/forge:on"}
     values = extra.pop("values", {})
-    return {"id": "60", "variant": "confirm", "values": values, "sends": [send], "audit_lines": audit_lines, **extra}
+    return {
+        "id": "60",
+        "variant": "confirm",
+        "values": values,
+        "sends": [send],
+        "audit_lines": audit_lines,
+        **extra,
+    }
 
 
 def nodes_reader(enabled, polled, operations=None):
@@ -633,7 +640,7 @@ def attempt_with(run, command, monkeypatch):
 
 
 def test_row_60_takes_the_member_staging_supplies_and_pairs_its_own_job(tmp_path, monkeypatch):
-    run, home = make_run(tmp_path, monkeypatch)
+    run, _home = make_run(tmp_path, monkeypatch)
     enabled, polled = {"n1": False, "node-b": False}, []
     reader = nodes_reader(enabled, polled, {("node-b", "jb"): ["running", "succeeded"]})
 
@@ -647,7 +654,9 @@ def test_row_60_takes_the_member_staging_supplies_and_pairs_its_own_job(tmp_path
         {"action": "forge.on", "node": "node-b", "job": "jb"},
         {"action": "forge.off", "node": "n1", "job": "ja"},
     ]
-    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+    seen = attempt_with(
+        run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch
+    )
     assert polled and all(item == "/nodes/node-b/operations/jb" for item in polled)
     assert seen["forge_job"]["job"] == "jb" and seen["forge_job"]["state"] == "succeeded"
     assert seen["state"]["before"]["forge"]["service"] == "off"
@@ -655,7 +664,7 @@ def test_row_60_takes_the_member_staging_supplies_and_pairs_its_own_job(tmp_path
 
 
 def test_a_primary_forge_row_is_polled_on_the_seeded_primary(tmp_path, monkeypatch):
-    run, home = make_run(tmp_path, monkeypatch)
+    run, _home = make_run(tmp_path, monkeypatch)
     polled = []
     run.get = nodes_reader({"n1": False}, polled, {("n1", "j1"): ["succeeded"]})
     lines = [{"action": "forge.on", "node": "n1", "job": "j1"}]
@@ -664,11 +673,13 @@ def test_a_primary_forge_row_is_polled_on_the_seeded_primary(tmp_path, monkeypat
 
 
 def test_a_member_send_with_no_audited_job_for_that_node_is_missing(tmp_path, monkeypatch):
-    run, home = make_run(tmp_path, monkeypatch)
+    run, _home = make_run(tmp_path, monkeypatch)
     polled = []
     run.get = nodes_reader({"n1": False, "node-b": False}, polled)
     lines = [{"action": "forge.off", "node": "n1", "job": "ja"}]
-    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+    seen = attempt_with(
+        run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch
+    )
     assert seen["forge_job"]["state"] == "missing" and not polled
 
 
@@ -704,6 +715,7 @@ class NodeServer:
                 if path.endswith("/forge"):
                     return self.reply(200, {"enabled": False, "role": "primary"})
                 self.reply(200, {"items": []})
+                return None
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -715,6 +727,7 @@ class NodeServer:
                     return self.reply(403, {"error": "password"})
                 outer.locked = False
                 self.reply(200, {})
+                return None
 
         self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.http.server_port}"
@@ -726,7 +739,7 @@ class NodeServer:
 
 
 def locked_run(tmp_path, monkeypatch, password):
-    run, home = make_run(tmp_path, monkeypatch)
+    run, _home = make_run(tmp_path, monkeypatch)
     node = NodeServer()
     run.options.url = node.url
     run.get = evidence.fetch(node.url, "reader-token")
@@ -735,7 +748,9 @@ def locked_run(tmp_path, monkeypatch, password):
     return run, node
 
 
-def test_a_locked_reader_is_unlocked_over_the_real_v1_route_and_polling_resumes(tmp_path, monkeypatch):
+def test_a_locked_reader_is_unlocked_over_the_real_v1_route_and_polling_resumes(
+    tmp_path, monkeypatch
+):
     run, node = locked_run(tmp_path, monkeypatch, "right")
     try:
         lines = [{"action": "forge.on", "node": "n1", "job": "j1"}]
@@ -757,30 +772,43 @@ def test_an_unlock_the_node_refuses_is_not_hidden(tmp_path, monkeypatch):
     assert refused.value.code == 403
 
 
-def test_a_later_opposite_forge_job_on_the_same_member_does_not_displace_the_failed_one(tmp_path, monkeypatch):
-    run, home = make_run(tmp_path, monkeypatch)
+def test_a_later_opposite_forge_job_on_the_same_member_does_not_displace_the_failed_one(
+    tmp_path, monkeypatch
+):
+    run, _home = make_run(tmp_path, monkeypatch)
     polled = []
-    run.get = nodes_reader({"n1": False, "node-b": False}, polled, {("node-b", "jb"): ["failed"], ("node-b", "jc"): ["succeeded"]})
+    run.get = nodes_reader(
+        {"n1": False, "node-b": False},
+        polled,
+        {("node-b", "jb"): ["failed"], ("node-b", "jc"): ["succeeded"]},
+    )
     lines = [
         {"action": "forge.on", "node": "node-b", "job": "jb"},
         {"action": "forge.off", "node": "node-b", "job": "jc"},
     ]
-    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+    seen = attempt_with(
+        run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch
+    )
     assert polled and all(path.endswith("/jb") for path in polled)
     assert seen["forge_job"]["state"] == "failed"
 
 
-def test_two_forge_jobs_of_the_same_action_on_a_node_are_ambiguous_not_guessed(tmp_path, monkeypatch):
-    run, home = make_run(tmp_path, monkeypatch)
+def test_two_forge_jobs_of_the_same_action_on_a_node_are_ambiguous_not_guessed(
+    tmp_path, monkeypatch
+):
+    run, _home = make_run(tmp_path, monkeypatch)
     run.get = nodes_reader({"n1": False}, [], {})
-    lines = [{"action": "forge.on", "node": "n1", "job": "j1"}, {"action": "forge.on", "node": "n1", "job": "j2"}]
+    lines = [
+        {"action": "forge.on", "node": "n1", "job": "j1"},
+        {"action": "forge.on", "node": "n1", "job": "j2"},
+    ]
     seen = attempt_with(run, forge_command("n1", lines), monkeypatch)
     assert seen["forge_job"]["state"] == "ambiguous"
 
 
 def member_run(tmp_path, monkeypatch, before_read):
     """Row 60: the member's forge is read before (before_read) and after the successful job."""
-    run, home = make_run(tmp_path, monkeypatch)
+    run, _home = make_run(tmp_path, monkeypatch)
     reads = []
 
     def get(path):
@@ -806,7 +834,11 @@ def row_60_verdict(seen):
 def test_a_first_setup_on_a_member_passes_with_the_role_it_is_given(tmp_path, monkeypatch):
     run = member_run(tmp_path, monkeypatch, lambda: {"enabled": False, "role": "none"})
     lines = [{"action": "forge.on", "node": "node-b", "job": "jb"}]
-    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}, variant="confirm"), monkeypatch)
+    seen = attempt_with(
+        run,
+        forge_command("node-b", lines, values={"$node_second": "node-b"}, variant="confirm"),
+        monkeypatch,
+    )
     assert seen["state"]["before"]["forge"] == {"service": "off", "role": "none"}
     assert seen["state"]["after"]["forge"] == {"service": "on", "role": "record"}
     assert row_60_verdict(seen)["passed"]
@@ -815,7 +847,9 @@ def test_a_first_setup_on_a_member_passes_with_the_role_it_is_given(tmp_path, mo
 def test_a_role_change_without_the_forge_switching_on_still_fails(tmp_path, monkeypatch):
     run = member_run(tmp_path, monkeypatch, lambda: {"enabled": True, "role": "none"})
     lines = [{"action": "forge.on", "node": "node-b", "job": "jb"}]
-    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+    seen = attempt_with(
+        run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch
+    )
     assert not row_60_verdict(seen)["passed"]
 
 
@@ -826,7 +860,9 @@ def test_a_member_forge_that_could_not_be_read_before_is_missing_evidence(tmp_pa
     run = member_run(tmp_path, monkeypatch, unreadable)
     lines = [{"action": "forge.on", "node": "node-b", "job": "jb"}]
     with pytest.raises(RuntimeError, match="could not be read"):
-        attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+        attempt_with(
+            run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch
+        )
 
 
 @pytest.mark.parametrize("bad", ["nan", "inf", "-5", "0", "abc"])
