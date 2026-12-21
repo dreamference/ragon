@@ -1806,15 +1806,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
         deadline: Some(deadline),
     };
-    let (mut reply, mut kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
-    if !acting {
-        // Advisor mode: a proposal becomes its advisory reply here, in code, whatever the model wrote; no
-        // review is made, so nothing can be confirmed or sent. The session keeps the advice, not the proposal.
-        reply = ask::as_advice(reference, reply);
-        if kept.is_some() {
-            kept = Some(ask::history_turn(&reply));
-        }
-    }
+    let (mut reply, kept) = ask::answer_in_mode(&model, reference, &server.policy.admin_actions, &question, &history, acting).await;
     if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
         server.admin.conversations.drop_review(&session);
     }
