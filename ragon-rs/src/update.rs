@@ -396,6 +396,11 @@ pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
 /// repository name taken over by someone else, would otherwise collect the user's GitHub token.
 const GITHUB_API: &str = "https://api.github.com/";
 
+/// Env var naming a loopback stand-in for GitHub's release API; read only in a `standin-release`
+/// test build (the Admin "Update this node" drill, tests/test_admin_update_real_binary.py).
+#[cfg(feature = "standin-release")]
+pub const STANDIN_API_ENV: &str = "RAGON_STANDIN_RELEASE_API";
+
 /// Whether a request to `url` may carry the token.
 pub(crate) fn sends_token(url: &str) -> bool {
     url.starts_with(GITHUB_API)
@@ -407,10 +412,17 @@ thread_local! {
 }
 
 /// Release metadata for the updater and sibling repair. The installer has its own API setting.
+/// Always `GITHUB_API` in a release build; in a `standin-release` build, a loopback
+/// `http://127.0.0.1:<port>/` named by `STANDIN_API_ENV`. The token is still sent to `GITHUB_API`
+/// only (`sends_token`), never to the stand-in.
 fn api_base() -> String {
     #[cfg(test)]
     if let Some(base) = TEST_RELEASE_API.with(|base| base.borrow().clone()) {
         return base;
+    }
+    #[cfg(feature = "standin-release")]
+    if let Some(base) = std::env::var(STANDIN_API_ENV).ok().filter(|b| b.starts_with("http://127.0.0.1:")) {
+        return if base.ends_with('/') { base } else { format!("{base}/") };
     }
     GITHUB_API.to_string()
 }
