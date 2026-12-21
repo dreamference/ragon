@@ -72,7 +72,26 @@ describe("Ask's mode through the Admin shell", () => {
     return { find, question, open };
   }
 
+  const answerOnly: AskPorts = { answer: { ask: async () => ({ kind: "answer" as const, text: "ok" }) } };
+
   for (const phone of [false, true]) {
+    it(`an acting node shows the acting notice, an advisor node its own, neither a Preview label (${phone ? "phone" : "desktop"})`, async () => {
+      const acting = await mount(node("acting").transport, phone, answerOnly);
+      expect(acting.find('[data-testid="ask-open"]')?.textContent).not.toMatch(/preview/i);
+      await acting.open();
+      expect(acting.find(".ask-first-use")?.textContent).toBe(
+        "Ask can be wrong. It never acts without your confirmation. Check what it proposes before you confirm. Ask was tested in English.");
+      for (const root of roots.splice(0)) act(() => root.unmount());
+      document.body.innerHTML = "";
+      localStorage.clear();
+
+      const advisor = await mount(node("advisor").transport, phone, answerOnly);
+      expect(advisor.find(".ask-preview-tag")).toBeNull();
+      await advisor.open();
+      expect(advisor.find(".ask-preview-tag")).toBeNull();
+      expect(advisor.find(".ask-first-use")?.textContent).toContain("it does not change settings itself");
+    });
+
     it(`a card kept from an acting node is dropped when the node says advisor and sends nothing (${phone ? "phone" : "desktop"})`, async () => {
       const proposal: AskProposal = { action: "node.user.invite", node: mockPrimary().nodes[0].id, inputs: { role: "user" } };
       const port = { review: vi.fn(), execute: vi.fn(), cancel: vi.fn() };
