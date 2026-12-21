@@ -82,3 +82,68 @@ mod radix_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_round_trips_and_refuses_odd_or_non_hex_text() {
+        assert_eq!(to_hex(&[0, 15, 255]), "000fff");
+        assert_eq!(from_hex("000fFF"), Some(vec![0, 15, 255]));
+        assert_eq!(from_hex(""), Some(vec![]));
+        assert_eq!(from_hex("abc"), None);
+        assert_eq!(from_hex("zz"), None);
+        assert_eq!(from_hex("é1"), None);
+    }
+
+    #[test]
+    fn hex_refuses_a_sign_so_a_key_has_one_spelling() {
+        // `u8::from_str_radix` accepts a leading plus; "+a" must not read as 0x0a.
+        assert_eq!(from_hex("+a"), None);
+        assert_eq!(from_hex("-1"), None);
+        // A key whose first byte is below 0x10, so "0a..." can be respelled "+a...".
+        let (key, pk) = (0u8..=255)
+            .map(|n| SigningKey::from_bytes(&[n; 32]))
+            .map(|k| { let pk = to_hex(k.verifying_key().as_bytes()); (k, pk) })
+            .find(|(_, pk)| pk.starts_with('0'))
+            .expect("some seed gives a key starting with 0");
+        let sig = sign(&key, "claim", "alpha", "8.8.8.8", 5);
+        assert!(verify(&pk, &sig, "claim", "alpha", "8.8.8.8", 5));
+        let alt = format!("+{}", &pk[1..]);
+        assert_eq!(alt.len(), pk.len());
+        assert!(!verify(&alt, &sig, "claim", "alpha", "8.8.8.8", 5));
+    }
+
+    #[test]
+    fn a_signature_covers_the_operation_name_address_and_time() {
+        let key = SigningKey::from_bytes(&[1u8; 32]);
+        let pk = to_hex(key.verifying_key().as_bytes());
+        let sig = sign(&key, "update", "alpha", "8.8.8.8", 100);
+        assert!(verify(&pk, &sig, "update", "alpha", "8.8.8.8", 100));
+        assert!(!verify(&pk, &sig, "claim", "alpha", "8.8.8.8", 100));
+        assert!(!verify(&pk, &sig, "update", "beta", "8.8.8.8", 100));
+        assert!(!verify(&pk, &sig, "update", "alpha", "8.8.4.4", 100));
+        assert!(!verify(&pk, &sig, "update", "alpha", "8.8.8.8", 101));
+    }
+
+    #[test]
+    fn verify_refuses_short_long_and_garbled_keys_and_signatures() {
+        let key = SigningKey::from_bytes(&[2u8; 32]);
+        let pk = to_hex(key.verifying_key().as_bytes());
+        let sig = sign(&key, "release", "alpha", "", 9);
+        assert!(verify(&pk, &sig, "release", "alpha", "", 9));
+        assert!(!verify(&pk[..62], &sig, "release", "alpha", "", 9));
+        assert!(!verify(&format!("{pk}00"), &sig, "release", "alpha", "", 9));
+        assert!(!verify(&pk, &sig[..126], "release", "alpha", "", 9));
+        assert!(!verify(&pk, &format!("{sig}00"), "release", "alpha", "", 9));
+        assert!(!verify("", "", "release", "alpha", "", 9));
+        assert!(!verify(&pk, &"g".repeat(128), "release", "alpha", "", 9));
+    }
+
+    #[test]
+    fn the_signed_message_is_domain_separated() {
+        let m = String::from_utf8(message("claim", "alpha", "1.2.3.4", 7)).unwrap();
+        assert_eq!(m, "ragon-name-v1\nclaim\nalpha\n1.2.3.4\n7");
+    }
+}
