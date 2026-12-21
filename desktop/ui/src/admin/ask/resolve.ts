@@ -105,6 +105,18 @@ function listedName(picks: readonly string[], value: string): string {
 }
 
 /**
+ * A `node.list` pick: the node's picker lists fleet ids, but the server's review names a removed node by its
+ * name (spec §18.3 rows 49 69 70 75 88: the name is what the confirmation types), and the page in view may never
+ * have read the picker at all. The fleet itself is the list: every node's id, and every name exactly one node
+ * carries. Without this the card said "Nothing on this node matches" for every proposed node removal (Ask r8).
+ */
+function nodePicks(transport: AdminTransport, node: string): string[] {
+  const names = transport.nodes.map(item => item.name).filter(name => name !== "");
+  const unique = names.filter(name => names.indexOf(name) === names.lastIndexOf(name));
+  return [...new Set([...transport.picks(node, "node.list"), ...transport.nodes.map(item => item.id), ...unique])];
+}
+
+/**
  * Resolve a proposal against the live catalogue of its node. Secret and upload fields never come from
  * the chat: a proposal carrying one is refused; when the action needs one, the page's confirmation
  * collects it with its own masked control (`pageFields`). Read actions are answers, never proposals.
@@ -130,8 +142,8 @@ export function resolveProposal(transport: AdminTransport, proposal: AskProposal
     const kind = Array.isArray(field.kind) ? "" : field.kind.replace(/\?$/, "");
     if (kind.startsWith("secret") || kind.startsWith("upload:")) return { ok: false, reason: "secret", node, action };
     // A pick list is read once: the part-said name is looked up in it and the result checked against it.
-    const pickList = !Array.isArray(field.kind) && field.kind.replace(/\?$/, "").startsWith("pick:")
-      ? transport.picks(node.id, field.kind.replace(/\?$/, "").slice(5)) : undefined;
+    const list = !Array.isArray(field.kind) && field.kind.replace(/\?$/, "").startsWith("pick:") ? field.kind.replace(/\?$/, "").slice(5) : undefined;
+    const pickList = list === "node.list" ? nodePicks(transport, node.id) : list ? transport.picks(node.id, list) : undefined;
     const named = pickList && typeof value === "string" && value !== "" ? listedName(pickList, value) : value;
     if (!validInput(transport, node, field.kind, named, pickList)) return { ok: false, reason: "inputs", node, action };
     inputs[key] = named;
