@@ -419,11 +419,11 @@ class NativeJobUnits:
         return f"user/{uid}"
 
     @classmethod
-    def _launchd(cls, verb: str, job: str, definition: Path) -> subprocess.CompletedProcess:
-        domain = cls._launchd_domain()
-        label = LAUNCHD_PREFIX + job
-        service = f"{domain}/{label}"
-        if verb == START:
+    def _launchd_define(
+        cls, label: str, job: str, definition: Path
+    ) -> subprocess.CompletedProcess | None:
+        """Writes the job's plist; returns an answer only when it could not."""
+        try:
             definition.write_bytes(
                 plistlib.dumps(
                     {
@@ -437,7 +437,18 @@ class NativeJobUnits:
                     }
                 )
             )
-            return cls.run(["launchctl", "bootstrap", domain, str(definition)])
+        except OSError as error:
+            return cls._answer(1, error=f"the job's definition was not written: {error}")
+        return None
+
+    @classmethod
+    def _launchd(cls, verb: str, job: str, definition: Path) -> subprocess.CompletedProcess:
+        domain = cls._launchd_domain()
+        label = LAUNCHD_PREFIX + job
+        service = f"{domain}/{label}"
+        if verb == START:
+            failed = cls._launchd_define(label, job, definition)
+            return failed or cls.run(["launchctl", "bootstrap", domain, str(definition)])
         if verb == STOP:
             return cls.run(["launchctl", "bootout", service])
         printed = cls.run(["launchctl", "print", service])
@@ -477,7 +488,10 @@ class NativeJobUnits:
 
     @classmethod
     def _task_start(cls, name: str, job: str, definition: Path) -> subprocess.CompletedProcess:
-        definition.write_text(cls.task_definition(job, cls.account_sid()), encoding="utf-16")
+        try:
+            definition.write_text(cls.task_definition(job, cls.account_sid()), encoding="utf-16")
+        except OSError as error:
+            return cls._answer(1, error=f"the job's definition was not written: {error}")
         made = cls.run([SCHTASKS, "/Create", "/TN", name, "/XML", str(definition), "/F"])
         if made.returncode != 0:
             return made
@@ -686,7 +700,12 @@ class NativeJobUnits:
             )
         except OSError as error:
             return cls._answer(1, error=f"the job's process did not start: {error}")
-        definition.write_text(json.dumps({"pid": pid, "created": created}), encoding="utf-8")
+        try:
+            definition.write_text(json.dumps({"pid": pid, "created": created}), encoding="utf-8")
+        except OSError as error:
+            # Without its definition nothing could ever stop or find the process: end it now.
+            cls.process_stop(pid, created, STOP_WAIT_SECONDS)
+            return cls._answer(1, error=f"the job's process was not recorded: {error}")
         return cls._answer(0)
 
     @classmethod
