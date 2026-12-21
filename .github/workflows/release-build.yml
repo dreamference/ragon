@@ -579,6 +579,15 @@ jobs:
           python -m pip install pytest
           export RAGON_DAEMON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest -q tests/test_codex_daemon_lifecycle.py
+
+      # The Work window's protocol types (desktop/ui/src/protocol) against the ragon this build
+      # compiled: `ragon app-server generate-ts --experimental` into a scratch folder, then `diff -ru`
+      # (tracker #22; runs in `ragon` too so `build_desktop: false` cannot skip what `ragon web` embeds).
+      - name: Desktop protocol types match the app-server
+        run: |
+          ragon="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$ragon"
+          scripts/ci/desktop_protocol_drift.sh "$ragon"
       - name: Check sync pairing, session lifecycle and egress
         run: |
           sudo apt-get install -y --no-install-recommends strace
@@ -773,6 +782,13 @@ jobs:
           # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
           # against the same ragon: under the release gate a missing binary fails instead of skipping.
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
+      - name: Test desktop protocol types and parity against the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          export RAGON_BIN="$bin/ragon"
+          python -m pytest tests/test_desktop_work.py tests/test_desktop_parity.py -q -rs
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
