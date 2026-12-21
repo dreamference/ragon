@@ -2461,6 +2461,7 @@ async fn a_ticket_kept_from_acting_mode_is_refused_at_every_step_once_the_node_i
     advisor(send(&env, &review("Remove the user ana.", N1, "node.user.remove", inputs.clone())).await);
     advisor(send(&env, &ask_cancel(&id)).await);
     advisor(send(&env, &ask_run(N1, "node.user.remove", inputs.clone(), 7, &id, Some("ana")).with_step_up("good")).await);
+    early_refusal(&env);
     // The old run route with the kept review.
     let legacy_run = json!({ "node": N1, "action": "node.user.remove", "inputs": inputs.clone(), "nonce": uuid(8), "ask": id });
     advisor(send(&env, &Spec::post("run", legacy_run)).await);
@@ -2488,4 +2489,15 @@ async fn an_identical_retry_of_an_acting_submission_is_refused_not_replayed_once
     assert_eq!((status, refused(&body)), (StatusCode::FORBIDDEN, "ask_advisor".to_string()), "{body}");
     assert_eq!(runs(&env), 1);
     assert_ne!(last_audit(&env)["result"].as_str(), Some("replayed"), "{}", last_audit(&env));
+    early_refusal(&env);
+}
+
+/// The named route refused the reviewed request itself, before replay, receipts or the run (its line names the
+/// operation on the node), not the run's own advisor check behind it (`admin/run` on `-`). Review P3: each gate
+/// has a test that fails without it.
+fn early_refusal(env: &Env) {
+    let line = last_audit(env);
+    assert_eq!(line["result"].as_str(), Some("refused: ask_advisor"), "{line}");
+    assert_eq!(line["node"].as_str(), Some(N1), "{line}");
+    assert_ne!(line["action"].as_str(), Some("admin/run"), "{line}");
 }
