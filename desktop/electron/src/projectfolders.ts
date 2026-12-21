@@ -100,7 +100,7 @@ export async function removeEmptyFolder(codexHome: string, account: string, aske
 export function relativeParts(relative: string): string[] {
   const parts = typeof relative === "string" ? relative.split("/") : [];
   const bad = !relative || parts.length > MAX_DEPTH || parts.some((part) =>
-    !part || part === "." || part === ".." || part.toLowerCase() === ".git" || /[\\:\p{Cc}]/u.test(part) || Buffer.byteLength(part) > 255);
+    !part || part === "." || part === ".." || part.toLowerCase() === ".git" || /[. ]$/.test(part) || RESERVED.has(part.split(".")[0].replace(/ +$/, "").toLowerCase()) || /[\\:\p{Cc}]/u.test(part) || Buffer.byteLength(part) > 255);
   if (bad) throw new Refusal("bad-path", `${String(relative).slice(0, 200)} cannot be added to the project.`);
   return parts;
 }
