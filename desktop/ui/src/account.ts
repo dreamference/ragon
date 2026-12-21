@@ -76,6 +76,7 @@ export const ENGLISH: Record<string, string> = {
   FirstAccountElsewhere: "{0} has no accounts yet. Its first account is made on {0} itself: run ragon in a terminal there, or ragon-admin node user add <name>. Running without sign-in until then.",
   NameTaken: "That username is taken.",
   NotNowAction: "Not now",
+  PasswordChangeRequired: "Choose a new password to sign in.",
   PasswordMismatch: "The passwords do not match.",
   RetryAction: "Try again",
   SignInAction: "Sign in",
@@ -139,6 +140,7 @@ export type SignInAnswer =
 /** A refusal in the user's words: a known code by the table, any other in the server's words. */
 export function refusalText(text: Record<string, string>, answer: { code: number | null; message: string }): string {
   if (answer.code === WRONG_CREDENTIALS) return say(text, "WrongCredentials");
+  if (answer.code === PASSWORD_CHANGE_REQUIRED) return say(text, "PasswordChangeRequired");
   if (answer.code === NAME_TAKEN) return say(text, "NameTaken");
   if (answer.code === UNREACHABLE) return `${say(text, "AccountsUnreachable")} ${answer.message}`.trim();
   return answer.message;

@@ -13,6 +13,7 @@ import { AUTH_FILE, AccountGate, TEXT, isAccountMessage, type AccountHost, type 
 import { EditorPrompts, FAILED, PolicyFilter, isRefusal } from "./policy";
 
 const VECTORS = path.resolve(__dirname, "../../../ragon-rs/web/vectors/account.json");
+const ELECTRON_ONLY = new Set(["account/replacePassword"]);
 const SENTINEL = "s3ntinel-PASSWORD-7f1c";
 
 type Call = { method: string; params: unknown };
@@ -70,12 +71,12 @@ describe("the panel's account messages (vectors/account.json)", () => {
       const { gate: account, requests, runs } = gate({ answer: () => ({ id: 1, result: { type: "ragon", username: "ada", role: "user" } }) });
       const answer = await account.handle(testCase.message);
       const message = testCase.message as Record<string, unknown>;
-      if (!testCase.accept) {
+      if (!testCase.accept || ELECTRON_ONLY.has(String(message?.type))) {
         expect(isRefusal(answer), testCase.name).toBe(true);
         expect(requests, testCase.name).toEqual([]);
         expect(runs, testCase.name).toEqual([]);
         const carried = message && typeof message === "object" && !Array.isArray(message) ? message : {};
-        for (const key of ["username", "password", "confirm"]) {
+        for (const key of ["username", "password", "confirm", "newPassword"]) {
           const value = carried[key];
           if (typeof value === "string" && value.length > 0) expect(JSON.stringify(answer).includes(value), `${testCase.name}: the refusal names ${key}`).toBe(false);
         }
@@ -102,7 +103,9 @@ describe("the panel's account messages (vectors/account.json)", () => {
   });
 
   it("tells the account messages from the protocol's", () => {
-    for (const type of ["account/state", "account/signIn", "account/signOut"]) expect(isAccountMessage({ type })).toBe(true);
+    for (const type of ["account/state", "account/signIn", "account/signOut", ...ELECTRON_ONLY]) {
+      expect(isAccountMessage({ type })).toBe(true);
+    }
     expect(isAccountMessage({ type: "account/login/start" })).toBe(false);
     expect(isAccountMessage({ type: "account/password" })).toBe(false);
     expect(isAccountMessage({ id: 1, method: "account/read", params: {} })).toBe(false);

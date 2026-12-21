@@ -55,13 +55,16 @@ describe("which face the window shows", () => {
 describe("the words", () => {
   const USED = new Set(
     [accountSource, gateSource].flatMap((source) =>
-      [...source.matchAll(/say\([^,]+, (?:create \? |first \? )?"(\w+)"(?: : "(\w+)")?/g)].flatMap((m) => [m[1], m[2]]).filter(Boolean),
+      [...source.matchAll(/\b(?:say|field)\([^,]+, ([^,)]+)/g)].flatMap(([, key]) =>
+        [...key.matchAll(/"(\w+)"/g)].map(([, literal]) => literal),
+      ),
     ),
   );
 
   it("every word the window says is in every language the launcher ships", () => {
     expect(Object.keys(TABLES).sort()).toEqual([...LANGS].sort());
     expect(USED.size).toBeGreaterThanOrEqual(15);
+    expect(USED).toContain("FieldNewPassword");
     for (const key of [...USED, ...Object.keys(ENGLISH)]) {
       for (const lang of LANGS) expect(TABLES[lang][key], `${lang} ${key}`).toBeTruthy();
     }
@@ -176,11 +179,47 @@ describe("pressing the dialog's button", () => {
   it("shows a refusal when the host does not support replacement", async () => {
     const message = "Choose a new password to sign in.";
     const refused = await pressSend(
-      TABLES.en, fresh("signIn"), { username: "ann", password: "fixture-temporary", confirm: "" }, false,
+      TABLES.de, fresh("signIn"), { username: "ann", password: "fixture-temporary", confirm: "" }, false,
       async () => ({ ok: false, code: -32005, message }),
     );
     expect(refused.status.changePassword).toBeUndefined();
-    expect(refused).toMatchObject({ status: { error: message }, clear: true, done: false });
+    expect(refused).toMatchObject({ status: { error: TABLES.de.PasswordChangeRequired }, clear: true, done: false });
+    expect(refused.status.error).not.toBe(message);
+  });
+
+  it.each([
+    { code: -32004, message: "The replacement is too short.", error: "The replacement is too short." },
+    { code: -32003, message: "Network down.", error: `${TABLES.en.AccountsUnreachable} Network down.` },
+  ])("keeps the replacement form open after refusal $code", async ({ code, message, error }) => {
+    const submit = vi.fn<Submit>();
+    const replace = vi.fn<NonNullable<Parameters<typeof pressSend>[5]>>()
+      .mockResolvedValueOnce({ ok: false, code, message })
+      .mockResolvedValueOnce(ok);
+    const previous: FormStatus = { ...fresh("signIn"), changePassword: true };
+    const refused = await pressSend(
+      TABLES.en, previous, { username: "ann", password: "", confirm: "" }, true, submit, replace, "fixture-temporary",
+    );
+    expect(refused).toMatchObject({
+      status: { changePassword: true, error, field: "password", askEmpty: false, busy: false }, clear: true, done: false,
+    });
+    const retry = await pressSend(
+      TABLES.en, refused.status, { username: "ann", password: "fixture-new", confirm: "fixture-new" },
+      false, submit, replace, "fixture-temporary",
+    );
+    expect(replace.mock.calls).toEqual([["ann", "fixture-temporary", ""], ["ann", "fixture-temporary", "fixture-new"]]);
+    expect(submit).not.toHaveBeenCalled();
+    expect(retry).toMatchObject({ clear: true, done: true });
+    expect(retry.status.changePassword).toBeUndefined();
+  });
+
+  it("returns to sign-in if the one-time password is refused", async () => {
+    const refused = await pressSend(
+      TABLES.en, { ...fresh("signIn"), changePassword: true },
+      { username: "ann", password: "fixture-new", confirm: "fixture-new" }, false, vi.fn<Submit>(),
+      async () => ({ ok: false, code: -32001, message: "Invalid credentials." }), "fixture-expired",
+    );
+    expect(refused.status.changePassword).toBeUndefined();
+    expect(refused).toMatchObject({ status: { error: TABLES.en.WrongCredentials }, clear: true, done: false });
   });
 
   it("empties the passwords after a refusal and points at the field", async () => {

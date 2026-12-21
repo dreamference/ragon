@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import {
-  checkForm, chipText, dismissible, nodeName, PASSWORD_CHANGE_REQUIRED, refusalText, say,
+  checkForm, chipText, dismissible, nodeName, PASSWORD_CHANGE_REQUIRED, refusalText, say, WRONG_CREDENTIALS,
   type AccountState, type AccountView, type FieldName, type FormFields, type FormMode, type SignInAnswer,
 } from "./account";
 
@@ -52,6 +52,7 @@ export async function pressSend(
     return { status: { ...reset, changePassword: true, field: "password" }, clear: true, done: false };
   }
   const field: FieldName = status.mode === "create" && answer.code === -32002 ? "username" : "password";
+  if (status.changePassword && answer.code !== WRONG_CREDENTIALS) reset.changePassword = true;
   return { status: { ...reset, error: refusalText(text, answer), field }, clear: true, done: false };
 }
 
@@ -124,7 +125,8 @@ export function AccountGate(props: {
     setStatus({ ...status, busy: true, error: null });
     const next = await pressSend(text, status, fields, emptyConfirmed, props.submit, props.replacePassword, currentPassword.current);
     if (next.clear) {
-      currentPassword.current = next.status.changePassword ? fields.password : undefined;
+      if (!next.status.changePassword) currentPassword.current = undefined;
+      else if (!status.changePassword) currentPassword.current = fields.password;
       setFields((current) => ({ ...current, password: "", confirm: "" }));
     }
     setStatus(next.status);
