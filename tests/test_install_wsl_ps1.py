@@ -73,6 +73,15 @@ def test_the_dry_run_runs_no_changing_hook() -> None:
     assert "Get-WslPlan" in dry_block
 
 
+def test_wsl_requires_opt_in_in_the_preview_and_install() -> None:
+    gate = INSTALL[_at(INSTALL, "function Get-WslReleaseEnabled") :].split("\n}\n", 1)[0]
+    opt_in = _at(gate, 'if ($env:RAGON_ENABLE_WSL -ne "1") { return $false }')
+    assert opt_in < _at(gate, '[version]"0.9.11"')
+    dry_run = INSTALL[_at(INSTALL, "if ($WhatIf) {") :].split("\n}\n", 1)[0]
+    assert "if (Get-WslReleaseEnabled $Version) {" in dry_run
+    assert "$UseWsl = Get-WslReleaseEnabled $Tag" in INSTALL
+
+
 def test_the_installer_never_restarts_the_pc() -> None:
     assert not re.search(r"Restart-Computer|shutdown(\.exe)?\s+/r|-NoRestart:\s*\$false", INSTALL)
     assert "Enable-WindowsOptionalFeature -Online -FeatureName $Feature -NoRestart" in INSTALL
@@ -131,8 +140,18 @@ def test_the_powershell_harness_passes_under_powershell_7() -> None:
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="requires PowerShell")
-@pytest.mark.parametrize("release", ["0.9.10", "0.9.11"])
-def test_whatif_entry_point_is_offline_and_read_only(tmp_path, release):
+@pytest.mark.parametrize(
+    ("release", "opt_in", "expect_wsl"),
+    [
+        ("", "", False),
+        ("0.9.11", "", False),
+        ("v0.9.11-beta.1", "0", False),
+        ("0.9.10", "1", False),
+        ("", "1", True),
+        ("0.9.11", "1", True),
+    ],
+)
+def test_whatif_entry_point_is_offline_and_read_only(tmp_path, release, opt_in, expect_wsl):
     script = r"""
 $ErrorActionPreference = 'Stop'
 function Invoke-RestMethod { throw 'release lookup during preview' }
@@ -147,6 +166,7 @@ function Get-CimInstance { @{ TotalPhysicalMemory = 32GB } }
     env = dict(
         os.environ,
         INSTALL_TEST_VERSION=release,
+        RAGON_ENABLE_WSL=opt_in,
         INSTALL_TEST_SCRIPT=str(ROOT / "install.ps1"),
         PROCESSOR_ARCHITECTURE="AMD64",
         LOCALAPPDATA=str(tmp_path),
@@ -165,8 +185,8 @@ function Get-CimInstance { @{ TotalPhysicalMemory = 32GB } }
         timeout=30,
     )
     assert done.returncode == 0, done.stderr
-    assert ("wsl --import Ragon" in done.stdout) == (release == "0.9.11")
-    assert ("one restart" in done.stdout.lower()) == (release == "0.9.11")
+    assert ("wsl --import Ragon" in done.stdout) == expect_wsl
+    assert ("one restart" in done.stdout.lower()) == expect_wsl
     assert "The node, in order" in done.stdout
     # pwsh itself makes AppData under USERPROFILE on Windows; the script writes nothing.
     assert [p.name for p in tmp_path.iterdir() if p.name != "AppData"] == []

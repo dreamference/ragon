@@ -102,7 +102,37 @@ def test_bindings_kakao_is_a_chat_kind_with_its_own_codes(oauth, world):
     right = {"code": made["code"], "chat_kind": "kakao", "chat_identity": key}
     status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)
     assert status == 200 and bound["chat_kind"] == "kakao" and bound["key"]
-    assert call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "wechat"})[0] == 400
+    assert call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "nonesuch"})[0] == 400
+
+
+def test_bindings_wechat_is_a_chat_kind_the_bridge_can_redeem(oauth, world):
+    """The WeChat poller redeems `chat_kind: "wechat"` on an accounts node (audit row 23)."""
+    alice, _, service = world
+    _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "wechat"})
+    assert made["chat_kind"] == "wechat"
+    fields = {"code": made["code"], "chat_kind": "wechat", "chat_identity": "wxid_abc123"}
+    status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, fields)
+    assert status == 200 and bound["chat_kind"] == "wechat" and bound["key"]
+
+
+def test_the_primarys_chat_kinds_are_the_bridges_pairable_kinds():
+    """`ragon pair <kind>` (bindings.rs KINDS) and the accounts service (CHAT_KINDS) never drift apart."""
+    from pathlib import Path
+
+    from dreamference.accounts.accounts_bindings import CHAT_KINDS
+
+    source = (Path(__file__).resolve().parent.parent / "ragon-rs/chat/src/bindings.rs").read_text()
+    line = next(row for row in source.splitlines() if row.startswith("pub const KINDS"))
+    rust_kinds = set(
+        line.split("=", 1)[1]
+        .replace("[", " ")
+        .replace("]", " ")
+        .replace('"', " ")
+        .replace(",", " ")
+        .replace(";", " ")
+        .split()
+    )
+    assert rust_kinds == set(CHAT_KINDS) - {"signal"}
 
 
 def test_bindings_a_code_is_for_its_chat_kind_and_expires(oauth, store, world):

@@ -18,14 +18,26 @@ def test_the_crate_is_named_as_decision_o1_says():
     assert manifest["bin"][0]["name"] == "ragon-node-monitor"
 
 
-def test_the_crate_is_not_a_launcher_member_and_not_in_the_branded_build_list():
-    # Phase 1 ships nothing: the binary joins the release installer in a later phase.
+def test_the_binary_is_in_the_branded_build_list_and_the_release():
+    # The binary ships: every caller runs `ragon-node-monitor`, so a release without it fails them all.
     launcher = tomllib.loads((REPO / "ragon-rs" / "Cargo.toml").read_text(encoding="utf-8"))
     assert "ragon-node-monitor" not in launcher["dependencies"]
     builder = (REPO / "dreamference" / "runner" / "codex_branded_builder.py").read_text(
         encoding="utf-8"
     )
-    assert "node-monitor" not in builder
+    assert '"-p", MONITOR_PACKAGE, "--bin", MONITOR_BIN_NAME' in builder
+    assert 'MONITOR_PACKAGE: Final[str] = "ragon-node-monitor"' in builder
+    release = (REPO / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
+    assert '"$bin/ragon-node-monitor"' in release
+    assert '"ragon-node-monitor-$target.gz"' in release
+    installer = (REPO / "install.sh").read_text(encoding="utf-8")
+    assert "ragon-delegate ragon-node-monitor " in installer
+    update = (REPO / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
+    assert "MONITOR_COMMAND," in update
+    # The expected asset list and the non-Linux skip name it too (a 7-element list does not compile).
+    assert '"ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string()' in update
+    assert "[String; 8]" in update
+    assert re.search(r"\| MONITOR_COMMAND\s*\| AUTOMATIONS_RUNNER_COMMAND", update)
 
 
 def test_the_crate_has_no_http_client_or_async_runtime():

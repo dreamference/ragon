@@ -6,8 +6,9 @@
 //! equal to the public name (PW-14), `Origin` equal to it on state-changing requests and upgrades
 //! (PW-32), and the content-security headers on every answer (PW-33, PW-13). Everything fails
 //! closed: an unparseable header, a source that is not the route, a wrong version, a missing
-//! `Host` all end the connection or answer 403. Sign-in, sessions and the policy are later rows;
-//! until a router is wired, `deny_router` answers 401 on every path (PW-34).
+//! `Host` all end the connection or answer 403. The startup wiring serves the internet sign-in
+//! (`public_signin`, `public_front`) behind it; `deny_router` (401 on every path, PW-34) is what it
+//! serves when the sign-in cannot be built.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -285,7 +286,7 @@ impl axum::extract::connect_info::Connected<IncomingStream<'_, PublicListener>> 
     }
 }
 
-/// Every path answers 401 with no body (PW-34): the router until sign-in is wired.
+/// Every path answers 401 with no body (PW-34): served when the sign-in cannot be built.
 pub fn deny_router() -> Router {
     Router::new().fallback(|| async { StatusCode::UNAUTHORIZED })
 }
@@ -352,15 +353,50 @@ impl VerifiedSession {
     }
 }
 
+/// What an internet session's open `/ws` is held to (PW-30, PW-31, §8): the public message size,
+/// a check of the session before each message is dispatched, and the session's end. The relay
+/// (`relay::run_tab_held`) closes the socket when `ended` resolves or `check` answers false.
+pub struct PublicSocket {
+    /// The largest message and frame the socket takes (`public_limits::Config::ws_frame_max`).
+    pub message_max: usize,
+    /// Asked before each message from the browser is dispatched: false closes the socket.
+    pub check: Arc<dyn Fn() -> futures::future::BoxFuture<'static, bool> + Send + Sync>,
+    /// Resolves when the socket must close: the session ended, a periodic check found it ended,
+    /// barred or unconfirmed, or the account opened a socket over its limit (the oldest closes).
+    /// Holds the socket's place in the account's count until it is dropped.
+    pub ended: futures::future::BoxFuture<'static, ()>,
+    /// Whether the session itself is gone (ended here: signed out, barred, ended at the primary,
+    /// past a lifetime), read when the socket closes: only then are the tab's running turns
+    /// interrupted. A socket closed with its session still live (the account's sixth socket, a
+    /// primary that could not be asked) leaves its turns running.
+    pub session_gone: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// Carries the [`PublicSocket`] of an upgrade from `authorize` to the `/ws` handler, which takes it.
+#[derive(Clone)]
+pub struct PublicSocketSlot(Arc<std::sync::Mutex<Option<PublicSocket>>>);
+
+impl PublicSocketSlot {
+    pub fn take(&self) -> Option<PublicSocket> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+}
+
 /// Resolves the public cookie to a verified session. The account bearer comes from the node.
 pub trait PublicAuth: Send + Sync {
     fn verified_session(&self, request: &Request) -> Option<VerifiedSession>;
+    /// The hold on a WebSocket upgrade of the request's verified session; None refuses the upgrade.
+    /// No default: every front decides how its sockets end with the session.
+    fn socket(&self, request: &Request) -> Option<PublicSocket>;
 }
 
 pub struct NoSignIn;
 
 impl PublicAuth for NoSignIn {
     fn verified_session(&self, _request: &Request) -> Option<VerifiedSession> {
+        None
+    }
+    fn socket(&self, _request: &Request) -> Option<PublicSocket> {
         None
     }
 }
@@ -427,6 +463,13 @@ fn authorize<'a>(
     }
     let session = auth.verified_session(request).ok_or(StatusCode::UNAUTHORIZED)?;
     let forwarded = sessions.begin(&session).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    // A WebSocket outlives this request: it is held to the session (and its account's socket
+    // limit) for as long as it is open, or not opened at all. `/ws` refuses an upgrade from the
+    // public listener that carries no hold.
+    if request.headers().contains_key(header::UPGRADE) {
+        let socket = auth.socket(request).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        request.extensions_mut().insert(PublicSocketSlot(Arc::new(std::sync::Mutex::new(Some(socket)))));
+    }
     let mut cookie = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, forwarded.token))
         .expect("generated session cookie is ASCII");
     cookie.set_sensitive(true);
@@ -457,21 +500,30 @@ pub fn public_app(
     if !server.addresses.host_ok(Some(config.name())) {
         return Err(WiringError::NameNotServed);
     }
-    let verified_server = server.clone();
-    let app = crate::server::router(server.clone()).merge(crate::apps_connect::routes(server, connect)).layer(
-        axum::middleware::from_fn(move |request: Request, next: Next| {
-            let auth = auth.clone();
-            let server = verified_server.clone();
-            async move {
-                let mut request = request;
-                match authorize(auth.as_ref(), &server.public_requests, &mut request) {
-                    Ok(_guard) => next.run(request).await,
-                    Err(status) => empty_response(status),
-                }
+    let routes = crate::server::router(server.clone()).merge(crate::apps_connect::routes(server.clone(), connect));
+    Ok(public_router(config, authorized(server, routes, auth)))
+}
+
+/// The shared routes behind the public credential only, without the transport checks: the caller
+/// puts them behind `public_router_names` once (the startup wiring serves several names, and a
+/// second guard of one name would refuse the other). No Apps callback: the startup wiring has no
+/// connector service, so `/apps/callback` is not a route there.
+pub fn public_inner(server: Arc<crate::server::Server>, auth: Arc<dyn PublicAuth>) -> Router {
+    authorized(server.clone(), crate::server::router(server), auth)
+}
+
+fn authorized(server: Arc<crate::server::Server>, routes: Router, auth: Arc<dyn PublicAuth>) -> Router {
+    routes.layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+        let auth = auth.clone();
+        let server = server.clone();
+        async move {
+            let mut request = request;
+            match authorize(auth.as_ref(), &server.public_requests, &mut request) {
+                Ok(_guard) => next.run(request).await,
+                Err(status) => empty_response(status),
             }
-        }),
-    );
-    Ok(public_router(config, app))
+        }
+    }))
 }
 
 fn refuse() -> Response {
@@ -562,6 +614,9 @@ mod tests {
                     VerifiedSession::new(&crate::auth::sha256_hex(cookie), "held-on-node"),
                 _ => None,
             }
+        }
+        fn socket(&self, _request: &Request) -> Option<PublicSocket> {
+            None
         }
     }
 
