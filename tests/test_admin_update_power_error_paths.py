@@ -26,7 +26,13 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: LOCAL))
     monkeypatch.setattr(AdminLocalReads, "known_node_ids", staticmethod(lambda: [LOCAL, MEMBER]))
-    for name in ("RELEASE_CHECK", "UPDATE_RUNNER", "SERVICE_RESTART", "POWER_CALL", "REMOTE_NODE_CALL"):
+    for name in (
+        "RELEASE_CHECK",
+        "UPDATE_RUNNER",
+        "SERVICE_RESTART",
+        "POWER_CALL",
+        "REMOTE_NODE_CALL",
+    ):
         monkeypatch.setattr(Updates, name, None)
     monkeypatch.setattr(Updates, "_ragon_executable", staticmethod(lambda: str(home / "no-binary")))
     return home
@@ -48,7 +54,9 @@ def test_update_check_refuses_when_the_feed_fails_or_names_no_tag() -> None:
     assert "no release tag" in res["summary"]
 
 
-def test_update_check_reports_unsigned_release_and_up_to_date(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_update_check_reports_unsigned_release_and_up_to_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(Updates, "_installed_version", classmethod(lambda _c: "1.2.3"))
     Updates.RELEASE_CHECK = lambda _repo: {
         "tag_name": "v1.2.4",
@@ -150,7 +158,7 @@ def test_update_roll_stops_on_first_failure_and_persists_progress() -> None:
 
 def test_update_roll_refuses_without_targets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: None))
-    monkeypatch.setattr(AdminLocalReads, "known_node_ids", staticmethod(lambda: []))
+    monkeypatch.setattr(AdminLocalReads, "known_node_ids", staticmethod(list))
     res = Updates.update_roll({})
     assert res["ok"] is False
     assert res["refused"] == "inputs"

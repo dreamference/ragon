@@ -7,13 +7,20 @@ reloading leaves the desktop signed out while the session is valid. The real pro
 smoke (scripts/auth_e2e.sh E7, needs a Codex build); this checks the added handler's order on the
 patch itself, so dropping the reload fails here without a build.
 """
+
 from pathlib import Path
 
-PATCH = Path(__file__).resolve().parent.parent / "codex-patches" / "0042-ragon-account-signin-rpc.patch"
+PATCH = (
+    Path(__file__).resolve().parent.parent / "codex-patches" / "0042-ragon-account-signin-rpc.patch"
+)
 
 
 def _handler() -> list[str]:
-    added = [line[1:] for line in PATCH.read_text(encoding="utf-8").splitlines() if line.startswith("+") and not line.startswith("+++")]
+    added = [
+        line[1:]
+        for line in PATCH.read_text(encoding="utf-8").splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
     start = next(i for i, line in enumerate(added) if "fn ragon_sign_in" in line)
     end = next(i for i in range(start + 1, len(added)) if added[i].startswith("    }"))
     return [line.strip() for line in added[start : end + 1]]

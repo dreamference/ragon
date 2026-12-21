@@ -13,6 +13,7 @@ what those leave alone, with no stand-in:
 * every `python3|.venv/bin/python <script>.py ARGS` line in docs/: the script runs `--help`
   and each flag the page shows is in its usage.
 """
+
 import json
 import os
 import re
@@ -71,17 +72,30 @@ def test_the_docs_show_install_commands():
     assert len(_script_lines()) >= 8
 
 
-@pytest.mark.parametrize("page,line,env,args", _install_lines(), ids=lambda v: v if isinstance(v, str) and len(v) < 60 else None)
+@pytest.mark.parametrize(
+    "page,line,env,args",
+    _install_lines(),
+    ids=lambda v: v if isinstance(v, str) and len(v) < 60 else None,
+)
 def test_documented_install_line_is_accepted_by_install_sh(tmp_path, page, line, env, args):
     proc = subprocess.run(
         ["bash", str(ROOT / "install.sh"), *args, "--help"],
-        capture_output=True, text=True, timeout=60, cwd=tmp_path, env=_clean_env(tmp_path, env), stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=tmp_path,
+        env=_clean_env(tmp_path, env),
+        stdin=subprocess.DEVNULL,
     )
-    assert proc.returncode == 0, f"{page}: `{line}` -> install.sh {' '.join(args)}: {proc.stderr[-300:]}{proc.stdout[-300:]}"
+    assert proc.returncode == 0, (
+        f"{page}: `{line}` -> install.sh {' '.join(args)}: {proc.stderr[-300:]}{proc.stdout[-300:]}"
+    )
     assert "unknown argument" not in proc.stdout + proc.stderr
     if "--role" in args:
         role = args[args.index("--role") + 1]
-        assert re.search(rf"\b{re.escape(role)}\b", proc.stdout + proc.stderr), f"{page}: role {role!r} is not in install.sh's usage"
+        assert re.search(rf"\b{re.escape(role)}\b", proc.stdout + proc.stderr), (
+            f"{page}: role {role!r} is not in install.sh's usage"
+        )
 
 
 def _staged_assets():
@@ -92,8 +106,20 @@ def _staged_assets():
 @pytest.fixture(scope="module")
 def built_fit(tmp_path_factory):
     out = tmp_path_factory.mktemp("release-assets")
-    proc = subprocess.run([sys.executable, str(ROOT / "scripts/fit_embed.py"), "--release", "0.0.0", "--out", str(out)],
-                          capture_output=True, text=True, timeout=120, cwd=ROOT)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/fit_embed.py"),
+            "--release",
+            "0.0.0",
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=ROOT,
+    )
     assert proc.returncode == 0, proc.stderr[-400:]
     return out
 
@@ -101,7 +127,7 @@ def built_fit(tmp_path_factory):
 def test_every_documented_download_is_an_asset_the_release_build_stages(built_fit):
     staged = _staged_assets() | {p.name for p in built_fit.iterdir()}
     linked = set()
-    for page, line in _doc_lines():
+    for _page, line in _doc_lines():
         for m in re.finditer(re.escape(DOWNLOAD) + r"([\w.-]+)", line):
             linked.add(m.group(1))
     assert {"install.sh", "install.ps1", "fit.sh", "fit.ps1"} <= linked
@@ -111,24 +137,51 @@ def test_every_documented_download_is_an_asset_the_release_build_stages(built_fi
 
 def test_documented_fit_sh_runs_from_the_built_asset(built_fit, tmp_path):
     # docs: `curl -fsSL .../fit.sh | sh`
-    proc = subprocess.run(["sh", str(built_fit / "fit.sh"), "--json"], capture_output=True, text=True, timeout=60,
-                          cwd=tmp_path, env=_clean_env(tmp_path), stdin=subprocess.DEVNULL)
+    proc = subprocess.run(
+        ["sh", str(built_fit / "fit.sh"), "--json"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=tmp_path,
+        env=_clean_env(tmp_path),
+        stdin=subprocess.DEVNULL,
+    )
     assert proc.returncode == 0, proc.stderr[-300:]
     answer = json.loads(proc.stdout)
     assert answer["release"] == "0.0.0" and answer["tier"]
-    plain = subprocess.run(["sh", str(built_fit / "fit.sh")], capture_output=True, text=True, timeout=60,
-                           cwd=tmp_path, env=_clean_env(tmp_path), stdin=subprocess.DEVNULL)
+    plain = subprocess.run(
+        ["sh", str(built_fit / "fit.sh")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=tmp_path,
+        env=_clean_env(tmp_path),
+        stdin=subprocess.DEVNULL,
+    )
     assert plain.returncode == 0 and plain.stdout.strip()
 
 
-@pytest.mark.parametrize("page,line,script,args", _script_lines(), ids=lambda v: v if isinstance(v, str) and len(v) < 60 else None)
+@pytest.mark.parametrize(
+    "page,line,script,args",
+    _script_lines(),
+    ids=lambda v: v if isinstance(v, str) and len(v) < 60 else None,
+)
 def test_documented_script_line_runs_and_knows_its_flags(tmp_path, page, line, script, args):
     path = ROOT / script
     assert path.is_file(), f"{page}: `{line}` names {script}, which does not exist"
     sub = [a for a in args[:1] if not a.startswith("-")]
-    proc = subprocess.run([sys.executable, str(path), *sub, "--help"], capture_output=True, text=True, timeout=60,
-                          cwd=tmp_path, env=_clean_env(tmp_path, {"PYTHONPATH": str(ROOT)}), stdin=subprocess.DEVNULL)
+    proc = subprocess.run(
+        [sys.executable, str(path), *sub, "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=tmp_path,
+        env=_clean_env(tmp_path, {"PYTHONPATH": str(ROOT)}),
+        stdin=subprocess.DEVNULL,
+    )
     assert proc.returncode == 0, f"{page}: {script} {' '.join(sub)} --help: {proc.stderr[-300:]}"
     usage = proc.stdout + proc.stderr
     for flag in (a.split("=")[0] for a in args if a.startswith("--")):
-        assert flag in usage, f"{page}: `{line}` uses {flag}, which {script} {' '.join(sub)} does not list"
+        assert flag in usage, (
+            f"{page}: `{line}` uses {flag}, which {script} {' '.join(sub)} does not list"
+        )
