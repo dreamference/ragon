@@ -9,16 +9,25 @@ one. At `off` the sandbox is Codex's own and the sockets stay reachable (owner's
 level, so it reaches them too.
 """
 
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Final
 
 import pytest
+import yaml
 
 from dreamference.runner.codex_branded_builder import CODEX_SUBMODULE_DIR, CodexBrandedBuilder
 
 REPO: Final[Path] = Path(__file__).resolve().parent.parent
 LEAF_RS: Final[Path] = REPO / "ragon-rs" / "airgapped" / "src" / "lib.rs"
+AIRGAPPED_NET_TEST_RS: Final[Path] = REPO / "ragon-rs" / "tests" / "airgapped_sandbox_network.rs"
+POST_BUILD_AIRGAPPED_NET: Final[Path] = (
+    REPO / "scripts" / "qa" / "post_build_airgapped_sandbox_network.sh"
+)
+RELEASE_BUILD_YML: Final[Path] = REPO / ".github" / "workflows" / "release-build.yml"
+RELEASE_DRY_RUN_YML: Final[Path] = REPO / ".github" / "workflows" / "release-dry-run.yml"
 SUBMODULE_PRESENT: Final[bool] = (Path(CODEX_SUBMODULE_DIR) / "codex-rs").is_dir()
 
 
@@ -112,3 +121,28 @@ def test_the_patch_denies_the_sockets_only_at_on_without_the_submodule():
     assert seal[4].endswith(
         ".map(|p| FileSystemSandboxEntry::new(p.into(), FileSystemAccessMode::Deny)));"
     )
+
+
+def test_airgapped_sandbox_network_post_build_wrapper_and_dry_run_wiring(tmp_path: Path) -> None:
+    assert AIRGAPPED_NET_TEST_RS.is_file()
+    assert POST_BUILD_AIRGAPPED_NET.is_file() and os.access(POST_BUILD_AIRGAPPED_NET, os.X_OK)
+    missing = subprocess.run(
+        ["bash", str(POST_BUILD_AIRGAPPED_NET), str(tmp_path / "missing-ragon")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert missing.returncode == 2
+    assert "not an executable file" in missing.stderr
+
+    build = yaml.safe_load(RELEASE_BUILD_YML.read_text(encoding="utf-8"))
+    on_block = build.get("on") or build.get(True)
+    inputs = on_block["workflow_call"]["inputs"]
+    assert inputs["check_airgapped_sandbox_network"]["type"] == "boolean"
+    assert inputs["check_airgapped_sandbox_network"]["default"] is False
+    steps = build["jobs"]["ragon"]["steps"]
+    step = next(s for s in steps if s.get("if") == "${{ inputs.check_airgapped_sandbox_network }}")
+    assert "scripts/qa/post_build_airgapped_sandbox_network.sh" in step["run"]
+
+    dry_run = yaml.safe_load(RELEASE_DRY_RUN_YML.read_text(encoding="utf-8"))
+    assert dry_run["jobs"]["build"]["with"]["check_airgapped_sandbox_network"] is True
