@@ -292,7 +292,7 @@ def test_swap_tree_replaces_and_restores_on_failure(tmp_path, monkeypatch):
 def test_write_link_and_stamp_replaces_previous(tmp_path):
     Installer._write_link_and_stamp(tmp_path, PIN)
     link = tmp_path / mod.CHROMIUM_LINK_NAME
-    assert link.is_symlink() and str(link.readlink()) == PIN["relative_executable"]
+    assert link.is_symlink() and link.readlink() == Path(PIN["relative_executable"])
     stamp = json.loads((tmp_path / mod.STAMP_FILE_NAME).read_text())
     assert stamp == {
         k: PIN[k] for k in ("version", "platform_key", "sha256", "relative_executable")

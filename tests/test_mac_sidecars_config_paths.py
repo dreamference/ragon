@@ -2,12 +2,17 @@
 
 import os
 import plistlib
+import sys
 from pathlib import Path
 
 import pytest
 
 from dreamference.chat import mac_sidecars, searxng_macos
 from dreamference.chat.mac_sidecars import GIB, IMAGES, SEARXNG
+
+MACOS_CONFIG_IO = pytest.mark.skipif(
+    sys.platform == "win32", reason="macOS sidecar config I/O requires POSIX open flags and modes"
+)
 
 
 def _write(directory: Path, name: str, doc: object) -> None:
@@ -22,6 +27,7 @@ def daemons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return directory
 
 
+@MACOS_CONFIG_IO
 def test_installed_limit_reads_the_key_of_each_daemon(daemons: Path) -> None:
     _write(
         daemons,
@@ -37,6 +43,7 @@ def test_installed_limit_reads_the_key_of_each_daemon(daemons: Path) -> None:
     assert mac_sidecars._installed_limit(SEARXNG) == 2 * GIB
 
 
+@MACOS_CONFIG_IO
 @pytest.mark.parametrize(
     "doc",
     [
@@ -55,6 +62,7 @@ def test_an_untrusted_installed_limit_reads_as_unknown(daemons: Path, doc: dict)
     assert mac_sidecars._installed_limit(IMAGES) is None
 
 
+@MACOS_CONFIG_IO
 def test_missing_or_garbage_plist_reads_as_unknown(daemons: Path) -> None:
     assert mac_sidecars._installed_limit(IMAGES) is None
     daemons.mkdir(parents=True)
@@ -69,6 +77,7 @@ def test_read_config_refuses_a_fifo_without_blocking(tmp_path: Path) -> None:
         mac_sidecars._read_config(fifo)
 
 
+@MACOS_CONFIG_IO
 def test_read_config_accepts_the_limit_exactly_and_refuses_one_over(tmp_path: Path) -> None:
     path = tmp_path / "c"
     path.write_bytes(b"x" * mac_sidecars.MAX_CONFIG_BYTES)
@@ -88,6 +97,7 @@ def test_prepare_search_refuses_a_linked_settings_directory(tmp_path: Path) -> N
     assert list(real.iterdir()) == []
 
 
+@MACOS_CONFIG_IO
 def test_prepare_search_refuses_a_linked_settings_file_and_writes_nothing(tmp_path: Path) -> None:
     target = tmp_path / "elsewhere"
     target.write_text("x")
@@ -97,6 +107,7 @@ def test_prepare_search_refuses_a_linked_settings_file_and_writes_nothing(tmp_pa
     assert target.read_text() == "x"
 
 
+@MACOS_CONFIG_IO
 def test_prepare_search_creates_settings_once_with_world_readable_mode(tmp_path: Path) -> None:
     data = tmp_path / "a" / "searxng"
     mac_sidecars._prepare_search(data)
@@ -120,11 +131,13 @@ def test_copy_existing_settings_refuses_a_fifo_and_a_symlink(tmp_path: Path) -> 
     assert not staged.exists()
 
 
+@MACOS_CONFIG_IO
 def test_copy_existing_settings_missing_file_is_a_no_op(tmp_path: Path) -> None:
     searxng_macos._copy_existing_settings(tmp_path / "none", tmp_path / "staged")
     assert not (tmp_path / "staged").exists()
 
 
+@MACOS_CONFIG_IO
 def test_copy_existing_settings_limit_is_inclusive(tmp_path: Path) -> None:
     src, staged = tmp_path / "s", tmp_path / "staged"
     src.write_bytes(b"y" * searxng_macos.MAX_SETTINGS_BYTES)
