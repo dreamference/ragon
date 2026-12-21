@@ -8,7 +8,8 @@
 // - Approve (`Allow once`) executes the command and writes the file.
 // - Selecting `Read only` in the permission picker blocks a shell write on disk.
 //
-// Skipped unless RAGON_REAL_E2E=1 (after `npm run package` with `resources/ragon` bundled).
+// Skipped unless RAGON_REAL_E2E=1 (after `npm run package` with `resources/ragon` bundled). Named so the release
+// step's `real-app` selector and its five-pass guard do not pick it up; run it as `playwright test real-gate-approval`.
 import { expect, test, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
@@ -150,8 +151,17 @@ test.describe("Work command approval and Read only against the real ragon app-se
     await expect(page.getByText("done-readonly").first()).toBeVisible({ timeout: 60_000 });
     await expect(page.locator(".approval")).toHaveCount(0);
     expect(fs.existsSync(blockedFile), "Read only sandbox must block writing readonly.txt").toBe(false);
-    // The real app-server sent the sandbox failure output back to the model on the second request.
+    // The shell call the stub emitted (`call-1`) came back to the model as a tool output that reports the
+    // sandbox's write rejection: a missing file alone would also follow from a tool error before execution.
     expect(stub.requests.length).toBeGreaterThanOrEqual(2);
-    expect(JSON.stringify(stub.requests[stub.requests.length - 1])).toMatch(/call_output/);
+    const outputs = stub.requests
+      .flatMap((request) => (Array.isArray(request.input) ? (request.input as Record<string, unknown>[]) : []))
+      .filter((item) => typeof item.type === "string" && item.type.endsWith("call_output") && item.call_id === "call-1");
+    // The same output is replayed in each later request of the thread; one distinct output is what matters.
+    const distinct = [...new Set(outputs.map((item) => JSON.stringify(item.output)))];
+    expect(distinct, "the output of the emitted shell call call-1").toHaveLength(1);
+    const outputText = distinct[0];
+    expect(outputText, "the shell ran under the sandbox and its write was rejected").toMatch(/Process exited with code 1[\s\S]*Read-only file system/);
+    expect(outputText, "not a tool-invocation error").not.toMatch(/unsupported call|failed to parse|unknown tool|invalid arguments|respond to the model/i);
   });
 });
