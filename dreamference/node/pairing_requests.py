@@ -193,6 +193,19 @@ class PairingRequests:
         ).fetchone()
         return self._status_view(row) if row is not None else None
 
+    def cancel(self, receipt: object) -> bool:
+        """Withdraws a pending request using the secret receipt that submitted it."""
+        receipt_hash = self._receipt_hash(receipt)
+        if receipt_hash is None:
+            return False
+        with self._transaction():
+            removed = self.store.db.execute(
+                "DELETE FROM pairing_requests WHERE receipt_hash = ? AND approved_at IS NULL",
+                (receipt_hash,),
+            )
+            self._clear_overflow()
+            return bool(removed.rowcount)
+
     def pending(self) -> dict[str, object]:
         """Returns the admin view and the persistent overflow notification."""
         with self._transaction():

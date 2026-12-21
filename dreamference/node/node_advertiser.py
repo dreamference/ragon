@@ -29,7 +29,7 @@ from dreamference.config.ports import DEFAULT_MODEL_PORT, WEB_PORT
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_service_file import KEEP, NodeServiceFile
-from dreamference.node.node_settings import LOOPBACK, NodeSettings
+from dreamference.node.node_settings import AUTH_PRIMARY, LOOPBACK, NodeSettings
 
 # `ragon web`'s port (ragon-rs/web/src/server.rs DEFAULT_PORT): what the advert's `web` record names.
 # `ragon web`'s user unit (ragon-rs/web/src/cli.rs UNIT_NAME), which `ragon web start` writes.
@@ -63,6 +63,21 @@ def _say(text: str) -> None:
 
 class NodeAdvertiser:
     """Enables, disables and reports the node's advertisement."""
+
+    @classmethod
+    def pairing_primaries(cls) -> list[dict[str, str]]:
+        """Lists advertised authentication primaries other than this machine."""
+        from dreamference.node.node_pairing import NODE_ID
+
+        local_id = NodeIdentity.read()
+        return [
+            entry
+            for entry in NodeBrowser.browse(local_only=True)
+            if entry.get("auth") == AUTH_PRIMARY
+            and (node_id := entry.get("node"))
+            and NODE_ID.fullmatch(node_id)
+            and node_id != local_id
+        ]
 
     @classmethod
     def enable(cls, no_web: bool = False, yes: bool = False) -> bool:
