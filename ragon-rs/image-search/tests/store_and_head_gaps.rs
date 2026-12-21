@@ -110,12 +110,11 @@ fn over_the_size_cap_the_oldest_images_go_first_and_the_newest_stay() {
 }
 
 #[test]
-fn a_head_ended_by_a_bare_line_feed_or_by_the_end_of_input_is_parsed() {
+fn a_head_ended_by_a_bare_line_feed_is_parsed_and_one_cut_short_is_refused() {
     let head = read_head(&mut BufReader::new(&b"GET /a HTTP/1.1\nHost: x\n\nbody"[..])).unwrap();
     assert_eq!((head.method.as_str(), head.path(), head.header("host")), ("GET", "/a", Some("x")));
-    // A peer that closes before the blank line gets the partial head parsed as it stands.
-    let early = read_head(&mut BufReader::new(&b"GET /b HTTP/1.1\r\nHost: y\r\n\r\n"[..])).unwrap();
-    assert_eq!(early.path(), "/b");
+    // A peer that closes before the blank line leaves a partial head: a bad request.
+    assert_eq!(read_head(&mut BufReader::new(&b"GET /b HTTP/1.1\r\nHost: y\r\n"[..])).unwrap_err().status, 400);
 }
 
 #[test]
