@@ -493,12 +493,17 @@ fn advisor_time_limit_hung_probe_and_completion_let_the_turn_continue() {
 #[test]
 fn advisor_time_limit_absent_pair_reports_only_an_attempted_consult() {
     let stub = Stub::start(Mode::Normal, vec![]);
-    let mut b = session_box(&stub);
-    b.env.url = None;
-    set_limit(&mut b, "[features]\nadvisor_time_limit = true");
-    assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(2), false), None);
-    assert_notice(hook(&b, Event::PostToolUse, &failing_rollout(3), false));
-    assert_eq!(calls(&b).len(), 1);
+    let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let down = format!("http://{}", socket.local_addr().unwrap());
+    drop(socket);
+    for url in [None, Some(down)] {
+        let mut b = session_box(&stub);
+        b.env.url = url;
+        set_limit(&mut b, "[features]\nadvisor_time_limit = true");
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(2), false), None);
+        assert_notice(hook(&b, Event::PostToolUse, &failing_rollout(3), false));
+        assert_eq!(calls(&b).len(), 1);
+    }
     assert_eq!(stub.completions(), 0);
 }
 
