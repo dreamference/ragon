@@ -823,6 +823,7 @@
 /desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
+/tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
 /tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
 /tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
