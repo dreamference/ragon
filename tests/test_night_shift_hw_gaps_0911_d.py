@@ -21,6 +21,7 @@ def test_new_background_subcommands_are_not_interactive_sessions(name: str) -> N
     assert NightShiftHost.is_interactive(["fix the build"]) is True
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The Windows runner lock prevents reads of byte zero")
 def test_runner_lock_names_the_holder_at_byte_zero_off_windows(tmp_path: Path) -> None:
     with NightShiftQueue.runner_lock(tmp_path, "a SWE-bench run") as held:
         assert held is True
@@ -32,7 +33,7 @@ def test_runner_lock_leaves_the_first_byte_free_on_windows(tmp_path: Path, monke
     monkeypatch.setattr(queue_module, "NT", os.name)  # this host plays the Windows branch
     with NightShiftQueue.runner_lock(tmp_path, "a run") as held:
         assert held is True
-    assert (tmp_path / "runner.lock").read_bytes() == b"\na run\n"
+    assert (tmp_path / "runner.lock").read_bytes().replace(b"\r\n", b"\n") == b"\na run\n"
     assert NightShiftQueue._read_windows_locked_holder(tmp_path / "runner.lock") == "a run"
 
 
@@ -69,14 +70,17 @@ def test_the_runner_holder_is_read_as_utf_8(tmp_path: Path, monkeypatch) -> None
 def test_cutover_journal_is_written_with_or_without_a_directory_fsync(
     tmp_path: Path, monkeypatch, has_dir_flag: bool
 ) -> None:
+    if has_dir_flag and not hasattr(os, "O_DIRECTORY"):
+        pytest.skip("The cutover journal fsyncs its directory only when os.O_DIRECTORY exists")
     unit_dir = tmp_path / "units"
     unit_dir.mkdir()
-    (unit_dir / "ragon-night.timer").write_text("[Timer]\n")
+    timer = unit_dir / "ragon-night.timer"
+    timer.write_text("[Timer]\n", encoding="utf-8")
     (unit_dir / "ragon-night.service").write_text("[Service]\n")
     monkeypatch.setattr(NightShiftMigrate, "_timer_state", classmethod(lambda cls: "enabled"))
     monkeypatch.setattr(NightShiftMigrate, "_timer_window", classmethod(lambda cls, d: "02:00"))
     if not has_dir_flag:
-        monkeypatch.delattr(os, "O_DIRECTORY")  # Windows and macOS builds without it
+        monkeypatch.delattr(os, "O_DIRECTORY", raising=False)
     opened: list[int] = []
     real_open = os.open
     monkeypatch.setattr(
@@ -87,21 +91,22 @@ def test_cutover_journal_is_written_with_or_without_a_directory_fsync(
     journal = tmp_path / "cutover.json"
     recovery = NightShiftMigrate._save_cutover(journal, unit_dir)
     assert recovery["window"] == "02:00" and recovery["timer_state"] == "enabled"
-    assert bytes.fromhex(recovery["units"]["ragon-night.timer"]["bytes"]) == b"[Timer]\n"
-    assert journal.exists()
+    assert bytes.fromhex(recovery["units"]["ragon-night.timer"]["bytes"]) == timer.read_bytes()
+    assert NightShiftMigrate._read_cutover(journal) == recovery
     dir_opens = [f for f in opened if has_dir_flag and f & os.O_DIRECTORY]
     assert bool(dir_opens) is has_dir_flag
 
 
 def test_support_bundle_reads_open_files_in_binary_mode(tmp_path: Path, monkeypatch) -> None:
-    flag = 1 << 30  # a bit no Linux open flag uses
+    synthetic_flag = 1 << 30  # Used only on hosts without O_BINARY.
+    flag = getattr(os, "O_BINARY", synthetic_flag)
     monkeypatch.setattr(os, "O_BINARY", flag, raising=False)
     flags_seen: list[int] = []
     real_open = os.open
 
     def spy(path, flags, *a, **k):
         flags_seen.append(flags)
-        return real_open(path, flags & ~flag, *a, **k)
+        return real_open(path, flags & ~synthetic_flag, *a, **k)
 
     monkeypatch.setattr(os, "open", spy)
     log = tmp_path / "x.log"

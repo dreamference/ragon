@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import io
+import sys
 import types
 from pathlib import Path
 from unittest import mock
@@ -100,6 +101,7 @@ def test_code_index_executable_on_windows_prefers_exe_then_cmd(tmp_path) -> None
         assert CodeIndexSearch.executable() == str(bin_dir / "ragon-code.exe")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows chmod cannot toggle the execute bit")
 def test_code_index_executable_on_posix_ignores_windows_names(tmp_path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
