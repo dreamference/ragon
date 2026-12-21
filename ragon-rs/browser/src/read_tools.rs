@@ -600,7 +600,7 @@ const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(120);
 /// W3C `PermissionDescriptor` objects for every permission a page may ask for; each is denied
 /// without asking (`BU18`, §6.2, §7.1). `Browser.setPermission` rejects anything but a
 /// descriptor (`{"name": "camera"}`), so a Chromium `PermissionType` name is never listed here.
-fn denied_permissions() -> Vec<Value> {
+pub fn denied_permissions() -> Vec<Value> {
     vec![
         json!({"name": "geolocation"}),
         json!({"name": "notifications"}),
@@ -616,7 +616,6 @@ fn denied_permissions() -> Vec<Value> {
         json!({"name": "idle-detection"}),
         json!({"name": "local-fonts"}),
         json!({"name": "display-capture"}),
-        json!({"name": "sensors"}),
         json!({"name": "accelerometer"}),
         json!({"name": "gyroscope"}),
         json!({"name": "magnetometer"}),
@@ -747,6 +746,12 @@ impl BrowserSession {
 
     /// The path of a download saved during this call, once; its note is dropped so the tool
     /// result names the path instead of repeating it.
+    /// Forget the downloads saved by earlier calls. A navigation starts without them, so a
+    /// later `browser_open` or `browser_back` never reports a download from an earlier click.
+    fn forget_saved_downloads(&mut self) {
+        self.saved_downloads.clear();
+    }
+
     fn take_saved_download(&mut self) -> Option<PathBuf> {
         let path = self.saved_downloads.pop()?;
         self.saved_downloads.clear();
@@ -1963,8 +1968,13 @@ impl BrowserSession {
         }
         self.ensure_runtime(codex_home)?;
         self.harden_runtime();
-        let created =
-            self.send_command("Target.createTarget", json!({"url": "about:blank"}), None)?;
+        // In the user's own browser every agent tab opens in a window of its own, so it never
+        // lands among the user's tabs (§5.2).
+        let mut create_params = json!({"url": "about:blank"});
+        if self.is_attached_runtime() {
+            create_params["newWindow"] = json!(true);
+        }
+        let created = self.send_command("Target.createTarget", create_params, None)?;
         let target_id = created["targetId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -2373,6 +2383,16 @@ impl BrowserSession {
     }
 }
 
+impl Drop for BrowserSession {
+    fn drop(&mut self) {
+        // The user's browser outlives the session: close only the agent's own targets, and
+        // never send `Browser.close`.
+        if self.is_attached_runtime() && !self.tabs.is_empty() {
+            let _ = self.close_all();
+        }
+    }
+}
+
 /// Thread-safe dispatcher wiring the ten `BU8` tools into `mcp::serve` and leaving a clean
 /// seam for `BU9` (`act_tools.rs`) and `BU16` ([`NavigationGate`]).
 pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
@@ -2467,6 +2487,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if let Err(err) = self.check_active(call) {
             return err;
         }
+        self.session.lock().unwrap().forget_saved_downloads();
         let Some(raw_url) = arguments.get("url").and_then(Value::as_str) else {
             return ToolOutput::error("browser_open requires string argument `url`");
         };
@@ -2647,6 +2668,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if let Err(err) = self.check_active(call) {
             return err;
         }
+        self.session.lock().unwrap().forget_saved_downloads();
         let (tab_index, session_id, entry_id, prev_target) = {
             let mut session = self.session.lock().unwrap();
             let Some(tab_index) = session.active_tab else {
@@ -5077,6 +5099,95 @@ mod tests {
     }
 
     #[test]
+    fn a_download_saved_by_an_earlier_click_is_not_reported_by_a_later_back() {
+        // BU18 polish: `saved_downloads` from a click is forgotten at the start of the next
+        // navigation, so `browser_back` never pops an old path.
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let reqs = home.join("requirements.toml");
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut urls: Vec<String> = sample_pages().into_keys().collect();
+        urls.sort();
+        let (runtime, _, _, _, _, _) = MockChromium::spawn(sample_pages(), false);
+        let gate = ConfigNavigationGate::with_airgap_reader(home.clone(), reqs, |_| {
+            ragon_airgapped::Level::Off
+        });
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home,
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+        for url in urls.iter().take(2) {
+            let opened = call_mcp_sync(
+                Arc::clone(&dispatcher),
+                &channel,
+                "turn-1",
+                "thr-1",
+                "browser_open",
+                json!({"url": url}),
+            );
+            assert_eq!(opened["isError"], false, "{opened}");
+        }
+        let stale = "/tmp/stale-click-download-marker.bin";
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .saved_downloads
+            .push(PathBuf::from(stale));
+
+        let back = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-1",
+            "thr-1",
+            "browser_back",
+            json!({}),
+        );
+        assert_eq!(back["isError"], false, "{back}");
+        assert!(!back.to_string().contains(stale), "{back}");
+        assert!(
+            dispatcher
+                .session()
+                .lock()
+                .unwrap()
+                .saved_downloads
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_held_navigation_with_no_unsafe_request_pending_returns_without_the_full_window() {
+        // BU17 polish: with a document navigation held and nothing unsafe waiting, the pump
+        // hands off at once instead of waiting out `ACTION_WINDOW`.
+        let (runtime, _, _, _, _, _) = MockChromium::spawn(sample_pages(), false);
+        let mut session = BrowserSession::with_runtime(runtime);
+        session.held.push(HeldRequest {
+            event: json!({}),
+            session_id: "agent-session-1".to_owned(),
+            request_id: "nav-1".to_owned(),
+            method: "GET".to_owned(),
+            url: "http://127.0.0.1:8080/next".to_owned(),
+            resource_type: "Document".to_owned(),
+            is_redirect: false,
+            mutation_approved: false,
+        });
+        let started = std::time::Instant::now();
+        let end =
+            session.pump_request_window("agent-session-1", ACTION_WINDOW, ACTION_WINDOW_QUIET);
+        assert!(matches!(end, PumpEnd::Quiet), "pump ended {end:?}");
+        assert!(
+            started.elapsed() < ACTION_WINDOW,
+            "waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn scheme_validation_allows_web_file_and_blank_and_refuses_dangerous_schemes() {
         assert_eq!(
             validate_navigation_url("about:blank").unwrap(),
@@ -5160,7 +5271,7 @@ mod tests {
 
     #[test]
     fn open_back_snapshot_find_and_read_work_and_frame_untrusted_content() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5337,7 +5448,7 @@ mod tests {
 
     #[test]
     fn browser_read_truncates_at_8000_tokens_with_continued_marker() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5423,7 +5534,7 @@ mod tests {
 
     #[test]
     fn enforces_three_tab_cap_and_never_exposes_or_closes_foreign_tabs() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5717,6 +5828,156 @@ mod tests {
         assert_eq!(sym_res["isError"], true);
     }
 
+    /// A loopback WebSocket "browser" in front of [`MockChromium`]: it answers `Browser.getVersion`
+    /// after a delay (the person's click) and passes every other command to the mock.
+    fn websocket_front(
+        mock_runtime: BrowserRuntime,
+        consent_delay: Duration,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use crate::websocket::test_server as server;
+        use std::io::{BufRead, Write};
+        use std::os::fd::AsRawFd;
+        let BrowserRuntime::Pipe { pipe, .. } = mock_runtime else {
+            panic!("expected a pipe runtime");
+        };
+        let (client_read, mut client_write) = pipe.into_pipes();
+        for fd in [client_read.as_raw_fd(), client_write.as_raw_fd()] {
+            // SAFETY: both descriptors are open pipe ends owned here.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+            }
+        }
+        let (listener, port) = server::listen();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_by_server = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = server::read_request(&mut stream);
+            std::thread::sleep(consent_delay);
+            server::accept(&mut stream, &request);
+            let mut outbound = stream.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let mut reader = io::BufReader::new(client_read);
+                loop {
+                    let mut frame = Vec::new();
+                    if reader.read_until(0, &mut frame).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    frame.pop();
+                    server::write_frame(&mut outbound, true, 1, &frame);
+                }
+            });
+            while let Ok(text) = server::read_text(&mut stream) {
+                let message: Value = serde_json::from_slice(&text).unwrap();
+                let method = message["method"].as_str().unwrap().to_owned();
+                seen_by_server.lock().unwrap().push(method.clone());
+                if method == "Browser.getVersion" {
+                    let reply = json!({"id": message["id"],
+                        "result": {"product": "Chrome/158.0.8127.107"}});
+                    server::write_text(&mut stream, &reply.to_string());
+                    continue;
+                }
+                let mut frame = text;
+                frame.push(0);
+                if client_write.write_all(&frame).is_err() {
+                    return;
+                }
+            }
+        });
+        (port, seen)
+    }
+
+    #[test]
+    fn an_attach_over_websocket_opens_its_own_window_and_never_closes_the_users_browser() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+        let (mock_runtime, recorded, closed_targets, browser_closed, _, _) =
+            MockChromium::spawn(sample_pages(), true);
+        let (port, seen) = websocket_front(mock_runtime, Duration::from_millis(200));
+
+        let profile = dir.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            profile.join("Local State"),
+            r#"{"devtools":{"remote_debugging":{"user-enabled":true}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("DevToolsActivePort"),
+            format!("{port}\n/devtools/browser/mock-id\n"),
+        )
+        .unwrap();
+        let attached = crate::attach::attach(&crate::attach::AttachOptions {
+            candidates: vec![crate::attach::Candidate {
+                browser: "Test Browser".into(),
+                root: profile,
+            }],
+            consent_timeout: Duration::from_secs(10),
+            interactive: true,
+        })
+        .unwrap();
+
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.clone(),
+            home.join("requirements.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home,
+            BrowserSession::with_runtime(attached.runtime),
+            gate,
+        ));
+        assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+        let url = "http://127.0.0.1:8080/shop";
+        let opened = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-1",
+            "thr-1",
+            "browser_open",
+            json!({"url": url}),
+        );
+        assert_eq!(opened["isError"], false, "{opened}");
+        let snapshot = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-1",
+            "thr-1",
+            "browser_snapshot",
+            json!({}),
+        );
+        assert_eq!(snapshot["isError"], false, "{snapshot}");
+        assert!(!snapshot.to_string().contains("SECRET_USER_MAIL_MARKER"));
+
+        let created = recorded_methods(&recorded, "Target.createTarget");
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0]["newWindow"], true, "{created:?}");
+        let attaches = recorded_methods(&recorded, "Target.attachToTarget");
+        assert_eq!(attaches.len(), 1);
+        assert_eq!(attaches[0]["flatten"], true);
+        assert!(recorded_methods(&recorded, "Target.getTargets").is_empty());
+        assert!(recorded_methods(&recorded, "Browser.setDownloadBehavior").is_empty());
+        assert!(recorded_methods(&recorded, "Browser.setPermission").is_empty());
+        assert_eq!(seen.lock().unwrap().first().map(String::as_str), Some("Browser.getVersion"));
+
+        drop(dispatcher);
+        let started = Instant::now();
+        while closed_targets.lock().unwrap().is_empty() && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(closed_targets.lock().unwrap().len(), 1, "only the agent's own tab is closed");
+        assert!(!closed_targets.lock().unwrap().contains(&"foreign-user-tab".to_owned()));
+        assert!(!browser_closed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!seen.lock().unwrap().iter().any(|m| m == "Browser.close"));
+    }
+
     fn recorded_methods(
         recorded: &Arc<Mutex<Vec<(Option<String>, String, Value)>>>,
         method: &str,
@@ -5740,7 +6001,7 @@ mod tests {
         String,
         FakeTurnOwner,
     ) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5801,7 +6062,6 @@ mod tests {
             "idle-detection",
             "local-fonts",
             "display-capture",
-            "sensors",
             "accelerometer",
             "gyroscope",
             "magnetometer",
@@ -6145,7 +6405,7 @@ mod tests {
 
     #[test]
     fn console_drains_deltas_per_tab_and_filters_levels_ignoring_foreign_events() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -6295,7 +6555,7 @@ mod tests {
         assert!(clamp_wait_duration(Some(f64::NAN)).is_err());
 
         // 2. Verify condition polling (`text` & `gone`) and immediate cancellation on turn interrupt!
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -6412,7 +6672,7 @@ mod tests {
 
     #[test]
     fn origin_gate_enforces_config_deny_elicits_internet_origin_and_enforces_airgap() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -6566,7 +6826,7 @@ mod tests {
 
     #[test]
     fn redirects_and_subframes_pause_before_network_recheck_every_hop_and_reset_on_deny() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -6875,7 +7135,7 @@ mod tests {
 
     #[test]
     fn turn_lifecycle_socket_end_revokes_turn_approval_and_always_persists_across_dispatchers() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
