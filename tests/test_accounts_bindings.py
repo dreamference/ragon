@@ -102,7 +102,37 @@ def test_bindings_kakao_is_a_chat_kind_with_its_own_codes(oauth, world):
     right = {"code": made["code"], "chat_kind": "kakao", "chat_identity": key}
     status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)
     assert status == 200 and bound["chat_kind"] == "kakao" and bound["key"]
-    assert call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "wechat"})[0] == 400
+    assert call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "nonesuch"})[0] == 400
+
+
+def test_bindings_wechat_is_a_chat_kind_the_bridge_can_redeem(oauth, world):
+    """The WeChat poller redeems `chat_kind: "wechat"` on an accounts node (audit row 23)."""
+    alice, _, service = world
+    _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "wechat"})
+    assert made["chat_kind"] == "wechat"
+    fields = {"code": made["code"], "chat_kind": "wechat", "chat_identity": "wxid_abc123"}
+    status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, fields)
+    assert status == 200 and bound["chat_kind"] == "wechat" and bound["key"]
+
+
+def test_the_primarys_chat_kinds_are_the_bridges_pairable_kinds():
+    """`ragon pair <kind>` (bindings.rs KINDS) and the accounts service (CHAT_KINDS) never drift apart."""
+    from pathlib import Path
+
+    from dreamference.accounts.accounts_bindings import CHAT_KINDS
+
+    source = (Path(__file__).resolve().parent.parent / "ragon-rs/chat/src/bindings.rs").read_text()
+    line = next(row for row in source.splitlines() if row.startswith("pub const KINDS"))
+    rust_kinds = set(
+        line.split("=", 1)[1]
+        .replace("[", " ")
+        .replace("]", " ")
+        .replace('"', " ")
+        .replace(",", " ")
+        .replace(";", " ")
+        .split()
+    )
+    assert rust_kinds == set(CHAT_KINDS) - {"signal"}
 
 
 def test_bindings_a_code_is_for_its_chat_kind_and_expires(oauth, store, world):
@@ -311,7 +341,7 @@ class _CreationBaseAccounts:
 
 def test_preexisting_binding_requires_reissue(store, tmp_path):
     _drop_provenance_schema(store)
-    owner = store.create_user("test-recipient", "")
+    owner = store.create_user("test-recipient", "x")
     kind, identity = "signal", "fixture-chat"
     name = AccountsBindings.key_name(kind, identity)
     with store.db:
@@ -377,8 +407,8 @@ def test_profile_denies_binding_revoked_after_caller_lookup(oauth, store, world,
 def test_legacy_binding_unbind_requires_explicit_retirement_before_success(tmp_path):
     db_path = tmp_path / "legacy_unbind.db"
     pre = _CreationBaseAccounts(db_path)
-    owner = pre.store.create_user("legacy-owner", "")
-    other = pre.store.create_user("legacy-other", "")
+    owner = pre.store.create_user("legacy-owner", "x")
+    other = pre.store.create_user("legacy-other", "x")
     owner_key = pre.mint_key(owner["username"], "setup")
     other_key = pre.mint_key(other["username"], "setup")
     kind, identity = "signal", "legacy-unbind"
@@ -425,8 +455,8 @@ def test_legacy_binding_unbind_requires_explicit_retirement_before_success(tmp_p
 def test_legacy_binding_rebind_requires_explicit_retirement_with_rollback_safety(tmp_path):
     db_path = tmp_path / "legacy_rebind.db"
     pre = _CreationBaseAccounts(db_path)
-    first = pre.store.create_user("legacy-first", "")
-    second = pre.store.create_user("legacy-second", "")
+    first = pre.store.create_user("legacy-first", "x")
+    second = pre.store.create_user("legacy-second", "x")
     first_key = pre.mint_key(first["username"], "setup")
     second_key = pre.mint_key(second["username"], "setup")
     kind, identity = "telegram", "legacy-move"

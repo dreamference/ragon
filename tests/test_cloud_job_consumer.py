@@ -48,7 +48,9 @@ def fake_node_job(_state_dir: Path, jobs_root: Path) -> NodeJob:
         return Result(0, "")
 
     isolation = Isolation(str(jobs_root), lambda _ns: True, lambda _ns: None)
-    return NodeJob(isolation, Sandbox(platform="linux"), step_runner)
+    return NodeJob(
+        isolation, Sandbox(platform="linux", which=lambda tool: f"/bin/{tool}"), step_runner
+    )
 
 
 def write_secondary_state(state_dir: Path, node_id: str = "sec-1") -> None:

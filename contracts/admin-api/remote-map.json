@@ -256,6 +256,7 @@
    "node.user.move-threads": "local",
    "node.user.promote": "local",
    "node.user.purge": "no-cli",
+   "node.user.rekey-bridges": "local",
    "node.user.remove": "local",
    "node.user.reset": "local",
    "node.user.restore": "no-cli",

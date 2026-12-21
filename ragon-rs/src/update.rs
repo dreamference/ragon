@@ -99,6 +99,11 @@ pub const DOCS_COMMAND: &str = "ragon-docs";
 /// `ragon signal …`.
 pub const SIGNAL_COMMAND: &str = "ragon-signal";
 
+/// The node monitor (`ragon-rs/node-monitor/`, Linux only). `ragon-node-monitor.service` runs the
+/// installed copy, and `ragon-admin monitor`, `ragon web` and the public-web notices run it from
+/// `~/.local/bin`, so it is linked onto PATH.
+pub const MONITOR_COMMAND: &str = "ragon-node-monitor";
+
 /// Scheduled automations' standalone runner (`ragon-rs/automations-runner/`, Linux only until
 /// phase 12). The scheduler in `ragon web` and `ragon automations serve` starts it beside `ragon`
 /// (`automations_sched::host::HostMachine::new`). Never linked onto PATH: the user commands are
@@ -112,13 +117,14 @@ pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 7] {
+pub fn optional_commands() -> [&'static str; 8] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
         CODE_COMMAND,
         DOCS_COMMAND,
         SIGNAL_COMMAND,
+        MONITOR_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
     ]
@@ -177,9 +183,50 @@ pub fn automations_cli_missing_beside(install_dir: &Path) -> bool {
     sibling_missing_beside(install_dir, AUTOMATIONS_CLI_COMMAND)
 }
 
+/// Whether the Linux node monitor `ragon-node-monitor` is absent or not executable beside `ragon`.
+/// An updater from before the monitor leaves a node on the current version without it.
+pub fn monitor_missing_beside(install_dir: &Path) -> bool {
+    sibling_missing_beside(install_dir, MONITOR_COMMAND)
+}
+
+/// Whether any Linux sibling the release carries beside `ragon` (the automations runner and CLI,
+/// the node monitor) is absent: a node on the current version is then not "latest".
+pub fn any_binary_sibling_missing_beside(install_dir: &Path) -> bool {
+    runner_missing_beside(install_dir)
+        || automations_cli_missing_beside(install_dir)
+        || monitor_missing_beside(install_dir)
+}
+
 fn sibling_missing_beside(install_dir: &Path, binary_name: &str) -> bool {
     cfg!(target_os = "linux")
         && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(binary_name))
+}
+
+fn mac_node_older(mac: &crate::mac_node_update::MacNode, tag: &str) -> bool {
+    matches!(decide(Some(mac.version.trim_start_matches('v')), tag.trim_start_matches('v')), Decision::Install)
+}
+
+/// Updates whichever node this machine has, the Windows one or the Mac one.
+async fn update_nodes<F, Fut>(
+    node: &Option<crate::node_update::NodeInstall>,
+    mac: &Option<crate::mac_node_update::MacNode>,
+    tag: &str,
+    assets: &HashMap<&str, &str>,
+    download: &F,
+    all_sums: &[u8],
+    binaries: &[(String, Vec<u8>)],
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    if let Some(node) = node {
+        crate::node_update::update(node, tag, assets, download, all_sums, binaries).await?;
+    }
+    if let Some(mac) = mac {
+        crate::mac_node_update::update(mac, tag, assets, download, all_sums, binaries).await?;
+    }
+    Ok(())
 }
 
 fn node_older(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
@@ -321,7 +368,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 7] {
+pub fn optional_asset_names(target: &str) -> [String; 8] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -641,6 +688,12 @@ async fn update_release() -> anyhow::Result<()> {
         // included) was downloaded and staged; ask first. The swap asks again before it stops.
         crate::node_update::refuse_busy_node(&node)?;
     }
+    // A Mac node's daemon runs its own root-owned copy of ragon: that one must not update itself
+    // either, and a busy node is refused before the release is downloaded.
+    if let Some(mac) = crate::mac_node_update::installed() {
+        crate::mac_node_update::refuse_node_own(&std::env::current_exe()?, &mac)?;
+        crate::mac_node_update::refuse_busy_node(&mac)?;
+    }
     let repo = std::env::var("RAGON_RELEASE_REPO")
         .ok()
         .filter(|repo| !repo.is_empty())
@@ -699,19 +752,24 @@ async fn update_release() -> anyhow::Result<()> {
     // Or one on the release that lacks the release's sidecars (left so by the updater from before
     // them): it is updated to its own tag, which adds the signed archive.
     let node = crate::node_update::installed().filter(|node| node_due(node, tag));
+    // A Mac node (install.sh --role node), older than the release: its engine and the daemon's
+    // ragon move with the client.
+    let mac = crate::mac_node_update::installed().filter(|mac| mac_node_older(mac, tag));
+    let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
 
     let runner_missing = runner_missing_beside(install_dir);
     let cli_missing = automations_cli_missing_beside(install_dir);
+    let monitor_missing = monitor_missing_beside(install_dir);
     // A ragon updated to this release by an updater without the mirror step (0.9.10 and
     // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
-    let sibling_missing = runner_missing || cli_missing || mirror_missing;
+    let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
     let version_decision = decide(RAGON_VERSION, latest);
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
         app.is_some(),
-        node.is_some(),
+        has_node(&node),
     ) {
         say_current(&version_decision, latest);
         return Ok(());
@@ -721,7 +779,7 @@ async fn update_release() -> anyhow::Result<()> {
         Decision::UpToDate | Decision::NewerThanRelease => {
             // A node on the release without its sidecars is announced after the signed sums,
             // which decide whether it is updated at all.
-            let older = node.as_ref().is_some_and(|node| node_older(node, tag));
+            let older = mac.is_some() || node.as_ref().is_some_and(|node| node_older(node, tag));
             if older || app.is_some() {
                 println!("⬆️  ragon is current; updating {} to {latest}", if older { "the node" } else { "the desktop app" });
             }
@@ -772,7 +830,7 @@ async fn update_release() -> anyhow::Result<()> {
     // The node kept for the signed sums: on the release without sidecars, it is updated only when
     // the release has them.
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums));
-    if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), node.is_some()) {
+    if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node)) {
         say_current(&version_decision, latest);
         return Ok(());
     }
@@ -803,6 +861,10 @@ async fn update_release() -> anyhow::Result<()> {
             )
         {
             Some(AUTOMATIONS_CLI_COMMAND)
+        } else if monitor_missing
+            && release_carries_sibling(MONITOR_COMMAND, &sums, &signed_sums, &assets, &target)
+        {
+            Some(MONITOR_COMMAND)
         } else {
             None
         };
@@ -811,15 +873,15 @@ async fn update_release() -> anyhow::Result<()> {
                 "⬆️  Ragon {latest} is missing {missing_command}; installing release {tag}"
             );
             binaries_due = true;
-        } else if app.is_none() && node.is_none() && !mirror_wanted {
+        } else if app.is_none() && !has_node(&node) && !mirror_wanted {
             println!("✅ Ragon {latest} is the latest release.");
             return Ok(());
-        } else if app.is_none() && node.is_none() {
+        } else if app.is_none() && !has_node(&node) {
             println!("⬆️  Ragon {latest} has no plugin mirror; adding the release's {PLUGIN_MIRROR_ASSET}");
         } else {
             println!(
                 "⬆️  ragon is current; updating {} to {latest}",
-                if node.is_some() { "the node" } else { "the desktop app" }
+                if has_node(&node) { "the node" } else { "the desktop app" }
             );
         }
     }
@@ -859,7 +921,7 @@ async fn update_release() -> anyhow::Result<()> {
         }
     }
     // The release's binaries, downloaded and checked once, for the client and for the node.
-    let binaries = if binaries_due || node.is_some() {
+    let binaries = if binaries_due || has_node(&node) {
         match fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, (ragon_asset, exe_name.clone()), host_asset).await {
             Ok(binaries) => binaries,
             Err(error) => {
@@ -871,18 +933,19 @@ async fn update_release() -> anyhow::Result<()> {
         Vec::new()
     };
     // The node stages the release's own ragon.exe, whatever the client's file is called.
-    let node_binaries: Vec<(String, Vec<u8>)> = match &node {
-        Some(_) => binaries
+    let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) {
+        binaries
             .iter()
             .enumerate()
             .map(|(i, (name, bytes))| (if i == 0 { installed_name("ragon") } else { name.clone() }, bytes.clone()))
-            .collect(),
-        None => Vec::new(),
+            .collect()
+    } else {
+        Vec::new()
     };
     // The release's plugin mirror, for the primary that serves it (V18, S26): fetched and checked
     // when the client or the node is updated, written beside the install folder before anything
     // is replaced, and moved into place once the binaries are in.
-    let plugin_mirror: Option<Vec<u8>> = if !binaries_due && node.is_none() && !mirror_wanted {
+    let plugin_mirror: Option<Vec<u8>> = if !binaries_due && !has_node(&node) && !mirror_wanted {
         None
     } else {
         const MIRROR_ASSET: &str = PLUGIN_MIRROR_ASSET;
@@ -932,10 +995,7 @@ async fn update_release() -> anyhow::Result<()> {
     };
     if !binaries_due {
         place_plugin_mirror(staged_mirror);
-        let node_result = match &node {
-            Some(node) => crate::node_update::update(node, tag, &assets, &download, &all_sums, &node_binaries).await,
-            None => Ok(()),
-        };
+        let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
         finish_app(staged_app, &work, tag)?;
         return node_result;
     }
@@ -955,10 +1015,7 @@ async fn update_release() -> anyhow::Result<()> {
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
     println!("✅ Ragon {latest} installed in {}", install_dir.display());
-    let node_result = match &node {
-        Some(node) => crate::node_update::update(node, tag, &assets, &download, &all_sums, &node_binaries).await,
-        None => Ok(()),
-    };
+    let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
     finish_app(staged_app, &work, tag)?;
     node_result
 }
@@ -1063,7 +1120,11 @@ where
         // runner and CLI; elsewhere their absence is not news.
         if matches!(
             name,
-            DOCS_COMMAND | SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND
+            DOCS_COMMAND
+                | SIGNAL_COMMAND
+                | MONITOR_COMMAND
+                | AUTOMATIONS_RUNNER_COMMAND
+                | AUTOMATIONS_CLI_COMMAND
         ) && !cfg!(target_os = "linux")
         {
             continue;
@@ -1071,8 +1132,10 @@ where
         let asset = format!("{name}-{target}.gz");
         if assets.contains_key(asset.as_str()) {
             wanted.push((asset, installed_name(name)));
-        } else if matches!(name, AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND)
-            && sums.contains_key(&asset)
+        } else if matches!(
+            name,
+            AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | MONITOR_COMMAND
+        ) && sums.contains_key(&asset)
         {
             bail!(
                 "release {tag} is missing {asset} listed in {sums_asset}; nothing was installed"
@@ -1206,7 +1269,7 @@ fn release_carries_sibling(
 }
 
 /// Ensures the release-wide `SHA256SUMS` and the per-target `.sha256sums` agree when either lists
-/// `ragon-automation-run-one-$target.gz` or `ragon-automations-$target.gz` on Linux.
+/// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz` or `ragon-node-monitor-$target.gz` on Linux.
 pub fn check_manifest_runner_consistency(
     sums: &HashMap<String, String>,
     signed_sums: &HashMap<String, String>,
@@ -1216,7 +1279,7 @@ pub fn check_manifest_runner_consistency(
     if !cfg!(target_os = "linux") {
         return Ok(());
     }
-    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND] {
+    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND, MONITOR_COMMAND] {
         let sibling_asset = format!("{command}-{target}.gz");
         if let Some(signed_digest) = signed_sums.get(&sibling_asset) {
             let Some(target_digest) = sums.get(&sibling_asset) else {
@@ -2474,6 +2537,7 @@ mod tests {
                 "ragon-code-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-docs-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string()
             ]
@@ -2485,6 +2549,8 @@ mod tests {
         assert!(optional_commands().contains(&"ragon-automations"));
         assert!(!linked_onto_path("ragon-signal") && linked_onto_path("ragon-code"));
         assert!(!linked_onto_path("ragon-automation-run-one"));
+        assert!(optional_commands().contains(&"ragon-node-monitor"));
+        assert!(linked_onto_path("ragon-node-monitor"));
         assert!(!linked_onto_path("ragon-automations"));
         // The launcher finds the router and the file index by these names beside `ragon`
         // (code_index::binary, docs_index::binary).
@@ -2834,6 +2900,39 @@ mod tests {
             )
             .is_err()
         );
+
+        // The monitor is held to the same rule: omitted or mismatched per-target entry fails.
+        let mon = gz(b"new monitor");
+        let signed_with_mon = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-node-monitor-x.gz", &mon),
+        ]);
+        let omitted = check_manifest_runner_consistency(
+            &target_without_runner,
+            &signed_with_mon,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap_err();
+        assert!(format!("{omitted:#}").contains("has no checksum for it"));
+        let mut target_bad_mon = signed_with_mon.clone();
+        target_bad_mon.insert("ragon-node-monitor-x.gz".to_string(), "00".repeat(32));
+        let mismatched = check_manifest_runner_consistency(
+            &target_bad_mon,
+            &signed_with_mon,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap_err();
+        assert!(format!("{mismatched:#}").contains("mismatched checksums"));
+        check_manifest_runner_consistency(
+            &signed_with_mon,
+            &signed_with_mon,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -2943,6 +3042,54 @@ mod tests {
             .unwrap()
             .flatten()
             .any(|entry| entry.file_name().to_string_lossy().contains(".update."))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn same_version_install_with_every_sibling_but_the_monitor_is_not_current() {
+        let dir = install_scratch("same-version-monitor");
+        write_fake_launcher(&dir, "ragon", "0.9.11");
+        write_fake_launcher(&dir, AUTOMATIONS_RUNNER_COMMAND, "0.9.11");
+        write_fake_launcher(&dir, AUTOMATIONS_CLI_COMMAND, "0.9.11");
+        assert!(!runner_missing_beside(&dir) && !automations_cli_missing_beside(&dir));
+        assert!(monitor_missing_beside(&dir));
+        assert!(!should_short_circuit_before_manifest(
+            &decide(Some("0.9.11"), "0.9.11"),
+            any_binary_sibling_missing_beside(&dir),
+            false,
+            false,
+        ));
+        write_fake_launcher(&dir, MONITOR_COMMAND, "0.9.11");
+        assert!(!monitor_missing_beside(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn omitting_the_monitor_archive_listed_in_target_sums_fails_closed_without_partial_install() {
+        let dir = install_scratch("missing-listed-monitor");
+        std::fs::write(dir.join("ragon"), b"old ragon").unwrap();
+        let ragon = gz(b"new ragon");
+        let host = gz(b"new host");
+        let monitor = gz(b"new monitor");
+        let sums = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-node-monitor-x.gz", &monitor),
+        ]);
+        let served = HashMap::from([
+            ("ragon-x.gz".to_string(), ragon),
+            ("codex-code-mode-host-x.gz".to_string(), host),
+        ]);
+        let (result, asked) =
+            install_from(&served, &sums, &dir, &["ragon-x.gz", "codex-code-mode-host-x.gz"]);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("missing ragon-node-monitor-x.gz"), "{error}");
+        assert!(error.contains("nothing was installed"), "{error}");
+        assert_eq!(asked, 0);
+        assert_eq!(std::fs::read(dir.join("ragon")).unwrap(), b"old ragon");
+        assert!(!dir.join(CODE_MODE_HOST).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]
@@ -3498,5 +3645,28 @@ mod tests {
         assert!(!node_due(&node, "v0.9.11"));
         assert!(!node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes()));
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn a_mac_node_is_updated_by_ragon_update_not_skipped() {
+        // update_nodes once knew the Windows node only: on a Mac the client was updated and the
+        // daemon's ragon and engine were left on the old release with no restart.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        std::fs::write(dir.path().join("bin/ragon"), "old").unwrap();
+        std::fs::create_dir_all(dir.path().join("engine-0.9.10")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("engine-0.9.10", dir.path().join("engine")).unwrap();
+        let mac = crate::mac_node_update::node_at(dir.path());
+        if cfg!(unix) {
+            assert!(mac.as_ref().is_some_and(|mac| mac_node_older(mac, "v0.9.11") && !mac_node_older(mac, "v0.9.10")));
+        }
+        let assets: HashMap<&str, &str> = HashMap::new();
+        let download = |_name: String| async { anyhow::Ok(Vec::new()) };
+        let result = futures::executor::block_on(update_nodes(&None, &mac, "v0.9.11", &assets, &download, b"", &[]));
+        if cfg!(unix) {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("the node was not updated"), "the Mac node's update ran: {error}");
+        }
     }
 }

@@ -740,3 +740,27 @@ def test_the_backup_runs_with_only_itself_beside_the_binary(tmp_path: Path) -> N
     )
     assert result.returncode == 0, result.stderr
     assert "publish" in result.stdout
+
+
+@needs_macos_forge_bash
+@pytest.mark.parametrize(
+    ("version", "ok"),
+    [
+        ('{"version":"15.0.11+gitea-1.22.0"}', True),
+        ('{"version":"15.0.11"}', True),
+        ('{"version":"15.0.110"}', False),
+        ('{"version":"115.0.11"}', False),
+        ('{"other":"15.0.11"}', False),
+    ],
+)
+def test_smoke_compares_the_whole_version_component_to_the_pin(version: str, ok: bool) -> None:
+    text = (FORGE / "smoke.sh").read_text()
+    function = re.search(r"^forge_version_matches\(\) \{.*?^\}", text, re.S | re.M)
+    assert function is not None
+    done = subprocess.run(
+        ["bash", "-c", function.group(0) + '\nforge_version_matches "$1" 15.0.11', "x", version],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode == 0) is ok
