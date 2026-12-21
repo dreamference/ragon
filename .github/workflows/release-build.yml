@@ -435,8 +435,14 @@ jobs:
             desktop/electron/out/make/deb/*/*.deb
           if-no-files-found: error
 
-  ragon:
+  # The Messengers end-to-end tests (the bridges against the real web server and accounts service),
+  # a gate of the release build: `ragon` waits for them.
+  messengers-e2e:
     needs: [test]
+    uses: ./.github/workflows/messengers-e2e.yml
+
+  ragon:
+    needs: [test, messengers-e2e]
     if: ${{ inputs.build_ragon && !failure() && !cancelled() }}
     runs-on: ${{ inputs.ragon_runner }}
     env:
