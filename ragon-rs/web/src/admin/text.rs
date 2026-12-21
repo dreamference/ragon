@@ -20,6 +20,7 @@ pub const LOCKED_IDLE: &str = "admin.lockedIdle";
 pub const WRONG_PASSWORD: &str = "admin.wrongPassword";
 pub const RATE_LIMITED: &str = "admin.rateLimited";
 pub const ASK_RATE: &str = "admin.askRate";
+pub const ASK_ADVISOR: &str = "admin.askAdvisor";
 pub const ASK_BUSY: &str = "admin.askBusy";
 pub const ASK_CREDENTIAL: &str = "admin.askCredential";
 pub const ASK_TOO_LONG: &str = "admin.askTooLong";
@@ -52,6 +53,7 @@ pub fn english(key: &str) -> &'static str {
         WRONG_PASSWORD => "The password is wrong.",
         RATE_LIMITED => "Too many requests from this credential. Try again after the wait in Retry-After.",
         ASK_RATE => "The box has asked for too many actions in the last minute. Try again shortly.",
+        ASK_ADVISOR => "Ask explains and takes you to the right page; it does not change settings itself. Make the change on that page.",
         ASK_BUSY => "The box is already carrying out an action. Wait for it to finish.",
         ASK_CREDENTIAL => "That request looks like it holds a password, key or code, so it was not kept. Enter secrets only in the page's own masked field.",
         ASK_TOO_LONG => "That request is too long for the box (at most 2,048 bytes).",
