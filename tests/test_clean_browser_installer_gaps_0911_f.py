@@ -1,6 +1,7 @@
 """Gap tests for CleanBrowserInstaller archive confinement, AppArmor discovery and tree swap helpers."""
 
 import json
+import os
 import stat
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -88,7 +89,8 @@ def test_write_regular_member_enforces_shared_budget(tmp_path, capsys):
         assert CBI._write_regular_member(archive, info, tmp_path / "out2", 0o755, ok_budget) is True
         assert ok_budget[0] == 0
     assert (tmp_path / "out2").read_bytes() == b"12345678"
-    assert stat.S_IMODE((tmp_path / "out2").stat().st_mode) == 0o755
+    if os.name != "nt":
+        assert stat.S_IMODE((tmp_path / "out2").stat().st_mode) == 0o755
 
 
 def test_write_regular_member_refuses_existing_destination(tmp_path):
@@ -246,9 +248,11 @@ def test_extract_verified_zip_sets_modes_and_leaves_tree(tmp_path):
     staging.mkdir()
     assert CBI._extract_verified_zip(arc, staging, PIN) is True
     mode = lambda n: stat.S_IMODE((staging / "top" / n).stat().st_mode)  # noqa: E731
-    assert mode("chrome") == 0o755  # pinned executable forced executable
-    assert mode("data.txt") == 0o644
-    assert mode("tool") == 0o755
+    assert (staging / "top" / "chrome").read_bytes() == b"bin"
+    if os.name != "nt":
+        assert mode("chrome") == 0o755  # pinned executable forced executable
+        assert mode("data.txt") == 0o644
+        assert mode("tool") == 0o755
 
 
 def test_swap_tree_replaces_and_restores_on_failure(tmp_path, monkeypatch):
@@ -277,7 +281,10 @@ def test_write_link_and_stamp_replaces_previous(tmp_path):
     assert stamp == {
         k: PIN[k] for k in ("version", "platform_key", "sha256", "relative_executable")
     }
-    assert stat.S_IMODE((tmp_path / mod.STAMP_FILE_NAME).stat().st_mode) == mod.PRIVATE_FILE_MODE
+    if os.name != "nt":
+        assert (
+            stat.S_IMODE((tmp_path / mod.STAMP_FILE_NAME).stat().st_mode) == mod.PRIVATE_FILE_MODE
+        )
     # a leftover temp from an interrupted earlier run does not block a rewrite
     (tmp_path / f"{mod.STAMP_FILE_NAME}.new").write_text("stale")
     CBI._write_link_and_stamp(tmp_path, {**PIN, "version": "9"})
@@ -285,7 +292,7 @@ def test_write_link_and_stamp_replaces_previous(tmp_path):
     assert not (tmp_path / f"{mod.STAMP_FILE_NAME}.new").exists()
 
 
-BIN = "/home/u/.codex/bin/chrome"
+BIN = "/opt/ragon/browser/bin/chrome"
 
 
 @pytest.mark.parametrize(
