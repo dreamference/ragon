@@ -1,6 +1,7 @@
 """The adapter signing job (specs/DREAMFERENCE_RAGON_ADAPTERS.md §5.1, §16 "Signing job").
 
-The workflow is read, never run: its `run:` blocks pass `bash -n` and its shape is asserted. The
+The workflow's `run:` blocks pass `bash -n`, its shape is asserted, and the Find, Check, Sign and
+Publish blocks are executed under bash against a stand-in hub (see "The workflow, run"). The
 signer script runs against a stand-in for Hugging Face built from fixture bytes (no request leaves
 the machine), and signs with session keys from ssh-keygen, never the release key.
 """
@@ -9,9 +10,11 @@ import ast
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -678,3 +681,120 @@ def test_the_entry_is_added_to_the_catalogue_and_a_version_resigned_replaces_its
     (tmp_path / "entry.json").write_text(json.dumps(entry("1.0.0", PUBLISHED)))
     assert signer.main(["catalog", str(tmp_path / "entry.json"), "--catalog-file", str(copy)]) == 0
     assert copy.read_text() == first
+
+
+# The workflow, run
+
+SHIM = """\
+import json
+import os
+import sys
+
+sys.path[:0] = [os.environ["ROOT"], os.environ["ROOT"] + "/tests"]
+import test_adapter_signing as t
+
+
+class Hub(t.FakeHub):
+    def upload(self, repo, parent, files, message):
+        with open(os.environ["UPLOAD_LOG"], "a") as log:
+            log.write(json.dumps([repo, parent, sorted(files)]) + "\\n")
+        return super().upload(repo, parent, files, message)
+
+
+t.signer.HubClient = lambda token=None: Hub()
+extra = [] if sys.argv[1] in ("check", "catalog") else ["--trusted-keys", os.environ["TRUSTED_KEYS"]]
+sys.exit(t.signer.main(sys.argv[1:] + extra))
+"""
+
+
+def run_workflow(
+    tmp_path: Path, keys: dict[str, Path], signing_key: str, swap_signature: bool = False
+) -> tuple[list[tuple[str, int]], list[str], Path]:
+    """Runs the Find, Check, Sign and Publish blocks as Actions does: stop at the first failure.
+
+    The hub is a stand-in and the trusted keys are the session key list; the job's own `run:` text,
+    its paths and its shell are the real ones.
+
+    Returns:
+        tuple: The (step, exit code) of each step that ran, the upload log's lines, the work folder.
+    """
+    work = tmp_path / "repo"
+    manifest = write_manifest(work)
+    (work / "scripts" / "adapters").mkdir(parents=True)
+    (work / "scripts" / "adapters" / "sign_manifest.py").write_text(SHIM)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = bin_dir / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    upload_log = tmp_path / "uploads.log"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "ROOT": str(ROOT),
+        "EVENT": "workflow_dispatch",
+        "BEFORE": "",
+        "REQUESTED": "adapters/rust/1.0.0/manifest.json",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "RELEASE_SIGNING_KEY": keys[signing_key].read_text(),
+        "HF_ADAPTER_TOKEN": "fixture-token",
+        "HF_HUB_OFFLINE": "1",
+        "TRUSTED_KEYS": str(keys["trusted"]),
+        "UPLOAD_LOG": str(upload_log),
+    }
+    ran: list[tuple[str, int]] = []
+    for name in ("Find the manifests", "Check", "Sign and verify", "Publish to Hugging Face"):
+        if swap_signature and name == "Publish to Hugging Face":
+            sig = ssh_sign(keys, manifest.read_bytes(), key="stranger")
+            shutil.copy(sig, work / "signed" / "rust" / "1.0.0" / "manifest.json.sig")
+        done = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(step(name)["run"])],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        ran.append((name, done.returncode))
+        if done.returncode:
+            break
+    lines = upload_log.read_text().splitlines() if upload_log.exists() else []
+    return ran, lines, work
+
+
+def test_the_workflow_run_blocks_sign_and_publish_a_fixture_manifest(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    ran, uploads, work = run_workflow(tmp_path, keys, "release")
+    assert [code for _, code in ran] == [0, 0, 0, 0]
+    assert len(ran) == 4
+    signed = work / "signed" / "rust" / "1.0.0"
+    assert (signed / "manifest.json").read_bytes() == (
+        work / "adapters/rust/1.0.0/manifest.json"
+    ).read_bytes()
+    assert (signed / "manifest.json.sig").is_file()
+    assert (work / "attested.sha256").read_text().count("manifest.json") == 2
+    assert len(uploads) == 1
+    assert json.loads(uploads[0]) == [ADAPTER_REPO, COMMIT, ["manifest.json", "manifest.json.sig"]]
+    assert json.loads((work / "entries" / "rust-1.0.0.json").read_text())["commit"] == PUBLISHED
+
+
+def test_a_workflow_run_with_a_key_that_is_not_a_release_key_stops_before_publish(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    ran, uploads, work = run_workflow(tmp_path, keys, "stranger")
+    assert [name for name, _ in ran][-1] == "Sign and verify"
+    assert ran[-1][1] != 0
+    assert uploads == []
+    assert not (work / "signed" / "rust" / "1.0.0" / "manifest.json.sig").exists()
+    assert not (work / "entries").exists()
+
+
+def test_a_workflow_run_whose_signature_is_swapped_for_a_strangers_stops_the_publish_step(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    ran, uploads, work = run_workflow(tmp_path, keys, "release", swap_signature=True)
+    assert ran[-1][0] == "Publish to Hugging Face"
+    assert ran[-1][1] != 0
+    assert uploads == []
+    assert not (work / "entries" / "rust-1.0.0.json").exists()
