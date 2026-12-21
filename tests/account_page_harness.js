@@ -14,24 +14,43 @@ process.stdin.on("end", async () => {
       addEventListener(n, f) { this.listeners[n] = f; }, setAttribute() {}, showModal() {} };
     return el;
   };
-  const byId = (id) => (els[id] ||= Object.assign(make(), { id }));
+  // Like a browser: only the ids the shipped account.html declares exist; any other lookup is null.
+  const declared = new Set(["ragon-i18n", ...[...input.html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1])]);
+  const byId = (id) => (declared.has(id) ? (els[id] ||= Object.assign(make(), { id })) : null);
   byId("ragon-i18n").textContent = "{}";
+  const select = /<select id="pair-kind">(.*?)<\/select>/s.exec(input.html);
+  const options = select ? [...select[1].matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]) : [];
+  if (!options.includes(input.kind)) throw new Error("account.html offers no pair-kind option " + input.kind);
   byId("pair-kind").value = input.kind;
   const sent = [];
   const document = { getElementById: byId, createElement: make, documentElement: { lang: "en" } };
-  const store = { "ragon.account.token": "t" };
-  const localStorage = { getItem: (k) => store[k] || null, setItem() {}, removeItem() {} };
+  const store = { "ragon.account.token": "t", ...(input.stored || {}) };
+  const removed = [];
+  let reloads = 0;
+  const localStorage = { getItem: (k) => store[k] || null, setItem() {}, removeItem(k) { removed.push(k); delete store[k]; } };
   const fetch = async (path, init) => {
-    sent.push({ method: init.method, path, body: init.body ? JSON.parse(init.body) : null });
+    sent.push({ method: init.method, path, headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
+    if (input.fail && input.fail[init.method + " " + path]) throw new Error("network down");
     const body = input.answers[init.method + " " + path];
+    if (input.refuse && input.refuse[init.method + " " + path]) return { ok: false, status: 502, text: async () => JSON.stringify(input.refuse[init.method + " " + path]) };
     return { ok: body !== undefined, status: body !== undefined ? 200 : 404, text: async () => JSON.stringify(body ?? {}) };
   };
-  const sandbox = { document, localStorage, fetch, console: { warn() {}, log() {} }, location: { reload() {} },
+  const sandbox = { document, localStorage, fetch, console: { warn() {}, log() {} }, location: { reload() { reloads++; }, replace() {} },
     window: {}, Promise, JSON, Date, Object, Array, Error, String, Number, Uint8Array, encodeURIComponent, setTimeout };
   sandbox.window = sandbox;
   vm.runInNewContext(input.js, sandbox);
   await new Promise((r) => setTimeout(r, 50));
   if (input.click) { byId(input.click).listeners.click(); await new Promise((r) => setTimeout(r, 50)); }
+  // `removeRow: n` clicks the Remove button the page rendered in row n of the bound list.
+  if (input.removeRow != null) {
+    const button = byId("bindings").children[input.removeRow].children.at(-1).children[0];
+    button.listeners.click();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  for (const [id, row] of input.clickRows || []) {
+    const b = byId(id).children[row].children.slice(-1)[0].children[0];
+    if (!b.disabled && b.listeners.click) { b.listeners.click(); await new Promise((r) => setTimeout(r, 50)); }
+  }
   const rows = (id) => byId(id).children.map((tr) => tr.children.map((td) => td.textContent));
-  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), sent, code: byId("pairing-code").textContent }));
+  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), disabled: byId("keys").children.map((tr) => !!tr.children.slice(-1)[0].children[0].disabled), sent, code: byId("pairing-code").textContent, removed, reloads, status: byId("status").textContent, statusClass: byId("status").className }));
 });

@@ -1423,6 +1423,12 @@ async fn account_bearer_surface(
             let Some(id) = params.id else {
                 return super::not_found();
             };
+            // The page names a key of only one or two dots `~1` / `~2` (a browser folds a dot segment away).
+            let id = match id {
+                "~1" => ".",
+                "~2" => "..",
+                other => other,
+            };
             if head.uri.query().is_some() {
                 return err(
                     StatusCode::BAD_REQUEST,

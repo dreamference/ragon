@@ -12,10 +12,19 @@ const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook
 
 pub fn run_cli(args: &[String]) -> i32 {
     let mut env = ragon_advise::Env::from_process();
-    // Air-gap `on` (any tier, the thread's seal included) limits a consult to the paired local node.
-    // Read fresh in this process: a failure to read is not "off" (AD1 F3).
-    let thread = std::env::var("CODEX_THREAD_ID").ok();
-    env.airgap = crate::airgapped::resolve(thread.as_deref()).level == crate::airgapped::Level::On;
+    // Air-gap `on` limits a consult to the paired local node. The level is read by the canonical
+    // command reader (the thread's own policy, then the root session's, and the seal), exactly as
+    // for a command the agent runs, so a child without a policy of its own inherits its parent's
+    // restriction. Both entry points, the hook and `ragon advise "<q>"`, take it here (AD1 F3).
+    env.airgap = air_gap_on();
+    let consults = match args.first().map(String::as_str) {
+        Some("--hook") => true,
+        Some(question) => !question.starts_with("--"),
+        None => false,
+    };
+    if consults {
+        bind_trusted_record(&mut env);
+    }
     match args.first().map(String::as_str) {
         Some("--hook") => {
             let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
@@ -59,29 +68,77 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 }
 
+/// Whether air-gap is on for this process, from the canonical reader of a command's level.
+pub fn air_gap_on() -> bool {
+    ragon_airgapped::resolve_for_command().level == ragon_airgapped::Level::On
+}
+
+/// What one browse found, split by identity: a node whose identity is pinned is paired; the rest
+/// are advertisements anyone on the network could make (AD1 F1).
+struct Discovery {
+    paired: Vec<(crate::node::Advert, std::path::PathBuf)>,
+    unpaired: Vec<crate::node::Advert>,
+}
+
+fn discover() -> Discovery {
+    use crate::node::Browser;
+    let codex_home = ragon_airgapped::codex_home();
+    let pin_of = |id: &str| {
+        let home = codex_home.as_deref()?;
+        Some(crate::auth::pin::path(home, id)).filter(|path| !id.trim().is_empty() && path.is_file())
+    };
+    let (mut paired, mut unpaired) = (Vec::new(), Vec::new());
+    for advert in crate::node::MdnsBrowser.browse(None) {
+        match pin_of(&advert.node.node) {
+            Some(pin) => paired.push((advert, pin)),
+            None => unpaired.push(advert),
+        }
+    }
+    Discovery { paired, unpaired }
+}
+
+fn peer(advert: &crate::node::Advert) -> ragon_advise::resolve::Peer {
+    ragon_advise::resolve::Peer { name: advert.node.name.clone(), url: advert.node.model_url(), advisor: advert.advisor }
+}
+
+fn resolve_among(found: &Discovery, env: &ragon_advise::Env, browse: &dyn Fn() -> Vec<ragon_advise::resolve::Peer>) -> Option<ragon_advise::resolve::Resolved> {
+    use ragon_advise::resolve;
+    let config = std::env::var("RAGON_ADVISOR_NODE").ok().filter(|v| !v.trim().is_empty());
+    let remembered = resolve::recall(&env.home);
+    let paired: Vec<resolve::Peer> = found.paired.iter().map(|(advert, _)| peer(advert)).collect();
+    resolve::resolve(&resolve::Inputs { config_node: config.as_deref(), remembered: remembered.as_deref(), paired: &paired, browse })
+}
+
+/// The address, the pinned CA and the paired flag all come from ONE record: the paired node that
+/// resolves, with the pin of its own identity. Nothing of them is read from the environment, so a
+/// caller cannot pair an address with another node's CA or mark an address paired. With no paired
+/// advisor the flag is false and no CA is set: only a loopback address can then be called, and not
+/// under air-gap (AD1 F3).
+fn bind_trusted_record(env: &mut ragon_advise::Env) {
+    env.paired = false;
+    env.ca_file = None;
+    let found = discover();
+    let none = || Vec::new();
+    let Some(resolved) = resolve_among(&found, env, &none) else { return };
+    let Some((advert, pin)) = found.paired.iter().find(|(advert, _)| advert.node.name == resolved.peer.name) else { return };
+    env.url = Some(advert.node.model_url().replacen("http://", "https://", 1));
+    env.ca_file = Some(pin.clone());
+    env.paired = true;
+}
+
 /// `ragon advise --status`: the resolved advisor node and the level. `RAGON_ADVISOR_NODE` is the
 /// user's `advisor.node`, which the launcher exports; the level is the one `Env` carries.
 /// Launcher glue: the browse is the real mDNS one, so only the pure parts are tested (tests/resolve.rs).
 fn status(env: &ragon_advise::Env) -> String {
     use ragon_advise::resolve;
-    use crate::node::Browser;
-    let config = std::env::var("RAGON_ADVISOR_NODE").ok().filter(|v| !v.trim().is_empty());
-    let remembered = resolve::recall(&env.home);
-    // One bounded browse. An advertisement is unauthenticated (AD1 F1): only a node whose identity
-    // is pinned (it is paired) can be the advisor; any other advertiser is a suggestion to pair.
-    let adverts = crate::node::MdnsBrowser.browse(None);
-    let codex_home = ragon_airgapped::codex_home();
-    let is_paired = |id: &str| codex_home.as_deref().is_some_and(|home| !id.trim().is_empty() && crate::auth::pin::path(home, id).is_file());
-    let peer = |advert: &crate::node::Advert| resolve::Peer { name: advert.node.name.clone(), url: advert.node.model_url(), advisor: advert.advisor };
-    let paired: Vec<resolve::Peer> = adverts.iter().filter(|advert| is_paired(&advert.node.node)).map(peer).collect();
-    let unpaired: Vec<resolve::Peer> = adverts.iter().filter(|advert| !is_paired(&advert.node.node)).map(peer).collect();
+    let found = discover();
+    let unpaired: Vec<resolve::Peer> = found.unpaired.iter().map(peer).collect();
     let browse = || unpaired.clone();
-    let inputs = resolve::Inputs { config_node: config.as_deref(), remembered: remembered.as_deref(), paired: &paired, browse: &browse };
-    let resolved = resolve::resolve(&inputs);
+    let resolved = resolve_among(&found, env, &browse);
     if let Some(found) = &resolved {
         resolve::remember(&env.home, &found.peer.name);
     }
-    let suggestion = if resolved.is_none() { resolve::suggest(&inputs) } else { None };
+    let suggestion = if resolved.is_none() { unpaired.iter().find(|p| p.advisor).cloned() } else { None };
     resolve::status_with(resolved.as_ref(), env.level, suggestion.as_ref())
 }
 

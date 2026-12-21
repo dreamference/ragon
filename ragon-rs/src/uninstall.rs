@@ -455,7 +455,7 @@ mod platform {
             plan.push(version.display().to_string());
         }
         match &record {
-            Some((_, Some(app))) => println!("Kept: the desktop app, {} (move it to the Trash to remove it).", app.display()),
+            Some((_, Some(app))) => println!("{}", kept_app_line(app)),
             Some((file, None)) => plan.push(format!("{} (the record of a desktop app that is gone)", file.display())),
             None => {}
         }
@@ -535,6 +535,16 @@ mod platform {
 
 #[cfg(not(windows))]
 pub use platform::run_at;
+
+/// The line that names the desktop app `ragon uninstall` leaves, and how to remove it by hand.
+#[cfg(not(windows))]
+fn kept_app_line(app: &Path) -> String {
+    format!(
+        "Kept: the desktop app, {} (it has its own way out: move it to the Trash, or run: rm -rf \"{}\").",
+        app.display(),
+        app.display()
+    )
+}
 
 /// The closing lines.
 fn finish(left: &[String], bin: &Path) -> i32 {
@@ -792,6 +802,13 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn the_kept_desktop_app_is_named_with_how_to_remove_it() {
+        let line = super::kept_app_line(Path::new("/Applications/Ragon.app"));
+        assert!(line.contains("/Applications/Ragon.app") && line.contains("Trash") && line.contains("rm -rf \"/Applications/Ragon.app\""), "{line}");
+    }
+
     use super::*;
 
     /// The same pairs as tests/test_install_ps1.py, computed there in Python: the scheme is one.

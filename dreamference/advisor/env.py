@@ -20,3 +20,4 @@ class AdvisorEnv:
     system: HostSystem
     probe: LinkProbe
     keys: LinkKeys
+    manifest_sha256: str | None = None  # pinned in the build; None refuses every fetch

@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Dem never check Ragon for dis chip generation ({chip}); for now e fit use Ragon as client for one node.",
   "fc.next_node": "Install di node wit install.sh --role node (for Windows, install.ps1 -Role node).",
   "fc.next_client": "Install di client wit install.sh (abi install.ps1 for Windows) make you connect am to node wey dey your network.",
-  "fc.next_free_disk": "Komot like {disk_short_gb} GB extra space for disk before you install di node."
+  "fc.next_free_disk": "Komot like {disk_short_gb} GB extra space for disk before you install di node.",
+  "fc.cmd.install_note": "Dis commands only dey check your machine, dem no dey install anything. To install am, use di command for di install page:"
 }

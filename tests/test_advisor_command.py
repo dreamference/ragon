@@ -1,6 +1,8 @@
 """`ragon-admin advisor {setup,status,remove,text-only}` against a stub engine and injected seams."""
 
 import hashlib
+import json
+import os
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
@@ -14,6 +16,8 @@ from dreamference.advisor import (
     ManifestEntry,
     StubAdvisorEngine,
 )
+from dreamference.advisor.store import ModelStore
+from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.cli.advisor_command import AdvisorCommand
 
 TEXT = "multi-user.target"
@@ -43,6 +47,11 @@ class FakeSource:
         self.served.append(name)
         data = self.blobs[name]
         yield (b"x" + data[1:]) if name == self.corrupt else data
+
+
+def pinned() -> str:
+    """The manifest digest the build would pin for FakeSource."""
+    return ModelStore.manifest_digest(FakeSource().manifest())
 
 
 class FakeSystem:
@@ -91,6 +100,7 @@ def env(tmp_path):
         system=FakeSystem(),
         probe=FakeProbe(),
         keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
     )
 
 
@@ -114,11 +124,14 @@ def test_setup_fetches_only_its_half_and_loads_the_engine(env, capsys):
 
 def test_status_before_and_after_setup(env, capsys):
     assert run(env, "status") == 3
-    assert "not set up" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "not set up" in out and "Preview" in out
     run(env, "setup", "--half", "1", "--peer", "p")
-    capsys.readouterr()
+    out = capsys.readouterr().out
+    assert "Preview" in out and "on by default" in out and "off by default" not in out
     assert run(env, "status") == 0
     out = capsys.readouterr().out
+    assert "Advisor (Preview)" in out
     assert "half 1" in out and "model: present" in out and "text-only: yes" in out
     env.engine.fail_health = True
     assert run(env, "status") == 1
@@ -132,6 +145,7 @@ def test_a_bad_hash_stores_nothing_and_fails_setup(tmp_path, capsys):
         FakeSystem(),
         FakeProbe(),
         FakeKeys(tmp_path),
+        pinned(),
     )
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
     assert "hash" in capsys.readouterr().out
@@ -175,6 +189,7 @@ def test_a_box_already_text_only_is_left_text_only_by_remove(tmp_path):
         FakeSystem(TEXT),
         FakeProbe(),
         FakeKeys(tmp_path),
+        pinned(),
     )
     run(env, "setup", "--half", "0", "--peer", "p")
     assert env.system.sets == []
@@ -372,6 +387,7 @@ def test_setup_records_the_address_and_the_ca_the_launcher_exports(tmp_path: Pat
         system=FakeSystem(),
         probe=FakeProbe(),
         keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
     )
     assert AdvisorService(env, say=lambda _m: None).setup(0, "b") == 0
     state = AdvisorState.read(env.root)
@@ -394,6 +410,7 @@ def test_not_set_up_exports_nothing_and_status_says_so(tmp_path: Path) -> None:
         system=FakeSystem(),
         probe=FakeProbe(),
         keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
     )
     assert AdvisorService(env, say=said.append).status() == 3
     assert "not set up" in said[0]
@@ -410,6 +427,7 @@ def test_remove_clears_the_address_so_nothing_is_exported(tmp_path: Path) -> Non
         system=FakeSystem(),
         probe=FakeProbe(),
         keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
     )
     service = AdvisorService(env, say=lambda _m: None)
     service.setup(0, "b")
@@ -418,3 +436,77 @@ def test_remove_clears_the_address_so_nothing_is_exported(tmp_path: Path) -> Non
     state = AdvisorState.read(env.root)
     assert (state.installed, state.url, state.ca_file) == (False, "", "")
     assert _launcher_exports(env.root) == {}
+
+
+# ---- AD1 F5: the state file is user-writable; nothing from it reaches sudo unchecked -------------
+
+
+@pytest.mark.parametrize(
+    "bad", ["--root=/tmp/x", "-h", "graphical", "a b.target", "x.target\n--root=/", "", 7]
+)
+def test_ad1_f5_a_bad_previous_target_is_dropped_and_never_reaches_the_host(tmp_path, bad):
+    env = AdvisorEnv(
+        tmp_path / "a", StubAdvisorEngine(), FakeSource(), FakeSystem(TEXT), FakeProbe(), pinned()
+    )
+    env.root.mkdir(parents=True)
+    (env.root / "state.json").write_text(json.dumps({"installed": True, "previous_target": bad}))
+    assert AdvisorState.read(env.root).previous_target is None
+    assert run(env, "text-only", "off") == 0
+    assert env.system.sets == []
+
+
+def test_ad1_f5_a_bad_peer_is_dropped_and_the_real_host_refuses_a_bad_target(tmp_path):
+    root = tmp_path / "a"
+    root.mkdir()
+    (root / "state.json").write_text(json.dumps({"installed": True, "peer": "--peer=evil;rm"}))
+    assert AdvisorState.read(root).peer == ""
+    with pytest.raises(ValueError):
+        SystemdHost().set_default_target("--root=/tmp/x")
+    AdvisorState(installed=True, previous_target=DESKTOP, peer="spark-1").write(root)
+    assert AdvisorState.read(root).previous_target == DESKTOP
+    # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
+    if os.name == "posix":
+        assert (root / "state.json").stat().st_mode & 0o777 == 0o600
+
+
+# ---- AD1 F6: an authenticated manifest and a private exclusive temporary file --------------------
+
+
+def test_ad1_f6_a_manifest_that_is_not_the_pinned_one_fetches_nothing(tmp_path, capsys):
+    for pin in (None, "0" * 64):
+        env = AdvisorEnv(
+            tmp_path / str(pin), StubAdvisorEngine(), FakeSource(), FakeSystem(), FakeProbe(), pin
+        )
+        assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+        assert env.source.served == []
+        assert "pinned" in capsys.readouterr().out
+
+
+def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_planted_name(
+    tmp_path,
+):
+    store = ModelStore(tmp_path, pinned())
+    (tmp_path / "model").mkdir()
+    entry = FakeSource().manifest()[2]
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    (tmp_path / "model" / f".{Path(entry.name).name}.{os.getpid()}.part").symlink_to(victim)
+    (tmp_path / "model" / "common").mkdir()
+    (tmp_path / "model" / "common" / f".tok.json.{os.getpid()}.part").symlink_to(victim)
+    store.fetch(FakeSource(), 0)
+    assert victim.read_text() == "keep"
+    seen: list[int] = []
+    real = os.fdopen
+
+    def spy(fd, *a, **k):
+        seen.append(os.fstat(fd).st_mode & 0o777)
+        return real(fd, *a, **k)
+
+    import unittest.mock as mock
+
+    with mock.patch("dreamference.advisor.store.os.fdopen", spy):
+        ModelStore(tmp_path / "b", pinned()).fetch(FakeSource(), 1)
+    assert seen
+    # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
+    if os.name == "posix":
+        assert set(seen) == {0o600}

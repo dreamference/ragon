@@ -1091,7 +1091,12 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         public_names: ragon_airgapped::user_config_file()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| crate::telegram_app::front_authorities(&text))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into_iter()
+            // The internet page's names (PUBLIC_WEB PW3, PW-22), so the shared router answers to them behind
+            // the public sign-in (`public_front`).
+            .chain(crate::public_wiring::page_names(&environment.home))
+            .collect(),
         socket: app_server::socket_for(&environment.codex_home, &environment.home, &state),
         launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: app_server_log(&state, node_dir.is_some()) },
         images_dir: node_dir
@@ -1171,9 +1176,15 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
+    // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
+    let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
+        eprintln!("The public sign-in is not served: {reason}");
+        crate::public_wiring::Front::deny()
+    });
     let public = match crate::public_wiring::start(
         &environment.home,
         std::sync::Arc::new(server::public_airgap_on),
+        front,
     )
     .await
     {

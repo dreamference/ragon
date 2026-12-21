@@ -512,3 +512,50 @@ mod integrated_news_gate_tests {
         server.abort();
     }
 }
+
+#[cfg(test)]
+mod brave_news_error_classification_tests {
+    use super::*;
+
+    fn err(json: &str) -> EngineError {
+        BraveNews::classify_or_defer(json.as_bytes()).unwrap_err()
+    }
+
+    fn refused(json: &str) -> bool {
+        matches!(err(json), EngineError::Refused { retry_after: None })
+    }
+
+    #[test]
+    fn refusal_statuses_and_codes_suspend_and_the_substring_rules_catch_unlisted_codes() {
+        for status in [401, 402, 403, 429] {
+            assert!(refused(&format!(
+                r#"{{"error":{{"code":"OTHER","status":{status}}}}}"#
+            )));
+        }
+        for code in [
+            "token_invalid",
+            "Forbidden",
+            "PLAN_LIMIT_REACHED",
+            "hourly_rate_limit",
+            "quota_exceeded",
+        ] {
+            assert!(
+                refused(&format!(r#"{{"error":{{"code":"{code}"}}}}"#)),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_errors_report_the_code_and_a_blank_code_reads_as_unknown() {
+        match err(r#"{"error":{"code":"BAD_QUERY","status":422}}"#) {
+            EngineError::Parse(m) => assert_eq!(m, "brave.news API error (BAD_QUERY)"),
+            other => panic!("{other:?}"),
+        }
+        match err(r#"{"error":{"code":"","status":500}}"#) {
+            EngineError::Parse(m) => assert_eq!(m, "brave.news API error (unknown)"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(err("{"), EngineError::Parse(_)));
+    }
+}

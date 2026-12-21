@@ -188,7 +188,7 @@ def test_every_refusal_key_has_its_text():
 
 
 def test_keygen_executable_is_plain_ssh_keygen_off_windows(monkeypatch):
-    monkeypatch.setattr(root_ticket, "WINDOWS_OS", "nt")
+    monkeypatch.setattr(root_ticket, "WINDOWS_OS", "not-this-os")
     monkeypatch.setattr(root_ticket.shutil, "which", lambda _name: "/should/not/be/used")
     assert RootTicket.keygen_executable() == "ssh-keygen"
 

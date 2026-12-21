@@ -3,6 +3,8 @@
 import base64
 import json
 
+import pytest
+
 from dreamference.vllm_server.model_gate_compat import ModelGateCompat as Compat
 
 
@@ -92,3 +94,9 @@ def test_cors_preflight_adds_methods_only_when_asked() -> None:
     pre = dict(Compat.cors_headers("app://-", allowed, preflight=True))
     assert "DELETE" in pre["Access-Control-Allow-Methods"]
     assert pre["Access-Control-Max-Age"] == "600"
+
+
+@pytest.mark.xfail(strict=True, reason="bool is an int: JSON true sets both windows to True")
+def test_model_info_ignores_a_json_boolean_window() -> None:
+    info = Compat.model_info("m", {"max_model_len": True}, 1)
+    assert "context_window" not in info and "max_context_window" not in info

@@ -125,6 +125,10 @@ const PROTECTED: &[(&str, &str)] = &[
     ("POST", "/forge/user/logout"),
     ("GET", "/healthz"),
     ("POST", "/api/upload?thread=t&kind=file"),
+    ("POST", "/api/projects/folder"),
+    ("DELETE", "/api/projects/folder?folder=/tmp"),
+    ("GET", "/api/projects/own?folder=/tmp"),
+    ("POST", "/api/projects/file?folder=/tmp&path=a.txt"),
     ("POST", "/api/transcribe"),
     ("GET", "/api/apps"),
     ("GET", "/api/airgapped"),
@@ -248,6 +252,39 @@ async fn a_login_link_works_once() {
     let (status, headers, _) = call(&server, request("GET", &format!("/login?code={code}&bridge=1")).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(headers.get(header::SET_COOKIE).is_none());
+}
+
+/// Audit row 73: the shared sidecar conformance set's `web` cases (`vectors/signed-out-web.json`, kept equal to it by tests/test_sidecar_conformance_web.py) is replayed against the real
+/// router, not the Python stand-in: the signed-out front page, every route to a sidecar and a
+/// request from another site must each get the recorded status, text and headers.
+#[tokio::test]
+async fn the_recorded_signed_out_answers_are_what_the_real_router_gives() {
+    let data: Value = serde_json::from_str(include_str!("../vectors/signed-out-web.json")).unwrap();
+    let cases = data["cases"].as_array().unwrap();
+    assert!(cases.len() >= 8, "the recorded set shrank to {}", cases.len());
+    let scratch = scratch("signed-out-conformance");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    for case in cases {
+        let (method, path) = (case["method"].as_str().unwrap(), case["path"].as_str().unwrap());
+        let body = Body::from(case["raw_body"].as_str().unwrap_or("").to_string());
+        let mut builder = request(method, path);
+        for (name, value) in case["headers"].as_object().into_iter().flatten() {
+            builder = builder.header(name.as_str(), value.as_str().unwrap());
+        }
+        let (status, headers, text) = call(&server, builder.body(body).unwrap()).await;
+        let name = case["name"].as_str().unwrap();
+        assert_eq!(status.as_u16() as u64, case["status"].as_u64().unwrap(), "{name}: {text}");
+        if let Some(expected) = case["text"].as_str() {
+            assert_eq!(text.trim(), expected, "{name}");
+        }
+        for needle in case["text_has"].as_array().into_iter().flatten() {
+            assert!(text.contains(needle.as_str().unwrap()), "{name}: no {needle} in the page");
+        }
+        for (header, part) in case["response_headers"].as_object().into_iter().flatten() {
+            let got = headers.get(header.as_str()).and_then(|v| v.to_str().ok()).unwrap_or("");
+            assert!(got.contains(part.as_str().unwrap()), "{name}: {header} is {got:?}, expected {part}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -397,6 +434,58 @@ async fn uploads_go_to_an_ask_threads_folder_within_the_caps() {
     // Not an Ask thread: no folder of the user's is ever written.
     let (status, _, _) = call(&server, upload("/api/upload?thread=thr-other&name=a.txt&kind=file".into(), b"x".to_vec())).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The New project dialog's routes (project_folders.rs): a project's own folder from its name, a
+/// second of the name refused, files only into this account's project folders and never outside them.
+#[tokio::test]
+async fn a_new_project_gets_its_own_folder_and_files_go_only_into_it() {
+    let scratch = scratch("projects");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"u-1","username":"ann"}"#).unwrap();
+    let send = |method: &str, uri: String, body: Vec<u8>| {
+        request(method, &uri).header(header::ORIGIN, ORIGIN).header(header::COOKIE, &cookie).body(Body::from(body)).unwrap()
+    };
+    let (status, _, body) = call(&server, send("POST", "/api/projects/folder".into(), br#"{"name":"Web Site"}"#.to_vec())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let folder = serde_json::from_str::<Value>(&body).unwrap()["path"].as_str().unwrap().to_string();
+    assert!(folder.ends_with("/ragon-projects/ann/web-site"), "{folder}");
+    let (status, _, body) = call(&server, send("POST", "/api/projects/folder".into(), br#"{"name":"web site"}"#.to_vec())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("You already have a project called web site."), "{body}");
+    let encoded = |text: &str| text.replace('/', "%2F").replace(' ', "%20");
+    let (status, _, body) = call(&server, send("POST", format!("/api/projects/file?folder={}&path=src%2Fmain.rs", encoded(&folder)), b"fn main() {}".to_vec())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(std::fs::read(PathBuf::from(&folder).join("src/main.rs")).unwrap(), b"fn main() {}");
+    for bad in ["..%2Fescape.txt", "%2Fetc%2Fx", ".git%2Fconfig"] {
+        let (status, _, body) = call(&server, send("POST", format!("/api/projects/file?folder={}&path={bad}", encoded(&folder)), b"x".to_vec())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    assert!(!PathBuf::from(&folder).parent().unwrap().join("escape.txt").exists());
+    let big = vec![0u8; (ragon_web_server::project_folders::FILE_LIMIT + 1) as usize];
+    let (status, _, _) = call(&server, send("POST", format!("/api/projects/file?folder={}&path=big.bin", encoded(&folder)), big)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(!PathBuf::from(&folder).join("big.bin").exists());
+    // Another account's project and any other folder are never this account's.
+    let theirs = ragon_web_server::project_folders::create(&server.config.codex_home, "bob", "secret").unwrap();
+    for other in [theirs.to_string_lossy().into_owned(), scratch.dir.to_string_lossy().into_owned()] {
+        let (status, _, _) = call(&server, send("POST", format!("/api/projects/file?folder={}&path=a.txt", encoded(&other)), b"x".to_vec())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{other}");
+        let (_, _, body) = call(&server, send("GET", format!("/api/projects/own?folder={}", encoded(&other)), Vec::new())).await;
+        assert!(body.contains(r#""own":false"#), "{body}");
+        let (status, _, _) = call(&server, send("DELETE", format!("/api/projects/folder?folder={}", encoded(&other)), Vec::new())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{other}");
+    }
+    assert!(!theirs.join("a.txt").exists() && theirs.is_dir());
+    // A folder with files in it is never taken back; an empty one is.
+    let (_, _, body) = call(&server, send("DELETE", format!("/api/projects/folder?folder={}", encoded(&folder)), Vec::new())).await;
+    assert!(body.contains(r#""removed":false"#), "{body}");
+    let (_, _, body) = call(&server, send("POST", "/api/projects/folder".into(), br#"{"name":"empty"}"#.to_vec())).await;
+    let empty = serde_json::from_str::<Value>(&body).unwrap()["path"].as_str().unwrap().to_string();
+    let (_, _, body) = call(&server, send("DELETE", format!("/api/projects/folder?folder={}", encoded(&empty)), Vec::new())).await;
+    assert!(body.contains(r#""removed":true"#) && !PathBuf::from(&empty).exists(), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -839,6 +928,9 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("POST", "/api/transcribe", "/api/transcribe"),
     ("POST", "/api/docs/{action}", "/api/docs/add"),
     ("POST", "/api/night/add", "/api/night/add"),
+    ("POST", "/api/projects/folder", "/api/projects/folder"),
+    ("DELETE", "/api/projects/folder", "/api/projects/folder?folder=/tmp"),
+    ("POST", "/api/projects/file", "/api/projects/file?folder=/tmp&path=a.txt"),
     ("POST", "/api/bridge/conversation", "/api/bridge/conversation"),
     ("POST", "/api/telegram/check", "/api/telegram/check"),
     ("POST", "/api/telegram/launch-pair", "/api/telegram/launch-pair"),
@@ -2051,4 +2143,94 @@ async fn a_lan_server_accepts_bonjour_local_hosts_to_auth_and_refuses_foreign_ho
             assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "GET {uri} with foreign Host: {foreign}");
         }
     }
+}
+
+/// Runs `static/bridge.js` as the Telegram Mini App page against the server on `port` and returns
+/// what it did (tests/bridge_page_driver.js: real HTTP with the page's Host and Origin and a cookie
+/// jar). None when Node is not installed, unless CI or RAGON_REQUIRE_NODE is set: there a missing
+/// Node fails the test rather than skipping it.
+async fn run_bridge_page(port: u16, init_data: &str, cookie: &str, expected: &str) -> Option<Value> {
+    let found = tokio::process::Command::new("node").arg("--version").output().await;
+    if !found.as_ref().is_ok_and(|out| out.status.success()) {
+        assert!(
+            std::env::var_os("CI").is_none() && std::env::var_os("RAGON_REQUIRE_NODE").is_none(),
+            "node is required to run the Mini App page and was not found"
+        );
+        return None;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = tokio::process::Command::new("node")
+        .arg(root.join("tests/bridge_page_driver.js"))
+        .arg(root.join("static/bridge.js"))
+        .arg(port.to_string())
+        .arg("node.example.ts.net")
+        .arg(init_data)
+        .arg("")
+        .arg(cookie)
+        .arg(expected)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    Some(serde_json::from_str(text.trim().lines().last().unwrap()).unwrap())
+}
+
+/// Audit row 124: the page's own script, run in Node, checks its Telegram launch over real HTTP
+/// against the real server (Host, Origin, the cookie jar and the status codes are the server's, not
+/// a stand-in's): a signed-in paired user connects, an unknown user is told why, a signed-out page
+/// gets the 401 and leaves the sign-in form alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mini_app_page_checks_its_launch_over_real_http() {
+    let scratch = scratch("tgpage");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut config = config(&scratch.dir, port, Vec::new());
+    config.public_names = vec!["node.example.ts.net".to_string()];
+    let chat = config.codex_home.join("chat");
+    std::fs::create_dir_all(&chat).unwrap();
+    std::fs::write(chat.join("telegram.json"), r#"{"token":"7:tok","consented":1,"users":[42]}"#).unwrap();
+    let server = Server::new(config).unwrap();
+    let cookie = sign_in(&server).await;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = server::router(server.clone());
+    let serving = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .with_graceful_shutdown(async { let _ = stopped.await; })
+            .await
+    });
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let steps = |page: &Value| -> Vec<(String, String, u64, bool)> {
+        page["fetches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["method"].as_str().unwrap().to_string(), f["url"].as_str().unwrap().to_string(), f["status"].as_u64().unwrap(), f["sentCookie"].as_bool().unwrap()))
+            .collect()
+    };
+
+    // A signed-in, paired user: one POST to the launch check, answered 200 with the cookie sent, then the socket.
+    let init = telegram_launch("7:tok", 42, now);
+    let Some(page) = run_bridge_page(port, &init, &cookie, "connected").await else {
+        eprintln!("node is not installed: the Mini App page was not run");
+        return;
+    };
+    assert_eq!(steps(&page), vec![("POST".into(), "/api/telegram/check".into(), 200, true)], "{page}");
+    assert_eq!(page["sockets"], 1, "{page}");
+
+    // A Telegram user the bot does not know is refused by the server, and the page says why.
+    let stranger = telegram_launch("7:tok", 43, now);
+    let refused = run_bridge_page(port, &stranger, &cookie, "refused").await.unwrap();
+    assert_eq!(steps(&refused), vec![("POST".into(), "/api/telegram/check".into(), 200, true)], "{refused}");
+    assert_eq!(refused["sockets"], 0, "{refused}");
+    assert!(refused["body"].as_str().unwrap().contains("not paired"), "{refused}");
+
+    // Signed out: the server answers 401 and the page neither connects nor covers the sign-in form.
+    let out = run_bridge_page(port, &init, "", "signedout").await.unwrap();
+    assert_eq!(steps(&out), vec![("POST".into(), "/api/telegram/check".into(), 401, false)], "{out}");
+    assert_eq!(out["sockets"], 0, "{out}");
+    assert!(out["body"].is_null(), "{out}");
+
+    let _ = stop.send(());
+    let _ = serving.await;
 }
