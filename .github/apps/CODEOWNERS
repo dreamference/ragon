@@ -880,3 +880,6 @@
 /tests/test_remote_public_web_admin_branches.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_store_write_failure.py @dreamference/models @dreamference/nodes
 /dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
+/tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_web_timer.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_acme_http.py @dreamference/nodes @dreamference/security
