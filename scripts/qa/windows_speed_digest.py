@@ -8,9 +8,9 @@ total tokens/s, higher is better).
 Only two reports of the same box and the same prompt set are compared. A bar that is missing,
 not a positive finite number, or whose reports do not match is shown as UNMEASURED with its reason,
 never as a pass. A bar worse than the previous night by MORE than 5 % is flagged; exactly 5 % is
-not (exact decimal arithmetic, no float rounding). Reads stored files only; decimals are read exactly. A missing file or a stored null leaves
+not (exact decimals, no float rounding). Reads stored files only. A missing file or a stored null leaves
 every bar UNMEASURED. Both the flat form above and the #313 record of scripts/decode_speed.py
-(``machine_id``, ``prompts_sha256``, bars ``ttft_long_s`` / ``steady_tok_s`` / ``concurrent_tok_s``
+(``machine_id``, ``prompts_sha256``, bars ``ttft_long_s``, ``steady_tok_s``, ``concurrent_tok_s``
 as maps) are read; a map is compared on its largest key both nights share and the digest shows it.
 
 Usage: ``python3 scripts/qa/windows_speed_digest.py [--check] PREVIOUS.json CURRENT.json``;
@@ -41,7 +41,7 @@ BARS: Final = {
 IDENTITY: Final = (("box", "machine_id"), ("prompt_set", "prompts_sha256"))
 
 
-def _positive(value: Any) -> Fraction | None:
+def _positive(value: object) -> Fraction | None:
     """Exact fraction of a positive finite JSON number (a Decimal keeps its written digits)."""
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return None
@@ -54,7 +54,7 @@ def _positive(value: Any) -> Fraction | None:
     return Fraction(str(value))
 
 
-def _identity(report: dict[str, Any], flat: str, nested: str) -> Any:
+def _identity(report: dict[str, Any], flat: str, nested: str) -> object:
     """The box or prompt-set identity from the flat keys or from the #313 record's keys."""
     return report.get(flat) or report.get(nested)
 
@@ -99,7 +99,7 @@ def _pick(previous: dict[str, Any], current: dict[str, Any], bar: str):
     return _positive(old), _positive(new), None, None
 
 
-def compare(previous: Any, current: Any) -> list[dict[str, Any]]:
+def compare(previous: object, current: object) -> list[dict[str, Any]]:
     """One row per bar: status ok|FLAG|UNMEASURED, change_percent (worse is positive), reason.
 
     A report that is not an object (a missing file, a stored null) leaves every bar UNMEASURED.
@@ -146,7 +146,7 @@ def compare(previous: Any, current: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def digest_line(previous: Any, current: Any) -> str:
+def digest_line(previous: object, current: object) -> str:
     """The one nightly line: each bar with its change, or UNMEASURED and why."""
     parts = []
     for row in compare(previous, current):
@@ -164,7 +164,7 @@ def digest_line(previous: Any, current: Any) -> str:
     return head + ": " + "; ".join(parts)
 
 
-def _load(path: Path) -> Any:
+def _load(path: Path) -> object:
     """The stored report with decimals kept exact, or None when the file is missing or not JSON."""
     try:
         return json.loads(
