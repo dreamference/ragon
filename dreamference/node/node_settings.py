@@ -25,6 +25,7 @@ NODE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
 MAX_ROLE_JSON_DEPTH: Final[int] = 32
 DISPLAY_NAME_RECORD: Final[str] = "display-name"
 DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
+NODE_JOIN_CODE: Final[str] = "node_join_code"
 # Whether the node advertises the accounts service (`[accounts] enabled`). On from 0.9.9, so the
 # launcher asks for a sign-in; 0.9.8 shipped it off.
 DEFAULT_ACCOUNTS_ENABLED: Final[bool] = True
@@ -213,6 +214,15 @@ class NodeSettings:
     def set_pinned_primary(cls, node_id: str) -> None:
         """Makes this node a secondary of the primary with `node_id`."""
         cls._write({"auth": None, "primary": node_id})
+
+    @classmethod
+    def features(cls) -> dict[str, bool]:
+        """List the node's opt-in capabilities from the user configuration."""
+        from dreamference.config.config_path_resolver import ConfigPathResolver
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        settings = NightShiftSettings.read_table(ConfigPathResolver.user_path(), section="features")
+        return {NODE_JOIN_CODE: settings.get(NODE_JOIN_CODE) is True}
 
     @classmethod
     def auth_enforce(cls) -> bool:
