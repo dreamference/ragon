@@ -350,34 +350,111 @@ def test_the_scalar_digest_output_is_gone_raw_arms_are_the_nightly_input(capsys)
 CONSUMER = ROOT / "scripts" / "qa" / "windows_speed_digest.py"
 
 
+def request_rows(first_word, writing, sessions, long_row=True, four=True):
+    """Recorded-style bench request rows (as bench.py writes them) with the given three bars."""
+    rows = []
+    for rep in range(3):
+        rows.append({"id": f"cold-1024-r{rep}", "ttft": first_word / 10})
+        if long_row:
+            rows.append({"id": f"cold-32768-r{rep}", "ttft": first_word})
+        rows.append(
+            {
+                "id": "code-01",
+                "rep": rep,
+                "rows": "decode",
+                "usage": {"completion_tokens": 101},
+                "decode_s": 100 / writing,
+            }
+        )
+        for count in (2, 4) if four else (2,):
+            for i in range(count):
+                rows.append(
+                    {
+                        "id": f"sess-{count}-{i}",
+                        "sessions": count,
+                        "rep": rep,
+                        "t_send": 0.0,
+                        "t_total": 100 * count / sessions,
+                        "usage": {"completion_tokens": 100},
+                    }
+                )
+    return rows
+
+
+def raw_arm(tmp_path, name, **figures):
+    """An arm file whose bars come out of the producer (`bars_from_rows`), not a hand-built dict."""
+    record = arm(name)
+    record["bars"] = decode_speed.bars_from_rows(request_rows(**figures))
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(record))
+    return str(path)
+
+
+def _verdicts(stdout):
+    """{bar label: 'ok' | 'FLAG' | 'UNMEASURED'} from the digest line."""
+    found = {}
+    for part in stdout.split(": ", 1)[1].strip().split("; "):
+        label = part.split(" [")[0].split(" UNMEASURED")[0]
+        found[label] = next(w for w in ("UNMEASURED", "FLAG", "ok") if w in part)
+    return found
+
+
+def test_the_producers_bars_come_out_of_request_rows():
+    bars = decode_speed.bars_from_rows(request_rows(10.0, 50.0, 80.0))
+    assert bars["ttft_long_s"] == {"1024": 1.0, "32768": 10.0}
+    assert bars["steady_tok_s"] == {"all": 50.0}
+    assert bars["concurrent_tok_s"] == {"2": 80.0, "4": 80.0}
+
+
 @pytest.mark.skipif(not CONSUMER.exists(), reason="the #314 digest script is not on this branch")
-def test_raw_arms_run_through_the_real_nightly_digest_cli(tmp_path):
-    """The producer's arm records are the digest's input: matched rows compare, others do not."""
+def test_producer_arms_run_through_compare_and_the_real_nightly_digest_cli(tmp_path, capsys):
+    """Producer output -> `--compare` and the #314 CLI on the same files, bar by bar."""
 
-    def night(name, first_word, writing, sessions_rate, row="32768"):
-        record = arm(name, first_word, writing, sessions_rate)
-        record["date"] = "2026-12-21"
-        record["bars"]["ttft_long_s"] = {row: first_word}
-        record["bars"]["concurrent_tok_s"] = {"4": sessions_rate}
-        path = tmp_path / f"{name}.json"
-        path.write_text(json.dumps(record))
-        return str(path)
-
-    def run(*argv):
-        return subprocess.run(
-            [sys.executable, str(CONSUMER), *argv],
+    def digest(*files):
+        out = subprocess.run(
+            [sys.executable, str(CONSUMER), *files, "--check"],
             capture_output=True,
             text=True,
             check=False,
         )
+        return out.returncode, _verdicts(out.stdout)
 
-    before, same = night("a", 50, 80, 90), night("b", 50, 80, 90)
-    worse = night("c", 80, 60, 50)
-    other_row = night("d", 50, 80, 90, row="1024")
-    assert "UNMEASURED" not in run(before, same, "--check").stdout
-    regressed = run(before, worse, "--check")
-    assert regressed.returncode == 1 and "FLAG" in regressed.stdout
-    mismatched = run(before, other_row, "--check")
-    assert mismatched.returncode == 0 and "UNMEASURED" in mismatched.stdout
-    improved = run(worse, before, "--check")
-    assert improved.returncode == 0 and "FLAG" not in improved.stdout
+    base = raw_arm(tmp_path, "base", first_word=10.0, writing=80.0, sessions=90.0)
+    same = raw_arm(tmp_path, "same", first_word=10.0, writing=80.0, sessions=90.0)
+    worse = raw_arm(tmp_path, "worse", first_word=14.0, writing=60.0, sessions=50.0)
+    assert digest(base, same) == (0, {"first word": "ok", "writing": "ok", "sessions": "ok"})
+    code, got = digest(base, worse)
+    assert code == 1 and got == {"first word": "FLAG", "writing": "FLAG", "sessions": "FLAG"}
+    assert digest(worse, base)[0] == 0 and set(digest(worse, base)[1].values()) == {"ok"}
+    # one bar at a time: only the named bar is flagged
+    for field, bar in (
+        ("first_word", "first word"),
+        ("writing", "writing"),
+        ("sessions", "sessions"),
+    ):
+        figures = {"first_word": 10.0, "writing": 80.0, "sessions": 90.0}
+        figures[field] *= 2.0 if field == "first_word" else 0.5
+        one = raw_arm(tmp_path, f"one-{field}", **figures)
+        code, got = digest(base, one)
+        assert code == 1 and got[bar] == "FLAG"
+        assert {k for k, v in got.items() if v == "FLAG"} == {bar}
+    # the selected long-prompt row or four-session row missing on one night: only that bar
+    no_long = raw_arm(
+        tmp_path, "nolong", first_word=10.0, writing=80.0, sessions=90.0, long_row=False
+    )
+    no_four = raw_arm(tmp_path, "nofour", first_word=10.0, writing=80.0, sessions=90.0, four=False)
+    assert digest(base, no_long)[1] == {
+        "first word": "UNMEASURED",
+        "writing": "ok",
+        "sessions": "ok",
+    }
+    assert digest(base, no_four)[1] == {
+        "first word": "ok",
+        "writing": "ok",
+        "sessions": "UNMEASURED",
+    }
+    # the same files through --compare: a different row set is refused (exit 2), a loss is exit 1
+    assert decode_speed.main(["--compare", base, no_long]) == 2
+    assert decode_speed.main(["--compare", base, same]) == 0
+    assert decode_speed.main(["--compare", worse, base]) == 1
+    capsys.readouterr()
