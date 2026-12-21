@@ -154,10 +154,12 @@ export interface Turn {
   withheld?: boolean;
   cut?: boolean;
   proposal?: ProposalState;
+  cancelledByServer?: boolean;
   outcome?: string;
   /** Where the question was asked: a proposal is valid only for this area and node. */
-  area: string;
+  area: AskContext["area"];
   node: string;
+  continuation?: boolean;
 }
 
 export type Notice =
@@ -175,6 +177,7 @@ export class AskSession {
   private turns: Turn[] = [];
   private notice?: Notice;
   private controller?: AbortController;
+  private nextReview?: { turn: Turn; context: AskContext };
   private sent: number[] = [];
   private nextId = 1;
   private listeners = new Set<() => void>();
@@ -237,21 +240,31 @@ export class AskSession {
     this.sent.push(now);
     const turn: Turn = { id: this.nextId++, words, area: context.area, node: context.node };
     const history = this.history();
-    const card = this.turns.find(item => item.proposal === "open");
+    const card = this.turns.find(item => item.proposal === "open" && item.area === context.area && item.node === context.node);
     const pendingReview = card?.reply?.kind === "proposal" ? card.reply.proposal.review?.id : undefined;
+    this.start(turn, { ...context, history, pendingReview: pendingReview ?? "none" });
+    return "sent";
+  }
+
+  private start(turn: Turn, context: AskContext): void {
     this.turns.push(turn);
     this.notice = undefined;
     const controller = new AbortController();
     this.controller = controller;
     this.changed();
-    this.inflight = this.request(turn, words, { ...context, history, pendingReview: pendingReview ?? "none" }, controller);
-    return "sent";
+    this.inflight = this.request(turn, turn.words, context, controller);
   }
 
   private inflight: Promise<void> = Promise.resolve();
 
   /** Resolves when no request is in flight. */
-  idle(): Promise<void> { return this.inflight; }
+  async idle(): Promise<void> {
+    let current: Promise<void>;
+    do {
+      current = this.inflight;
+      await current;
+    } while (current !== this.inflight);
+  }
 
   private async request(turn: Turn, words: string, context: AskContext, controller: AbortController): Promise<void> {
     let reply: AskReply | { kind: "failed" };
@@ -262,12 +275,21 @@ export class AskSession {
     }
     if (controller.signal.aborted) return;
     this.controller = undefined;
-    this.settle(turn, reply);
+    this.settle(turn, reply, context.pendingReview);
     this.trim();
-    this.changed();
+    if (!this.continueReview()) this.changed();
   }
 
-  private settle(turn: Turn, reply: AskReply | { kind: "failed" }): void {
+  private continueReview(): boolean {
+    const next = this.nextReview;
+    if (!next || this.controller) return false;
+    this.nextReview = undefined;
+    if (this.turns.some(turn => turn.proposal === "open")) return false;
+    this.start(next.turn, next.context);
+    return true;
+  }
+
+  private settle(turn: Turn, reply: AskReply | { kind: "failed" }, pendingReview?: string): void {
     if (reply.kind === "throttled") {
       this.notice = { kind: "throttled", seconds: Math.max(1, Math.ceil(reply.retryAfterMs / 1000)) };
     }
@@ -283,9 +305,23 @@ export class AskSession {
     // Only a newer proposal supersedes it (one review confirmable at a time), or the administrator's request to
     // drop it, which the answering route marks `dismiss` (row 59).
     const supersedes = turn.reply.kind === "proposal" && !turn.withheld;
-    const dismisses = turn.reply.kind === "answer" && turn.reply.dismiss === true;
-    if (supersedes || dismisses) {
+    const answer = turn.reply.kind === "answer" ? turn.reply : undefined;
+    // A lost response may have interrupted this review on the server. An explicit rejection leaves it intact.
+    const withdrawn = answer?.withdrawnFollowUp ?? (reply.kind === "failed" ? pendingReview : undefined);
+    if (supersedes || (answer?.dismiss && !withdrawn)) {
       for (const other of this.turns) if (other !== turn && other.proposal === "open") other.proposal = "discarded";
+    }
+    if (withdrawn) {
+      for (const other of this.turns) {
+        const review = other.reply?.kind === "proposal" ? other.reply.proposal.review : undefined;
+        if (review?.id !== withdrawn) continue;
+        review.hasNext = false;
+        if (answer?.dismiss && (other.proposal === "open" || other.proposal === "stale")) {
+          other.cancelledByServer = true;
+          other.proposal = "discarded";
+        }
+      }
+      if (this.nextReview?.context.afterReview === withdrawn) this.nextReview = undefined;
     }
     if (turn.reply.kind === "proposal") turn.proposal = turn.withheld ? "discarded" : "open";
   }
@@ -312,18 +348,36 @@ export class AskSession {
         any = true;
       }
     }
+    const next = this.nextReview?.turn;
+    if (next && (next.area !== area || next.node !== node)) this.nextReview = undefined;
+    const pending = this.turns.at(-1);
+    if (pending?.continuation && !pending.reply && (pending.area !== area || pending.node !== node)) {
+      this.controller?.abort();
+      this.controller = undefined;
+      this.turns.pop();
+      any = true;
+    }
     if (any) this.changed();
   }
 
-  setProposal(id: number, state: Exclude<ProposalState, "open">, outcome?: string): void {
+  setProposal(id: number, state: Exclude<ProposalState, "open">, outcome?: string,
+    advance?: Pick<AskContext, "locale" | "nodeName">): void {
     const turn = this.turns.find(item => item.id === id);
     if (!turn || turn.proposal === undefined || turn.proposal === "done") return;
     // A submitted change always records its result, even if the page changed while it ran.
     if (state !== "done" && turn.proposal !== "open") return;
+    const wasOpen = turn.proposal === "open";
     turn.proposal = state;
     // The page's result stays on the card; it is never part of the history the model reads.
     if (outcome !== undefined) turn.outcome = outcome;
-    this.changed();
+    const review = turn.reply?.kind === "proposal" ? turn.reply.proposal.review : undefined;
+    if (advance && wasOpen && review?.hasNext) {
+      this.nextReview = {
+        turn: { id: this.nextId++, area: turn.area, node: turn.node, words: turn.words, continuation: true },
+        context: { ...advance, area: turn.area, node: turn.node, afterReview: review.id, history: [] },
+      };
+    }
+    if (!this.continueReview()) this.changed();
   }
 
   /** The open proposal of a turn, if it is still the one the administrator may confirm. */
@@ -338,6 +392,7 @@ export class AskSession {
   dispose(): void {
     this.controller?.abort();
     this.controller = undefined;
+    this.nextReview = undefined;
     this.turns = [];
     this.sent = [];
     this.notice = undefined;

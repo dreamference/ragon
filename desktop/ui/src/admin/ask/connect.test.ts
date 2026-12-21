@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectAdmin, webAdminMessage } from "../production";
 import { connectAsk, type AdminSend } from "./connect";
+import { AskSession } from "./session";
 
 const NODE = "11111111-1111-4111-8111-111111111111";
 const TICKET = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -15,7 +16,7 @@ async function connect(answer: (message: Message) => Reply) {
   const seen: Message[] = [];
   const send: AdminSend = async message => {
     if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }] } };
-    if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" } } } };
+    if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" }, "node.group.remove": { risk: "risky" } } } };
     seen.push(message);
     return answer(message);
   };
@@ -50,6 +51,37 @@ describe("production Ask ports (connect.ts)", () => {
       .toEqual({ summary: "User removed." });
     expect(seen.map(message => message.type)).toEqual(["admin/v1/askAdmin", "admin/v1/askReview", "admin/run"]);
     expect(seen[2]).toMatchObject({ type: "admin/run", action: "node.user.remove", node: NODE, ask: TICKET, confirm: "ana" });
+  });
+
+  it("binds the group ticket to its review and requests the wipe only after an acknowledged discard", async () => {
+    const words = "Remove this group, then wipe this node.";
+    const expiresAt = "2026-12-20T17:00:00Z";
+    const { seen, ports } = await connect(message => {
+      if (message.type === "admin/v1/askReview") return { status: 409, body: { refused: "ask_order" } };
+      if (message.type === "admin/v1/askCancel") return { status: 200, body: { cancelled: true, state: "cancelled" } };
+      const review = message.afterReview === TICKET
+        ? { id: "second", expiresAt, action: "node.remove", inputs: { name: "attic", wipe: true }, hasNext: false }
+        : { id: TICKET, expiresAt, action: "node.group.remove", inputs: { group: "eng" }, hasNext: true };
+      return { status: 200, body: { summary: "Review it.", referenceIds: [], review: { ...review, node: NODE } } };
+    });
+    const session = new AskSession(ports.answer);
+    session.send(words, context);
+    await session.idle();
+    const [first] = session.snapshot().turns;
+    const proposal = session.openProposal(first.id)!;
+    expect(proposal.action).toBe("node.group.remove");
+    expect(seen).toHaveLength(1);
+    await ports.actions!.review(proposal, words);
+    expect(seen[1]).toMatchObject({ type: "admin/v1/askReview", reviewId: TICKET });
+    await ports.actions!.cancel!({ ticket: TICKET });
+    session.setProposal(first.id, "discarded", undefined, context);
+    session.setProposal(first.id, "discarded", undefined, context);
+    await session.idle();
+    expect(seen).toHaveLength(4);
+    expect(seen[3]).toMatchObject({ type: "admin/v1/askAdmin", afterReview: TICKET, question: words });
+    const [, second] = session.snapshot().turns;
+    expect(second.continuation).toBe(true);
+    expect(session.openProposal(second.id)?.action).toBe("node.remove");
   });
 
   it("reads the reference page by page and hands a busy model's Retry-After to the box", async () => {

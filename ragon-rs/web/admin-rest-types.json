@@ -1765,6 +1765,9 @@
                 "id": {
                   "type": "string"
                 },
+                "hasNext": {
+                  "type": "boolean"
+                },
                 "expiresAt": {
                   "type": "string"
                 },

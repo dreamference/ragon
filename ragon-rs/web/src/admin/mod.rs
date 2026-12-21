@@ -1723,10 +1723,11 @@ async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, o
 /// confirms it with its own typed confirmation. Nothing runs here.
 async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
     let deadline = tokio::time::Instant::now() + ask::ANSWER_BUDGET;
-    let ask::Asked { node, page, focus: control, row, words, pending_review } = match ask::question_of(bytes) {
+    let ask::Asked { node, page, focus: control, row, words, pending_review, after_review } = match ask::question_of(bytes) {
         Ok(fields) => fields,
         Err(refused) => return refused,
     };
+    let session = ask::session_of(headers);
     let now = server.admin.clock.now();
     let fleet = server.admin.parts().fleet;
     let primary = fleet.primary();
@@ -1741,7 +1742,26 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
     }
-    let session = ask::session_of(headers);
+    if let Some(id) = after_review {
+        let mut desk = server.admin.ask();
+        let available = question.page == "accounts" && ask::group_then(&question.words) == Some(ask::GroupFollowUp::Wipe)
+            && server.admin.conversations.review(&session, &caller.user_id, &id, now).is_some();
+        let review = available.then(|| {
+            desk.advance_group_then_wipe(&session, &caller.user_id, &id, &question, now)
+        }).flatten();
+        let Some(review) = review else {
+            return ask::error(409, "ask_order", "The first review must finish or be discarded before the next.", &[]);
+        };
+        let mut reply = ask::Reply {
+            status: 200,
+            body: json!({ "summary": "Review the node wipe.", "referenceIds": [], "citations": [], "review": review.wire() }),
+            retry_after: None,
+            proposal: None,
+        };
+        reply.body["review"]["hasNext"] = json!(false);
+        server.admin.conversations.remember(&session, &question.words, &ask::history_turn(&reply), Some(review));
+        return reply;
+    }
     let _ticket = match server.admin.conversations.begin(&session, &caller.user_id, std::time::Instant::now()) {
         Ok(ticket) => ticket,
         Err(ask::Throttle::InFlight) => {
@@ -1755,6 +1775,36 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             return throttled;
         }
     };
+    // Check interruptions in the staging view after Ask admission. The live review is authoritative
+    // even if the group row is gone. An open wipe only accepts explicit withdrawal in chat.
+    if question.page == "accounts"
+        && let Some(pending_id) = pending_review.as_deref()
+    {
+        let mut desk = server.admin.ask();
+        if server.admin.conversations.review(&session, &caller.user_id, pending_id, now).is_some()
+            && let Some(interruption) = desk.interrupt_wipe(&session, &caller.user_id, &question.node, pending_id, &question.words, now)
+        {
+            let ask_actions::WipeInterruption::Withdrawn { id, open } = interruption else {
+                return ask::Reply {
+                    status: 200,
+                    body: json!({ "summary": "The node wipe review is still open. Use its Confirm or Discard button.",
+                        "referenceIds": [], "citations": [], "review": null }),
+                    retry_after: None,
+                    proposal: None,
+                };
+            };
+            if open {
+                server.admin.conversations.drop_review_if(&session, &caller.user_id, &id);
+            }
+            return ask::Reply {
+                status: 200,
+                body: json!({ "summary": "The node wipe was withdrawn. Ask again to prepare a new wipe.",
+                    "referenceIds": [], "citations": [], "review": null, "withdrawnFollowUp": id, "dismiss": open }),
+                retry_after: None,
+                proposal: None,
+            };
+        }
+    }
     let checking = async {
         let row = row.as_ref()?;
         let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
@@ -1776,10 +1826,10 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),
     };
-    question.pending = match pending_review {
+    question.pending = match pending_review.as_deref() {
         // Older pages omit the field. Current pages identify their open card; its parameters always come from the node.
         None => server.admin.conversations.open_review(&session, &caller.user_id, now),
-        Some(id) => server.admin.conversations.review(&session, &caller.user_id, &id, now),
+        Some(id) => server.admin.conversations.review(&session, &caller.user_id, id, now),
     };
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
@@ -1797,13 +1847,34 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
         deadline: Some(deadline),
     };
-    let (mut reply, kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
-    if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
+    let catalogue = &server.policy.admin_actions;
+    let group_follow_up = (question.page == "accounts").then(|| ask::group_then(&question.words)).flatten();
+    let (mut reply, kept, next) = if let Some(follow_up) = group_follow_up {
+        let (reply, next) = ask::selected_group_first(reference, catalogue, &question, follow_up);
+        let kept = (reply.status == 200).then(|| ask::history_turn(&reply));
+        (reply, kept, next)
+    } else {
+        let (reply, kept) = ask::answer(&model, reference, catalogue, &question, &history).await;
+        (reply, kept, None)
+    };
+    let dismiss = reply.body.get("dismiss") == Some(&Value::Bool(true));
+    if next.is_none() && (reply.proposal.is_some() || dismiss)
+        && server.admin.ask().holds_group_then_wipe(&session, &caller.user_id, server.admin.clock.now())
+    {
+        return ask::Reply {
+            status: 200,
+            body: json!({ "summary": "Use the current review to confirm or discard it.",
+                "referenceIds": [], "citations": [], "review": null }),
+            retry_after: None,
+            proposal: None,
+        };
+    }
+    if dismiss {
         server.admin.conversations.drop_review(&session);
     }
     if reply.status == 200 {
         let review = reply.proposal.clone().map(|proposed| ask::Review {
-            id: format!("rv-{}", crate::auth::random_hex(16)),
+            id: if next.is_some() { ask_actions::new_ticket_id() } else { format!("rv-{}", crate::auth::random_hex(16)) },
             expires_at: now + ask::REVIEW_LIFETIME_S,
             user_id: caller.user_id.clone(),
             node: proposed.node,
@@ -1813,6 +1884,12 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         });
         if let Some(review) = &review {
             reply.body["review"] = review.wire();
+            if let Some(next) = next {
+                if !server.admin.ask().start_group_then_wipe(&session, review.clone(), question.node, next, now) {
+                    return ask::error(409, "ask_order", "Finish or discard the current review before preparing another.", &[]);
+                }
+                reply.body["review"]["hasNext"] = json!(true);
+            }
         }
         // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
         if let Some(said) = kept {
@@ -3651,18 +3728,21 @@ async fn run(
             let mut desk = admin.ask();
             let target_current = fleet.reviewed_node(&ticket.target).is_some_and(|node| node.name == ticket.target_name)
                 && (ticket.node == ticket.target || fleet.reviewed_node(&ticket.node).is_some());
+            let chained = ask::group_then(&ticket.words) == Some(ask::GroupFollowUp::Wipe);
+            let now = admin.clock.now();
             stale = !authorized || !target_current
-                || (is_accounts_action(&action) && fleet.primary().as_ref() != Some(&ticket.target))
+                || ((is_accounts_action(&action) || chained) && fleet.primary().as_ref() != Some(&ticket.target))
+                || (chained && admin.conversations.review(&ticket.session, &caller.user_id, id, now).is_none())
                 || (action == "fleet.run" && ask_actions::resolve_fleet_members(server, fleet, &inputs).as_ref().ok() != Some(&ticket.members))
                 || (action != "fleet.run" && ask_actions::list_members(server, fleet, &ticket.picked_nodes).as_ref().ok() != Some(&ticket.members))
                 || ask_actions::live_picks(catalogue, &action, &inputs, fleet, &target_node).as_ref() != Some(&ticket.picked_nodes)
                 || resolve(server, caller, &action, &inputs) != effective
-                || admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
+                || now.saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
             if stale {
                 desk.burn(&caller.user_id, id);
                 false
             } else {
-                desk.spend(&caller.user_id, id, &nonce)
+                desk.spend(&caller.user_id, id, &nonce, now)
             }
         }
         None => true,

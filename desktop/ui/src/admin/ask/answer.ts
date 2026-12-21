@@ -109,7 +109,9 @@ function proposal(value: unknown, node: string): AskProposal | undefined {
   const id = text(fields.id);
   const expires = text(fields.expiresAt);
   // The server's review of this proposal, handed on to the action port; the page still confirms it.
-  const review = id && reviewId.test(id) && expires && !Number.isNaN(Date.parse(expires)) ? { id, expiresAt: expires } : undefined;
+  const review = id && reviewId.test(id) && expires && !Number.isNaN(Date.parse(expires)) ? {
+    id, expiresAt: expires, ...(typeof fields.hasNext === "boolean" && { hasNext: fields.hasNext }),
+  } : undefined;
   return { action, node: at && nodeId.test(at) ? at : node, inputs: inputs as Inputs, ...(review ? { review } : {}) };
 }
 
@@ -143,6 +145,9 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
   // The node's answering route adds checked fields beside Proposal (rel11-ask-ref): a withheld reply, a question
   // back, a destination with its node and page, and fact citations. Each is read as ids and re-checked here.
   if (fields.withheld !== undefined) return { kind: "answer", text: "", withheld: true };
+  const withdrawnFollowUp = text(fields.withdrawnFollowUp);
+  if (withdrawnFollowUp && reviewId.test(withdrawnFollowUp))
+    return { kind: "answer", text: summary, withdrawnFollowUp, ...(fields.dismiss === true && { dismiss: true }) };
   // The administrator asked to drop the pending review (row 59); it never proposes anything itself.
   if (fields.dismiss === true) return { kind: "answer", text: summary, dismiss: true };
   // The facts the answer rests on are shown whatever else the reply does (a question back, a destination):
@@ -199,6 +204,7 @@ export function createAskAnswerPort(send: AskRestSend): AskAnswerPort {
       const inputs: Record<string, unknown> = { node: context.node, page: context.area, question: routeQuestion(question) };
       if (focus) inputs.focus = focus;
       if (context.pendingReview) inputs.pendingReview = context.pendingReview;
+      if (context.afterReview) inputs.afterReview = context.afterReview;
       // The selected row (askAdmin rowKind/rowId); the node checks it against its own list. A node row is the node.
       if (context.row && context.row.kind !== "node") Object.assign(inputs, { rowKind: context.row.kind, rowId: context.row.id });
       const answer = await send({ operation: "askAdmin", inputs });

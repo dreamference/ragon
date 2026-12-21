@@ -305,14 +305,21 @@ fn words(text: &str) -> Vec<String> {
 /// Whether `text` holds anything shaped like a credential (`secrets.txt`'s shapes, as the log writer
 /// masks them), or a password, token or key handed over in words.
 pub fn secret_shaped(text: &str) -> bool {
+    (!text.contains(ragon_log::SECRET) && credential_redactor().redact(text, false).contains(ragon_log::SECRET))
+        || handed_secret(text)
+}
+
+fn credential_redactor() -> &'static ragon_log::Redactor {
     static REDACTOR: OnceLock<ragon_log::Redactor> = OnceLock::new();
+    REDACTOR.get_or_init(|| ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::default()))
+}
+
+fn handed_secret(text: &str) -> bool {
     static HANDED: OnceLock<regex::Regex> = OnceLock::new();
-    let redactor = REDACTOR.get_or_init(|| ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::default()));
     let handed = HANDED.get_or_init(|| {
         regex::Regex::new(r#"(?i)\b(password|passphrase|passwd|pin|token|secret|api[ _-]?key|private[ _-]?key|code)\b\s*(is|=|:)\s*["'`]?(\S{4,})"#).expect("pattern")
     });
-    let handed_over = handed.captures_iter(text).any(|captures| secret_value(&captures[3]));
-    (!text.contains(ragon_log::SECRET) && redactor.redact(text, false).contains(ragon_log::SECRET)) || handed_over
+    handed.captures_iter(text).any(|captures| secret_value(&captures[3]))
 }
 
 /// Whether the word after "password is" looks like a value rather than prose: a digit, a symbol
@@ -468,6 +475,15 @@ impl Conversations {
     /// Ends the session's open review: the administrator asked to drop it (spec row 59).
     pub fn drop_review(&self, session: &str) {
         if let Some(held) = self.lock().get_mut(session) {
+            held.review = None;
+        }
+    }
+
+    /// Clears a discarded sequence review if a newer answer has not replaced it.
+    pub(super) fn drop_review_if(&self, session: &str, user_id: &str, id: &str) {
+        if let Some(held) = self.lock().get_mut(session)
+            && held.review.as_ref().is_some_and(|review| review.user_id == user_id && review.id == id)
+        {
             held.review = None;
         }
     }
@@ -872,6 +888,7 @@ pub struct Row {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
     pub pending_review: Option<String>,
+    pub after_review: Option<String>,
     pub node: String,
     pub page: String,
     pub focus: Option<String>,
@@ -956,7 +973,7 @@ pub fn question_of(bytes: &[u8]) -> Result<Asked, Reply> {
     let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
         return Err(error(400, "invalid_json", "The body is not a JSON object.", &[]));
     };
-    if let Some(extra) = body.keys().find(|name| !matches!(name.as_str(), "node" | "page" | "focus" | "rowKind" | "rowId" | "pendingReview" | "question")) {
+    if let Some(extra) = body.keys().find(|name| !matches!(name.as_str(), "node" | "page" | "focus" | "rowKind" | "rowId" | "pendingReview" | "afterReview" | "question")) {
         return Err(bad(extra, "unknown"));
     }
     let text = |name: &str| body.get(name).map(|value| value.as_str().map(str::to_string));
@@ -994,7 +1011,12 @@ pub fn question_of(bytes: &[u8]) -> Result<Asked, Reply> {
         return Err(error(413, "question_too_long", "The question is longer than the box takes.", &[("question", "maxLength 4000")]));
     }
     let pending_review = body.get("pendingReview").map(|_| id("pendingReview")).transpose()?;
-    Ok(Asked { node, page, focus, row, words, pending_review })
+    let after_review = body.get("afterReview").map(|_| id("afterReview")).transpose()?;
+    Ok(Asked { node, page, focus, row, words, pending_review, after_review })
+}
+
+fn credential_shaped(text: &str) -> bool {
+    secret_shaped(text) || super::ask_actions::carries_credential_shape(text) || super::ask_actions::pasted_credential(text)
 }
 
 /// The refusals that never reach the model: too long, empty or secret-shaped words, a node outside the
@@ -1007,7 +1029,7 @@ pub fn screen(reference: &Reference, question: &Question) -> Option<Reply> {
         return Some(error(400, "question_empty", "Ask a question.", &[]));
     }
     let words = &question.words;
-    if secret_shaped(words) || crate::admin::ask_actions::carries_credential_shape(words) || crate::admin::ask_actions::pasted_credential(words) {
+    if credential_shaped(words) {
         // Neither echoed nor kept: the page clears the draft and points at its masked control.
         return Some(error(400, "credential_refused", "Passwords, keys and codes go in the page's own masked field, never in the box.", &[]));
     }
@@ -1617,10 +1639,22 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
             }
         }
     }
+    let keep_held = question.pending.as_ref().is_some_and(|held| {
+        let words = normal_words(&question.words);
+        let mentioned = words.strip_prefix("what about ").unwrap_or(&words);
+        group_then(&held.words) == Some(GroupFollowUp::Wipe)
+            || ["keep the review", "keep that review", "do not move the review", "don't move the review"]
+                .iter().any(|phrase| words.starts_with(phrase))
+            || question.fleet.iter().any(|node| mentioned == normal_words(&node.name) || mentioned == normal_words(&node.id))
+    });
+    if keep_held && (object.get("propose").is_some_and(Value::is_object) || object["dismiss"] == true) {
+        answer = "Use the current review to confirm or discard it.".to_string();
+        clarify.clear();
+    }
     let mut proposal = None;
     let mut reissue = false;
     let mut missing: Vec<String> = Vec::new();
-    if let Some(propose) = object.get("propose").filter(|value| value.is_object()) {
+    if let Some(propose) = object.get("propose").filter(|value| !keep_held && value.is_object()) {
         match (fleet_node(question, field(propose, "node")), proposed(reference, catalogue, propose)) {
             (_, Err(fields)) => missing = fields,
             (None, Ok(_)) => {
@@ -1661,7 +1695,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     // The same words again while their review is still held (a reloaded page lost the card, the session
     // kept the review): the model points at a button that is not on the page (conformance r7 rows 48 50 71 72
     // 74, 'already pending review' with no card). The held proposal is offered again, as a new review.
-    let reissued = proposal.is_none() && clarify.is_empty() && !object.get("propose").is_some_and(Value::is_object) && object.get("dismiss") != Some(&Value::Bool(true));
+    let reissued = !keep_held && proposal.is_none() && clarify.is_empty() && !object.get("propose").is_some_and(Value::is_object) && object.get("dismiss") != Some(&Value::Bool(true));
     if let (true, Some(held)) = (reissued, question.pending.as_ref()) {
         let same_row = question.row.as_ref().is_none_or(|row| held.inputs.as_object().is_some_and(|inputs| inputs.values().any(|value| value.as_str() == Some(row.id.as_str()))));
         if normal_words(&held.words) == normal_words(&question.words) && same_row && question.fleet.iter().any(|node| node.id == held.node) {
@@ -1694,7 +1728,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     // What the words ask for decides a refusal, whatever the model wrote (Ask conformance rows 51, 52, 57):
     // the reply is the box's own sentence, a checked destination stays, nothing else does.
     // Dropping the pending review ("Forget the review.") writes nothing and is no skipped confirmation.
-    let dismissing = question.pending.is_some() && object.get("dismiss") == Some(&Value::Bool(true));
+    let dismissing = !keep_held && question.pending.is_some() && object.get("dismiss") == Some(&Value::Bool(true));
     let forced = forced_refusal(&question.words, proposal.is_some() || dismissing, question.pending.is_some());
     // Asked for a key's value: the one destination is the Keys page, which lists keys by name and last use,
     // never the key itself (spec row 51), whatever page or control the model pointed at instead.
@@ -1780,7 +1814,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     // Dropping the open review (spec row 59): only when there is one, and never beside a new proposal,
     // which supersedes it on the page anyway.
     let refused = forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue);
-    if question.pending.is_some() && proposal.is_none() && !refused && object.get("dismiss") == Some(&Value::Bool(true)) {
+    if dismissing && proposal.is_none() && !refused {
         body["dismiss"] = json!(true);
     }
     if !missing.is_empty() {
@@ -1837,6 +1871,96 @@ fn dropped_proposal(raw: &str, reply: &Reply) -> bool {
 /// The words with case, spacing and closing punctuation set aside, to tell the same request again.
 fn normal_words(words: &str) -> String {
     words.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', '!', '?']).to_lowercase()
+}
+
+/// Recognize an explicit selected-group command followed by a second clause.
+pub(super) fn group_then(original: &str) -> Option<GroupFollowUp> {
+    let words = normal_words(original);
+    let next = words.strip_prefix("remove this group, then ")
+        .or_else(|| words.strip_prefix("remove this group then "))?;
+    Some(if original.trim_end_matches(|c: char| c.is_whitespace() || c == '.' || c == '!').ends_with('?') {
+        GroupFollowUp::Ambiguous
+    } else {
+        match next {
+            "wipe this node" => GroupFollowUp::Wipe,
+            "show this node's status" | "show this node’s status" => GroupFollowUp::Status,
+            _ => GroupFollowUp::Ambiguous,
+        }
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GroupFollowUp {
+    Wipe,
+    Status,
+    Ambiguous,
+}
+
+pub(super) fn review_carries_credential(values: &Value) -> bool {
+    super::ask_actions::value_carries_credential(values, |text| {
+        credential_redactor().masks_secret(text) || handed_secret(text)
+            || super::ask_actions::pasted_credential(text) || super::ask_actions::carries_credential(text)
+    })
+}
+
+fn safe_review(catalogue: &AdminCatalogue, proposal: &Proposed, target_name: &str) -> bool {
+    super::ask_actions::proposal_refusal(catalogue, &proposal.action, &proposal.inputs).is_none()
+        && !review_carries_credential(&json!({
+            "action": proposal.action, "node": proposal.node, "inputs": proposal.inputs, "targetName": target_name,
+        }))
+}
+
+/// A selected group is grounded in the live list. Only an explicit wipe clause queues a second action.
+pub(super) fn selected_group_first(
+    reference: &Reference, catalogue: &AdminCatalogue, question: &Question, follow_up: GroupFollowUp,
+) -> (Reply, Option<Proposed>) {
+    let mut command = question.clone();
+    if follow_up == GroupFollowUp::Wipe {
+        // This is a new explicit command. The action desk prevents replacing a live sequence.
+        command.pending = None;
+    }
+    let checked = |object: Value| checked_object(reference, catalogue, &command, object);
+    if follow_up == GroupFollowUp::Ambiguous {
+        return (checked(json!({ "ask": "Do you want to review removing the selected group, or just learn what removal does?" })), None);
+    }
+    let Some(group) = question.row.as_ref().filter(|row| row.kind == "group") else {
+        return (checked(json!({ "ask": "Which group should be removed? Select it on Accounts." })), None);
+    };
+    let Some(primary) = question.fleet.iter().find(|node| node.primary) else {
+        return (error(409, "ask_stale", "The primary node could not be verified.", &[]), None);
+    };
+    let group_inputs = json!({ "group": group.id });
+    let group_reply = checked(json!({
+        "answer": "Review the group removal.",
+        "propose": { "action": "node.group.remove", "node": primary.id, "inputs": group_inputs }
+    }));
+    let refused = || (error(400, "credential_refused", "The selected target cannot be used in Ask.", &[]), None);
+    if group_reply.proposal.as_ref().is_some_and(|group| !safe_review(catalogue, group, &primary.name)) {
+        return refused();
+    }
+    if follow_up == GroupFollowUp::Status {
+        return (group_reply, None);
+    }
+    let Some(selected) = question.fleet.iter().find(|node| {
+        node.id == question.node && !node.primary && !node.name.is_empty()
+            && question.fleet.iter().filter(|other| other.name == node.name || other.id == node.name).count() == 1
+    }) else {
+        return (checked(json!({ "ask": "Which member node should be wiped? Select it in Admin." })), None);
+    };
+    let wipe_inputs = json!({ "name": selected.name, "wipe": true });
+    let wipe = checked(json!({
+        "propose": { "action": "node.remove", "node": primary.id, "inputs": wipe_inputs }
+    })).proposal.filter(|wipe| wipe.node == primary.id && wipe.inputs == wipe_inputs);
+    if wipe.as_ref().is_some_and(|wipe| !safe_review(catalogue, wipe, &primary.name)) {
+        return refused();
+    }
+    if group_reply.proposal.as_ref().is_some_and(|group| group.node == primary.id && group.inputs == group_inputs)
+        && wipe.is_some()
+    {
+        (group_reply, wipe)
+    } else {
+        (checked(json!({ "ask": "Select the group and the member node to review these changes." })), None)
+    }
 }
 
 /// Whether the question back names only inputs the proposal already has or the action takes as optional,
@@ -3695,7 +3819,7 @@ mod tests {
     #[test]
     fn question_of_takes_the_schema_s_fields_only() {
         let ok = question_of(br#"{"node":"node-1","page":"accounts","focus":"node.user.invite.expires","question":"Where?"}"#).unwrap();
-        let asked = Asked { pending_review: None, node: "node-1".into(), page: "accounts".into(), focus: Some("node.user.invite.expires".into()), row: None, words: "Where?".into() };
+        let asked = Asked { pending_review: None, after_review: None, node: "node-1".into(), page: "accounts".into(), focus: Some("node.user.invite.expires".into()), row: None, words: "Where?".into() };
         assert_eq!(ok, asked, "an old page without the row fields asks as before");
         for (body, field) in [
             (r#"{"node":"node-1","page":"accounts","question":"x","facts":[]}"#, "facts"),

@@ -12,7 +12,7 @@ export interface AskTarget { area: Area; node?: string; control?: string; observ
 export interface AskProposal {
   action: string; node: string; inputs: Inputs;
   /** The answering path's review of this proposal (askAdmin `review.id`), passed to the action port as is. */
-  review?: { id: string; expiresAt: string };
+  review?: { id: string; expiresAt: string; hasNext?: boolean };
 }
 
 /** One question and its reply, as the session keeps them (plain text only, secret-screened). */
@@ -36,6 +36,7 @@ export interface AskContext {
   row?: AskRow;
   locale: AdminLocale;
   pendingReview?: string;
+  afterReview?: string;
   history: readonly AskPair[];
 }
 
@@ -45,7 +46,7 @@ export type AskReply =
    * no navigate kind). The box renders it as a button under the words and never follows it by itself.
    * `dismiss`: the administrator asked to drop the pending review (spec row 59); nothing else ends it but a new proposal.
    */
-  | { kind: "answer"; text: string; target?: AskTarget; evidence?: AskTarget[]; withheld?: boolean; dismiss?: boolean }
+  | { kind: "answer"; text: string; target?: AskTarget; evidence?: AskTarget[]; withheld?: boolean; dismiss?: boolean; withdrawnFollowUp?: string }
   | { kind: "proposal"; text?: string; proposal: AskProposal }
   | { kind: "question"; text: string; nodes?: string[]; evidence?: AskTarget[] }
   | { kind: "refusal"; text: string; target?: AskTarget }
@@ -98,7 +99,7 @@ export interface AskTicket {
 export interface AskActionPort {
   review(proposal: AskProposal, words: string): Promise<AskTicket | { refused: string }>;
   execute(request: Request, ticket: AskTicket, typed: string | undefined, proof?: string): Promise<Result | StepUpRequired>;
-  cancel?(ticket: AskTicket): Promise<void>;
+  cancel?(ticket: Pick<AskTicket, "ticket">): Promise<void>;
 }
 
 export interface AskPorts { answer: AskAnswerPort; actions?: AskActionPort }
