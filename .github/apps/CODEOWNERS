@@ -904,3 +904,6 @@
 /desktop/ui/src/advisor.ts                      @dreamference/desktop
 /desktop/ui/src/advisor.test.ts                 @dreamference/desktop
 /tests/test_chat_mac_gaps_0911.py               @dreamference/quality
+/desktop/ui/src/admin/style.test.ts               @dreamference/desktop
+/scripts/admin_style_shots.sh                     @dreamference/quality
+/scripts/admin_style_shots.mjs                    @dreamference/quality
