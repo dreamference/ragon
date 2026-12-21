@@ -9,6 +9,10 @@
 - **Step-up confirmation.** Destructive actions (`danger`) — and `risky` actions sent over the remote overlay — ask for the account password again (`This action needs your password again.`), and node-wide destructive actions require typing the target node's name.
 - **Durable jobs.** Long-running operations (starting or restarting a model server, running a fleet action, cleaning storage, creating a backup or support bundle, updating a node) run as queued background **Jobs** with live output lines, status tracking and **Cancel job**, surviving browser refreshes or window closes.
 
+## Ask is a preview {#ask-preview}
+
+Ask is marked **Preview** and shows a short notice the first time you open it: it can be wrong, and it never acts without your confirmation. Ask was tested in English. You can ask in any language.
+
 ## What Ask will not do {#ask-refusals}
 
 Ask answers questions about the node and takes you to the right page, but it never handles secrets or confirms for you.
