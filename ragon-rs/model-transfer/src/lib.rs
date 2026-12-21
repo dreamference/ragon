@@ -559,3 +559,5 @@ mod tests_hub;
 mod tests_hub_install;
 #[cfg(all(test, unix))]
 mod tests_hub_cache;
+#[cfg(all(test, unix))]
+mod tests_hub_edge;
