@@ -1,7 +1,7 @@
-# Forge service lifecycle on a node, without a container: the backup of a repository with a commit is
-# taken, restored elsewhere, cloned (from the restored repository and from the bundle) and compared.
-# The tests run `forgejo dump` as a fake that writes the dump's members; git, tar and sqlite are real.
-# A backup that skips the repository data, or a restore that drops it, fails here (tests/test_forge_backup.py).
+# Forge service lifecycle on a node: starts a disposable container of the pinned Forgejo image,
+# pushes a repository with a commit, takes a real `forgejo dump` backup set, restores it into
+# fresh storage, clones the restored repository and bundle to compare refs and files, and verifies
+# that a real dump omitting repositories (`--skip-repository`) fails the restore check.
 name: Forge container
 
 on:
@@ -36,4 +36,6 @@ jobs:
       - name: Install
         run: pip install -e ".[dev]" pytest
       - name: Back up a repository with a commit, restore it elsewhere, clone and compare
-        run: python -m pytest tests/test_forge_backup.py -q -k "round_trip or skips_the_repository_data"
+        env:
+          RAGON_FORGE_CONTAINER_TESTS: "1"
+        run: RAGON_FORGE_CONTAINER_TESTS=1 python -m pytest tests/test_forge_backup.py -q -m forge_container
