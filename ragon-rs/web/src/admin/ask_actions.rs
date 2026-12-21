@@ -420,6 +420,50 @@ pub fn box_inputs(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> V
     Value::Object(sorted.into_iter().collect())
 }
 
+/// The inputs a review binds: each required switch left out filled with false only where that (action,
+/// input) was reviewed to mean "the override is not asked for" (`ask::off_when_left_out`, the one
+/// classifier `ask::proposed` uses too), the nested inputs of `fleet.run` the same way. `Err` names every
+/// other required switch left out (a state the action writes, a benchmark safeguard): never filled in.
+pub(crate) fn reviewed_inputs(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Result<Value, Vec<String>> {
+    let mut filled = inputs.as_object().cloned().unwrap_or_default();
+    let mut left_out = Vec::new();
+    let off = super::ask::off_when_left_out(action);
+    if let Some(spec) = catalogue.actions().get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) {
+        for (name, declared) in spec {
+            if declared.as_str() == Some("bool") && !filled.contains_key(name) {
+                if off.contains(&name.as_str()) {
+                    filled.insert(name.clone(), Value::Bool(false));
+                } else {
+                    left_out.push(name.clone());
+                }
+            }
+            if kind_of(catalogue, action, name) == Some("inputs") {
+                let inner = filled.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
+                if let Some(given) = filled.get(name).cloned() {
+                    match reviewed_inputs(catalogue, &inner, &given) {
+                        Ok(value) => {
+                            filled.insert(name.clone(), value);
+                        }
+                        Err(names) => left_out.extend(names.into_iter().map(|inner_name| format!("{name}.{inner_name}"))),
+                    }
+                }
+            }
+        }
+    }
+    if left_out.is_empty() { Ok(Value::Object(filled)) } else { Err(left_out) }
+}
+
+/// The first required switch that is not reviewed off when left out (a state, a safeguard) whose submitted
+/// value differs from the conversation's review of the same action.
+fn changed_switch(catalogue: &AdminCatalogue, action: &str, reviewed: &Value, submitted: &Value) -> Option<String> {
+    let spec = catalogue.actions().get(action)?.get("inputs")?.as_object()?;
+    let off = super::ask::off_when_left_out(action);
+    spec.iter()
+        .filter(|(name, declared)| declared.as_str() == Some("bool") && !off.contains(&name.as_str()))
+        .find(|(name, _)| reviewed.get(name.as_str()) != submitted.get(name.as_str()))
+        .map(|(name, _)| name.clone())
+}
+
 /// The hash a ticket binds: the box-carried inputs, in the form the step-up hash uses.
 pub fn inputs_hash(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> String {
     crate::auth::sha256_hex(&box_inputs(catalogue, action, inputs).to_string())
@@ -884,10 +928,29 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         }
         None => {}
     }
+    // A required switch left out is never read as off here unless that (action, input) was reviewed to mean
+    // "not asked for" (`ask::OFF_WHEN_LEFT_OUT`): a state the action writes or a benchmark safeguard is
+    // refused until it is given (x2-secrev-1473 round 2). The filled inputs are what the ticket binds,
+    // shows, audits and runs, so the card names every value the hash holds.
+    let inputs = match reviewed_inputs(catalogue, &action, &inputs) {
+        Ok(filled) => filled,
+        Err(left_out) => {
+            write(&unscreened, "-", None, &action, json!({}), "read", "refused: left_out");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "refused": "left_out", "needs": left_out }));
+        }
+    };
+    let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
+    // The conversation's open review of this action on this node holds the switches the administrator was
+    // shown: a submitted state switch or safeguard must say what it said, or the card is stale.
+    if let Some(held) = admin.conversations.open_review(&session_of(headers), &caller.user_id, now).filter(|held| held.action == action && held.node == raw_node) {
+        if let Some(changed) = changed_switch(catalogue, &action, &held.inputs, &inputs) {
+            write(&unscreened, "-", None, &action, json!({}), "read", "refused: ask_stale");
+            return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": format!("{changed} differs from the review") }));
+        }
+    }
     let asked = Caller { ask: Some(words.clone()), ..caller.clone() };
     let shown = audit::redact(catalogue, &action, &inputs);
     let parts = admin.parts();
-    let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
     let Some(selected) = parts.fleet.reviewed_node(raw_node).map(|known| known.id) else {
         write(&asked, "-", None, &action, shown, "read", "refused: unknown review node");
         return failure(StatusCode::BAD_REQUEST, text::UNKNOWN_NODE, json!({ "refused": "unknown_node" }));
@@ -1054,6 +1117,63 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
 mod tests {
     use super::*;
     use crate::policy::Policy;
+
+    /// x2-secrev-1473 round 2, High: a review never reads a left-out state switch or benchmark safeguard
+    /// as off; only the reviewed flags are filled, and the filled value is what the ticket hashes and shows.
+    #[test]
+    fn a_review_fills_only_the_reviewed_flags_and_refuses_a_left_out_state() {
+        let catalogue = &Policy::embedded().admin_actions;
+        for (action, given, switch) in [
+            ("placement.set", json!({ "node": "node-1" }), "accepts"),
+            ("labs.set", json!({ "switch": "beta" }), "on"),
+            ("node.primary", json!({}), "self"),
+            ("swe-bench.setup", json!({}), "validate"),
+            ("swe-bench.build-images", json!({}), "validate"),
+            ("swe-bench.run", json!({}), "loopGuard"),
+            ("swe-bench.run", json!({}), "testGuard"),
+            ("swe-bench.run", json!({}), "finishCheck"),
+        ] {
+            let left_out = reviewed_inputs(catalogue, action, &given).expect_err(action);
+            assert!(left_out.iter().any(|name| name == switch), "{action} {switch}: {left_out:?}");
+        }
+        let mut on = json!({ "node": "node-1", "accepts": false });
+        assert_eq!(reviewed_inputs(catalogue, "placement.set", &on).unwrap(), on, "said off stays off");
+        on["accepts"] = json!(true);
+        assert_eq!(reviewed_inputs(catalogue, "placement.set", &on).unwrap(), on);
+        // The reviewed flags left out are off, and the ticket binds and shows exactly that.
+        let build = reviewed_inputs(catalogue, "codex.build", &json!({})).unwrap();
+        assert_eq!(build, json!({ "force": false, "noAudit": false }));
+        assert_eq!(inputs_hash(catalogue, "codex.build", &build), inputs_hash(catalogue, "codex.build", &json!({})));
+        // fleet.run carries another action's inputs: held to the same rule.
+        let fleet = json!({ "action": "labs.set", "inputs": { "switch": "beta" } });
+        assert_eq!(reviewed_inputs(catalogue, "fleet.run", &fleet).expect_err("nested"), vec!["inputs.on".to_string()]);
+    }
+
+    /// x2-secrev-1473 round 2, High: a submitted state switch must say what the conversation's review said.
+    #[test]
+    fn a_state_switch_other_than_the_review_said_is_found() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let reviewed = json!({ "node": "node-1", "accepts": true });
+        assert_eq!(changed_switch(catalogue, "placement.set", &reviewed, &json!({ "node": "node-1", "accepts": false })), Some("accepts".to_string()));
+        assert_eq!(changed_switch(catalogue, "placement.set", &reviewed, &reviewed), None);
+        // A reviewed flag is no state: the card may carry it filled in.
+        assert_eq!(changed_switch(catalogue, "codex.build", &json!({}), &json!({ "force": false, "noAudit": false })), None);
+    }
+
+    #[test]
+    fn both_node_pickers_bind_independently() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let nodes = [
+            super::super::NodeInfo { id: "n1".into(), name: "primary".into() },
+            super::super::NodeInfo { id: "n2".into(), name: "member".into() },
+        ];
+        let picks = |inputs: Value| picked_nodes(catalogue, "node.power-config.node", &inputs, &nodes, None).unwrap();
+        assert_eq!(picks(json!({ "name": "member" })), BTreeMap::from([("name".into(), "n2".into())]));
+        assert_eq!(picks(json!({ "name": "member", "via": "n1" })), BTreeMap::from([("name".into(), "n2".into()), ("via".into(), "n1".into())]));
+        let mut collision = nodes.clone();
+        collision[1].name = nodes[0].id.clone();
+        assert!(picked_nodes(catalogue, "node.remove", &json!({ "name": "n1" }), &collision, None).is_none());
+    }
 
     #[test]
     fn both_node_pickers_bind_independently() {

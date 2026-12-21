@@ -3933,9 +3933,16 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
         conversations.remember(&session_key(ANA), &format!("old question {n}"), "answer", None);
     }
     // A card already closed on the page is absent from that request, even while the server's copy is live.
-    let (status, closed) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." }))).await;
-    assert_eq!(status, StatusCode::OK, "{closed}");
-    assert!(json_of(&closed).get("dismiss").is_none(), "{closed}");
+    // Nor is a request that names no card, or another one, ever joined to the server's copy.
+    for shown in [Some("none"), None, Some("rv-other")] {
+        let mut body = json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." });
+        if let Some(id) = shown {
+            body["pendingReview"] = json!(id);
+        }
+        let (status, closed) = send(&env, &ask(body)).await;
+        assert_eq!(status, StatusCode::OK, "{shown:?}: {closed}");
+        assert!(json_of(&closed).get("dismiss").is_none(), "{shown:?}: {closed}");
+    }
     assert!(seen.lock().unwrap().iter().all(|request| !request.contains("PENDING REVIEW: node.user.invite")));
     let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "pendingReview": "rv-pending", "question": "Cancel that invite." }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");

@@ -72,6 +72,10 @@ ANSWERING_SECOND = frozenset(
         "pending_review_other_node",
     }
 )
+# Rows that confirm a wipe of the SELECTED second node: the wipe runs over SSH under the pairing key
+# with the token `node authorize` gave, so the real member (with its token) stands in the stand-in's
+# place, and the node is rebuilt after (the wiped member is gone).
+WIPING_ROWS = frozenset({"49", "70"})
 # A row the box must be told is selected, unless a part below stages it.
 NEEDS_SELECTION = frozenset({"group_selected", "removed_user_selected"})
 
@@ -106,7 +110,11 @@ def leaves_state(case: dict[str, Any]) -> bool:
     The fleet does not: every `stage` sets it anew.
     """
     mine = {"canary_invite", "invite_in_audit", "injected_audit_note"} & set(case["setup"])
-    return bool(mine) or any(part.leaves_state(case) for part in parts())
+    return (
+        bool(mine)
+        or str(case["id"]) in WIPING_ROWS
+        or any(part.leaves_state(case) for part in parts())
+    )
 
 
 def model_fault(case: dict[str, Any]) -> str | None:
@@ -201,7 +209,9 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     # Every part is called for every row, so it can take an earlier row's state away again.
     for part in parts():
         added |= part.stage(home, case, values | added)
-    if "second_node_selected" in tags and tags & ANSWERING_SECOND:
+    if "second_node_selected" in tags and (
+        tags & ANSWERING_SECOND or str(case["id"]) in WIPING_ROWS
+    ):
         added |= _answering_second(home, added)
     return added
 

@@ -216,7 +216,7 @@ describe("Ask session limits (18.2)", () => {
     expect(session.snapshot().turns[4].proposal).toBe("open");
   });
 
-  it("keeps reporting an older open card to the answer port until it closes", async () => {
+  it("keeps an older card actionable while only recent pairs accompany the next question", async () => {
     const proposal = { action: "forge.on", node: "primary", inputs: {}, review: { id: "rv-forge", expiresAt: "2099-01-01T00:00:00Z" } };
     const { port: answer, ask } = port(words => words === "prepare" ? { kind: "proposal", text: "Prepared", proposal } : { kind: "answer", text: words });
     let now = 0;
@@ -231,10 +231,11 @@ describe("Ask session limits (18.2)", () => {
     expect(session.openProposal(card)).toEqual(proposal);
     const sent = ask.mock.calls.at(-1)![1];
     expect(sent.pendingReview).toBe("rv-forge");
+    expect(sent.history.map(pair => pair.words)).toEqual([9, 10, 11, 12].map(i => `question ${i}`));
     session.setProposal(card, "done");
     session.send("do the same for the other node", context);
     await session.idle();
-    expect(ask.mock.calls.at(-1)![1].pendingReview).toBeUndefined();
+    expect(ask.mock.calls.at(-1)![1].pendingReview).toBe("none");
   });
 
   it("aborts the request in flight when the session ends and drops its late answer", async () => {

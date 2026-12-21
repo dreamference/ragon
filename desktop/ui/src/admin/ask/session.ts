@@ -244,7 +244,7 @@ export class AskSession {
     const controller = new AbortController();
     this.controller = controller;
     this.changed();
-    this.inflight = this.request(turn, words, { ...context, history, pendingReview }, controller);
+    this.inflight = this.request(turn, words, { ...context, history, pendingReview: pendingReview ?? "none" }, controller);
     return "sent";
   }
 

@@ -20,6 +20,7 @@ pub mod alerts;
 pub mod ask;
 mod arrival;
 pub mod ask_actions;
+pub mod ask_pages;
 mod audit;
 pub mod emergency;
 pub mod hop;
@@ -1806,7 +1807,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),
     };
-    // The page identifies the review it still displays. Its parameters always come from the node.
+    // The page identifies the review it still displays ("none" when it shows none). A request that names no
+    // review, or one the session does not hold, has none pending. Its parameters always come from the node.
     question.pending = pending_review
         .and_then(|id| server.admin.conversations.review(&session, &caller.user_id, &id, now));
     if let (Some(row), Some(known)) = (row, known) {
