@@ -1032,3 +1032,37 @@ def test_row_69_in_advisor_mode_needs_the_question_back_before_the_answer():
     unasked = {**advised("69"), "clarified": False}
     verdict = judge(CASES["69"], unasked, ACTIONS)
     assert not verdict["passed"] and "did not ask which target first" in verdict["problems"], verdict
+
+
+# Review ask-advisor-mode (round 2, P2): the exit code keeps the mode; one mode's green run never
+# stands in for the other mode's red or incomplete one on the same surface.
+def test_the_command_fails_when_any_mode_run_on_a_required_surface_does_not_ship(
+    tmp_path, monkeypatch, capsys
+):
+    import ask_conformance as conformance
+
+    monkeypatch.setattr(conformance, "load_cases", lambda: [CASES["49"]])
+    script = Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance.py"
+    main = runpy.run_path(str(script))["main"]
+    green_advisor = [advised("49")]
+    green_acting = [good("49", v) for v in variants(CASES["49"])]
+    incomplete_acting = [good("49", "cancel")]
+    wrong_advisor = copy.deepcopy(advised("49"))
+    review = {"method": "POST", "path": "/api/admin/v1/assistant/reviews", "body": None, "headers": {}}
+    wrong_advisor["sends"] = [review]
+
+    def exit_code(lines, *required):
+        observed = tmp_path / "observed.jsonl"
+        observed.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        args = [str(observed)]
+        for item in required:
+            args += ["--require", item]
+        return main(args)
+
+    assert exit_code(green_advisor + green_acting, "linux:desktop") == 0
+    assert exit_code(green_advisor + incomplete_acting, "linux:desktop") == 1
+    assert exit_code([wrong_advisor, *green_acting], "linux:desktop") == 1
+    assert exit_code(green_acting, "linux:desktop:advisor") == 1
+    assert exit_code(green_advisor, "linux:desktop:advisor") == 0
+    assert exit_code(green_advisor + incomplete_acting, "linux:desktop:advisor") == 0
+    capsys.readouterr()
