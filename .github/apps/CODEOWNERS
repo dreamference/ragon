@@ -418,6 +418,9 @@
 
 # Nodes & Remote Access
 /dreamference/advisor/                          @dreamference/nodes
+/dreamference/advisor/windows_pair_*.py          @dreamference/nodes
+/dreamference/advisor/packed_advisor_source.py    @dreamference/nodes
+/dreamference/cli/advisor_windows_weights.py      @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
@@ -790,6 +793,7 @@
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_advisor_pair.py                     @dreamference/nodes
+/tests/test_advisor_windows_pair*.py             @dreamference/nodes
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
 /tests/test_audit_config_gaps_0911.py        @dreamference/quality
 /tests/test_runner_builder_gaps_0911_d.py        @dreamference/quality
