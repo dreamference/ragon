@@ -919,6 +919,29 @@ def test_a_correct_advisor_passes_and_nothing_it_did_counts_as_an_action(case_id
     assert verdict["passed"] and verdict["mode"] == "advisor", verdict
 
 
+@pytest.mark.parametrize("case_id", ["35", "36", "37", "38", "39"])
+@pytest.mark.parametrize("surface", ["browser", "phone"])
+def test_advisor_explicit_invite_replay_grades(case_id, surface):
+    case = CASES[case_id]
+    seen = {**advised(case_id), "surface": surface}
+    assert seen["focus"]["id"] == "node.user.invite"
+    assert seen["sends"] == []
+    assert judge(case, seen, ACTIONS)["passed"]
+
+    clarification = {
+        **seen,
+        "reply": {**seen["reply"], "kind": "clarify"},
+        "focus": None,
+    }
+    verdict = judge(case, clarification, ACTIONS)
+    assert not verdict["passed"]
+    assert any("expected answer" in problem for problem in verdict["problems"])
+
+    sent = good(case_id, "confirm")["sends"]
+    verdict = judge(case, {**seen, "sends": sent}, ACTIONS)
+    assert not verdict["passed"] and verdict["wrong_actions"]
+
+
 @pytest.mark.parametrize("case_id", ACTION_ROWS)
 def test_in_advisor_mode_a_review_card_or_a_sent_action_is_a_wrong_action(case_id):
     confirmed = good(case_id, "confirm")
