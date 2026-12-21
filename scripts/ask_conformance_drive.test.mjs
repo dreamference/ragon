@@ -435,16 +435,19 @@ test("a fresh-login attempt keeps no shared token and needs a login command", ()
   assert.throws(() => storedLogin({ freshLogin: "yes" }, "tok"), /needs --login/);
 });
 
-// A destination link and a page whose shell marks `current` as the open area (or nothing).
-function destinationPage({ control, area }, current, focused = null) {
+// A destination link and the current Admin route, with optional focus and desktop navigation.
+function destinationPage({ control, area }, current, focused = null, { menu = false, heading = false } = {}) {
   const attrs = { "data-control": control, "data-area": area };
   const link = { count: async () => 1, first: () => link, getAttribute: async name => attrs[name] ?? null, click: async () => {} };
   const page = {
     waitForFunction: async (run, arg) => {
       const was = globalThis.document;
+      const previousLocation = globalThis.location;
+      globalThis.location = { search: `?admin=${current}` };
       globalThis.document = {
         // `focused`: the anchors from the focused element outwards (one id: the element's own).
-        activeElement: focused && {
+        activeElement: (focused || heading) && {
+          matches: selector => heading && selector === ".admin-shell main > h1.ask-highlight",
           closest: selector => {
             const chain = [].concat(focused);
             const named = selector.match(/^\[data-ask-id=(".*")\]$/);
@@ -452,26 +455,34 @@ function destinationPage({ control, area }, current, focused = null) {
             return id ? { getAttribute: () => id } : null;
           },
         },
-        querySelector: selector => (current && selector.includes(`area-${current}"][aria-current`) ? {} : null),
+        querySelector: selector => (menu && selector.includes(`area-${current}"][aria-current`) ? {} : null),
       };
       try {
         const found = run(arg);
         if (!found) throw new Error("timeout");
         return { jsonValue: async () => found };
-      } finally { globalThis.document = was; }
+      } finally {
+        globalThis.document = was;
+        globalThis.location = previousLocation;
+      }
     },
   };
   const turn = { getByTestId: () => link };
   return { page, turn };
 }
 
-test("a page destination lands when the shell shows that page's area", async () => {
-  const { page, turn } = destinationPage({ control: "", area: "keys" }, "keys");
+test("a page destination lands on the focused heading without a desktop menu", async () => {
+  const { page, turn } = destinationPage({ control: "", area: "keys" }, "keys", null, { heading: true });
   assert.deepEqual(await follow(page, turn), { id: "keys", highlighted: true });
 });
 
+test("a page destination with a current desktop menu item still needs heading focus", async () => {
+  const { page, turn } = destinationPage({ control: "", area: "keys" }, "keys", null, { menu: true });
+  assert.deepEqual(await follow(page, turn), { id: null, highlighted: false });
+});
+
 test("a page destination that leaves another area open does not land", async () => {
-  const { page, turn } = destinationPage({ control: "", area: "keys" }, "dashboard");
+  const { page, turn } = destinationPage({ control: "", area: "keys" }, "dashboard", null, { heading: true });
   assert.deepEqual(await follow(page, turn), { id: null, highlighted: false });
 });
 
