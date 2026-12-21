@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import hashlib
 import hmac
+import io
 import json
 import os
 import secrets
@@ -35,12 +37,15 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Final
 
 import pytest
 from _pytest.outcomes import Failed
+from conftest import REAL_HOME, REMOTE_CONTAINER_MARK, _throwaway_remote
 
 import dreamference.remote.remote_control_plane as control_plane_module
 from dreamference.cli import main as cli_main
@@ -54,10 +59,22 @@ NODE_PEER_NAME: Final[str] = f"ragon-{NODE_ID}"
 OVERLAY_DOMAIN: Final[str] = "netbird.selfhosted"
 WEB_PORT: Final[int] = 3100
 WEB_BODY: Final[bytes] = b"ragon-web-ok"
+PEER_CANARY_PORT: Final[int] = 3101
+PEER_CANARY_BODY: Final[bytes] = b"ragon-peer-probe-ok"
 ENROL_CODE: Final[str] = "81516234"
 ENROL_NONCE: Final[str] = "0123456789abcdef0123456789abcdef"
 CLIENT_IMAGE: Final[str] = "python:3.12-slim"
 NETBIRD_BIN: Final[str] = "/usr/local/bin/netbird"
+CONNECT_FAILURE_ERRNOS: Final[frozenset[int]] = frozenset(
+    {
+        errno.ECONNREFUSED,
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+        errno.ETIMEDOUT,
+        errno.EADDRNOTAVAIL,
+        getattr(errno, "ENOKEY", 126),
+    }
+)
 
 
 def _free_port() -> int:
@@ -204,6 +221,14 @@ class _LoopbackOverlayFixture:
         self._mgmt_thread.join(timeout=5)
 
 
+def _is_loopback_refused(exc: BaseException) -> bool:
+    if isinstance(exc, ConnectionRefusedError):
+        return True
+    if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
+        return isinstance(exc.reason, ConnectionRefusedError)
+    return False
+
+
 def _assert_peer_cut_off_after_revoke(
     fixture: _LoopbackOverlayFixture,
     revoke_call: Callable[[str], int],
@@ -211,8 +236,13 @@ def _assert_peer_cut_off_after_revoke(
     """Shared assertion: web port answers before revoke and refuses connections after revoke."""
     assert fixture.fetch_web() == WEB_BODY
     assert revoke_call("laptop") == 0
-    with pytest.raises((ConnectionRefusedError, urllib.error.URLError)):
-        fixture.fetch_web()
+    try:
+        body = fixture.fetch_web()
+    except (ConnectionRefusedError, urllib.error.URLError) as exc:
+        if not _is_loopback_refused(exc):
+            pytest.fail(f"expected ConnectionRefusedError after revoke, got {exc!r}")
+    else:
+        pytest.fail(f"expected ConnectionRefusedError after revoke, got HTTP 200 body {body!r}")
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
@@ -246,6 +276,39 @@ def test_revoke_wire_check_fails_when_revoke_only_writes_a_record(
 
         with pytest.raises(Failed):
             _assert_peer_cut_off_after_revoke(fixture, record_only_revoke)
+    finally:
+        fixture.close()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_loopback_wire_check_rejects_http_and_non_refusal_url_errors() -> None:
+    """Negative control: HTTP responses and non-refusal URLErrors do not pass the loopback check."""
+    fixture = _LoopbackOverlayFixture()
+    try:
+        bad_errors: tuple[urllib.error.URLError, ...] = (
+            urllib.error.HTTPError(
+                f"http://127.0.0.1:{fixture.web_port}/",
+                503,
+                "Service Unavailable",
+                Message(),
+                io.BytesIO(b"broken"),
+            ),
+            urllib.error.URLError(TimeoutError("timed out")),
+            urllib.error.URLError(OSError(errno.ENETUNREACH, "network unreachable")),
+        )
+        for bad_exc in bad_errors:
+            calls = 0
+
+            def broken_fetch(exc: urllib.error.URLError = bad_exc) -> bytes:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return WEB_BODY
+                raise exc
+
+            fixture.fetch_web = broken_fetch  # type: ignore[method-assign]
+            with pytest.raises(Failed):
+                _assert_peer_cut_off_after_revoke(fixture, lambda _peer: 0)
     finally:
         fixture.close()
 
@@ -508,6 +571,7 @@ def _start_overlay_containers(
             "docker",
             "run",
             "-d",
+            "--pull=never",
             "--name",
             server_c,
             "--network",
@@ -532,6 +596,7 @@ def _start_overlay_containers(
                 "docker",
                 "run",
                 "-d",
+                "--pull=never",
                 "--name",
                 container_name,
                 "--network",
@@ -625,41 +690,470 @@ def _wait_for_two_connected_peers(token: str) -> str:
     raise AssertionError("expected 2 connected peers on the throwaway overlay")
 
 
-def _probe_peer_web(peer_c: str, node_overlay_ip: str) -> bool:
+@dataclass(frozen=True)
+class _WebProbeResult:
+    outcome: str
+    status: int | None = None
+    body: str = ""
+    exc_type: str = ""
+    err_no: int | None = None
+    detail: str = ""
+
+    def is_healthy(self, expected_body: bytes = WEB_BODY) -> bool:
+        return (
+            self.outcome == "ok"
+            and self.status == 200
+            and self.body == expected_body.decode("utf-8")
+        )
+
+    def is_connect_failure(self) -> bool:
+        if self.outcome != "connect_error":
+            return False
+        if self.exc_type == "TimeoutError":
+            return True
+        return self.err_no in CONNECT_FAILURE_ERRNOS
+
+
+def _parse_probe_payload(payload: dict[str, Any], expected_body: bytes) -> _WebProbeResult:
+    raw_outcome = payload.get("outcome")
+    if raw_outcome == "http_response" and isinstance(payload.get("status"), int):
+        status = int(payload["status"])
+        body = str(payload.get("body", ""))
+        if status == 200 and body == expected_body.decode("utf-8"):
+            return _WebProbeResult(outcome="ok", status=200, body=body)
+        return _WebProbeResult(
+            outcome="http_response",
+            status=status,
+            body=body,
+            detail=f"HTTP {status} body={body!r}",
+        )
+    if raw_outcome == "connect_error":
+        raw_errno = payload.get("err_no")
+        err_no = int(raw_errno) if isinstance(raw_errno, int) else None
+        return _WebProbeResult(
+            outcome="connect_error",
+            exc_type=str(payload.get("exc_type", "")),
+            err_no=err_no,
+            detail=str(payload.get("detail", "")),
+        )
+    if raw_outcome == "post_connect_error":
+        return _WebProbeResult(
+            outcome="post_connect_error",
+            exc_type=str(payload.get("exc_type", "")),
+            detail=str(payload.get("detail", "")),
+        )
+    return _WebProbeResult(outcome="exec_error", detail=f"unexpected probe payload {payload!r}")
+
+
+def _probe_container_web(
+    container: str,
+    host: str,
+    port: int = WEB_PORT,
+    expected_body: bytes = WEB_BODY,
+) -> _WebProbeResult:
     script = (
-        "import urllib.request\n"
-        f"data = urllib.request.urlopen('http://{node_overlay_ip}:{WEB_PORT}/', timeout=3).read()\n"
-        "print(data.decode('utf-8'))\n"
+        "import http.client, json\n"
+        f"conn = http.client.HTTPConnection({host!r}, {port}, timeout=2.0)\n"
+        "try:\n"
+        "    conn.connect()\n"
+        "except OSError as exc:\n"
+        "    print(json.dumps({'outcome': 'connect_error', 'exc_type': type(exc).__name__, "
+        "'err_no': exc.errno, 'detail': str(exc)}))\n"
+        "else:\n"
+        "    try:\n"
+        "        conn.request('GET', '/')\n"
+        "        resp = conn.getresponse()\n"
+        "        body = resp.read().decode('utf-8', 'replace')\n"
+        "        print(json.dumps({'outcome': 'http_response', 'status': resp.status, 'body': body}))\n"
+        "    except (OSError, http.client.HTTPException) as exc:\n"
+        "        print(json.dumps({'outcome': 'post_connect_error', 'exc_type': type(exc).__name__, "
+        "'detail': str(exc)}))\n"
+        "    finally:\n"
+        "        conn.close()\n"
     )
     probe = subprocess.run(
-        ["docker", "exec", peer_c, "python3", "-c", script],
+        ["docker", "exec", container, "python3", "-c", script],
         capture_output=True,
         text=True,
         check=False,
     )
-    return probe.returncode == 0 and probe.stdout.strip() == WEB_BODY.decode("utf-8")
+    if probe.returncode != 0:
+        return _WebProbeResult(
+            outcome="exec_error",
+            detail=f"rc={probe.returncode} stderr={probe.stderr.strip()!r}",
+        )
+    try:
+        payload = json.loads(probe.stdout.strip())
+    except json.JSONDecodeError as exc:
+        return _WebProbeResult(
+            outcome="exec_error",
+            detail=f"invalid probe json {probe.stdout!r}: {exc}",
+        )
+    if not isinstance(payload, dict):
+        return _WebProbeResult(outcome="exec_error", detail=f"non-dict probe json {payload!r}")
+    return _parse_probe_payload(payload, expected_body)
 
 
-def _start_node_overlay_web(node_c: str, node_overlay_ip: str) -> None:
+def _start_container_http_server(
+    container: str,
+    bind_host: str,
+    port: int,
+    body: bytes,
+) -> None:
     subprocess.run(
         [
             "docker",
             "exec",
             "-d",
-            node_c,
+            container,
             "python3",
             "-c",
             "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
             "class H(BaseHTTPRequestHandler):\n"
             "    def do_GET(self):\n"
-            f"        self.send_response(200); self.end_headers(); self.wfile.write({WEB_BODY!r})\n"
+            f"        self.send_response(200); self.end_headers(); self.wfile.write({body!r})\n"
             "    def log_message(self, *a): pass\n"
-            f"HTTPServer(({node_overlay_ip!r}, {WEB_PORT}), H).serve_forever()\n",
+            f"HTTPServer(({bind_host!r}, {port}), H).serve_forever()\n",
         ],
         check=True,
         capture_output=True,
         text=True,
     )
+
+
+def _wait_for_healthy_probe(
+    container: str,
+    host: str,
+    port: int,
+    expected_body: bytes,
+    *,
+    attempts: int = 20,
+    delay_s: float = 1.0,
+) -> None:
+    last: _WebProbeResult | None = None
+    for _ in range(attempts):
+        last = _probe_container_web(container, host, port, expected_body)
+        if last.is_healthy(expected_body):
+            return
+        time.sleep(delay_s)
+    pytest.fail(f"probe from {container} to {host}:{port} did not become healthy: {last!r}")
+
+
+def _assert_overlay_peer_cut_off(
+    peer_c: str,
+    node_c: str,
+    node_overlay_ip: str,
+    *,
+    probe_fn: Callable[[str, str, int, bytes], _WebProbeResult] = _probe_container_web,
+    timeout_s: float = 15.0,
+    poll_s: float = 0.5,
+) -> _WebProbeResult:
+    """Require an explicit peer connect failure while both the peer probe and node service stay healthy."""
+    deadline = time.monotonic() + timeout_s
+    last: _WebProbeResult | None = None
+    while True:
+        last = probe_fn(peer_c, node_overlay_ip, WEB_PORT, WEB_BODY)
+        if last.is_healthy(WEB_BODY):
+            if time.monotonic() >= deadline:
+                pytest.fail(
+                    f"revoked peer still reached node web port {WEB_PORT} after revoke: {last!r}"
+                )
+            time.sleep(poll_s)
+            continue
+        if not last.is_connect_failure():
+            pytest.fail(
+                f"expected connect-level peer cutoff to {node_overlay_ip}:{WEB_PORT}, got {last!r}"
+            )
+        probe_health = probe_fn(peer_c, "127.0.0.1", PEER_CANARY_PORT, PEER_CANARY_BODY)
+        if not probe_health.is_healthy(PEER_CANARY_BODY):
+            pytest.fail(f"peer probe inside {peer_c} is not healthy: {probe_health!r}")
+        node_health = probe_fn(node_c, node_overlay_ip, WEB_PORT, WEB_BODY)
+        if not node_health.is_healthy(WEB_BODY):
+            pytest.fail(
+                f"node web listener at {node_overlay_ip}:{WEB_PORT} is not healthy: {node_health!r}"
+            )
+        confirmed = probe_fn(peer_c, node_overlay_ip, WEB_PORT, WEB_BODY)
+        if not confirmed.is_connect_failure():
+            pytest.fail(
+                f"peer cutoff was not sustained while probe and node listener were healthy: {confirmed!r}"
+            )
+        return confirmed
+
+
+def test_container_web_probe_distinguishes_ok_http_exec_and_connect_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With subprocess stubbed, `_probe_container_web` separates ok, HTTP, exec, and connect errors."""
+    canned: dict[str, tuple[int, str, str]] = {}
+
+    def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        rc, out, err = canned["next"]
+        return subprocess.CompletedProcess(argv, rc, out, err)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    canned["next"] = (
+        0,
+        json.dumps({"outcome": "http_response", "status": 200, "body": WEB_BODY.decode("utf-8")}),
+        "",
+    )
+    ok_res = _probe_container_web("ragon-remote-test-1-peer", "100.64.0.1")
+    assert ok_res.is_healthy()
+    assert not ok_res.is_connect_failure()
+
+    canned["next"] = (
+        0,
+        json.dumps({"outcome": "http_response", "status": 200, "body": "wrong-body"}),
+        "",
+    )
+    wrong_body = _probe_container_web("ragon-remote-test-1-peer", "100.64.0.1")
+    assert wrong_body.outcome == "http_response"
+    assert not wrong_body.is_healthy()
+    assert not wrong_body.is_connect_failure()
+
+    canned["next"] = (
+        0,
+        json.dumps({"outcome": "http_response", "status": 503, "body": "unavailable"}),
+        "",
+    )
+    http_fail = _probe_container_web("ragon-remote-test-1-peer", "100.64.0.1")
+    assert http_fail.outcome == "http_response"
+    assert http_fail.status == 503
+    assert not http_fail.is_connect_failure()
+
+    canned["next"] = (125, "", "Error: No such container")
+    exec_fail = _probe_container_web("ragon-remote-test-1-peer", "100.64.0.1")
+    assert exec_fail.outcome == "exec_error"
+    assert not exec_fail.is_connect_failure()
+
+    canned["next"] = (0, "not-json", "")
+    bad_json = _probe_container_web("ragon-remote-test-1-peer", "100.64.0.1")
+    assert bad_json.outcome == "exec_error"
+    assert not bad_json.is_connect_failure()
+
+    canned["next"] = (
+        0,
+        json.dumps(
+            {
+                "outcome": "connect_error",
+                "exc_type": "ConnectionRefusedError",
+                "err_no": errno.ECONNREFUSED,
+                "detail": "Connection refused",
+            }
+        ),
+        "",
+    )
+    refused = _probe_container_web("ragon-remote-test-1-peer", "100.64.0.1")
+    assert refused.is_connect_failure()
+    assert not refused.is_healthy()
+
+
+def test_overlay_cutoff_assertion_requires_connect_failure_and_healthy_probe_and_service() -> None:
+    """Negative controls: HTTP responses, exec errors, broken probes, and dead listeners all fail."""
+    peer_c = "ragon-remote-test-7-peer"
+    node_c = "ragon-remote-test-7-node"
+    node_ip = "100.64.0.10"
+    ok_node = _WebProbeResult(outcome="ok", status=200, body=WEB_BODY.decode("utf-8"))
+    ok_canary = _WebProbeResult(outcome="ok", status=200, body=PEER_CANARY_BODY.decode("utf-8"))
+    refused = _WebProbeResult(
+        outcome="connect_error",
+        exc_type="OSError",
+        err_no=errno.ENETUNREACH,
+        detail="Network is unreachable",
+    )
+
+    def make_probe(
+        peer_to_node: _WebProbeResult,
+        canary: _WebProbeResult = ok_canary,
+        node_local: _WebProbeResult = ok_node,
+    ) -> Callable[[str, str, int, bytes], _WebProbeResult]:
+        def fake_probe(container: str, host: str, port: int, _body: bytes) -> _WebProbeResult:
+            if (container, host, port) == (peer_c, node_ip, WEB_PORT):
+                return peer_to_node
+            if (container, host, port) == (peer_c, "127.0.0.1", PEER_CANARY_PORT):
+                return canary
+            if (container, host, port) == (node_c, node_ip, WEB_PORT):
+                return node_local
+            raise AssertionError(f"unexpected probe target {(container, host, port)!r}")
+
+        return fake_probe
+
+    # Positive case: connect-level failure from peer while peer probe and node listener are healthy.
+    proved = _assert_overlay_peer_cut_off(
+        peer_c,
+        node_c,
+        node_ip,
+        probe_fn=make_probe(refused),
+        timeout_s=0.05,
+        poll_s=0.01,
+    )
+    assert proved.is_connect_failure()
+
+    # Negative controls: every non-cutoff or unhealthy state must fail the assertion.
+    invalid_cases = (
+        make_probe(ok_node),
+        make_probe(_WebProbeResult(outcome="http_response", status=200, body="wrong-body")),
+        make_probe(_WebProbeResult(outcome="http_response", status=500, body="internal error")),
+        make_probe(_WebProbeResult(outcome="exec_error", detail="rc=125 docker exec failed")),
+        make_probe(_WebProbeResult(outcome="post_connect_error", exc_type="RemoteDisconnected")),
+        make_probe(refused, canary=_WebProbeResult(outcome="exec_error", detail="broken probe")),
+        make_probe(refused, node_local=refused),
+        make_probe(
+            refused,
+            node_local=_WebProbeResult(outcome="http_response", status=502, body="bad gateway"),
+        ),
+    )
+    for invalid_probe in invalid_cases:
+        with pytest.raises(Failed):
+            _assert_overlay_peer_cut_off(
+                peer_c,
+                node_c,
+                node_ip,
+                probe_fn=invalid_probe,
+                timeout_s=0.05,
+                poll_s=0.01,
+            )
+
+
+class _FakeNode:
+    def __init__(self, *, marked: bool) -> None:
+        self._marked = marked
+
+    def get_closest_marker(self, name: str) -> object | None:
+        return object() if self._marked and name == REMOTE_CONTAINER_MARK else None
+
+
+class _FakeRequest:
+    def __init__(self, config: object, *, marked: bool = True) -> None:
+        self.config = config
+        self.node = _FakeNode(marked=marked)
+
+
+def test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pure argument tests for `tests/conftest.py:_throwaway_remote` allow/deny rules."""
+    server_dir = tmp_path / "server"
+    server_dir.mkdir()
+    ca_path = tmp_path / "ca.crt"
+    ca_path.write_text("cert", encoding="utf-8")
+
+    net = "ragon-remote-test-42-net"
+    srv = "ragon-remote-test-42-server"
+    node = "ragon-remote-test-42-node"
+    peer = "ragon-remote-test-42-peer"
+    ca_dest = "/usr/local/share/ca-certificates/ragon-node-ca.crt"
+
+    server_run = [
+        "docker",
+        "run",
+        "-d",
+        "--pull=never",
+        "--name",
+        srv,
+        "--network",
+        net,
+        "--network-alias",
+        BOX_DNS,
+        "-e",
+        "NB_SETUP_PAT_ENABLED=true",
+        "-v",
+        f"{server_dir}:/nb",
+        SERVER_IMAGE,
+        "--config",
+        "/nb/config.yaml",
+    ]
+    client_run = [
+        "docker",
+        "run",
+        "-d",
+        "--pull=never",
+        "--name",
+        node,
+        "--network",
+        net,
+        "--cap-add",
+        "NET_ADMIN",
+        "--device",
+        "/dev/net/tun",
+        "-v",
+        f"{NETBIRD_BIN}:{NETBIRD_BIN}:ro",
+        "-v",
+        f"{ca_path}:{ca_dest}:ro",
+        CLIENT_IMAGE,
+        "sh",
+        "-c",
+        "sleep 10",
+    ]
+    allowed_commands = (
+        ["docker", "network", "create", "--internal", net],
+        ["docker", "network", "rm", net],
+        server_run,
+        client_run,
+        ["docker", "exec", "-i", node, "python3", "-c", "pass"],
+        ["docker", "exec", "-d", peer, "python3", "-c", "pass"],
+        ["docker", "exec", peer, NETBIRD_BIN, "status"],
+        ["docker", "logs", "--tail", "20", srv],
+        ["docker", "stop", peer, node],
+        ["docker", "rm", "-f", peer, node, srv],
+    )
+
+    marked_req = _FakeRequest(request.config, marked=True)
+    unmarked_req = _FakeRequest(request.config, marked=False)
+
+    # Without opt-in env var, even marked tests are denied.
+    monkeypatch.delenv("RAGON_REMOTE_CONTAINER_TESTS", raising=False)
+    for cmd in allowed_commands:
+        assert not _throwaway_remote(marked_req, cmd)
+
+    # With opt-in env var set, unmarked tests are still denied, and marked fixture commands pass.
+    monkeypatch.setenv("RAGON_REMOTE_CONTAINER_TESTS", "1")
+    for cmd in allowed_commands:
+        assert not _throwaway_remote(unmarked_req, cmd)
+        assert _throwaway_remote(marked_req, cmd), f"expected allowed: {cmd!r}"
+
+    denied_commands = (
+        # Touching production container or pulling images.
+        ["docker", "rm", "-f", "dreamference-remote"],
+        ["docker", "rm", "-f", peer, "dreamference-remote"],
+        ["docker", "rm", "-f", peer, "unrelated-container"],
+        ["docker", "pull", SERVER_IMAGE],
+        ["docker", "pull", CLIENT_IMAGE],
+        # Missing or permissive --pull on either image launch.
+        [w for w in server_run if w != "--pull=never"],
+        ["--pull=missing" if w == "--pull=never" else w for w in server_run],
+        [w for w in client_run if w != "--pull=never"],
+        ["--pull=always" if w == "--pull=never" else w for w in client_run],
+        # Network creation without --internal, non-fixture network, or multi-network rm with real net.
+        ["docker", "network", "create", net],
+        ["docker", "network", "create", "--internal", "bridge-net"],
+        ["docker", "network", "create", "--internal", net, "ragon-remote-test-42-extra-net"],
+        ["docker", "network", "rm", net, "bridge"],
+        # Prefix smuggled in trailing args while targeting another container.
+        ["docker", "exec", "other-container", "echo", node],
+        ["docker", "exec", "--privileged", node, "true"],
+        ["docker", "logs", "other-container"],
+        ["docker", "stop", node, "other-container"],
+        # Unsafe run options: host network, wrong network prefix, unpinned image, port publish, host paths.
+        ["host" if w == net else w for w in client_run],
+        ["ragon-remote-test-99-net" if w == net else w for w in client_run],
+        ["alpine:latest" if w == CLIENT_IMAGE else w for w in client_run],
+        [CLIENT_IMAGE if w == SERVER_IMAGE else w for w in server_run],
+        [*server_run[:3], "--privileged", *server_run[3:]],
+        [*server_run[:3], "-p", "3100:3100", *server_run[3:]],
+        ["SYS_ADMIN" if w == "NET_ADMIN" else w for w in client_run],
+        ["/dev/sda" if w == "/dev/net/tun" else w for w in client_run],
+        [f"{REAL_HOME}:/nb" if w == f"{server_dir}:/nb" else w for w in server_run],
+        ["/:/nb" if w == f"{server_dir}:/nb" else w for w in server_run],
+        [
+            f"{NETBIRD_BIN}:{NETBIRD_BIN}" if w == f"{NETBIRD_BIN}:{NETBIRD_BIN}:ro" else w
+            for w in client_run
+        ],
+    )
+    for bad_cmd in denied_commands:
+        assert not _throwaway_remote(marked_req, bad_cmd), f"expected denied: {bad_cmd!r}"
 
 
 @pytest.mark.remote_container
@@ -721,20 +1215,28 @@ def test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web
         _join_container_peer(node_c, NODE_PEER_NAME, node_key)
         _join_container_peer(peer_c, "laptop", laptop_key)
         node_overlay_ip = _wait_for_two_connected_peers(token)
-        _start_node_overlay_web(node_c, node_overlay_ip)
+        _start_container_http_server(node_c, node_overlay_ip, WEB_PORT, WEB_BODY)
+        _start_container_http_server(peer_c, "127.0.0.1", PEER_CANARY_PORT, PEER_CANARY_BODY)
 
-        assert any(
-            _probe_peer_web(peer_c, node_overlay_ip) or time.sleep(1.0) for _ in range(20)
-        ), "joined peer could not reach node web port 3100 over WireGuard before revoke"
+        _wait_for_healthy_probe(peer_c, "127.0.0.1", PEER_CANARY_PORT, PEER_CANARY_BODY)
+        _wait_for_healthy_probe(node_c, node_overlay_ip, WEB_PORT, WEB_BODY)
+        _wait_for_healthy_probe(peer_c, node_overlay_ip, WEB_PORT, WEB_BODY)
 
-        # Negative control on the real overlay: writing a revocation record alone leaves :3100 open.
+        # Negative control on the real overlay: writing a revocation record alone leaves :3100 open
+        # and fails the post-revoke cutoff assertion.
         RemoteSettings.write_private("revoked-peers.json", json.dumps(["laptop"]))
-        assert _probe_peer_web(peer_c, node_overlay_ip)
+        with pytest.raises(Failed):
+            _assert_overlay_peer_cut_off(
+                peer_c,
+                node_c,
+                node_overlay_ip,
+                timeout_s=0.5,
+                poll_s=0.1,
+            )
 
         assert _cli_exit(["remote", "revoke", "laptop"]) == 0
-        assert any(
-            (not _probe_peer_web(peer_c, node_overlay_ip)) or time.sleep(0.5) for _ in range(20)
-        ), "revoked peer still reached node web port 3100 after revoke"
+        cutoff = _assert_overlay_peer_cut_off(peer_c, node_c, node_overlay_ip)
+        assert cutoff.is_connect_failure()
     finally:
         if proxy is not None:
             proxy.close()
