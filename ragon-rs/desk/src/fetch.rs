@@ -275,6 +275,47 @@ mod tests {
         assert!(!sums.contains_key("three"));
     }
 
+    struct Canned(Result<Fetched, String>, &'static [u8]);
+    impl Fetcher for Canned {
+        fn fetch(&self, _: &str, out: &mut (dyn Write + Send), _: u64) -> Result<Fetched, String> {
+            out.write_all(self.1).map_err(|e| e.to_string())?;
+            match &self.0 {
+                Ok(Fetched::Missing) => Ok(Fetched::Missing),
+                Ok(Fetched::Done { sha256, bytes }) => Ok(Fetched::Done { sha256: sha256.clone(), bytes: *bytes }),
+                Err(e) => Err(e.clone()),
+            }
+        }
+    }
+
+    #[test]
+    fn fetch_bytes_maps_a_missing_asset_to_none_and_keeps_errors() {
+        let done = Fetched::Done { sha256: sha256_hex(b"xy"), bytes: 2 };
+        assert_eq!(fetch_bytes(&Canned(Ok(done), b"xy"), "u", 9), Ok(Some(b"xy".to_vec())));
+        assert_eq!(fetch_bytes(&Canned(Ok(Fetched::Missing), b""), "u", 9), Ok(None));
+        assert_eq!(fetch_bytes(&Canned(Err("boom".into()), b""), "u", 9), Err("boom".to_string()));
+    }
+
+    #[test]
+    fn sha256_file_matches_the_in_memory_digest_across_chunk_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        for len in [0usize, 1, (1 << 16) - 1, 1 << 16, (1 << 16) + 1, 3 * (1 << 16) + 7] {
+            let bytes: Vec<u8> = (0..len).map(|n| (n % 251) as u8).collect();
+            let path = dir.path().join(format!("f{len}"));
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(sha256_file(&path).unwrap(), sha256_hex(&bytes), "length {len}");
+        }
+        assert!(sha256_file(&dir.path().join("missing")).is_err());
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+
+    #[test]
+    fn is_sha256_wants_exactly_64_hex_digits() {
+        assert!(is_sha256(&"a".repeat(64)) && is_sha256(&"A".repeat(64)));
+        assert!(!is_sha256(&"a".repeat(63)) && !is_sha256(&"a".repeat(65)) && !is_sha256(""));
+        assert!(!is_sha256(&format!("{}g", "a".repeat(63))));
+        assert!(!is_sha256(&format!("{}é", "a".repeat(62))), "64 bytes but not 64 digits");
+    }
+
     #[test]
     fn http_fetch_streams_hashes_and_honours_the_limit() {
         let mut routes = HashMap::new();

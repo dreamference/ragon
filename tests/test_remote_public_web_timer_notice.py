@@ -18,6 +18,7 @@ def _done(argv, code=0, out=""):
 
 def test_unit_dir_follows_home_at_call_time(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     assert PublicWebTimer.unit_dir() == tmp_path / ".config" / "systemd" / "user"
 
 

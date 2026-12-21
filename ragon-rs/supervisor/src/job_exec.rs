@@ -656,4 +656,61 @@ mod tests {
         assert_eq!(result_code(&rec("failed", Value::Null, Value::Null)), 1);
         assert_eq!(result_code(&rec("cancelled", Value::Null, Value::Null)), 1);
     }
+
+    #[test]
+    fn tail_keeps_the_last_characters_and_trims() {
+        assert_eq!(tail("  abcdef\n", 3), "def");
+        assert_eq!(tail("abc", 10), "abc");
+        assert_eq!(tail("", 5), "");
+        // Counted in characters, never cutting a multi-byte one.
+        assert_eq!(tail("aéé€", 2), "é€");
+    }
+
+    #[test]
+    fn copy_output_resumes_from_the_offset() {
+        let root = std::env::temp_dir().join(format!("rsj-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(&root);
+        let id = "20261201-0000-003";
+        let mut sink = Vec::new();
+        // No output yet: nothing copied and the offset is kept.
+        assert_eq!(copy_output(&store, id, 7, &mut sink).unwrap(), 7);
+        assert!(sink.is_empty());
+        std::fs::create_dir_all(root.join(id)).unwrap();
+        std::fs::write(root.join(id).join(OUTPUT_LOG), b"first\nsecond\n").unwrap();
+        let off = copy_output(&store, id, 0, &mut sink).unwrap();
+        assert_eq!((off, sink.as_slice()), (13, &b"first\nsecond\n"[..]));
+        std::fs::OpenOptions::new().append(true).open(root.join(id).join(OUTPUT_LOG)).unwrap().write_all(b"third\n").unwrap();
+        let off = copy_output(&store, id, off, &mut sink).unwrap();
+        assert_eq!(off, 19);
+        assert!(sink.ends_with(b"third\n"));
+        assert!(copy_output(&store, "not-an-id", 0, &mut sink).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_removes_only_expired_finished_jobs() {
+        let root = std::env::temp_dir().join(format!("rsj-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(&root);
+        let rec = |id: &str, status: &str, finished: Option<&str>| {
+            let mut v = vec![("id".to_string(), Value::str(id)), ("status".to_string(), Value::str(status))];
+            if let Some(f) = finished {
+                v.push(("finished".to_string(), Value::str(f)));
+            }
+            Value::Object(v)
+        };
+        let old = "20261101-0000-001";
+        let fresh = "20261101-0000-002";
+        let live = "20261101-0000-003";
+        store.write(&rec(old, "done", Some("2026-11-01T00:00:00Z"))).unwrap();
+        store.write(&rec(fresh, "done", Some("2026-11-20T00:00:00Z"))).unwrap();
+        store.write(&rec(live, "running", None)).unwrap();
+        let now = jobs::parse_utc_timestamp("2026-11-21T00:00:00Z").unwrap();
+        assert_eq!(prune(&store, now), [old]);
+        assert!(!root.join(old).exists());
+        assert!(root.join(fresh).exists() && root.join(live).exists());
+        assert!(prune(&store, now).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

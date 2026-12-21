@@ -752,3 +752,69 @@ mod integrated_key_gate_tests {
         server.abort();
     }
 }
+
+#[cfg(test)]
+mod brave_error_classification_tests {
+    use super::*;
+
+    fn err(json: &str) -> EngineError {
+        BraveImages::classify_or_defer(json.as_bytes()).unwrap_err()
+    }
+
+    fn refused(json: &str) -> bool {
+        matches!(err(json), EngineError::Refused { retry_after: None })
+    }
+
+    #[test]
+    fn a_refusal_status_or_code_suspends_whatever_the_other_field_says() {
+        for status in [401, 402, 403, 429] {
+            assert!(refused(&format!(
+                r#"{{"error":{{"code":"OTHER","status":{status}}}}}"#
+            )));
+        }
+        for code in [
+            "token_invalid",
+            "Unauthorized",
+            "PLAN_LIMIT_REACHED",
+            " forbidden ",
+        ] {
+            assert!(
+                refused(&format!(r#"{{"error":{{"code":"{code}"}}}}"#)),
+                "{code}"
+            );
+        }
+        // Substring rules cover provider codes that are not listed by name.
+        assert!(refused(r#"{"error":{"code":"daily_rate_limit_hit"}}"#));
+        assert!(refused(
+            r#"{"error":{"code":"MONTHLY_QUOTA_SPENT","status":500}}"#
+        ));
+    }
+
+    #[test]
+    fn other_errors_are_parse_errors_that_carry_the_code_and_a_trimmed_detail() {
+        match err(r#"{"error":{"code":"BAD_QUERY","detail":"  q is too long  ","status":422}}"#) {
+            EngineError::Parse(m) => {
+                assert_eq!(m, "brave.images API error (BAD_QUERY): q is too long")
+            }
+            other => panic!("{other:?}"),
+        }
+        // A blank code reads as "unknown" and a blank detail is dropped.
+        match err(r#"{"error":{"code":"  ","detail":"   ","status":500}}"#) {
+            EngineError::Parse(m) => assert_eq!(m, "brave.images API error (unknown)"),
+            other => panic!("{other:?}"),
+        }
+        match err(r#"{"error":{"status":500}}"#) {
+            EngineError::Parse(m) => assert_eq!(m, "brave.images API error (unknown)"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_not_json_or_has_no_error_is_a_parse_error_not_a_suspension() {
+        assert!(matches!(err("not json"), EngineError::Parse(_)));
+        match err(r#"{"results":[]}"#) {
+            EngineError::Parse(m) => assert!(m.contains("deferred"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}

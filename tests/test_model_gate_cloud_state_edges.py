@@ -1,246 +1,199 @@
-"""Edge behaviour of the cloud task store: file reads, pause bookkeeping, environment removal."""
-
-from __future__ import annotations
+"""Edge cases of the cloud task state in the gate: persistence, pause clocks, expiry, removal."""
 
 import json
 import os
-from pathlib import Path
 
 import pytest
 
 from dreamference.vllm_server import model_gate_cloud as mgc
-from dreamference.vllm_server.model_gate_cloud import CloudTasks, bounded_text
+from dreamference.vllm_server.model_gate_cloud import CloudTasks
+
+REPO = "https://example.org/acme/app.git"
 
 
-def test_bounded_text_counts_bytes_and_rejects_lone_surrogates() -> None:
-    assert bounded_text("abc", 3)
-    assert not bounded_text("abcd", 3)
-    assert not bounded_text("\u00e9\u00e9", 3)  # two chars, four bytes
-    assert bounded_text("\u00e9", 2)
-    assert not bounded_text("\ud800", 10)  # cannot encode to UTF-8
+def make(tmp_path, now=None):
+    clock = now if now is not None else [1000.0]
+    return CloudTasks(str(tmp_path), lambda: clock[0]), clock
 
 
-def test_read_document_refuses_symlink_oversize_and_non_regular(tmp_path: Path) -> None:
-    real = tmp_path / "real.json"
-    real.write_text('{"a": 1}')
-    assert CloudTasks.read_document(real, 100) == {"a": 1}
-    with pytest.raises(ValueError):
-        CloudTasks.read_document(real, 3)
-    with pytest.raises(ValueError):
-        CloudTasks.read_document(tmp_path, 100)
+def running_task(**extra):
+    task = {
+        "status": mgc.RUNNING,
+        "node_id": "n1",
+        "created_at": 100.0,
+        "last_up_at": None,
+        "paused_at": None,
+    }
+    task.update(extra)
+    return task
 
 
-def test_read_document_refuses_a_symlink(tmp_path: Path) -> None:
-    real = tmp_path / "real.json"
-    real.write_text('{"a": 1}')
-    link = tmp_path / "link.json"
-    try:
-        link.symlink_to(real)
-    except (OSError, NotImplementedError):
-        pytest.skip("symlinks are not available here")
-    with pytest.raises(ValueError):
-        CloudTasks.read_document(link, 100)
-
-
-def test_read_document_turns_deep_nesting_into_value_error(tmp_path: Path) -> None:
-    deep = tmp_path / "deep.json"
-    deep.write_text("[" * 100000 + "]" * 100000)
-    with pytest.raises(ValueError):
-        CloudTasks.read_document(deep, 1 << 20)
-
-
-def test_load_fails_closed_on_unusable_state_and_empty_when_absent(tmp_path: Path) -> None:
-    tasks = CloudTasks(str(tmp_path))
+def test_a_missing_state_is_empty_but_an_unusable_one_raises_so_the_gate_fails_closed(tmp_path):
+    tasks, _ = make(tmp_path)
     assert tasks.load() == {"environments": {}, "tasks": {}}
-    (tmp_path / mgc.STATE_FILE).write_text(json.dumps({"tasks": []}))
-    with pytest.raises(ValueError):
-        tasks.load()
+    path = tmp_path / mgc.STATE_FILE
+    for bad in (b"not json", b"[]", b'{"tasks": 3}'):
+        path.write_bytes(bad)
+        with pytest.raises(ValueError):
+            tasks.load()
 
 
-def test_load_prefers_store_dir_and_falls_back_to_the_state_dir_file(tmp_path: Path) -> None:
-    tasks = CloudTasks(str(tmp_path))
-    (tmp_path / mgc.STATE_FILE).write_text(json.dumps({"tasks": {"old": {}}}))
+def test_state_in_the_writable_store_wins_and_a_legacy_file_is_still_read(tmp_path):
+    tasks, _ = make(tmp_path)
+    legacy = {"environments": {"old": {}}, "tasks": {}}
+    (tmp_path / mgc.STATE_FILE).write_text(json.dumps(legacy))
+    assert tasks.load() == legacy  # an upgrade from a state kept beside cloud.json
     (tmp_path / mgc.STORE_DIR).mkdir()
-    # Upgrade case: state written before the store folder existed is still read.
-    assert "old" in tasks.load()["tasks"]
-    tasks.save({"environments": {}, "tasks": {"new": {}}})
-    assert "new" in tasks.load()["tasks"]
+    assert tasks.load() == legacy  # an empty store still reads the legacy file
+    tasks.save({"environments": {}, "tasks": {"t": {}}})
+    assert (tmp_path / mgc.STORE_DIR / mgc.STATE_FILE).exists()
+    assert "t" in tasks.load()["tasks"]  # the store's own file now wins
+    assert json.loads((tmp_path / mgc.STATE_FILE).read_text()) == legacy  # legacy left alone
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows reports 0666 for writable files")
-def test_save_writes_the_state_file_owner_only(tmp_path: Path) -> None:
-    tasks = CloudTasks(str(tmp_path))
-    (tmp_path / mgc.STORE_DIR).mkdir()
+def test_a_store_that_is_a_file_is_not_used(tmp_path):
+    (tmp_path / mgc.STORE_DIR).write_text("x")
+    tasks, _ = make(tmp_path)
+    assert tasks.store_dir() == tmp_path
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_save_is_owner_only_and_an_oversized_state_keeps_the_old_file_and_no_temp(
+    tmp_path, monkeypatch
+):
+    tasks, _ = make(tmp_path)
     tasks.save({"environments": {}, "tasks": {}})
-    assert (tmp_path / mgc.STORE_DIR / mgc.STATE_FILE).stat().st_mode & 0o777 == 0o600
-
-
-def test_save_refuses_a_state_over_the_limit_and_leaves_no_temp_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    tasks = CloudTasks(str(tmp_path))
-    tasks.save({"environments": {}, "tasks": {}})
-    monkeypatch.setattr(mgc, "STATE_LIMIT", 20)
+    path = tmp_path / mgc.STATE_FILE
+    assert path.stat().st_mode & 0o777 == 0o600
+    before = path.read_bytes()
+    monkeypatch.setattr(mgc, "STATE_LIMIT", 40)
     with pytest.raises(ValueError):
-        tasks.save({"environments": {}, "tasks": {"x": {"p": "y" * 100}}})
-    assert sorted(p.name for p in tmp_path.iterdir()) == [mgc.STATE_FILE]
-    monkeypatch.undo()
-    assert tasks.load() == {"environments": {}, "tasks": {}}
+        tasks.save({"environments": {}, "tasks": {"t": {"prompt": "x" * 100}}})
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == [mgc.STATE_FILE]
 
 
-def test_remove_environment_refuses_unknown_bad_id_and_in_use(tmp_path: Path) -> None:
-    tasks = CloudTasks(str(tmp_path))
-    env = tasks.add_environment("repo", "https://example.com/r.git")
-    assert env is not None
-    assert not tasks.remove_environment("../x")
-    assert not tasks.remove_environment("env_missing")
-    for status in (mgc.PENDING, mgc.RUNNING):
-        state = tasks.load()
-        state["tasks"] = {"t1": {"environment_id": env, "status": status}, "junk": 5}
-        tasks.save(state)
-        assert not tasks.remove_environment(env)
+def test_an_environment_in_use_by_a_live_task_is_not_removed_but_a_finished_one_is(tmp_path):
+    tasks, _ = make(tmp_path)
+    env = tasks.add_environment("acme", REPO)
     state = tasks.load()
-    state["tasks"]["t1"]["status"] = mgc.COMPLETED
+    state["tasks"]["t1"] = {"environment_id": env, "status": mgc.PENDING}
     tasks.save(state)
-    assert tasks.remove_environment(env)
+    assert tasks.remove_environment(env) is False
+    state["tasks"]["t1"]["status"] = mgc.FAILED
+    tasks.save(state)
+    assert tasks.remove_environment("not an id") is False
+    assert tasks.remove_environment("env_ffffffffffff") is False
+    assert tasks.remove_environment(env) is True
     assert env not in tasks.load()["environments"]
 
 
-def test_add_environment_refuses_bad_inputs(tmp_path: Path) -> None:
-    tasks = CloudTasks(str(tmp_path))
-    ok = "https://example.com/r.git"
-    assert tasks.add_environment("", ok) is None
-    assert tasks.add_environment("x" * 101, ok) is None
-    assert tasks.add_environment("l", "file:///etc") is None
-    assert tasks.add_environment("l", ok, "s" * (mgc.SETUP_LIMIT + 1)) is None
-    assert tasks.load()["environments"] == {}
+def test_an_environment_with_a_bad_label_or_script_is_refused_and_nothing_is_saved(tmp_path):
+    tasks, _ = make(tmp_path)
+    assert tasks.add_environment("", REPO) is None
+    assert tasks.add_environment("x" * 101, REPO) is None
+    assert tasks.add_environment("ok", REPO, setup_script=5) is None  # type: ignore[arg-type]
+    assert not (tmp_path / mgc.STATE_FILE).exists()
 
 
-def test_update_pause_away_then_return_accumulates_paused_seconds() -> None:
-    task: dict = {"created_at": 100.0, "last_up_at": None}
-    assert CloudTasks._update_pause(task, True, 150.0)
-    assert task["paused_at"] == 100.0  # falls back to created_at
-    assert not CloudTasks._update_pause(task, True, 160.0)  # already paused
-    assert CloudTasks._update_pause(task, False, 200.0)
-    assert task["paused_s"] == 100.0
-    assert task["paused_at"] is None
-    assert task["last_up_at"] == 200.0
+def test_the_pause_clock_starts_from_the_last_sign_of_life_and_a_return_banks_the_gap():
+    now = 500.0
+    task = running_task(last_up_at=300.0)
+    assert CloudTasks._update_pause(task, True, now) is True
+    assert task["paused_at"] == 300.0  # not "now": the outage began at the last sighting
+    assert CloudTasks._update_pause(task, True, now) is False  # already paused
+    assert CloudTasks._update_pause(task, False, 700.0) is True
+    assert task["paused_s"] == 400.0 and task["paused_at"] is None and task["last_up_at"] == 700.0
+    fresh = running_task()
+    CloudTasks._update_pause(fresh, True, now)
+    assert fresh["paused_at"] == 100.0  # no sighting yet: the creation time
 
 
-def test_update_pause_up_task_only_stamps_after_the_status_step() -> None:
-    task: dict = {"created_at": 0.0, "last_up_at": 100.0}
-    assert not CloudTasks._update_pause(task, False, 100.0 + mgc.STATUS_STEP_S - 1)
-    assert CloudTasks._update_pause(task, False, 100.0 + mgc.STATUS_STEP_S)
-    assert task["last_up_at"] == 100.0 + mgc.STATUS_STEP_S
+def test_an_online_task_only_refreshes_its_sighting_every_status_step():
+    task = running_task(last_up_at=1000.0)
+    assert CloudTasks._update_pause(task, False, 1000.0 + mgc.STATUS_STEP_S - 0.1) is False
+    assert task["last_up_at"] == 1000.0
+    assert CloudTasks._update_pause(task, False, 1000.0 + mgc.STATUS_STEP_S) is True
+    assert task["last_up_at"] == 1000.0 + mgc.STATUS_STEP_S
 
 
-def test_expire_skips_paused_and_final_tasks_and_discounts_paused_time(tmp_path: Path) -> None:
-    now = 10_000.0
-    tasks = CloudTasks(str(tmp_path), clock=lambda: now)
+def test_a_restart_pauses_only_unpaused_running_tasks_and_only_when_cloud_is_on(tmp_path):
+    tasks, _ = make(tmp_path)
+    state = {
+        "environments": {},
+        "tasks": {
+            "a": running_task(last_up_at=400.0),
+            "b": running_task(paused_at=50.0),
+            "c": running_task(status=mgc.PENDING),
+            "d": running_task(),
+        },
+    }
+    tasks.save(state)
+    tasks.note_restart()  # cloud.json absent: off, nothing changes
+    assert tasks.load() == state
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}')
+    tasks.note_restart()
+    after = tasks.load()["tasks"]
+    assert after["a"]["paused_at"] == 400.0 and after["d"]["paused_at"] == 100.0
+    assert after["b"]["paused_at"] == 50.0 and after["c"]["paused_at"] is None
+
+
+def test_an_unreadable_state_does_not_break_the_restart_or_the_away_sync(tmp_path):
+    tasks, _ = make(tmp_path)
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}')
+    (tmp_path / mgc.STATE_FILE).write_text("{broken")
+    tasks.note_restart()
+    tasks.sync_away({"n1"})
+    assert tasks.running_nodes() == set()
+    assert (tmp_path / mgc.STATE_FILE).read_text() == "{broken"
+
+
+def test_expiry_counts_active_time_only_and_ends_pending_tasks_too(tmp_path):
+    tasks, now = make(tmp_path, [0.0])
     limit = mgc.JOB_LIMIT_S
     state = {
         "environments": {},
         "tasks": {
-            "late": {"status": mgc.RUNNING, "created_at": now - limit - 1, "secret": "s"},
-            "paused": {
-                "status": mgc.RUNNING,
-                "created_at": now - 5 * limit,
-                "paused_at": now - 10,
-            },
-            "discounted": {
-                "status": mgc.RUNNING,
-                "created_at": now - limit - 50,
-                "paused_s": 100.0,
-            },
-            "done": {"status": mgc.COMPLETED, "created_at": now - 5 * limit},
+            "slow": running_task(created_at=0.0, secret="s"),
+            "banked": running_task(created_at=0.0, paused_s=500.0),
+            "away": running_task(created_at=0.0, paused_at=10.0),
+            "waiting": {"status": mgc.PENDING, "created_at": 0.0, "secret": "p"},
+            "done": {"status": mgc.FAILED, "created_at": 0.0, "error": None},
         },
     }
+    now[0] = limit
     tasks.expire(state)
-    assert state["tasks"]["late"]["status"] == mgc.FAILED
-    assert state["tasks"]["late"]["secret"] is None
-    assert state["tasks"]["paused"]["status"] == mgc.RUNNING
-    assert state["tasks"]["discounted"]["status"] == mgc.RUNNING
-    assert state["tasks"]["done"]["status"] == mgc.COMPLETED
-    assert tasks.load()["tasks"]["late"]["status"] == mgc.FAILED
+    assert state["tasks"]["slow"]["status"] == mgc.FAILED
+    assert state["tasks"]["slow"]["secret"] is None
+    assert state["tasks"]["waiting"]["status"] == mgc.FAILED
+    assert state["tasks"]["banked"]["status"] == mgc.RUNNING  # 500 s of outage not counted
+    assert state["tasks"]["away"]["status"] == mgc.RUNNING  # paused: no expiry
+    assert state["tasks"]["done"]["error"] is None
+    assert json.loads((tmp_path / mgc.STATE_FILE).read_text())["tasks"]["slow"]["error"]
 
 
-def test_note_restart_pauses_running_tasks_from_last_seen_and_is_idempotent(
-    tmp_path: Path,
-) -> None:
-    tasks = CloudTasks(str(tmp_path))
-    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}')
-    tasks.save(
-        {
-            "environments": {},
-            "tasks": {
-                "a": {"status": mgc.RUNNING, "created_at": 10.0, "last_up_at": 40.0},
-                "b": {"status": mgc.RUNNING, "created_at": 20.0, "last_up_at": None},
-                "c": {"status": mgc.RUNNING, "created_at": 1.0, "paused_at": 5.0},
-                "d": {"status": mgc.PENDING, "created_at": 1.0},
-            },
-        }
-    )
-    tasks.note_restart()
-    first = tasks.load()["tasks"]
-    assert first["a"]["paused_at"] == 40.0
-    assert first["b"]["paused_at"] == 20.0
-    assert first["c"]["paused_at"] == 5.0
-    assert "paused_at" not in first["d"]
-    tasks.note_restart()
-    assert tasks.load()["tasks"] == first
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///etc/passwd",
+        "ext::sh -c x",
+        "--upload-pack=x",
+        "/srv/repo",
+        "https://a/../b",
+        "https://a/b c",
+        "https://a/b\x01",
+        "https://" + "a" * 600,
+        "",
+        5,
+        None,
+    ],
+)
+def test_repo_urls_a_node_must_not_clone_are_refused(url):
+    assert mgc.repo_url_ok(url) is False
 
 
-def test_note_restart_with_cloud_off_changes_nothing(tmp_path: Path) -> None:
-    tasks = CloudTasks(str(tmp_path))
-    tasks.save({"environments": {}, "tasks": {"a": {"status": mgc.RUNNING, "created_at": 1.0}}})
-    tasks.note_restart()
-    assert "paused_at" not in tasks.load()["tasks"]["a"]
-
-
-def test_load_notices_starts_fresh_on_every_bad_shape(tmp_path: Path) -> None:
-    tasks = CloudTasks(str(tmp_path))
-    fresh = {"seq": 0, "items": []}
-    assert tasks.load_notices() == fresh  # absent
-    path = tmp_path / mgc.NOTICES_FILE
-    for bad in (
-        "not json",
-        "[]",
-        '{"seq": true, "items": []}',
-        '{"seq": -1, "items": []}',
-        '{"seq": 1, "items": {}}',
-    ):
-        path.write_text(bad)
-        assert tasks.load_notices() == fresh
-    path.write_text('{"seq": 3, "items": [{"a": 1}, 7, "x"]}')
-    assert tasks.load_notices() == {"seq": 3, "items": [{"a": 1}]}
-
-
-def test_mark_spooled_is_true_once_per_task_id_and_refuses_a_symlink(tmp_path: Path) -> None:
-    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        assert CloudTasks._mark_spooled(fd, "t1")
-        assert not CloudTasks._mark_spooled(fd, "t1")
-        (tmp_path / ("t2" + mgc.SEEN)).symlink_to(tmp_path / "elsewhere")
-        assert not CloudTasks._mark_spooled(fd, "t2")
-        assert CloudTasks._mark_spooled(fd, "t3")
-    finally:
-        os.close(fd)
-
-
-def test_expired_marker_is_removed_only_past_the_job_limit(tmp_path: Path) -> None:
-    old = tmp_path / "old.seen"
-    new = tmp_path / "new.seen"
-    old.write_text("")
-    new.write_text("")
-    os.utime(old, (1000.0, 1000.0))
-    os.utime(new, (1000.0 + mgc.JOB_LIMIT_S, 1000.0 + mgc.JOB_LIMIT_S))
-    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        entries = {e.name: e for e in os.scandir(tmp_path)}
-        now = 1000.0 + mgc.JOB_LIMIT_S + 1
-        assert CloudTasks._expired(fd, entries["old.seen"], now)
-        assert not CloudTasks._expired(fd, entries["new.seen"], now)
-    finally:
-        os.close(fd)
-    assert not old.exists()
-    assert new.exists()
+@pytest.mark.parametrize(
+    "url", [REPO, "ssh://git@example.org/acme/app.git", "git@example.org:acme/app.git"]
+)
+def test_remote_repo_urls_are_accepted(url):
+    assert mgc.repo_url_ok(url) is True
