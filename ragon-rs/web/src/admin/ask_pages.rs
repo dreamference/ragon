@@ -399,10 +399,14 @@ mod tests {
     fn the_answer_page_explains_an_offline_node_from_its_cited_facts() {
         let page = pages().iter().find(|page| page.name == "answer").unwrap();
         assert!(page.body.contains("name only FLEET nodes"));
+        assert!(page.body.contains("fact.dashboard.state") && page.body.contains("fact.dashboard.problems"), "the rule names both facts");
+        assert!(page.body.len() <= PAGE_MAX, "the page loads inside the cap");
         let shown = examples(page).into_iter().find(|(question, _)| question.contains("Why did the second node go offline")).expect("the example");
         let reply: serde_json::Value = serde_json::from_str(shown.1).unwrap();
         let cite: Vec<&str> = reply["cite"].as_array().unwrap().iter().filter_map(|id| id.as_str()).collect();
         assert_eq!(cite, ["fact.dashboard.state@node-2", "fact.dashboard.problems@node-2"]);
+        assert_eq!(reply["go"], "", "an explanation opens nothing");
+        assert_eq!(reply["goNode"], serde_json::Value::Null, "no node is opened");
     }
 
     #[test]
