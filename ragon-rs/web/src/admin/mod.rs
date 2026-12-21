@@ -1980,6 +1980,14 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
     let text_of = |field: &str| body.get(field).and_then(Value::as_str).map(str::to_string);
+    // Advisor mode: Ask has nothing to step up for. A step-up naming an Ask review (`Admin-Review`, even a
+    // malformed one, or `ask` on the old route) is refused before the password is read: nothing is checked,
+    // counted against the lock-out or minted, whatever the review is (a card kept from an acting node).
+    let tagged = !matches!(rest::one_header(headers, "admin-review"), Ok(None)) || body.contains_key("ask");
+    if !unlock && tagged && !admin.parts().ask_acting {
+        write("-", name, &format!("refused: {}", ask::ADVISOR_REFUSED));
+        return failure(StatusCode::FORBIDDEN, text::ASK_ADVISOR, json!({ "refused": ask::ADVISOR_REFUSED }));
+    }
     let Some(typed) = text_of("password") else {
         write("-", name, "refused: bad request");
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
@@ -2076,7 +2084,10 @@ fn nodes(server: &Server) -> Response {
             json!({ "id": node.id, "name": node.name, "lock": lock })
         })
         .collect();
-    let mut body = json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now) });
+    // Ask's mode on this node (`ask::ACTING_ENV`), read at every connect: the page drops any review card it
+    // still holds when the node says `advisor` (a card kept from before a restart never sends).
+    let ask_mode = if server.admin.parts().ask_acting { "acting" } else { "advisor" };
+    let mut body = json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now), "askMode": ask_mode });
     drop(state);
     if let Some((folder, name)) = server.public_certificate.get() {
         if let Some(warning) = crate::public_cert::banner(folder, name, now) {
@@ -2958,6 +2969,12 @@ async fn run(
         admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: invalid_json".to_string(), job: None });
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
+    // Advisor mode: a run that carries an Ask review never runs, whatever the review says, on either route.
+    // Checked first, so this refusal is the one the old route answers too (not its shape check below).
+    if body.contains_key("ask") && !parts.ask_acting {
+        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {}", ask::ADVISOR_REFUSED), job: None });
+        return failure(StatusCode::FORBIDDEN, text::ASK_ADVISOR, json!({ "refused": ask::ADVISOR_REFUSED }));
+    }
     // Ask box reviews execute only on the official named v1 operations, never on unversioned `admin/run`.
     // `confirm` as an object is the target confirmation v1 takes; a string is an Ask phrase.
     let legacy_confirm = body.get("confirm").filter(|v| v.is_object() && submission.is_none());
@@ -2972,11 +2989,6 @@ async fn run(
     // A request the Ask Ragon box prepared (§18.2): every audit line of it says so, with the
     // words its review recorded (none when the review is unknown).
     let ask_id = body.get("ask").and_then(Value::as_str).map(str::to_string);
-    if ask_id.is_some() && !parts.ask_acting {
-        // Advisor mode: a run that carries an Ask review never runs, whatever the review says.
-        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {}", ask::ADVISOR_REFUSED), job: None });
-        return failure(StatusCode::FORBIDDEN, text::ASK_ADVISOR, json!({ "refused": ask::ADVISOR_REFUSED }));
-    }
     let session = ask_actions::session_of(headers);
     let asked;
     let caller = match ask_id.as_deref() {
