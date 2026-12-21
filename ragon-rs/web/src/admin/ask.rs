@@ -4046,6 +4046,11 @@ mod tests {
         let before = vec![("Is the forge running?".to_string(), "The forge is off.".to_string())];
         let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &before).await;
         assert!(reply.proposal.is_some(), "{}", reply.body);
+        // Any earlier turn leaves "it" to the model and the card to the administrator: no matching of words in the
+        // last turn (#1802, for 0.9.12) decides here what was meant.
+        let unrelated = vec![("Where are the backups?".to_string(), "Backups are on the Backups page.".to_string())];
+        let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &unrelated).await;
+        assert_eq!(reply.proposal.map(|proposed| proposed.action), Some("forge.on".to_string()));
         // On a page of one subject "it" is that subject: the model decides.
         let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("forge", "Turn it on."), &[]).await;
         assert!(reply.proposal.is_some(), "{}", reply.body);
