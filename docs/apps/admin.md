@@ -11,7 +11,7 @@
 
 ## Ask is an advisor {#ask-advisor}
 
-Ask explains and takes you to the right page; it does not change settings itself. Ask is a preview, tested in English, and it can be wrong. You can ask in any language.
+Ask explains and takes you to the right page; it does not change settings itself. Ask was tested in English, and it can be wrong. You can ask in any language.
 
 - **What it does.** Ask answers questions about the node and cites where the answer comes from. When you ask it to make a change ("Wipe this node.", "Invite a user for a day."), it tells you what that action does, lists the steps, and gives you a link to the Admin page where you make the change yourself.
 - **What it does not do.** Ask shows no review card and runs nothing. The node enforces this: in advisor mode it makes no review, refuses any request that would confirm or cancel one, and runs nothing that carries one, whatever the model writes.
