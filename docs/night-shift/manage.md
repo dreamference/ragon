@@ -17,4 +17,4 @@ ragon-admin night archive --weeks 8
 - **A task failed in the sandbox.** Run from the timer, the sandbox needs the AppArmor profile that
   `ragon-admin host setup` installs.
 - **`apply` refuses.** Your checkout has changes that conflict; commit or stash them and try again.
-- **Fewer attempts than expected.** The window was too short; the report's `Why` line says so.
+- **Fewer attempts than expected.** The window was too short; the task's `Best of` line in the report says so, for example `2 of 3 attempts ran (...)`.
