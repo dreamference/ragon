@@ -3,13 +3,10 @@
 //! read, and the file is private to its owner.
 
 use ragon_names::store::{Record, Store};
-use std::path::PathBuf;
+use tempfile::TempDir;
 
-fn dir(label: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("names-store-err-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(&p).unwrap();
-    p
+fn dir(_label: &str) -> TempDir {
+    tempfile::tempdir().unwrap()
 }
 
 fn rec(name: &str, address: &str) -> Record {
@@ -23,18 +20,19 @@ fn unwritable(d: &std::path::Path) -> Store {
 
 #[test]
 fn a_failed_write_of_a_new_name_leaves_the_table_empty() {
-    let d = dir("put-new");
+    let tmp = dir("put-new");
+    let d = tmp.path().to_path_buf();
     let mut s = unwritable(&d);
     assert!(s.put(rec("alpha", "addr-one")).is_err());
     assert!(s.is_empty());
     assert!(s.get("alpha").is_none());
     assert_eq!(s.count_key("ab"), 0);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn a_failed_replace_and_a_failed_remove_restore_the_old_record() {
-    let d = dir("replace");
+    let tmp = dir("replace");
+    let d = tmp.path().to_path_buf();
     let path = d.join("names.json");
     let mut s = Store::open(path.clone()).unwrap();
     s.put(rec("alpha", "addr-one")).unwrap();
@@ -52,7 +50,8 @@ fn a_failed_replace_and_a_failed_remove_restore_the_old_record() {
 
 #[test]
 fn a_store_that_would_exceed_its_size_cap_is_refused_and_unchanged() {
-    let d = dir("full");
+    let tmp = dir("full");
+    let d = tmp.path().to_path_buf();
     let path = d.join("names.json");
     let mut s = Store::open(path.clone()).unwrap();
     s.put(rec("alpha", "addr-one")).unwrap();
@@ -63,38 +62,38 @@ fn a_store_that_would_exceed_its_size_cap_is_refused_and_unchanged() {
     assert!(err.contains("full"), "{err}");
     assert!(s.get("bravo").is_none());
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn an_oversized_store_file_is_an_error_not_an_empty_table() {
-    let d = dir("oversize");
+    let tmp = dir("oversize");
+    let d = tmp.path().to_path_buf();
     let path = d.join("names.json");
-    let pad = " ".repeat(8 * 1024 * 1024 + 1);
+    let pad = " ".repeat(8 * 1024 * 1024 - 1);
     std::fs::write(&path, format!("[]{pad}")).unwrap();
     let err = Store::open(path.clone()).err().expect("refused");
     assert!(err.contains("store file"), "{err}");
-    // Exactly at the cap it is still read.
+    // Two brackets plus cap - 1 spaces is cap + 1 bytes. Exactly at the cap it is still read.
     let pad = " ".repeat(8 * 1024 * 1024 - 2);
     std::fs::write(&path, format!("[]{pad}")).unwrap();
     assert!(Store::open(path).unwrap().is_empty());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn a_store_path_that_is_a_folder_is_an_error() {
-    let d = dir("folder");
+    let tmp = dir("folder");
+    let d = tmp.path().to_path_buf();
     let path = d.join("names.json");
     std::fs::create_dir(&path).unwrap();
     assert!(Store::open(path).is_err());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[cfg(unix)]
 #[test]
 fn a_linked_store_file_is_not_followed_and_the_written_file_is_private() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let d = dir("link");
+    let tmp = dir("link");
+    let d = tmp.path().to_path_buf();
     let real = d.join("real.json");
     std::fs::write(&real, "[]").unwrap();
     let link = d.join("names.json");
@@ -104,5 +103,4 @@ fn a_linked_store_file_is_not_followed_and_the_written_file_is_private() {
     let mut s = Store::open(path.clone()).unwrap();
     s.put(rec("alpha", "addr-one")).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    let _ = std::fs::remove_dir_all(&d);
 }
