@@ -955,3 +955,4 @@
 /desktop/ui/src/i18n/desktop.tsx                 @dreamference/desktop
 /desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop
 /desktop/ui/src/i18n/desktop.test.ts             @dreamference/desktop
+/tests/test_ts_coverage.py                  @dreamference/quality

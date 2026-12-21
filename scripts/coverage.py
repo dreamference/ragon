@@ -16,6 +16,8 @@ REGIONS: Final = "regions"
 ROOT: Final = Path(__file__).resolve().parents[1]
 REGISTRY: Final = ROOT / "tests/coverage/components.toml"
 RUST_ROOT: Final = ROOT / "ragon-rs"
+TS_TOTAL: Final = "total"
+COUNT_KEYS: Final = ("lines", "lines_covered", "branches", "branches_covered")
 
 
 def component_for(path: PurePosixPath, owners: dict[str, str]) -> str | None:
@@ -237,6 +239,83 @@ def rust_file_counts(data: dict, source: PurePosixPath, metric: str) -> list[dic
     return files
 
 
+def ts_count(entry: object, key: str, path: str) -> tuple[int, int]:
+    """Read (covered, total) from one vitest json-summary metric, rejecting any malformed value."""
+    if not isinstance(entry, dict) or not isinstance(entry.get(key), dict):
+        raise ValueError(f"missing {key} metric for {path}")
+    metric = entry[key]
+    total = count(metric, "total")
+    covered = count(metric, "covered")
+    if covered > total:
+        raise ValueError(f"covered count exceeds total for {path}")
+    return covered, total
+
+
+def ts_path(raw: str, root: str) -> PurePosixPath:
+    """Make a report path repository-relative; absolute paths are cut at the package directory."""
+    path = PurePosixPath(raw.replace("\\", "/"))
+    if os.pardir in path.parts:
+        raise ValueError("expected paths without parent segments")
+    if not (path.is_absolute() or PureWindowsPath(raw).drive):
+        if not str(path).startswith(root + "/"):
+            raise ValueError(f"{raw} is outside {root}")
+        return path
+    parts, marker = path.parts, tuple(root.split("/"))
+    for at in range(len(parts) - len(marker) + 1):
+        if parts[at : at + len(marker)] == marker:
+            return PurePosixPath(*parts[at:])
+    raise ValueError(f"{raw} is outside {root}")
+
+
+def ts_file(path: PurePosixPath, record: object) -> dict:
+    """Counts of one file; vitest's summary has no per-line detail, so the missing sets are null."""
+    lines_covered, lines = ts_count(record, "lines", str(path))
+    branches_covered, branches = ts_count(record, "branches", str(path))
+    return {
+        "path": str(path),
+        "lines": lines,
+        "lines_covered": lines_covered,
+        "branches": branches,
+        "branches_covered": branches_covered,
+        "uncovered_lines": None,
+        "uncovered_branches": None,
+    }
+
+
+def ts_rows(package: str, data: dict) -> dict:
+    """One component row from a vitest `json-summary` report (coverage-summary.json).
+
+    Keys other than the report's own total are files; that total must equal the sum of its files.
+    """
+    registry = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["typescript"]
+    if package not in registry:
+        raise ValueError(f"unknown TypeScript package {package}")
+    spec = registry[package]
+    if not isinstance(data, dict) or TS_TOTAL not in data:
+        raise ValueError("expected a vitest json-summary report with a total entry")
+    files = [
+        ts_file(ts_path(raw, spec["root"]), record)
+        for raw, record in data.items()
+        if raw != TS_TOTAL
+    ]
+    result = None
+    if files:
+        result = {key: sum(file[key] for file in files) for key in COUNT_KEYS}
+        for metric in ("lines", "branches"):
+            if ts_count(data[TS_TOTAL], metric, TS_TOTAL) != (
+                result[f"{metric}_covered"],
+                result[metric],
+            ):
+                raise ValueError(f"report total for {metric} does not match its files")
+    return {
+        "id": package,
+        "class": spec["class"],
+        "files": files,
+        "totals": result,
+        "mutation": None,
+    }
+
+
 def ratio(covered: int | None, total: int | None) -> str:
     """Render the numerator and denominator, including measured empty sets."""
     if total is None or covered is None:
@@ -270,11 +349,19 @@ def main() -> None:
         help="select branches only for reports generated with cargo llvm-cov --branch",
     )
     table.add_argument(
+        "--ts-json",
+        action="append",
+        default=[],
+        metavar="PACKAGE=PATH",
+        help="vitest json-summary report of a TypeScript package, e.g. ts:desktop-ui=PATH",
+    )
+    table.add_argument(
         "--json", action="store_true", help="include per-file counts and missing lines and arcs"
     )
     args = parser.parse_args()
-    if args.python_json is None and args.rust_json is None:
-        table.error("supply --python-json, --rust-json, or both")
+    args = parser.parse_args()
+    if args.python_json is None and args.rust_json is None and not args.ts_json:
+        parser.error("give --python-json, --rust-json or at least one --ts-json")
     rows = []
     scopes = []
     try:
@@ -286,6 +373,11 @@ def main() -> None:
                 rust_rows(args.rust_json, recorded_path(args.rust_source_root), args.rust_metric)
             )
             scopes.append(f"reported Rust files ({args.rust_metric})")
+        for spec in args.ts_json:
+            package, _, report = spec.partition("=")
+            rows.append(ts_rows(package, json.loads(Path(report).read_text(encoding="utf-8"))))
+        if args.ts_json:
+            scopes.append("reported TypeScript files")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(2, f"invalid coverage input: {error}\n")
     if args.json:
