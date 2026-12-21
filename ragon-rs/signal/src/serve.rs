@@ -469,7 +469,7 @@ impl Daemon {
         });
         if !self.linked() {
             let Some(owner) = &self.config.owner else { return };
-            if self.fingerprint(&owner.aci).await.as_deref() != Some(&owner.fingerprint) {
+            if self.fingerprint(&owner.aci).await.as_deref() != Some(owner.fingerprint.as_str()) {
                 return;
             }
         }

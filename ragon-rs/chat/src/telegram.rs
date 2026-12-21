@@ -521,14 +521,17 @@ impl Poller {
                 return;
             }
             let Some(chat_id) = query.pointer("/message/chat/id").and_then(Value::as_i64) else { return };
-            let key = topic_key(chat_id, query.get("message").and_then(topic_of_message));
             let data = query.get("data").and_then(Value::as_str).unwrap_or_default();
             let Some((approval, choice)) = approval_callback(data) else { return };
-            if crate::hub::is_node_pair_nonce(&approval)
-                && (chat_id != user || query.pointer("/message/chat/type").and_then(Value::as_str) != Some("private"))
-            {
-                return;
-            }
+            let key = if crate::hub::is_node_pair_nonce(&approval) {
+                if chat_id != user || query.pointer("/message/chat/type").and_then(Value::as_str) != Some("private") {
+                    return;
+                }
+                // Pairing notifications go to the private chat, independently of its topics.
+                format!("telegram:{chat_id}")
+            } else {
+                topic_key(chat_id, query.get("message").and_then(topic_of_message))
+            };
             let _ = self.hub.send(Inbound::answer_from(key, user.to_string(), approval, choice));
         } else if let Some(stopped) = update.get("stopped_message_generation") {
             let Some(chat_id) = stopped.pointer("/chat/id").and_then(Value::as_i64) else { return };
