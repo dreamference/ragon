@@ -3,6 +3,7 @@
 #
 #   ./install.sh [--role client|node] [--version X.Y.Z] [--no-advertise]
 #                [--from <dir>] [--no-host-setup] [--no-model] [--no-app] [--dry-run]
+#   ./install.sh --role node --undo-remote-login  # Mac only, from a local terminal
 #
 # What it installs depends on the machine:
 #
@@ -126,6 +127,7 @@ HOST_SETUP=1
 MODEL=1
 APP=1
 DRY_RUN=0
+UNDO_REMOTE_LOGIN=0
 APP_DIR="${RAGON_APP_DIR:-}"
 
 # A line that cannot be written (a reader that went away) is dropped, never the end of the run.
@@ -164,6 +166,7 @@ while [ $# -gt 0 ]; do
         --no-model)  MODEL=0; shift ;;
         --no-app)    APP=0; shift ;;
         --dry-run)   DRY_RUN=1; shift ;;
+        --undo-remote-login) UNDO_REMOTE_LOGIN=1; shift ;;
         -h|--help)   usage; exit 0 ;;
         *)           fail "unknown argument: $1 (see --help)" ;;
     esac
@@ -323,6 +326,8 @@ MAC_PREFIX="${RAGON_MAC_PREFIX:-/usr/local/lib/ragon}"
 MAC_STATE="${RAGON_MAC_STATE:-/Library/Application Support/Ragon}"
 MAC_LABEL="ai.dreamference.ragon-node"
 MAC_ROLE_USER="_ragon"
+MAC_SSH_RECEIPT="$MAC_PREFIX/remote-login-enabled"
+MAC_SSH_SETTINGS="System Settings > General > Sharing > Remote Login"
 # The application firewall's tool (macOS); the tests point it elsewhere.
 MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 MAC_MIN_CHIP=5          # Apple M5 or later; an M1 or M2 is refused, as the engine does
@@ -344,6 +349,98 @@ drafter/sparse-head/model.safetensors https://github.com/dreamference/ragon/rele
 # A probe's answer, or nothing: every probe is read-only and runs as this user.
 probe() { "$@" 2>/dev/null || true; }
 
+# Read the current setting without sudo or Full Disk Access. An unknown state is never writable.
+mac_remote_login_state() {
+    local jobs
+    jobs="$(launchctl print-disabled system 2>/dev/null)" || return 1
+    printf '%s\n' "$jobs" | awk '
+        $1 == "\"com.openssh.sshd\"" && $2 == "=>" {
+            if ($3 == "disabled" || $3 == "true") print "off"
+            if ($3 == "enabled" || $3 == "false") print "on"
+        }
+    '
+}
+
+mac_pairing_enabled() {
+    local config="$HOME/.config/dreamference/config.toml"
+    [ -f "$config" ] || return 1
+    python3 -I - "$config" 2>/dev/null <<'PYTHON'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as config:
+    enabled = tomllib.load(config).get("features", {}).get("node_pairing_v2")
+sys.exit(0 if enabled is True else 1)
+PYTHON
+}
+
+mac_ssh_consent() {
+    local answer
+    if [ ! -t 0 ]; then
+        mac_ssh_consent "$@" 2>/dev/null < /dev/tty > /dev/tty
+        return
+    fi
+    printf '%s\n' "$@" && IFS= read -r answer && { [ "$answer" = y ] || [ "$answer" = Y ]; }
+}
+
+# Serialize installer changes and re-read the service after the user answers. Record the known
+# prior state before running systemsetup so an interrupted enable still has an undo path.
+mac_change_remote_login() (
+    local target="$1" lock="$MAC_PREFIX/remote-login.lock" state
+    mac_root mkdir "$lock" || return 1
+    trap 'mac_root rmdir "$lock"' EXIT
+    state="$(mac_remote_login_state)" || return 1
+    if [ "$target" = on ]; then
+        [ "$state" = off ] || return 1
+        mac_root mkdir -p "$MAC_SSH_RECEIPT" || return 1
+        mac_root /usr/sbin/systemsetup -setremotelogin on || true
+        state="$(mac_remote_login_state)" || return 1
+        [ "$state" = on ] && return 0
+        if [ "$state" = off ]; then mac_root rmdir "$MAC_SSH_RECEIPT"; fi
+        return 1
+    fi
+    [ -d "$MAC_SSH_RECEIPT" ] || return 1
+    case "$state" in
+        on) mac_root /usr/sbin/systemsetup -f -setremotelogin off || true
+            [ "$(mac_remote_login_state)" = off ] || return 1 ;;
+        off) ;;
+        *) return 1 ;;
+    esac
+    mac_root rmdir "$MAC_SSH_RECEIPT"
+)
+
+mac_offer_remote_login() {
+    [ "$HOST_SETUP" = 1 ] || return 0
+    mac_pairing_enabled || return 0
+    [ "$(mac_remote_login_state)" = off ] || return 0
+    if mac_ssh_consent \
+        "macOS Remote Login (SSH) lets accounts allowed by macOS sign in over the network." \
+        "This starts the SSH service using the Mac's existing access settings." \
+        "Enable Remote Login (SSH)? [y/N]"; then
+        if mac_change_remote_login on; then
+            step done "Remote Login (SSH) enabled. Undo locally with bash install.sh --role node --undo-remote-login, or use $MAC_SSH_SETTINGS."
+        else
+            step failed "Remote Login (SSH) could not be verified as enabled. See $LOG or use $MAC_SSH_SETTINGS."
+        fi
+    fi
+}
+
+mac_undo_remote_login() {
+    [ -d "$MAC_SSH_RECEIPT" ] || { say "The installer has no Remote Login (SSH) change to undo."; return 0; }
+    [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] \
+        || fail "Undo Remote Login locally on the Mac; disabling it can disconnect SSH sessions."
+    mac_ssh_consent "Turning off macOS Remote Login (SSH) blocks network SSH sign-ins and may disconnect SSH sessions." \
+        "Restore Remote Login (SSH) to off? [y/N]" || return 0
+    SUDO=""
+    if [ "$(id -u)" != 0 ]; then
+        sudo -v || fail "Undo needs administrator permission. Use $MAC_SSH_SETTINGS."
+        SUDO="sudo -n"
+    fi
+    mkdir -p "$LOG_DIR"
+    mac_change_remote_login off || fail "Could not undo Remote Login (SSH). See $LOG or use $MAC_SSH_SETTINGS."
+    say "Remote Login (SSH) restored to off."
+}
+
 # Runs every check, says what it found and changes nothing. A check that rules the Mac out goes into
 # MAC_REFUSALS (one per line); the rest is told and goes on.
 MAC_REFUSALS=""
@@ -351,7 +448,7 @@ MAC_MEM_GB=0
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
-    local value major gb cap filevault disabled batt iface wifi_dev chip
+    local value major gb cap filevault batt iface wifi_dev chip
     say "🔎 Checking this Mac (nothing is changed) ..."
 
     chip="$(probe sysctl -n machdep.cpu.brand_string)"
@@ -405,12 +502,10 @@ mac_node_checks() {
         *) say "  ⚠️  FileVault: state unknown" ;;
     esac
 
-    # Remote Login is sshd's launchd job; `systemsetup -getremotelogin` would need Full Disk Access.
-    disabled="$(probe launchctl print-disabled system | grep '"com.openssh.sshd"' || true)"
-    case "$disabled" in
-        *'=> enabled'*|*'=> false'*) say "  ✅ Remote Login is on" ;;
-        *'=> disabled'*|*'=> true'*) say "  ⚠️  Remote Login is off: pairing and jobs reach the node over SSH. Switch it on in System Settings > General > Sharing > Remote Login (the installer never does)" ;;
-        *) say "  ⚠️  Remote Login: state unknown; it must be on (System Settings > General > Sharing > Remote Login)" ;;
+    case "$(mac_remote_login_state)" in
+        on) say "  ✅ Remote Login is on" ;;
+        off) say "  ⚠️  Remote Login is off: pairing and jobs reach the node over SSH. See $MAC_SSH_SETTINGS." ;;
+        *) say "  ⚠️  Remote Login: state unknown; see $MAC_SSH_SETTINGS." ;;
     esac
 
     if [ -n "$(probe xcode-select -p)" ]; then
@@ -592,6 +687,11 @@ mac_model_fetch() {
 
 MAC_NODE=0
 [ "$ROLE" = "node" ] && [ "$os" = "apple-darwin" ] && MAC_NODE=1
+if [ "$UNDO_REMOTE_LOGIN" = 1 ]; then
+    [ "$MAC_NODE" = 1 ] && [ "$DRY_RUN" = 0 ] || fail "--undo-remote-login requires --role node on macOS, without --dry-run."
+    mac_undo_remote_login
+    exit 0
+fi
 if [ "$DRY_RUN" = 1 ] && [ "$MAC_NODE" = 0 ]; then
     fail "--dry-run shows what a Mac node install would check and change (--role node on macOS); there is no plan to show for a $ROLE on this machine. Nothing was installed."
 fi
@@ -1575,6 +1675,12 @@ if [ "$MAC_NODE" = 1 ]; then
     else
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
     fi
+
+    # Offer this only once the node can be used, with no pending install failure.
+    case " ${STEPS[*]} " in
+        *' failed|'*) ;;
+        *) mac_offer_remote_login ;;
+    esac
 
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this
     # one is for Windows" and exit 2 anywhere else) and `ragon-admin audit egress` traces with strace,
