@@ -26,7 +26,9 @@ from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
-FIXTURE = Path(__file__).resolve().parent.parent / "ragon-rs" / "tests" / "fixtures" / "enrol_answer.json"
+FIXTURE = (
+    Path(__file__).resolve().parent.parent / "ragon-rs" / "tests" / "fixtures" / "enrol_answer.json"
+)
 NODE_ID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
 BOX = "relay.example.org"
 CODE = "48151623"
@@ -64,9 +66,7 @@ def _answer_over_http(monkeypatch) -> dict:
         target=lambda: outcome.update(
             result=RemoteEnrolment.serve(
                 CODE,
-                lambda client: RemoteAccess.bundle(
-                    RemoteSettings.read(), "tok", NODE_ID, client
-                ),
+                lambda client: RemoteAccess.bundle(RemoteSettings.read(), "tok", NODE_ID, client),
                 port=port,
                 minutes=1,
                 host="127.0.0.1",
@@ -112,7 +112,9 @@ def test_the_enrolment_answer_over_http_proves_the_code_and_is_the_vector_rust_v
         FIXTURE.write_text(json.dumps(vector, indent=2, sort_keys=True) + "\n")
     stored = json.loads(FIXTURE.read_text())
     stored_bundle = json.loads(stored["answer"]["bundle"])
-    assert sorted(stored_bundle) == sorted(bundle), "the node sends other fields than the vector has"
+    assert sorted(stored_bundle) == sorted(bundle), (
+        "the node sends other fields than the vector has"
+    )
     assert stored["answer"]["mac"] == _hmac(
         stored["code"], "ragon-enrol-server|" + stored["nonce"] + "|" + stored["answer"]["bundle"]
     ), "the vector's proof is not the documented HMAC"

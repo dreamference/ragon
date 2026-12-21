@@ -55,4 +55,6 @@ def test_the_real_haproxy_rejects_a_garbled_directive_so_the_check_can_fail(tmp_
     config = RemotePublicRoute.haproxy_config(
         "relay.example.org", "home.example.net", route_secret=SECRET
     ).replace("timeout connect 10s", "timeout connect GARBAGE_HAPROXY_REJECTS")
-    assert any("GARBAGE_HAPROXY_REJECTS" in line or "timeout" in line for line in _check(tmp_path, config))
+    assert any(
+        "GARBAGE_HAPROXY_REJECTS" in line or "timeout" in line for line in _check(tmp_path, config)
+    )

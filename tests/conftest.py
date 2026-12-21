@@ -460,7 +460,10 @@ def _refuse_real_docker(monkeypatch, request):
                 and isinstance(argv, (list, tuple))
                 and ("-G" in argv or any(str(word).endswith("@127.0.0.1") for word in argv))
             )  # `ssh -G` only prints the config; the other form reaches this machine's loopback
-            if Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg") and not loopback_ssh:
+            if (
+                Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg")
+                and not loopback_ssh
+            ):
                 raise AssertionError(
                     f"a test tried to run a real {Path(str(program)).name}: {argv!r}; mock it"
                 )

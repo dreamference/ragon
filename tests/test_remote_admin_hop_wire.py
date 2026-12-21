@@ -24,9 +24,9 @@ from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 
 VECTORS = json.loads(
-    (Path(__file__).resolve().parent.parent / "ragon-rs/tests/fixtures/hop_hash_vectors.json").read_text(
-        encoding="utf-8"
-    )
+    (
+        Path(__file__).resolve().parent.parent / "ragon-rs/tests/fixtures/hop_hash_vectors.json"
+    ).read_text(encoding="utf-8")
 )["vectors"]
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 NODE = "member-node"
@@ -66,7 +66,7 @@ def member(tmp_path, monkeypatch):
     )
     exe = tmp_path / "ragon-admin"
     exe.write_text(
-        "#!/bin/sh\ncat > \"$0.request\"\nprintf '%s\\n' '{\"ok\": true, \"summary\": \"ran\"}'\n"
+        '#!/bin/sh\ncat > "$0.request"\nprintf \'%s\\n\' \'{"ok": true, "summary": "ran"}\'\n'
     )
     exe.chmod(0o755)
     monkeypatch.setattr(NodeServe, "admin_executable", classmethod(lambda cls: str(exe)))
@@ -76,19 +76,35 @@ def member(tmp_path, monkeypatch):
 def _envelope(vector: dict, nonce: str) -> str:
     now = int(time.time())
     claims = {
-        "iss": "ragon-primary", "sub": "admin-1", "name": "a", "op": "admin-action", "node": NODE,
-        "act": vector["action"], "ih": vector["ih"], "th": "", "nonce": nonce,
-        "iat": now, "exp": now + 100,
+        "iss": "ragon-primary",
+        "sub": "admin-1",
+        "name": "a",
+        "op": "admin-action",
+        "node": NODE,
+        "act": vector["action"],
+        "ih": vector["ih"],
+        "th": "",
+        "nonce": nonce,
+        "iat": now,
+        "exp": now + 100,
     }
     return json.dumps(
-        {"token": _sign(claims), "action": vector["action"], "inputs": vector["inputs"],
-         "admin": {"id": "admin-1", "username": "a"}, "ticket": ""}, ensure_ascii=False
+        {
+            "token": _sign(claims),
+            "action": vector["action"],
+            "inputs": vector["inputs"],
+            "admin": {"id": "admin-1", "username": "a"},
+            "ticket": "",
+        },
+        ensure_ascii=False,
     )
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=[v["action"] for v in VECTORS])
 def test_a_member_runs_the_request_the_vector_hash_signs(vector, member, capsys):
-    assert Hop.serve("admin-action", [], io.StringIO(_envelope(vector, "n-" + vector["action"]))) == 0
+    assert (
+        Hop.serve("admin-action", [], io.StringIO(_envelope(vector, "n-" + vector["action"]))) == 0
+    )
     answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert answer == {"ok": True, "summary": "ran"}, answer
     sent = json.loads(Path(str(member) + ".request").read_text())

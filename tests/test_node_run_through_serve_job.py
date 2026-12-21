@@ -9,7 +9,6 @@ back through `git-upload-pack`. The server process replaces only what the node's
 reads (other jobs on this machine) and the `systemd-run` unit launch, which a thread stands in for.
 """
 
-import json
 import os
 import shutil
 import subprocess
@@ -60,7 +59,18 @@ def node_over_ssh_stand_in(tmp_path, monkeypatch):
     if not shutil.which("bwrap") or not shutil.which("git"):
         pytest.skip("bwrap and git are needed")
     probe = subprocess.run(
-        ["bwrap", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"],
+        [
+            "bwrap",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "true",
+        ],
         capture_output=True,
     )
     if probe.returncode != 0:

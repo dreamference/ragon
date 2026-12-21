@@ -7,7 +7,7 @@ under the box's real `authorized_keys` line and a byte goes through it.
 """
 
 import getpass
-import os
+import pathlib
 import shlex
 import shutil
 import socket
@@ -24,7 +24,9 @@ from dreamference.remote.remote_settings import (
 )
 
 SSH = shutil.which("ssh")
-SSHD = shutil.which("sshd") or ("/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else None)
+SSHD = shutil.which("sshd") or (
+    "/usr/sbin/sshd" if pathlib.Path("/usr/sbin/sshd").exists() else None
+)
 pytestmark = [
     pytest.mark.skipif(not SSH, reason="OpenSSH client not installed"),
     pytest.mark.loopback_ssh,
@@ -70,9 +72,7 @@ def test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd(
     public = RemoteTunnel.public_key()
     assert public, "ssh-keygen made the tunnel's key"
     host_key = tmp_path / "host_key"
-    subprocess.run(
-        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True
-    )
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True)
     authorized = tmp_path / "authorized_keys"
     authorized.write_text(RemoteTunnel.authorized_line(public) + "\n")
     authorized.chmod(0o600)
@@ -93,7 +93,7 @@ def test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd(
     argv[1:1] = ["-p", str(sshd_port)]
     # A listener standing for the control plane at the tunnel's local end: only that port of the
     # `-R` spec is swapped (this machine may run the real one on the fixed port).
-    with socket.socket() as plane:
+    with socket.socket() as plane:  # noqa: PLR1702
         plane.bind(("127.0.0.1", 0))
         index = argv.index(f"127.0.0.1:{BOX_TUNNEL_PORT}:127.0.0.1:{CONTROL_PLANE_PORT}")
         argv[index] = f"127.0.0.1:{BOX_TUNNEL_PORT}:127.0.0.1:{plane.getsockname()[1]}"
