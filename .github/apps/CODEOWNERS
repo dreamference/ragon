@@ -644,6 +644,7 @@
 /SECURITY.md                                    @dreamference/security
 /dreamference/audit/                            @dreamference/security
 /ragon-rs/log/                                    @dreamference/agent
+/ragon-rs/log/tests/telemetry_vectors.rs          @dreamference/agent
 /tests/test_telemetry_vectors.py                @dreamference/quality
 /ragon-rs/vectors/logging/                      @dreamference/security @dreamference/agent
 /ragon-rs/vectors/logging/telemetry-v1.json       @dreamference/docs @dreamference/agent
