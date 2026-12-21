@@ -182,7 +182,7 @@ pub fn own_folder(codex_home: &Path, account: &str, path: &str) -> Option<PathBu
 }
 
 /// The parts of a path relative to the project: `/`-separated, each a plain name (no `.`, `..`,
-/// backslash, colon, control character or empty part), no `.git` folder (a repository comes in by a
+/// backslash, colon, control character, empty part or trailing dot or space, which Windows drops), no `.git` folder or Windows device name (`con`, `nul.txt`) (a repository comes in by a
 /// clone), at most [`MAX_DEPTH`] deep.
 pub fn relative_parts(relative: &str) -> Result<Vec<String>, Refusal> {
     let bad = || Refusal::BadPath(relative.chars().filter(|c| !c.is_control()).take(200).collect());
@@ -195,6 +195,8 @@ pub fn relative_parts(relative: &str) -> Result<Vec<String>, Refusal> {
             || *part == "."
             || *part == ".."
             || part.eq_ignore_ascii_case(".git")
+            || part.ends_with(['.', ' '])
+            || RESERVED.contains(&part.split('.').next().unwrap_or("").trim_end_matches(' ').to_lowercase().as_str())
             || part.chars().any(|c| c.is_control() || c == '\\' || c == ':')
             || part.len() > 255
         {
@@ -308,7 +310,7 @@ mod tests {
     fn a_relative_path_never_leaves_the_project() {
         assert_eq!(relative_parts("src/main.rs").unwrap(), vec!["src", "main.rs"]);
         assert!(relative_parts(".gitignore").is_ok());
-        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", "./a", "a\\b", "C:x", ".git/config", "a/.GIT/x", "a\u{0}b"] {
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", "./a", "a\\b", "C:x", ".git/config", "a/.GIT/x", "a\u{0}b", ".git.", "a/.git /x", "nul.txt", "CON", "a/aux", "com1.log", "x.", "x "] {
             assert!(relative_parts(bad).is_err(), "{bad:?}");
         }
         assert!(relative_parts(&vec!["d"; MAX_DEPTH + 1].join("/")).is_err());

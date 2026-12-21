@@ -46,7 +46,7 @@ describe("a project's own folder in the desktop app", () => {
     await expect(writeProjectFile(home, "ann", made, "big.bin", Buffer.alloc(FILE_LIMIT + 1))).rejects.toMatchObject({ code: "too-large" });
     fs.symlinkSync(scratch, path.join(made, "out"));
     await expect(writeProjectFile(home, "ann", made, "out/x.txt", Buffer.from("x"))).rejects.toMatchObject({ code: "bad-path" });
-    for (const bad of ["", "../x", "/etc/x", "a//b", ".git/config", "a\\b", "C:x"]) expect(() => relativeParts(bad), bad).toThrow(Refusal);
+    for (const bad of ["", "../x", "/etc/x", "a//b", ".git/config", "a\\b", "C:x", ".git.", "a/.git /x", "nul.txt", "CON", "com1.log", "x.", "x "]) expect(() => relativeParts(bad), bad).toThrow(Refusal);
     expect(await removeEmptyFolder(home, "ann", made)).toBe(false);
     const empty = await createFolder(home, "ann", "empty");
     expect(await removeEmptyFolder(home, "ann", empty)).toBe(true);
