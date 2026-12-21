@@ -49,7 +49,7 @@ import {
   NO_CANCEL_ACTIONS,
   parseJobRecord,
 } from "./pages/jobs/jobs";
-import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskCancelTarget, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import type { Action, AskMode, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskCancelTarget, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 import { accountToken, AdminAnswerError, InsecureOriginError } from "./transport";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
@@ -819,7 +819,21 @@ function coalesceLockKey(message: AdminMessage): string | null {
   return PARKED_READ.test(message.type) ? JSON.stringify(message) : null;
 }
 
-export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
+export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<AdminTransport> {
+  // Ask's mode on the node (`askMode` on the nodes answer): read at connect and before a review card sends;
+  // any `ask_advisor` refusal also says the node is an advisor. Unknown is `advisor` (fail closed).
+  let askMode: AskMode = "advisor";
+  const askModeListeners = new Set<() => void>();
+  const setAskMode = (next: AskMode) => {
+    if (askMode === next) return;
+    askMode = next;
+    for (const listener of askModeListeners) listener();
+  };
+  const send: Send = async message => {
+    const reply = await sendRaw(message);
+    if (reply.status === 403 && object(reply.body).refused === "ask_advisor") setAskMode("advisor");
+    return reply;
+  };
   let inventory: ObjectValue = { primary: "primary", nodes: [] };
   let nodes: NodeInfo[] = [{ id: "primary", name: "Primary", state: "unknown" }];
   let primary = "primary";
@@ -916,6 +930,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     if (nextNodes.length === 0) throw new Error(en.failed);
     inventory = nextInventory;
     nodes = nextNodes;
+    setAskMode(nextInventory.askMode === "acting" ? "acting" : "advisor");
     primary = nextNodes.some(node => node.id === nextInventory.primary)
       ? String(nextInventory.primary)
       : nextNodes[0].id;
@@ -1337,6 +1352,21 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     cancel(id) {
       if (!jobs.has(id)) return;
       void cancelJob(id).catch(() => {});
+    },
+    askMode: () => askMode,
+    watchAskMode(listener) {
+      askModeListeners.add(listener);
+      return () => { askModeListeners.delete(listener); };
+    },
+    async refreshAskMode() {
+      try {
+        const reply = await call({ type: "admin/nodes" });
+        if (reply.status < 200 || reply.status >= 300) return "advisor";
+        setAskMode(object(reply.body).askMode === "acting" ? "acting" : "advisor");
+        return askMode;
+      } catch {
+        return "advisor";
+      }
     },
     idleLock: () => idleLock,
     watchIdleLock(listener) {
