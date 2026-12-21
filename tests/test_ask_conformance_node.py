@@ -143,6 +143,8 @@ def test_the_run_starts_the_node_itself_and_tells_it_where_the_model_is(tmp_path
 
     monkeypatch.setattr(RUN["subprocess"], "run", record)
     monkeypatch.setitem(RUN["main"].__globals__, "write_rows", lambda run, path: None)
+    # No node answers here; the mode check has its own tests (test_ask_conformance_run.py).
+    monkeypatch.setattr(RUN["Run"], "require_mode", lambda self: None)
     argv = ["--home", str(tmp_path / "home"), "--log", str(tmp_path / "log"), "--reset", "node"]
     argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid", "--platform", "linux"]
     argv += ["--surface", "browser", "--model-upstream", "http://127.0.0.1:9"]
