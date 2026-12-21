@@ -374,14 +374,15 @@ sys.exit(0 if enabled is True else 1)
 PYTHON
 }
 
-mac_ssh_consent() {
+mac_ssh_consent() (
     local answer
-    if [ ! -t 0 ]; then
-        mac_ssh_consent "$@" 2>/dev/null < /dev/tty > /dev/tty
-        return
+    if ( : < /dev/tty ) 2>/dev/null; then
+        exec < /dev/tty > /dev/tty || return 1
+    elif [ ! -t 0 ]; then
+        return 1 # no terminal for consent
     fi
     printf '%s\n' "$@" && IFS= read -r answer && { [ "$answer" = y ] || [ "$answer" = Y ]; }
-}
+)
 
 # Serialize installer changes and re-read the service after the user answers. Record the known
 # prior state before running systemsetup so an interrupted enable still has an undo path.
@@ -389,6 +390,7 @@ mac_change_remote_login() (
     local target="$1" lock="$MAC_PREFIX/remote-login.lock" state
     mac_root mkdir "$lock" || return 1
     trap 'mac_root rmdir "$lock"' EXIT
+    trap 'exit 1' HUP INT TERM
     state="$(mac_remote_login_state)" || return 1
     if [ "$target" = on ]; then
         [ "$state" = off ] || return 1
@@ -428,7 +430,7 @@ mac_offer_remote_login() {
 mac_undo_remote_login() {
     [ -d "$MAC_SSH_RECEIPT" ] || { say "The installer has no Remote Login (SSH) change to undo."; return 0; }
     [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] \
-        || fail "Undo Remote Login locally on the Mac; disabling it can disconnect SSH sessions."
+        || fail "Undo Remote Login locally on the Mac. Disabling it can disconnect SSH sessions."
     mac_ssh_consent "Turning off macOS Remote Login (SSH) blocks network SSH sign-ins and may disconnect SSH sessions." \
         "Restore Remote Login (SSH) to off? [y/N]" || return 0
     SUDO=""
