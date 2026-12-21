@@ -45,6 +45,10 @@ on:
         description: "After the Linux ragon build, run scripts/qa/post_build_no_codex_signin.sh on the built binary (tracker a-airgap-05); off by default, so the release pipeline is unchanged"
         type: boolean
         default: false
+      check_airgapped_sandbox_network:
+        description: "After the Linux ragon build, run scripts/qa/post_build_airgapped_sandbox_network.sh on the built binary (tracker #106, a-airgap-02); off by default, so the release pipeline is unchanged"
+        type: boolean
+        default: false
       build_ragon:
         description: "Build the ragon binaries that `ragon update` installs"
         type: boolean
@@ -607,6 +611,17 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           bash scripts/qa/post_build_no_codex_signin.sh "$bin/ragon"
+      # Off unless the caller sets check_airgapped_sandbox_network: a sandboxed command on the built
+      # ragon connects to a disposable loopback TCP listener at /airgapped off, is refused inside an
+      # unshared network namespace at /airgapped on, and fails when net unsharing is dropped.
+      - name: Check /airgapped on cuts network in the Linux sandbox
+        if: ${{ inputs.check_airgapped_sandbox_network }}
+        run: |
+          command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          bash scripts/qa/post_build_airgapped_sandbox_network.sh "$bin/ragon"
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
