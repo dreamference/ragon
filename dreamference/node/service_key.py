@@ -282,8 +282,8 @@ class ServiceKey:
         """
         path = cls.path()
         try:
-            text = path.read_text().strip()
-        except OSError:
+            text = path.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):  # unreadable, or not UTF-8 text (a UTF-16 file from Windows)
             return None
         if not is_private_path(path):
             return None
