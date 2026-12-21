@@ -5,7 +5,7 @@ use ragon_advise::hook::Level;
 use ragon_advise::resolve::{hook_registration, parse_level, status, status_message, Peer, Resolved, Source};
 use ragon_advise::rollout::{Item, parse};
 use ragon_advise::schema::{Verdict, parse as parse_answer};
-use ragon_advise::store::{CommandState, State, Store, iso};
+use ragon_advise::store::{CommandState, State, Store, iso, slot};
 
 fn dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("advise-gaps-{name}-{}", std::process::id()));
@@ -125,15 +125,15 @@ fn the_log_and_the_call_record_append_across_restarts_without_content() {
 #[test]
 fn a_spent_command_is_told_once_and_a_passing_last_item_never_consults() {
     let mut state = State::default();
-    state.commands.insert("make".into(), CommandState { rounds: 2, at: 0, advice: "a".into(), told: false });
+    state.commands.insert(slot("make"), CommandState { rounds: 2, at: 0, advice: "a".into(), told: false });
     let items = [cmd("make", 1)];
     assert_eq!(stuck(&items, &state), Some(Consult::Exhausted { key: "make".into() }));
-    state.commands.get_mut("make").unwrap().told = true;
+    state.commands.get_mut(&slot("make")).unwrap().told = true;
     assert_eq!(stuck(&items, &state), None, "the user was told: no further call or notice");
-    state.commands.get_mut("make").unwrap().told = false;
+    state.commands.get_mut(&slot("make")).unwrap().told = false;
     assert_eq!(stuck(&[cmd("make", 1), cmd("make", 0)], &state), None, "the last run passed");
     let mut second = State::default();
-    second.commands.insert("make".into(), CommandState { rounds: 1, at: 0, advice: "try X".into(), told: false });
+    second.commands.insert(slot("make"), CommandState { rounds: 1, at: 0, advice: "try X".into(), told: false });
     assert_eq!(
         stuck(&items, &second),
         Some(Consult::Stuck { key: "make".into(), round: 2, prior: Some("try X".into()) }),
