@@ -553,3 +553,4 @@ mod tests_errors;
 mod tests_commit;
 #[cfg(all(test, unix))]
 mod tests_hub;
+mod tests_stream;
