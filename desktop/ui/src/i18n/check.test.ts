@@ -20,10 +20,10 @@ const rows = import.meta.glob<Record<string, unknown>>("../../i18n/*.json", {
   import: "default",
 });
 
-// These two Ask strings use English until the remaining translation rows land.
+// These three Ask strings use English until the remaining translation rows land.
 function checkShippedRow(locale: AdminLocale, row: Record<string, unknown>, keep: AdminMessage[]) {
   return checkTranslationRow(locale, row, keep).filter(({ key, issue }) =>
-    locale === "en" || issue !== "missing" || (key !== "admin.ask.preview" && key !== "admin.ask.previewNotice"));
+    locale === "en" || issue !== "missing" || (key !== "admin.ask.preview" && key !== "admin.ask.previewNotice" && key !== "admin.ask.testedEnglish"));
 }
 
 beforeAll(() => Promise.all(adminLocales.map(loadAdminLocale)).then(() => undefined));
