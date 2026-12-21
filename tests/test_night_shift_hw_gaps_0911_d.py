@@ -80,7 +80,9 @@ def test_cutover_journal_is_written_with_or_without_a_directory_fsync(
     opened: list[int] = []
     real_open = os.open
     monkeypatch.setattr(
-        os, "open", lambda p, flags, *a, **k: (opened.append(flags), real_open(p, flags, *a, **k))[1]
+        os,
+        "open",
+        lambda p, flags, *a, **k: (opened.append(flags), real_open(p, flags, *a, **k))[1],
     )
     journal = tmp_path / "cutover.json"
     recovery = NightShiftMigrate._save_cutover(journal, unit_dir)

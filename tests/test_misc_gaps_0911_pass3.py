@@ -40,47 +40,64 @@ def _handle(tmp_path: Path):
 
 def test_file_lock_without_fcntl_non_blocking_raises_blocking_io_with_errno(tmp_path) -> None:
     fake = FakeMsvcrt(fail=True)
-    with mock.patch.object(file_lock, "fcntl", None), mock.patch.object(file_lock, "msvcrt", fake):
-        with _handle(tmp_path) as handle, pytest.raises(BlockingIOError) as caught:
-            FileLock.lock(handle, wait=False)
+    with (
+        mock.patch.object(file_lock, "fcntl", None),
+        mock.patch.object(file_lock, "msvcrt", fake),
+        _handle(tmp_path) as handle,
+        pytest.raises(BlockingIOError) as caught,
+    ):
+        FileLock.lock(handle, wait=False)
     assert caught.value.errno == errno.EWOULDBLOCK
     assert fake.calls == [(FakeMsvcrt.LK_NBLCK, 1)]
 
 
 def test_file_lock_without_fcntl_blocking_reraises_the_original_error(tmp_path) -> None:
     fake = FakeMsvcrt(fail=True)
-    with mock.patch.object(file_lock, "fcntl", None), mock.patch.object(file_lock, "msvcrt", fake):
-        with _handle(tmp_path) as handle, pytest.raises(OSError) as caught:
-            FileLock.lock(handle, wait=True)
+    with (
+        mock.patch.object(file_lock, "fcntl", None),
+        mock.patch.object(file_lock, "msvcrt", fake),
+        _handle(tmp_path) as handle,
+        pytest.raises(OSError) as caught,
+    ):
+        FileLock.lock(handle, wait=True)
     assert not isinstance(caught.value, BlockingIOError)
     assert fake.calls == [(FakeMsvcrt.LK_LOCK, 1)]
 
 
 def test_file_lock_with_neither_module_is_a_runtime_error(tmp_path) -> None:
-    with mock.patch.object(file_lock, "fcntl", None), mock.patch.object(file_lock, "msvcrt", None):
-        with _handle(tmp_path) as handle, pytest.raises(RuntimeError):
-            FileLock.lock(handle)
+    with (
+        mock.patch.object(file_lock, "fcntl", None),
+        mock.patch.object(file_lock, "msvcrt", None),
+        _handle(tmp_path) as handle,
+        pytest.raises(RuntimeError),
+    ):
+        FileLock.lock(handle)
 
 
 def test_issue_gate_lock_file_uses_msvcrt_on_nt(tmp_path) -> None:
     fake = FakeMsvcrt()
-    with mock.patch("os.name", "nt"), mock.patch.dict("sys.modules", {"msvcrt": fake}):
-        with _handle(tmp_path) as handle:
-            SweBenchIssueGate._lock_file(handle, True)
-            SweBenchIssueGate._lock_file(handle, False)
+    with (
+        mock.patch("os.name", "nt"),
+        mock.patch.dict("sys.modules", {"msvcrt": fake}),
+        _handle(tmp_path) as handle,
+    ):
+        SweBenchIssueGate._lock_file(handle, True)
+        SweBenchIssueGate._lock_file(handle, False)
     assert fake.calls == [(FakeMsvcrt.LK_LOCK, 1), (FakeMsvcrt.LK_UNLCK, 1)]
 
 
 def test_code_index_executable_on_windows_prefers_exe_then_cmd(tmp_path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    with mock.patch.object(code_index_search, "INSTALL_DIR", str(tmp_path)):
-        with mock.patch.object(code_index_search, "os", types.SimpleNamespace(name="nt")):
-            assert CodeIndexSearch.executable() is None
-            (bin_dir / "ragon-code.cmd").write_text("")
-            assert CodeIndexSearch.executable() == str(bin_dir / "ragon-code.cmd")
-            (bin_dir / "ragon-code.exe").write_text("")
-            assert CodeIndexSearch.executable() == str(bin_dir / "ragon-code.exe")
+    with (
+        mock.patch.object(code_index_search, "INSTALL_DIR", str(tmp_path)),
+        mock.patch.object(code_index_search, "os", types.SimpleNamespace(name="nt")),
+    ):
+        assert CodeIndexSearch.executable() is None
+        (bin_dir / "ragon-code.cmd").write_text("")
+        assert CodeIndexSearch.executable() == str(bin_dir / "ragon-code.cmd")
+        (bin_dir / "ragon-code.exe").write_text("")
+        assert CodeIndexSearch.executable() == str(bin_dir / "ragon-code.exe")
 
 
 def test_code_index_executable_on_posix_ignores_windows_names(tmp_path) -> None:
@@ -100,21 +117,21 @@ def test_web_tools_binary_is_found_in_a_known_directory(tmp_path) -> None:
     exe = tmp_path / "ragon-search"
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
-    with mock.patch("shutil.which", side_effect=lambda n, path=None: str(exe) if path else None):
-        with mock.patch(
-            "dreamference.mcp_server.web_tools.BINARY_DIRS", (str(tmp_path),)
-        ):
-            assert WebTools._binary("ragon-search") == str(exe)
+    with (
+        mock.patch("shutil.which", side_effect=lambda n, path=None: str(exe) if path else None),
+        mock.patch("dreamference.mcp_server.web_tools.BINARY_DIRS", (str(tmp_path),)),
+    ):
+        assert WebTools._binary("ragon-search") == str(exe)
 
 
 def test_web_tools_binary_falls_back_to_a_plain_file_and_then_none(tmp_path) -> None:
-    with mock.patch("shutil.which", return_value=None):
-        with mock.patch(
-            "dreamference.mcp_server.web_tools.BINARY_DIRS", (str(tmp_path),)
-        ):
-            assert WebTools._binary("ragon-fetch") is None
-            (tmp_path / "ragon-fetch").write_text("")
-            assert WebTools._binary("ragon-fetch") == str(tmp_path / "ragon-fetch")
+    with (
+        mock.patch("shutil.which", return_value=None),
+        mock.patch("dreamference.mcp_server.web_tools.BINARY_DIRS", (str(tmp_path),)),
+    ):
+        assert WebTools._binary("ragon-fetch") is None
+        (tmp_path / "ragon-fetch").write_text("")
+        assert WebTools._binary("ragon-fetch") == str(tmp_path / "ragon-fetch")
 
 
 class _Reader:
@@ -171,7 +188,10 @@ def test_connect_stdin_reader_on_nt_starts_a_daemon_pump_thread() -> None:
 
     async def go():
         loop = asyncio.get_running_loop()
-        with mock.patch("os.name", "nt"), mock.patch.object(mcp_server.threading, "Thread", FakeThread):
+        with (
+            mock.patch("os.name", "nt"),
+            mock.patch.object(mcp_server.threading, "Thread", FakeThread),
+        ):
             return await mcp_server.MCPServer._connect_stdin_reader(loop)
 
     assert isinstance(asyncio.run(go()), asyncio.StreamReader)
