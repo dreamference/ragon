@@ -710,4 +710,67 @@ mod tests {
             "The local remote-access management service did not answer."
         );
     }
+
+    #[test]
+    fn peer_text_has_its_control_characters_escaped_and_keeps_the_rest() {
+        assert_eq!(safe_text("lap\ntop\x1b[31m\t"), "lap\\ntop\\u{1b}[31m\\t");
+        assert_eq!(safe_text("naïve ノード"), "naïve ノード");
+        assert_eq!(safe_text(""), "");
+    }
+
+    #[test]
+    fn an_optional_certificate_is_empty_when_absent_and_an_error_when_unreadable_or_not_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(optional_pem(&dir.path().join("missing.pem")), Ok(String::new()));
+        // A folder where the file should be is a read failure, not an absence.
+        assert_eq!(optional_pem(dir.path()), Err("Could not read the node's public certificate.".into()));
+        let junk = dir.path().join("junk.pem");
+        std::fs::write(&junk, "not a certificate").unwrap();
+        assert!(optional_pem(&junk).unwrap_err().contains("exactly one PEM certificate"));
+        let two = dir.path().join("two.pem");
+        std::fs::write(&two, "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n".repeat(2)).unwrap();
+        assert!(optional_pem(&two).is_err());
+    }
+
+    #[test]
+    fn a_squatter_is_found_under_the_legacy_prefix_in_any_case_and_with_a_trailing_dot() {
+        let node = "0123456789abcdef0123456789abcdef";
+        let peer = |name: &str, label: &str| Peer {
+            id: String::new(),
+            name: name.into(),
+            dns_label: label.into(),
+            connected: false,
+            last_seen: String::new(),
+            os: String::new(),
+        };
+        let own = format!("{}{node}.{OVERLAY_DOMAIN}", ragon_node_locator::OVERLAY_PREFIX);
+        let legacy = format!("{}{node}.{OVERLAY_DOMAIN}", ragon_node_locator::LEGACY_OVERLAY_PREFIXES[0]);
+        let peers = [
+            peer("old", &legacy),
+            peer("shout", &own.to_uppercase()),
+            peer("dotted", &format!("{own}.")),
+            peer("other-node", &format!("{}ffffffffffffffffffffffffffffffff.{OVERLAY_DOMAIN}", ragon_node_locator::OVERLAY_PREFIX)),
+            peer("ctl\n", &format!("{legacy}.")),
+        ];
+        // No overlay domain on the record: the default domain is the one compared.
+        let record = |node_peer: bool, domain: &str| Record {
+            overlay_name: own.clone(),
+            overlay_domain: domain.into(),
+            node_peer,
+            ..Default::default()
+        };
+        let lines = squatter_lines(&peers, &record(false, ""), node);
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[0].starts_with("old claims"), "{lines:?}");
+        assert!(lines[1].starts_with("shout claims"), "{lines:?}");
+        assert!(lines[2].starts_with("dotted claims"), "{lines:?}");
+        // The name and the label are escaped, so a peer cannot forge a line.
+        assert!(lines[3].starts_with("ctl\\n claims"), "{lines:?}");
+        // The node's own peer is exempt only once, and only when the node runs as a peer.
+        let twice = [peer("a", &own), peer("b", &own)];
+        assert_eq!(squatter_lines(&twice, &record(true, ""), node).len(), 1);
+        assert_eq!(squatter_lines(&twice, &record(false, ""), node).len(), 2);
+        // A custom overlay domain replaces the default one.
+        assert!(squatter_lines(&peers, &record(false, ".corp.example."), node).is_empty());
+    }
 }

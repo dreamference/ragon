@@ -331,4 +331,26 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(text).unwrap()["node"], "fixture");
         assert!(server.await.unwrap().is_ok());
     }
+
+    #[test]
+    fn a_nonce_is_valid_only_as_32_lowercase_hex_with_the_codes_proof() {
+        let code = "12345678";
+        let nonce = "0a".repeat(16);
+        let proof = client_proof(code, &nonce);
+        let ask = |nonce: &str, proof: &str| valid_nonce(code, &json!({"nonce": nonce, "proof": proof})).map(str::to_string);
+        assert_eq!(ask(&nonce, &proof), Some(nonce.clone()));
+        // The proof is compared case-insensitively; the nonce is not.
+        assert_eq!(ask(&nonce, &proof.to_ascii_uppercase()), Some(nonce.clone()));
+        assert_eq!(ask(&"0A".repeat(16), &client_proof(code, &"0A".repeat(16))), None);
+        assert_eq!(ask(&nonce[1..], &client_proof(code, &nonce[1..])), None);
+        let long = format!("{nonce}0");
+        assert_eq!(ask(&long, &client_proof(code, &long)), None);
+        let bad = "g".repeat(32);
+        assert_eq!(ask(&bad, &client_proof(code, &bad)), None);
+        assert_eq!(ask(&nonce, &client_proof("87654321", &nonce)), None);
+        assert_eq!(ask(&nonce, ""), None);
+        assert_eq!(valid_nonce(code, &json!({"proof": proof})), None);
+        assert_eq!(valid_nonce(code, &json!({"nonce": nonce})), None);
+        assert_eq!(valid_nonce(code, &json!({"nonce": 7, "proof": proof})), None);
+    }
 }
