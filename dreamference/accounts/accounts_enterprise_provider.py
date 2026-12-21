@@ -9,6 +9,7 @@ the configured JWKS, checked by the same code as the primary's own tokens
 
 import base64
 import json
+import math
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -322,7 +323,11 @@ class EnterpriseProvider:
 
         def moment(name: str) -> float:
             value = claims.get(name)
-            if isinstance(value, bool) or not isinstance(value, int | float):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+            ):
                 raise EnterpriseError(f"no-{name}", f"The ID token has no usable {name}.")
             return float(value)
 
