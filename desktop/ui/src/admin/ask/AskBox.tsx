@@ -16,6 +16,11 @@ import { askText, isolate, mark, shortcutKeys, type AskT } from "./text";
 import "./ask.css";
 
 export interface AskBoxOptions {
+  /**
+   * Ask's acting path is on (the node's `RAGON_ASK_ACTING`): only then is Ask labelled Preview (owner ruling 29,
+   * 2026-12-21). Off, the 0.9.11 default, Ask is an advisor: it explains and links, and carries no Preview badge.
+   */
+  acting?: boolean;
   ports?: AskPorts;
   transport: AdminTransport;
   session: Session;
@@ -272,13 +277,14 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   const keys = shortcutKeys();
   const title = text.t("admin.ask.title");
   const previewLabel = text.t("admin.ask.preview");
-  const titleBadge = <span id="ask-title-preview" className="ask-preview-tag">{previewLabel}</span>;
+  const preview = options.acting === true;
+  const titleBadge = preview ? <span id="ask-title-preview" className="ask-preview-tag">{previewLabel}</span> : null;
   const button = <>
     <button ref={opener} type="button" className="ask-open" data-testid="ask-open" aria-expanded={open}
       aria-haspopup={phone ? "dialog" : undefined} aria-keyshortcuts="Alt+Shift+A"
-      aria-label={title} aria-describedby="ask-open-preview"
+      aria-label={title} aria-describedby={preview ? "ask-open-preview" : undefined}
       title={text.t("admin.ask.shortcut", { keys })} onClick={() => open ? close() : show()}>
-      {title} <span id="ask-open-preview" className="ask-preview-tag">{previewLabel}</span></button>
+      {title}{preview && <> <span id="ask-open-preview" className="ask-preview-tag">{previewLabel}</span></>}</button>
     <p role="status" className="ask-sr" data-testid="ask-announce">{announce}</p>
   </>;
   if (!open) return { open, button, panel: null, show };
@@ -288,8 +294,8 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     session={options.session} actions={ports?.actions} openJob={options.openJob}
     openArea={(next, id) => options.openArea(next as Area, id)} />;
   const panel = phone
-    ? <Dialog title={title} titleSuffix={titleBadge} describedBy="ask-title-preview" close={close}>{body}</Dialog>
-    : <aside className="ask-panel" aria-labelledby="ask-title" aria-describedby="ask-title-preview" onKeyDown={event => {
+    ? <Dialog title={title} titleSuffix={titleBadge} describedBy={preview ? "ask-title-preview" : undefined} close={close}>{body}</Dialog>
+    : <aside className="ask-panel" aria-labelledby="ask-title" aria-describedby={preview ? "ask-title-preview" : undefined} onKeyDown={event => {
         if (event.key === "Escape" && !(event.target as HTMLElement).closest("dialog")) {
           event.preventDefault();
           close();

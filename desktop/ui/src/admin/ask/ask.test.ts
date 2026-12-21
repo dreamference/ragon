@@ -480,7 +480,8 @@ describe("Box strings and header (18.1)", () => {
     expect(html).toContain('data-testid="ask-open"');
     expect(html).toContain('aria-keyshortcuts="Alt+Shift+A"');
     expect(html).toContain('aria-label="Ask Ragon"');
-    expect(html).toContain('class="ask-preview-tag">Preview</span>');
+    // Advisor mode, the 0.9.11 default (owner ruling 29): Ask carries no Preview badge; only the acting switch does.
+    expect(html).not.toContain("ask-preview-tag");
     const live = { ...transport, preview: undefined };
     expect(render(h(AdminLayout, { session: admin, transport: live, modes: null, phone: false }))).not.toContain("ask-open");
   });
