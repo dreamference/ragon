@@ -283,3 +283,248 @@ mod darwin_sun_len_tests {
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    const NONCE: &str = "0123456789abcdef01234567";
+
+    /// A stand-in for the Codex lifecycle extension: acknowledges every request by echoing
+    /// its signal byte, holds WATCH connections open until `release` and records signals.
+    struct Owner {
+        dir: tempfile::TempDir,
+        channel: String,
+        held: Arc<Mutex<Vec<UnixStream>>>,
+        seen: Arc<Mutex<Vec<u8>>>,
+    }
+
+    fn owner(turn: &str, reply: Option<u8>) -> Owner {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = dir.path().join(NONCE).to_string_lossy().into_owned();
+        let socket = socket_path(&channel, turn).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (h, s) = (Arc::clone(&held), Arc::clone(&seen));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut signal = [0];
+                if stream.read_exact(&mut signal).is_err() {
+                    continue;
+                }
+                s.lock().unwrap().push(signal[0]);
+                let _ = stream.write_all(&[reply.unwrap_or(signal[0])]);
+                if signal[0] == WATCH {
+                    h.lock().unwrap().push(stream);
+                }
+            }
+        });
+        Owner {
+            dir,
+            channel,
+            held,
+            seen,
+        }
+    }
+
+    impl Owner {
+        fn release(&self) {
+            for stream in self.held.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    fn params(turn: &str) -> Value {
+        json!({"_meta": {"x-codex-turn-metadata": {"turn_id": turn}}})
+    }
+
+    #[test]
+    fn socket_path_refuses_any_identifier_that_could_pick_a_path() {
+        let ok = format!("/run/x/{NONCE}");
+        let path = socket_path(&ok, "turn-1_a").unwrap();
+        assert_eq!(path.parent().unwrap(), Path::new("/run/x"));
+        assert_eq!(path, socket_path(&ok, "turn-1_a").unwrap());
+        assert_ne!(path, socket_path(&ok, "turn-2_a").unwrap());
+        // A different channel nonce gives a different socket for the same turn.
+        let other = "/run/x/ffffffffffffffffffffffff";
+        assert_ne!(path, socket_path(other, "turn-1_a").unwrap());
+
+        assert!(socket_path(NONCE, "t").is_none(), "relative channel");
+        assert!(socket_path("/run/x/0123", "t").is_none(), "short nonce");
+        assert!(
+            socket_path("/run/x/0123456789abcdef0123456g", "t").is_none(),
+            "non-hex nonce"
+        );
+        assert!(socket_path(&format!("/run/x/{NONCE}0"), "t").is_none());
+        assert!(socket_path("/", "t").is_none(), "no file name");
+        assert!(socket_path(&ok, "").is_none());
+        assert!(socket_path(&ok, &"a".repeat(49)).is_none());
+        assert!(socket_path(&ok, &"a".repeat(48)).is_some());
+        for bad in ["../x", "a/b", "a.b", "a b", "tür", "a\0b"] {
+            assert!(socket_path(&ok, bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn before_call_needs_a_channel_and_a_valid_turn_id() {
+        let mut none = Session::new(None);
+        let err = none.before_call(&params("t1")).err().unwrap();
+        assert!(err.to_string().contains("live Codex turn"));
+
+        let mut session = Session::new(Some(format!("/tmp/{NONCE}")));
+        for bad in [json!({}), json!({"_meta": {}}), params("../x"), params("")] {
+            let err = session.before_call(&bad).err().unwrap();
+            assert!(err.to_string().contains("live Codex turn"), "{bad}");
+        }
+        // A valid id whose owner is not listening is a connection error, not a live turn.
+        assert!(session.before_call(&params("t1")).is_err());
+        assert!(session.active.is_empty());
+    }
+
+    #[test]
+    fn the_host_closing_the_watch_ends_the_turn_and_runs_every_callback_once() {
+        let owner = owner("t1", None);
+        let mut session = Session::new(Some(owner.channel.clone()));
+        let turn = session.before_call(&params("t1")).unwrap();
+        assert_eq!(turn.id(), "t1");
+        assert!(turn.is_active() && turn.check_live());
+        // The same turn id reuses the subscription instead of opening another watch.
+        let again = session.before_call(&params("t1")).unwrap();
+        assert!(Arc::ptr_eq(&turn, &again));
+        assert_eq!(
+            owner.seen.lock().unwrap().iter().filter(|s| **s == WATCH).count(),
+            1
+        );
+
+        let fired = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let fired = Arc::clone(&fired);
+            turn.on_end(move || {
+                fired.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        assert!(!turn.wait_for_end(Duration::from_millis(30)), "still live");
+        owner.release();
+        assert!(turn.wait_for_end(Duration::from_secs(5)));
+        assert!(!turn.is_active() && !turn.check_live());
+        // `end` publishes before the callbacks run: give the watcher thread a moment.
+        for _ in 0..100 {
+            if fired.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(fired.load(Ordering::SeqCst), 2);
+
+        // A callback registered after the end runs at once, on the caller's thread.
+        let late = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&late);
+        turn.on_end(move || flag.store(true, Ordering::SeqCst));
+        assert!(late.load(Ordering::SeqCst));
+        assert_eq!(fired.load(Ordering::SeqCst), 2, "no callback runs twice");
+    }
+
+    #[test]
+    fn a_vanished_owner_socket_fails_check_live_and_ends_the_turn() {
+        let owner = owner("t1", None);
+        let mut session = Session::new(Some(owner.channel.clone()));
+        let turn = session.before_call(&params("t1")).unwrap();
+        let ended = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ended);
+        turn.on_end(move || flag.store(true, Ordering::SeqCst));
+
+        // The socket is gone but the watch connection has not shown EOF yet.
+        std::fs::remove_file(socket_path(&owner.channel, "t1").unwrap()).unwrap();
+        assert!(!turn.check_live());
+        assert!(!turn.is_active());
+        assert!(ended.load(Ordering::SeqCst), "callbacks ran inside check_live");
+        // before_call drops the dead entry and refuses to authorise from the cache.
+        assert!(session.before_call(&params("t1")).is_err());
+        drop(owner.dir);
+    }
+
+    #[test]
+    fn a_new_turn_is_refused_once_sixteen_are_live_and_a_ended_one_frees_a_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = dir.path().join(NONCE).to_string_lossy().into_owned();
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let mut session = Session::new(Some(channel.clone()));
+        let mut turns = Vec::new();
+        for n in 0..=MAX_ACTIVE_TURNS {
+            let id = format!("turn-{n}");
+            let listener = UnixListener::bind(socket_path(&channel, &id).unwrap()).unwrap();
+            let held = Arc::clone(&held);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { return };
+                    let mut signal = [0];
+                    if stream.read_exact(&mut signal).is_ok() {
+                        let _ = stream.write_all(&signal);
+                        held.lock().unwrap().push((signal[0], stream));
+                    }
+                }
+            });
+            turns.push(id);
+        }
+        let mut live = Vec::new();
+        for id in &turns[..MAX_ACTIVE_TURNS] {
+            live.push(session.before_call(&params(id)).unwrap());
+        }
+        let err = session
+            .before_call(&params(&turns[MAX_ACTIVE_TURNS]))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("too many live browser turns"));
+        // An already-live turn is still served at the cap.
+        assert!(session.before_call(&params(&turns[0])).is_ok());
+
+        // Ending one turn (the host closes its watch) frees a slot.
+        let mut guard = held.lock().unwrap();
+        let at = guard.iter().position(|(s, _)| *s == WATCH).unwrap();
+        let _ = guard.remove(at).1.shutdown(Shutdown::Both);
+        drop(guard);
+        // Which listener's stream was closed is not known; end whichever turn it was.
+        std::thread::sleep(Duration::from_millis(200));
+        let ended = live.iter().filter(|t| !t.is_active()).count();
+        assert_eq!(ended, 1);
+        assert!(session.before_call(&params(&turns[MAX_ACTIVE_TURNS])).is_ok());
+    }
+
+    #[test]
+    fn the_interrupt_hook_signals_the_owner_and_tolerates_a_finished_turn() {
+        let owner = owner("t1", None);
+        let hook = |event: &str, turn: &str| {
+            let body = json!({"hook_event_name": event, "turn_id": turn}).to_string();
+            notify(&owner.channel, body.as_bytes())
+        };
+        hook("Interrupt", "t1").unwrap();
+        assert_eq!(*owner.seen.lock().unwrap(), vec![INTERRUPT]);
+
+        // No socket for this turn: it already ended or never had a managed browser.
+        hook("Interrupt", "t2").unwrap();
+        // Anything else is a hook misconfiguration and must surface.
+        assert!(hook("Stop", "t1").is_err());
+        assert!(hook("Interrupt", "../t1").is_err());
+        assert!(notify(&owner.channel, &b"{}"[..]).is_err());
+        assert!(notify(&owner.channel, &b"not json"[..]).is_err());
+        assert!(notify(&owner.channel, &b"{\"hook_event_name\":\"Interrupt\"}"[..]).is_err());
+        assert_eq!(owner.seen.lock().unwrap().len(), 1, "bad hooks send nothing");
+    }
+
+    #[test]
+    fn an_owner_that_acknowledges_the_wrong_signal_is_an_error() {
+        let owner = owner("t1", Some(0xff));
+        let body = br#"{"hook_event_name":"Interrupt","turn_id":"t1"}"#;
+        let err = notify(&owner.channel, &body[..]).unwrap_err();
+        assert!(err.to_string().contains("did not acknowledge"));
+        let mut session = Session::new(Some(owner.channel.clone()));
+        assert!(session.before_call(&params("t1")).is_err());
+        assert!(session.active.is_empty(), "a refused watch is not cached");
+    }
+}
+
