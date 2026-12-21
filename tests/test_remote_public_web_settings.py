@@ -71,6 +71,13 @@ def test_a_spent_grant_means_off_until_the_next_enable(tmp_path):
 
 
 @POSIX_ONLY
+def test_an_enabled_file_without_a_grant_means_off(tmp_path):
+    settings = _settings(tmp_path)
+    _plain(settings.path, f'enabled = true\nname = "{NAME}"\n')
+    assert settings.read() is None
+
+
+@POSIX_ONLY
 def test_a_running_service_that_holds_its_lock_keeps_the_page_on(tmp_path):
     import fcntl
 
