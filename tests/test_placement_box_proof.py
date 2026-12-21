@@ -129,7 +129,7 @@ class Fleet:
             self.remembered = words[2]
             return proof_script.Result(0, "Using node.\n")
         if words[:3] == ["node", "remote", "attach-check"]:
-            return proof_script.Result(1, "certificate does not name the address\n")
+            return proof_script.Result(1, "Could not connect and verify the node: certificate does not name the address\n")
         if words == ["node", "remote", "place"]:
             return self.view()
         if words[:3] == ["node", "remote", "place"]:
@@ -205,3 +205,39 @@ def test_a_gate_whose_stop_timed_out_is_started_again(monkeypatch):
     proof = proof_script.Proof(proof_script.parse(args), run=run, session=fleet.session)
     assert proof_script.main(args, proof) == 1
     assert fleet.up["node-b"] is True
+
+
+@pytest.mark.parametrize(
+    ("address", "url"),
+    [
+        ("192.0.2.10", "wss://192.0.2.10:7443/"),
+        ("192.0.2.10:9000", "wss://192.0.2.10:9000/"),
+        ("http://node-a:9000", "wss://node-a:9000/"),
+        ("2001:db8::1", "wss://[2001:db8::1]:7443/"),
+        ("[2001:db8::1]", "wss://[2001:db8::1]:7443/"),
+        ("[2001:db8::1]:9000", "wss://[2001:db8::1]:9000/"),
+    ],
+)
+def test_the_bare_address_url_is_well_formed(address, url):
+    assert proof_script.address_url(address, 7443) == url
+
+
+def test_a_non_tls_attach_check_error_fails_the_refusal_case(monkeypatch):
+    monkeypatch.setattr(proof_script.time, "sleep", lambda _s: None)
+    fleet = Fleet()
+    inner = fleet.run
+
+    def run(argv, timeout):
+        if "attach-check" in argv:
+            return proof_script.Result(1, "That address cannot be used to attach: bad\n")
+        return inner(argv, timeout)
+
+    args = [*ARGS, "--cases", "preflight,remembered"]
+    proof = proof_script.Proof(proof_script.parse(args), run=run, session=fleet.session)
+    assert proof_script.main(args, proof) == 1
+    assert any("bare address is refused" in f for f in proof.failed)
+
+
+def test_a_failed_exec_in_the_session_child_exits_127():
+    result = proof_script.run_session(["/nonexistent/ragon-binary"], 3)
+    assert result.code == 127
