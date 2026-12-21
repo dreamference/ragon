@@ -104,6 +104,7 @@ jobs:
       # Scheduled and pushed runs have no inputs: the variable decides.
       windows_x64_runner: ${{ inputs.windows_x64_runner || 'box' }}
       macos_runner: ${{ inputs.macos_runner || 'mac' }}
+      check_sandbox_host_sockets: true
 
   # The env-gated conformance suites on the release node; a skip or an unarmed node fails the dry run.
   suites:

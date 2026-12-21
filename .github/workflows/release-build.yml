@@ -53,6 +53,10 @@ on:
         description: "Build the ragon binaries that `ragon update` installs"
         type: boolean
         default: true
+      check_sandbox_host_sockets:
+        description: "After the Linux ragon build, run scripts/qa/post_build_sandbox_host_sockets.sh on the built binary (tracker #107, a-airgap-03); off by default, so the release pipeline is unchanged"
+        type: boolean
+        default: false
       ragon_runner:
         description: "Runner for the ragon build; its architecture names the assets"
         type: string
@@ -622,6 +626,16 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           bash scripts/qa/post_build_airgapped_sandbox_network.sh "$bin/ragon"
+      # Off unless the caller sets check_sandbox_host_sockets: a sandboxed command on the built ragon
+      # connects to disposable host control sockets at /airgapped off and is refused at /airgapped on.
+      - name: Check /airgapped on masks host control sockets in the sandbox
+        if: ${{ inputs.check_sandbox_host_sockets }}
+        run: |
+          command -v bwrap >/dev/null || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends bubblewrap; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python -m pip install pytest PyYAML
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          PYTHON=python bash scripts/qa/post_build_sandbox_host_sockets.sh "$bin/ragon"
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
