@@ -365,6 +365,8 @@ async fn env(tag: &str, accounts_on: bool) -> Env {
             parts.step_up = Arc::new(Tokens);
             parts.fleet = fleet("studio", "attic", N1);
             parts.directory = Arc::new(Roles(roles));
+            // These tests are the acting mode's: Ask's acting switch on (advisor mode is the default, `ask::ACTING_ENV`).
+            parts.ask_acting = true;
         });
     }
     Env { server, _dir: Scratch(dir), accounts_addr, accounts_on, users, roles, runs, answer, gate, durable_jobs, audit }
@@ -392,6 +394,8 @@ fn restart_server(env: &mut Env) {
         parts.step_up = Arc::new(Tokens);
         parts.fleet = fleet("studio", "attic", N1);
         parts.directory = Arc::new(Roles(roles));
+        // These tests are the acting mode's: Ask's acting switch on (advisor mode is the default, `ask::ACTING_ENV`).
+        parts.ask_acting = true;
     });
     env.server = server;
 }

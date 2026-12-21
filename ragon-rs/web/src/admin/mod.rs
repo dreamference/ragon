@@ -121,6 +121,9 @@ pub struct Parts {
     pub audit: Arc<dyn AuditSink>,
     /// Where the Ask Ragon box reaches the node's own model: its gate on loopback (`ask::MODEL_ADDR`).
     pub ask_model: String,
+    /// Ask's acting path (proposal, review, confirm, cancel, run of a review): off by default, the 0.9.11
+    /// advisor mode (`ask::ACTING_ENV`, read once at start). Off, the box only answers, explains and links.
+    pub ask_acting: bool,
     /// The emergency page's actions on a secondary (row A31).
     pub emergency: Arc<dyn emergency::Emergency>,
 }
@@ -477,6 +480,7 @@ impl Admin {
                 directory: Arc::new(seams::NoDirectory),
                 audit,
                 ask_model: ask::MODEL_ADDR.to_string(),
+                ask_acting: ask::acting_from_env(),
                 emergency: Arc::new(emergency::NoEmergency),
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
@@ -1510,6 +1514,10 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
                 let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
                     return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
                 };
+                if matches!(op.id.as_str(), "askReview" | "askCancel") && !server.admin.parts().ask_acting {
+                    // Advisor mode: Ask has no review to make or cancel; refused before anything is read or recorded.
+                    return failure(StatusCode::FORBIDDEN, text::ASK_ADVISOR, json!({ "refused": ask::ADVISOR_REFUSED }));
+                }
                 if op.id == "askReview" {
                     let Ok(_) = wire_json::object(&bytes) else {
                         let unscreened = Caller { ask: Some(String::new()), ..caller.clone() };
@@ -1776,11 +1784,12 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),
     };
-    question.pending = match pending_review {
+    let acting = server.admin.parts().ask_acting;
+    question.pending = if !acting { None } else { match pending_review {
         // Older pages omit the field. Current pages identify their open card; its parameters always come from the node.
         None => server.admin.conversations.open_review(&session, &caller.user_id, now),
         Some(id) => server.admin.conversations.review(&session, &caller.user_id, &id, now),
-    };
+    } };
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
             ask::RowCheck::Found => question.row = Some(row),
@@ -1797,7 +1806,15 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
         deadline: Some(deadline),
     };
-    let (mut reply, kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    let (mut reply, mut kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    if !acting {
+        // Advisor mode: a proposal becomes its advisory reply here, in code, whatever the model wrote; no
+        // review is made, so nothing can be confirmed or sent. The session keeps the advice, not the proposal.
+        reply = ask::as_advice(reference, reply);
+        if kept.is_some() {
+            kept = Some(ask::history_turn(&reply));
+        }
+    }
     if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
         server.admin.conversations.drop_review(&session);
     }
@@ -2955,6 +2972,11 @@ async fn run(
     // A request the Ask Ragon box prepared (§18.2): every audit line of it says so, with the
     // words its review recorded (none when the review is unknown).
     let ask_id = body.get("ask").and_then(Value::as_str).map(str::to_string);
+    if ask_id.is_some() && !parts.ask_acting {
+        // Advisor mode: a run that carries an Ask review never runs, whatever the review says.
+        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {}", ask::ADVISOR_REFUSED), job: None });
+        return failure(StatusCode::FORBIDDEN, text::ASK_ADVISOR, json!({ "refused": ask::ADVISOR_REFUSED }));
+    }
     let session = ask_actions::session_of(headers);
     let asked;
     let caller = match ask_id.as_deref() {

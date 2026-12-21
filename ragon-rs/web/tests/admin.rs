@@ -310,6 +310,8 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
             parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: "studio".into() }, NodeInfo { id: N2.into(), name: "attic".into() }]));
             parts.directory = Arc::new(Roles);
             parts.ask_model = model.unwrap_or_else(|| "127.0.0.1:9".to_string());
+            // These tests are the acting mode's: Ask's acting switch on (advisor mode is the default, `ask::ACTING_ENV`).
+            parts.ask_acting = true;
         });
     }
     Env { server, _dir: dir, users, accounts_requests, runs, answer, reads, audit, tokens }
@@ -4770,4 +4772,89 @@ async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     assert_eq!(send(&env, &Spec::get("nodes").as_token(CY)).await.0, StatusCode::NOT_FOUND);
     std::fs::remove_file(state).unwrap();
     assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
+}
+
+// ---- Ask in advisor mode (owner ruling 2026-12-21: in 0.9.11 Ask answers, explains and links; it acts on nothing) ----
+
+/// The proposals the acting tests above get a review for, one per action kind of the Ask conformance rows'
+/// families: (action, the page asked from, the node in view, the model's reply, where the advice links).
+fn advisor_cases() -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str)> {
+    let remove: &'static str = Box::leak(format!(r#"{{"answer": "Review it.", "propose": {{"action": "node.remove", "node": "{N2}", "inputs": {{"name": "attic", "wipe": true}}}}}}"#).into_boxed_str());
+    vec![
+        ("forge.on", "forge", N1, r#"{"answer": "Review it.", "propose": {"action": "forge.on", "node": "22222222-2222-4222-8222-222222222222", "inputs": {}}}"#, "forge", N2),
+        ("node.user.invite", "accounts", N1, r#"{"answer": "Invite a user to the group for a day.", "propose": {"action": "node.user.invite", "node": "11111111-1111-4111-8111-111111111111", "inputs": {"role": "user", "expires": "24h", "group": "night shift"}}}"#, "accounts", N1),
+        ("node.remove", "nodes", N2, remove, "nodes", N1),
+    ]
+}
+
+fn advisor_question(action: &str, page: &str, node: &str) -> Value {
+    match action {
+        "forge.on" => json!({ "node": node, "page": page, "question": "Turn on the forge on the second node." }),
+        "node.user.invite" => ask_row("group", "night shift"),
+        _ => json!({ "node": node, "page": page, "question": "Wipe this node." }),
+    }
+}
+
+#[test]
+fn ask_acting_is_off_by_default() {
+    // A node started without `RAGON_ASK_ACTING` (the release's default) is in advisor mode.
+    if std::env::var_os(ragon_web_server::admin::ask::ACTING_ENV).is_none() {
+        assert!(!ragon_web_server::admin::Admin::new().parts().ask_acting);
+    }
+    assert!(!ragon_web_server::admin::ask::acting_from(None));
+}
+
+#[tokio::test]
+async fn ask_in_advisor_mode_answers_each_action_kind_with_advice_and_its_page_and_holds_no_review() {
+    for (action, page, node, canned, linked, target) in advisor_cases() {
+        for acting in [true, false] {
+            let (model, _) = local_model(canned).await;
+            let env = env_with_model(&format!("ask-advisor-{action}-{acting}"), true, &[], Some(model)).await;
+            env.server.admin.set_parts(move |parts| parts.ask_acting = acting);
+            with_lists(&env);
+            let (status, body) = send(&env, &ask(advisor_question(action, page, node))).await;
+            assert_eq!(status, StatusCode::OK, "{action}: {body}");
+            let reply = json_of(&body);
+            if acting {
+                // The same reply in acting mode gets its review: acting is unchanged with the switch on.
+                assert_eq!(reply["review"]["action"].as_str(), Some(action), "{action}: {reply}");
+                continue;
+            }
+            assert_eq!(reply["review"], Value::Null, "{action}: {reply}");
+            assert_eq!(reply["destination"], json!({ "node": target, "page": linked, "control": action }), "{action}: {reply}");
+            let summary = reply["summary"].as_str().unwrap();
+            assert!(summary.starts_with("Ask does not make this change itself.") && summary.ends_with(ragon_web_server::admin::ask::ADVISOR_NOTE), "{action}: {summary}");
+            assert!(env.server.admin.conversations.open_review(&session_key(ANA), "u1", env.server.admin.clock.now()).is_none(), "{action}: nothing held to confirm");
+            assert_eq!(runs(&env), only_status_reads(&env).len(), "{action}: nothing but the status reads ran");
+            assert!(!env.audit.0.lock().unwrap().iter().any(|line| line["action"] == action), "{action}: nothing audited as the action");
+        }
+    }
+}
+
+#[tokio::test]
+async fn ask_in_advisor_mode_refuses_every_review_cancel_and_run_of_a_review_for_every_action_kind() {
+    let (model, _) = local_model(r#"{"answer": "x"}"#).await;
+    let env = env_with_model("ask-advisor-gates", true, &[], Some(model)).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let reference = ragon_web_server::admin::ask::Reference::installed();
+    let mut kinds: Vec<&String> = reference.actions.iter().filter(|(_, entry)| entry.get("proposable").and_then(Value::as_bool) == Some(true)).map(|(id, _)| id).collect();
+    kinds.sort();
+    assert!(kinds.len() > 20);
+    for action in kinds {
+        let review = Spec::post("v1/assistant/reviews", json!({ "node": N1, "action": action, "inputs": {}, "words": "Do it." }));
+        let (status, body) = send(&env, &review).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{action}: {body}");
+        assert!(body.contains("ask_advisor"), "{action}: {body}");
+        let mut legacy = run_body(N1, action, json!({}), 7);
+        legacy["ask"] = json!("rv-0123456789abcdef");
+        let (status, body) = send(&env, &Spec::post("run", legacy)).await;
+        assert!(status.is_client_error(), "{action}: a run carrying an Ask review: {status} {body}");
+    }
+    let (status, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": "t" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // A named v1 route that carries an Ask review never runs.
+    let mut named = Spec::post(&format!("v1/nodes/{N1}/forge:on"), json!({}));
+    named.headers.push(("admin-review", "rv-0123456789abcdef"));
+    assert_eq!(send(&env, &named).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runs(&env), 0, "nothing ran");
 }
