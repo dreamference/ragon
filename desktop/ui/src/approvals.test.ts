@@ -33,6 +33,16 @@ describe("a command's approval", () => {
     expect(labels({ availableDecisions: ["accept"] })).toEqual(["Allow once"]);
   });
 
+  it("keeps Deny on the ordinary shell prompt, whose default list is accept and cancel", () => {
+    expect(labels({ command: "touch x", availableDecisions: ["accept", "cancel"] })).toEqual(["Deny", "Allow once", "Stop the turn"]);
+    expect(labels({ command: "touch x", approvalId: null, availableDecisions: ["accept", "cancel"] })).toEqual(["Deny", "Allow once", "Stop the turn"]);
+  });
+
+  it("treats an explicit list as authoritative: no Deny for a prompt that carries an approvalId (write_stdin, execve)", () => {
+    expect(labels({ command: "write_stdin", approvalId: "ap-1", availableDecisions: ["accept", "cancel"] })).toEqual(["Allow once", "Stop the turn"]);
+    expect(labels({ approvalId: "ap-2", availableDecisions: ["accept", "decline", "cancel"] })).toEqual(["Deny", "Allow once", "Stop the turn"]);
+  });
+
   it("quotes a word with a space and shortens a long prefix", () => {
     expect(prefixLabel(["git", "commit", "-m", "a b"])).toBe('git commit -m "a b"');
     expect(prefixLabel(["x".repeat(80)]).length).toBe(60);
