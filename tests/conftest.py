@@ -454,7 +454,13 @@ def _refuse_real_docker(monkeypatch, request):
             # machine's network, which a benchmark night or an SSH session depends on.
             if Path(str(program)).name in ("nmcli", "iw") and _changes_network(argv):
                 raise AssertionError(f"a test tried to change the network: {argv!r}; mock it")
-            if Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg"):
+            loopback_ssh = (
+                Path(str(program)).name == "ssh"
+                and request.node.get_closest_marker("loopback_ssh")
+                and isinstance(argv, (list, tuple))
+                and ("-G" in argv or any(str(word).endswith("@127.0.0.1") for word in argv))
+            )  # `ssh -G` only prints the config; the other form reaches this machine's loopback
+            if Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg") and not loopback_ssh:
                 raise AssertionError(
                     f"a test tried to run a real {Path(str(program)).name}: {argv!r}; mock it"
                 )
