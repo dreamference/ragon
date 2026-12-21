@@ -179,9 +179,10 @@ _ARG_NIGHT: Final[str] = "night"
 _ARG_USER: Final[str] = "user"
 _ARG_NODE: Final[str] = "node"
 _ARG_FEATURES: Final[str] = "features"
+_PAIRING_REQUEST: Final[str] = "request"
 _PAIRING_V2_COMMANDS: Final[dict[str, str]] = {
     "push": "Deploy and pair a secondary node from this primary",
-    "request": "Request pairing with a primary node",
+    _PAIRING_REQUEST: "Request pairing with a primary node",
 }
 _ARG_NVFP4: Final[str] = "nvfp4"
 _ARG_OK: Final[str] = "ok"
@@ -2545,7 +2546,11 @@ class DreamferenceCLIController:
         node_subparsers.add_parser(_ARG_FEATURES, help="List this node's feature switches as JSON")
         if NodeSettings.features()[NODE_PAIRING_V2]:
             for command, help_text in _PAIRING_V2_COMMANDS.items():
-                node_subparsers.add_parser(command, help=help_text)
+                pairing_parser = node_subparsers.add_parser(command, help=help_text)
+                if command == _PAIRING_REQUEST:
+                    pairing_parser.add_argument(
+                        "--installer", action="store_true", help=argparse.SUPPRESS
+                    )
         AccountsAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
@@ -4698,6 +4703,10 @@ class DreamferenceCLIController:
             print(json.dumps(NodeSettings.features()))
             return
         if args.command == _ARG_NODE and args.node_command in _PAIRING_V2_COMMANDS:
+            if args.node_command == _PAIRING_REQUEST:
+                from dreamference.node.secondary_pairing import SecondaryPairing
+
+                sys.exit(SecondaryPairing.run(installer=args.installer))
             parser.error(f"node {args.node_command} is not available in this build")
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
