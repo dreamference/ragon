@@ -833,6 +833,7 @@
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /tests/test_windows_qa_gates.py               @dreamference/release
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
+/tests/test_model_gate_cloud_task_store_edges.py    @dreamference/quality
 /tests/test_accounts_key_rollover_through_secondary.py  @dreamference/nodes @dreamference/security
 /tests/test_night_shift_remote_gate_authority.py  @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_recheck_runner_live.py  @dreamference/nodes @dreamference/security
