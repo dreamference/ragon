@@ -25,7 +25,7 @@ fn unwritable(d: &std::path::Path) -> Store {
 fn a_failed_write_of_a_new_name_leaves_the_table_empty() {
     let d = dir("put-new");
     let mut s = unwritable(&d);
-    assert!(s.put(rec("alpha", "8.8.8.8")).is_err());
+    assert!(s.put(rec("alpha", "addr-one")).is_err());
     assert!(s.is_empty());
     assert!(s.get("alpha").is_none());
     assert_eq!(s.count_key("ab"), 0);
@@ -37,13 +37,13 @@ fn a_failed_replace_and_a_failed_remove_restore_the_old_record() {
     let d = dir("replace");
     let path = d.join("names.json");
     let mut s = Store::open(path.clone()).unwrap();
-    s.put(rec("alpha", "8.8.8.8")).unwrap();
+    s.put(rec("alpha", "addr-one")).unwrap();
     // Make every later write fail: the folder goes away under the open store.
     std::fs::remove_dir_all(&d).unwrap();
-    assert!(s.put(rec("alpha", "8.8.4.4")).is_err());
-    assert_eq!(s.get("alpha").unwrap().address, "8.8.8.8");
+    assert!(s.put(rec("alpha", "addr-two")).is_err());
+    assert_eq!(s.get("alpha").unwrap().address, "addr-one");
     assert!(s.remove("alpha").is_err());
-    assert_eq!(s.get("alpha").unwrap().address, "8.8.8.8");
+    assert_eq!(s.get("alpha").unwrap().address, "addr-one");
     assert_eq!(s.len(), 1);
     // Removing a name that is not there still persists the table, so it fails the same way.
     assert!(s.remove("nobody").is_err());
@@ -55,9 +55,9 @@ fn a_store_that_would_exceed_its_size_cap_is_refused_and_unchanged() {
     let d = dir("full");
     let path = d.join("names.json");
     let mut s = Store::open(path.clone()).unwrap();
-    s.put(rec("alpha", "8.8.8.8")).unwrap();
+    s.put(rec("alpha", "addr-one")).unwrap();
     let before = std::fs::read(&path).unwrap();
-    let mut big = rec("bravo", "8.8.8.8");
+    let mut big = rec("bravo", "addr-one");
     big.address = "x".repeat(9 * 1024 * 1024);
     let err = s.put(big).unwrap_err();
     assert!(err.contains("full"), "{err}");
@@ -102,7 +102,7 @@ fn a_linked_store_file_is_not_followed_and_the_written_file_is_private() {
     assert!(Store::open(link).is_err());
     let path = d.join("own.json");
     let mut s = Store::open(path.clone()).unwrap();
-    s.put(rec("alpha", "8.8.8.8")).unwrap();
+    s.put(rec("alpha", "addr-one")).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     let _ = std::fs::remove_dir_all(&d);
 }
