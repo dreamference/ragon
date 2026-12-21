@@ -7,6 +7,7 @@ app-server. The same driver runs on the two nodes from `scripts/router_proof/run
 """
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -296,8 +297,6 @@ def test_a_dropped_link_after_the_break_still_mends_the_secondary(capsys):
     async def go():
         return await proof.outage_run(Dropped(None, "m-s", 1.0), breaks, mends, None)
 
-    try:
+    with contextlib.suppress(ConnectionResetError):
         asyncio.run(go())
-    except ConnectionResetError:
-        pass
     assert calls == ["break", "mend"]

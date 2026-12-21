@@ -105,9 +105,13 @@ def _fake_windows(monkeypatch, handle, fd=7):
 
     k32.CreateFileW = create
     opened = []
-    monkeypatch.setattr(sink_mod.ctypes, "WinDLL", lambda name, use_last_error=False: k32, raising=False)
+    monkeypatch.setattr(
+        sink_mod.ctypes, "WinDLL", lambda name, use_last_error=False: k32, raising=False
+    )
     monkeypatch.setattr(sink_mod.ctypes, "get_last_error", lambda: 32, raising=False)
-    fake_msvcrt = SimpleNamespace(open_osfhandle=lambda h, flags: (opened.append((h, flags)), fd)[1])
+    fake_msvcrt = SimpleNamespace(
+        open_osfhandle=lambda h, flags: (opened.append((h, flags)), fd)[1]
+    )
     monkeypatch.setattr(sink_mod, "msvcrt", fake_msvcrt)
     return k32, opened
 
@@ -123,7 +127,9 @@ def test_open_windows_passes_append_share_all_and_open_always(tmp_path, monkeypa
     assert handle == 1234 and flags & os.O_APPEND and flags & os.O_WRONLY
 
 
-@pytest.mark.parametrize("handle", [0, None, 2**(8 * __import__("ctypes").sizeof(__import__("ctypes").c_void_p)) - 1])
+@pytest.mark.parametrize(
+    "handle", [0, None, 2 ** (8 * __import__("ctypes").sizeof(__import__("ctypes").c_void_p)) - 1]
+)
 def test_open_windows_raises_oserror_with_the_last_error(tmp_path, monkeypatch, handle):
     _k32, opened = _fake_windows(monkeypatch, handle=handle)
     sink = LogFileSink(tmp_path, "comp")

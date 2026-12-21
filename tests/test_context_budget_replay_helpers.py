@@ -43,9 +43,15 @@ def test_record_function_call_counts_each_write_and_tolerates_missing_arguments(
     module = load()
     names, versions = {}, {}
     patch = "*** Update File: /testbed/pkg/a.py\n"
-    module._record_function_call({"call_id": "1", "name": "apply_patch", "arguments": patch}, names, versions)
-    module._record_function_call({"call_id": "2", "name": "apply_patch", "arguments": patch}, names, versions)
-    module._record_function_call({"call_id": "3", "name": "apply_patch", "arguments": None}, names, versions)
+    module._record_function_call(
+        {"call_id": "1", "name": "apply_patch", "arguments": patch}, names, versions
+    )
+    module._record_function_call(
+        {"call_id": "2", "name": "apply_patch", "arguments": patch}, names, versions
+    )
+    module._record_function_call(
+        {"call_id": "3", "name": "apply_patch", "arguments": None}, names, versions
+    )
     assert versions == {"pkg/a.py": 2}
     assert names["3"] == ("apply_patch", "")
 

@@ -775,6 +775,12 @@ class CloudTasks:
             return HTTP_CONFLICT, {
                 "error": {"message": "The task is not running.", "code": "not_running"}
             }
+        return self.accept_report(state, task, document)
+
+    def accept_report(
+        self, state: dict[str, Any], task: dict[str, Any], document: object
+    ) -> tuple[int, dict[str, Any]]:
+        """Store a placed node's checked result and queue its completion notice."""
         checked = self.check_report(document)
         if checked is None:
             return self.bad("The report is malformed or too large.")

@@ -46,7 +46,9 @@ def test_save_keeps_the_mode_where_fchmod_is_missing(tmp_path, monkeypatch):
 
 
 def test_save_of_a_new_file_never_chmods(tmp_path, monkeypatch):
-    monkeypatch.setattr(os, "fchmod", lambda *a: pytest.fail("no chmod for a new file"), raising=False)
+    monkeypatch.setattr(
+        os, "fchmod", lambda *a: pytest.fail("no chmod for a new file"), raising=False
+    )
     path = tmp_path / "new.json"
     ConfigFileStorageManager.save_config_dict(path, {"c": 3})
     assert json.loads(path.read_text()) == {"c": 3}

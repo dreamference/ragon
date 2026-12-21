@@ -133,4 +133,4 @@ def test_the_setup_never_clears_the_folder_of_another_runner_service() -> None:
     text = (RUNNER_DIR / "setup.ps1").read_text()
     guard = text.index("is the folder of the runner service")
     assert guard < text.index("Remove-Item -Recurse -Force $RunnerDir")
-    assert '$_.Name -ne $service -and $_.PathName' in text
+    assert "$_.Name -ne $service -and $_.PathName" in text
