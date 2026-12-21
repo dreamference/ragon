@@ -72,6 +72,8 @@ mod tests {
     #[test]
     fn the_native_top_10_overlaps_the_linux_one_by_90_percent() {
         let (Ok(model), Ok(set)) = (std::env::var("RAGON_SIGLIP_TEST_MODEL_DIR"), std::env::var("RAGON_IMAGE_PARITY_DIR")) else {
+            // A release-gate run (RAGON_RELEASE_GATE=1) must have both: fail, never report ok unrun.
+            assert!(std::env::var("RAGON_RELEASE_GATE").map_or(true, |v| v != "1"), "RAGON_RELEASE_GATE=1 but RAGON_SIGLIP_TEST_MODEL_DIR / RAGON_IMAGE_PARITY_DIR is unset");
             return;
         };
         let gpu = std::env::var("RAGON_IMAGE_PARITY_GPU").is_ok_and(|v| v == "1");

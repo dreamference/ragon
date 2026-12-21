@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ragon has not yet been checked on this chip generation ({chip}); for now it can use Ragon as a client of a node.",
   "fc.next_node": "Install the node with install.sh --role node (on Windows, install.ps1 -Role node).",
   "fc.next_client": "Install the client with install.sh (or install.ps1 on Windows) and connect to a node on your network.",
-  "fc.next_free_disk": "Free about {disk_short_gb} GB more disk space before installing the node."
+  "fc.next_free_disk": "Free about {disk_short_gb} GB more disk space before installing the node.",
+  "fc.cmd.install_note": "These commands only check your machine; they install nothing. To install, use the command on the install page:"
 }

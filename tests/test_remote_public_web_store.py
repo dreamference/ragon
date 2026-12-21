@@ -200,3 +200,55 @@ def test_an_oversized_saved_account_is_refused_without_replacing_it(store):
     (store.root / "staging" / "account.key").write_bytes(b"x" * (MAX_FILE + 1))
     with pytest.raises(PublicRouteError):
         store.account_key(staging=True)
+
+
+def test_the_internet_bar_list_round_trips_under_the_sign_in_key(store: PublicWebStore) -> None:
+    """Row 74 security review (PW-6): `deny` writes the list the node's sign-in reads."""
+    import json
+
+    from dreamference.remote.remote_public_web_store import DENIED
+
+    assert store.denied() == []
+    assert store.set_denied(" Ann ", True)
+    assert not store.set_denied("ANN", True)
+    assert store.denied() == ["ann"]
+    path = store.root / DENIED
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(path.read_text()) == {"denied": ["ann"]}
+    assert store.set_denied("ann", False)
+    assert store.denied() == []
+    with pytest.raises(PublicRouteError):
+        store.set_denied("  ", True)
+
+
+def test_an_unreadable_bar_list_is_an_error_not_an_empty_list(store: PublicWebStore) -> None:
+    from dreamference.remote.remote_public_web_store import DENIED
+
+    store.set_denied("ann", True)
+    (store.root / DENIED).write_text("not json")
+    with pytest.raises(PublicRouteError):
+        store.denied()
+
+
+def test_the_bar_list_file_and_key_are_the_ones_the_node_reads() -> None:
+    from dreamference.remote.remote_public_web_store import DENIED, NAME_KEY_CHARS
+
+    rs = Path(__file__).resolve().parents[1] / "ragon-rs/web/src"
+    assert f'pub const DENIED: &str = "{DENIED}";' in (rs / "public_front.rs").read_text()
+    limits = (rs / "public_limits.rs").read_text()
+    assert f"pub const NAME_CHARS: usize = {NAME_KEY_CHARS};" in limits
+    assert "name.trim().to_lowercase().chars().take(NAME_CHARS).collect()" in limits
+
+
+def test_deny_and_allow_are_admin_commands(store: PublicWebStore, capsys) -> None:
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+
+    args = DreamferenceCLIController.build_parser().parse_args(["web", "public", "deny", "Ann"])
+    assert (args.public_command, args.user) == ("deny", "Ann")
+    admin = PublicWebAdmin(certificate=object(), settings=object(), notice=object())  # type: ignore[arg-type]
+    assert admin.deny("Ann", store) == 0
+    assert store.denied() == ["ann"]
+    assert admin.allow("ann", store) == 0
+    assert store.denied() == []
+    assert "ann is barred from the internet" in capsys.readouterr().out

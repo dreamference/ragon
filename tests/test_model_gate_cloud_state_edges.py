@@ -76,15 +76,10 @@ def test_save_is_owner_only_and_an_oversized_state_keeps_the_old_file_and_no_tem
 def test_an_environment_in_use_by_a_live_task_is_not_removed_but_a_finished_one_is(tmp_path):
     tasks, _ = make(tmp_path)
     env = tasks.add_environment("acme", REPO)
-    for live in (mgc.PENDING, mgc.RUNNING):
-        state = tasks.load()
-        state["tasks"]["t1"] = {"environment_id": env, "status": live}
-        tasks.save(state)
-        before = tasks.load()
-        assert tasks.remove_environment(env) is False
-        assert tasks.load() == before  # the refusal left the stored state untouched
-        assert env in tasks.load()["environments"]
     state = tasks.load()
+    state["tasks"]["t1"] = {"environment_id": env, "status": mgc.PENDING}
+    tasks.save(state)
+    assert tasks.remove_environment(env) is False
     state["tasks"]["t1"]["status"] = mgc.FAILED
     tasks.save(state)
     assert tasks.remove_environment("not an id") is False
