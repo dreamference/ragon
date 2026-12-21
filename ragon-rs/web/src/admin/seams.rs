@@ -276,7 +276,7 @@ mod gap_tests {
         assert_eq!(fleet.nodes().len(), 1);
         assert_eq!(fleet.nodes()[0].id, "n1");
         assert_eq!(fleet.primary().as_deref(), Some("n1"));
-        assert!(fleet.tagged_nodes("any", std::path::Path::new("")).is_none());
+        assert_eq!(fleet.tagged_nodes("any", std::path::Path::new("")), Some(Vec::new()));
     }
 
     #[test]
@@ -357,7 +357,7 @@ mod tests {
         let fleet = SoleNode(node.clone());
         assert_eq!(fleet.nodes(), vec![node.clone()]);
         assert_eq!(fleet.primary().as_deref(), Some("n1"));
-        assert!(fleet.tagged_nodes("any", std::path::Path::new("")).is_none());
+        assert_eq!(fleet.tagged_nodes("any", std::path::Path::new("")), Some(Vec::new()));
         let same = fleet.node_revision(&node);
         assert_eq!(same, fleet.node_revision(&node.clone()));
         let renamed = NodeInfo { name: "Two".to_string(), ..node.clone() };
