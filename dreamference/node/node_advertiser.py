@@ -131,7 +131,7 @@ class NodeAdvertiser:
         cls.warn_wifi_power_save()
         _say(SHARING_NOTICE)
         if not no_web:
-            _say(WEB_NOTICE)
+            _say(NodeSettings.web_elsewhere_line() or WEB_NOTICE)
         cls.apply_binds()
         _say(
             f"✅ This node is advertised as {socket.gethostname()} (_ragon-node._tcp, port {port}, "
@@ -216,6 +216,9 @@ class NodeAdvertiser:
         else:
             shared = settings["advertise"] and settings["web"]
             reach = "the local network, paired devices only" if shared else "this machine only"
+            elsewhere = NodeSettings.web_elsewhere_line()
+            if elsewhere is not None:
+                reach = f"sends browsers to the primary ({reach}). {elsewhere}"
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
         searxng = cls.searxng_published_address()
         lines.append(f"SearXNG published on: {searxng or 'not running'}")

@@ -126,23 +126,73 @@ mod tests {
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        (req.url().path().to_owned(), q)
+        (
+            format!("{}{}", req.url().host_str().unwrap(), req.url().path()),
+            q,
+        )
     }
     fn has(q: &[(String, String)], k: &str, v: &str) -> bool {
         q.iter().any(|(a, b)| a == k && b == v)
     }
     #[test]
-    fn lib_rs_has_no_second_page_and_others_page_through() {
+    fn lib_rs_only_serves_the_first_page() {
         let ctx = EngineCtx::new(Default::default()).unwrap();
-        assert!(Package::LibRs.request(&test_query("serde", 2), &ctx).unwrap().is_none());
-        let (_, p) = pairs(Package::LibRs.request(&test_query("serde", 0), &ctx).unwrap().unwrap());
-        assert!(has(&p, "q", "serde"));
-        let (path, p) = pairs(Package::Packagist.request(&test_query("a b", 3), &ctx).unwrap().unwrap());
-        assert_eq!(path, "/search.json");
-        assert!(has(&p, "q", "a b") && has(&p, "page", "3") && has(&p, "per_page", "10"));
-        let (path, p) = pairs(Package::Hex.request(&test_query("plug", 2), &ctx).unwrap().unwrap());
-        assert_eq!(path, "/api/packages");
-        assert!(has(&p, "search", "plug") && has(&p, "page", "2") && has(&p, "sort", "downloads"));
+        assert!(
+            Package::LibRs
+                .request(&test_query("serde", 2), &ctx)
+                .unwrap()
+                .is_none()
+        );
+        let (url, q) = pairs(
+            Package::LibRs
+                .request(&test_query("serde", 1), &ctx)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(url, "lib.rs/search");
+        assert!(has(&q, "q", "serde"));
+    }
+    #[test]
+    fn registry_requests_carry_term_page_and_sort_and_clamp_page_zero() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        let (url, q) = pairs(
+            Package::Packagist
+                .request(&test_query("a b&c", 3), &ctx)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(url, "packagist.org/search.json");
+        assert!(has(&q, "q", "a b&c") && has(&q, "page", "3") && has(&q, "per_page", "10"));
+        let (url, q) = pairs(
+            Package::Hex
+                .request(&test_query("phx", 0), &ctx)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(url, "hex.pm/api/packages");
+        assert!(has(&q, "search", "phx") && has(&q, "sort", "downloads") && has(&q, "page", "1"));
+    }
+    #[test]
+    fn malformed_package_bodies_are_parse_errors_not_empty_results() {
+        assert!(matches!(
+            Package::LibRs.parse("<html><body>none</body></html>"),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Package::Packagist.parse(r#"{"total":0}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Package::Hex.parse(r#"{"error":"x"}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(
+            Package::Packagist
+                .parse(r#"{"results":[]}"#)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(Package::Hex.parse("[]").unwrap().is_empty());
     }
     #[test]
     fn lib_rs_layout_change_is_a_parse_error_and_rows_are_filtered() {

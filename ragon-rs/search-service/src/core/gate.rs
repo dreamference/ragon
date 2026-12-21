@@ -68,9 +68,11 @@ impl Slot {
                 Ok(hits) => return Ok(hits),
                 Err(EngineError::Refused { retry_after }) => (
                     "access denied",
+                    // A provider's Retry-After is advice: floor 15 minutes, ceiling one day. An
+                    // absurd value would overflow the deadline and suspend the engine for ever.
                     retry_after
                         .unwrap_or_default()
-                        .max(Duration::from_secs(900)),
+                        .clamp(Duration::from_secs(900), Duration::from_secs(86_400)),
                 ),
                 Err(EngineError::Http(401 | 402 | 403 | 407 | 429 | 451 | 511)) => {
                     ("access denied", Duration::from_secs(900))
@@ -216,6 +218,20 @@ mod behaviour {
         assert!(
             until > Instant::now() + Duration::from_secs(800),
             "retry_after below the floor is raised to 900 s"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_absurd_retry_after_does_not_suspend_the_engine_for_ever() {
+        let refused = EngineError::Refused {
+            retry_after: Some(Duration::from_secs(u64::MAX)),
+        };
+        let (slot, _) = slot(false, vec![Err(refused)]);
+        assert!(slot.run(&query(), &ctx()).await.is_err());
+        let until = slot.suspension.lock().await.until;
+        assert!(
+            until.is_some_and(|t| t <= Instant::now() + Duration::from_secs(86_400)),
+            "a provider's Retry-After is capped at one day: {until:?}"
         );
     }
 

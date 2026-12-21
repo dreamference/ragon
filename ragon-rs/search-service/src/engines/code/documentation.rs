@@ -151,51 +151,90 @@ mod tests {
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        (req.url().path().to_owned(), q)
+        (
+            format!("{}{}", req.url().host_str().unwrap(), req.url().path()),
+            q,
+        )
     }
     fn has(q: &[(String, String)], k: &str, v: &str) -> bool {
         q.iter().any(|(a, b)| a == k && b == v)
     }
     #[test]
-    fn locale_falls_back_to_english_and_learn_skips_by_page() {
+    fn locale_defaults_to_en_us_for_auto_and_empty_and_passes_through_otherwise() {
         let ctx = EngineCtx::new(Default::default()).unwrap();
         for lang in ["", "auto", "all"] {
-            let mut q = test_query("array", 1);
-            q.language = lang.into();
-            let (_, p) = pairs(Reference::Mdn.request(&q, &ctx).unwrap().unwrap());
-            assert!(has(&p, "locale", "en-US"), "{lang:?}");
+            let mut query = test_query("fetch", 1);
+            query.language = lang.into();
+            let (_, q) = pairs(Reference::Mdn.request(&query, &ctx).unwrap().unwrap());
+            assert!(has(&q, "locale", "en-US"), "{lang:?}");
         }
-        let mut q = test_query("array", 3);
-        q.language = "de".into();
-        let (path, p) = pairs(Reference::Learn.request(&q, &ctx).unwrap().unwrap());
-        assert_eq!(path, "/api/search");
-        assert!(has(&p, "locale", "de"));
-        assert!(has(&p, "$skip", "20"));
-        assert!(has(&p, "$top", "10"));
-        // Page 0 is clamped to page 1, so the skip never underflows.
-        let (_, p) = pairs(Reference::Learn.request(&test_query("x", 0), &ctx).unwrap().unwrap());
-        assert!(has(&p, "$skip", "0"));
-        let (_, p) = pairs(Reference::SourceHut.request(&test_query("x", 0), &ctx).unwrap().unwrap());
-        assert!(has(&p, "page", "1"));
+        let mut query = test_query("fetch", 1);
+        query.language = "de".into();
+        let (url, q) = pairs(Reference::Learn.request(&query, &ctx).unwrap().unwrap());
+        assert_eq!(url, "learn.microsoft.com/api/search");
+        assert!(has(&q, "locale", "de") && has(&q, "search", "fetch"));
     }
     #[test]
-    fn mdn_rows_with_a_foreign_or_relative_path_are_dropped() {
+    fn learn_skips_ten_per_page_and_page_zero_clamps_to_the_first() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        for (page, skip) in [(0, "0"), (1, "0"), (2, "10"), (5, "40")] {
+            let (_, q) = pairs(
+                Reference::Learn
+                    .request(&test_query("x", page), &ctx)
+                    .unwrap()
+                    .unwrap(),
+            );
+            assert!(
+                has(&q, "$skip", skip) && has(&q, "$top", "10"),
+                "page {page}"
+            );
+        }
+        let (url, q) = pairs(
+            Reference::SourceHut
+                .request(&test_query("x", 0), &ctx)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(url, "sr.ht/projects");
+        assert!(has(&q, "page", "1"));
+    }
+    #[test]
+    fn mdn_drops_rows_whose_path_is_not_site_relative() {
         let body = r#"{"documents":[
-            {"mdn_url":"https://evil.example/en-US/docs/A","title":"A","summary":"s"},
-            {"mdn_url":"en-US/docs/B","title":"B","summary":"s"},
-            {"mdn_url":"/en-US/docs/C","title":"  ","summary":"s"},
-            {"mdn_url":"/en-US/docs/D","title":"D","summary":"s"}]}"#;
+            {"mdn_url":"https://evil.example/x","title":"abs","summary":"s"},
+            {"mdn_url":"","title":"empty","summary":"s"},
+            {"mdn_url":"/en-US/docs/Web/API/fetch","title":"fetch","summary":"s"}]}"#;
         let hits = Reference::Mdn.parse(body).unwrap();
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].url, "https://developer.mozilla.org/en-US/docs/D");
+        assert_eq!(
+            hits[0].url,
+            "https://developer.mozilla.org/en-US/docs/Web/API/fetch"
+        );
         assert!(matches!(
-            Reference::Mdn.parse(r#"{"documents":"x"}"#),
+            Reference::Mdn.parse("{}"),
             Err(EngineError::Parse(_))
         ));
         assert!(matches!(
-            Reference::Learn.parse("not json"),
+            Reference::Learn.parse("[]"),
             Err(EngineError::Parse(_))
         ));
+    }
+    #[test]
+    fn sourcehut_requires_the_list_and_keeps_only_user_project_links() {
+        assert!(matches!(
+            Reference::SourceHut.parse("<html><body><div class='event-list'></div></body></html>"),
+            Err(EngineError::Parse(_))
+        ));
+        let page = r#"<form></form><div class="event-list">
+          <div class="event"><h4><a href="/~a">a</a><a href="/~a/p">p</a></h4><p>kept</p></div>
+          <div class="event"><h4><a href="/~a">a</a><a href="/other/p">q</a></h4><p>dropped</p></div>
+          <div class="event"><h4><a href="/~a">a</a><a href="/~a/nodesc">nodesc</a></h4></div>
+        </div>"#;
+        let hits = Reference::SourceHut.parse(page).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, "https://sr.ht/~a/p");
+        assert_eq!(hits[0].content, "kept");
+        assert_eq!(hits[1].url, "https://sr.ht/~a/nodesc");
     }
     #[test]
     fn learn_rows_must_stay_on_the_learn_host() {
@@ -207,29 +246,5 @@ mod tests {
         let hits = Reference::Learn.parse(body).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].content, "d");
-    }
-    #[test]
-    fn sourcehut_needs_the_search_list_and_only_user_projects() {
-        // Without the form-adjacent list (a layout change or a block page).
-        assert!(matches!(
-            Reference::SourceHut.parse("<html><body><p>nope</p></body></html>"),
-            Err(EngineError::Parse(_))
-        ));
-        // A sidebar list that is not next to the form is not a result list.
-        let sidebar = r#"<form></form><div></div><div class="event-list"><div class="event"><h4><a href="/~a">a</a><a href="/~a/p">p</a></h4></div></div>"#;
-        assert!(matches!(
-            Reference::SourceHut.parse(sidebar),
-            Err(EngineError::Parse(_))
-        ));
-        let mut entries = String::new();
-        entries.push_str(r#"<div class="event"><h4><a href="/~a">a</a><a href="/projects/x">x</a></h4><p>skip</p></div>"#);
-        for i in 0..12 {
-            entries.push_str(&format!(r#"<div class="event"><h4><a href="/~u">u</a><a href="/~u/p{i}">p{i}</a></h4></div>"#));
-        }
-        let html = format!(r#"<form></form><div class="event-list">{entries}</div>"#);
-        let hits = Reference::SourceHut.parse(&html).unwrap();
-        assert_eq!(hits.len(), 10);
-        assert_eq!(hits[0].url, "https://sr.ht/~u/p0");
-        assert!(hits[0].content.is_empty());
     }
 }

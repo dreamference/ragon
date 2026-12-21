@@ -122,3 +122,27 @@ def test_embed_images_batches_float32_and_rejects_invalid(monkeypatch: pytest.Mo
     assert out_names is None and feed["pixel_values"].dtype == np.float32
     assert feed["pixel_values"].shape == (2, 3, 224, 224)
     assert vectors == [[0.0, pytest.approx(1.0)], [0.0, 0.0]]
+
+
+class _TwoOutputSession(_FakeSession):
+    """An export that lists last_hidden_state (3D) before pooler_output (2D), as SigLIP ONNX does."""
+
+    def get_outputs(self) -> list[types.SimpleNamespace]:
+        return [
+            types.SimpleNamespace(name="last_hidden_state"),
+            types.SimpleNamespace(name="pooler_output"),
+        ]
+
+    def run(self, output_names: None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+        hidden = np.ones((len(self.rows), 3, 4), dtype=np.float32)
+        return [hidden, np.asarray(self.rows, dtype=np.float32)]
+
+
+def test_the_pooled_output_is_read_by_name_not_position() -> None:
+    backend = OnnxSiglipBackend(
+        _TwoOutputSession("input_ids", [[3.0, 4.0]]),
+        _TwoOutputSession("pixel_values", [[0.0, 2.0]]),
+        _FakeTokenizer(),
+        "m",
+    )
+    assert backend.embed_texts(["a"]) == [[0.6, 0.8]]

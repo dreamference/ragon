@@ -345,4 +345,28 @@ mod tests {
         assert_eq!(limit_for(&[d(30), d(120)]), Duration::from_secs(180));
         assert_eq!(limit_for(&[]), Duration::from_secs(90));
     }
+
+    #[test]
+    fn the_node_probe_reads_the_state_file_and_treats_a_missing_one_as_none() {
+        let dir = std::env::temp_dir().join(format!("ragon-probe-{}-{}", std::process::id(), crate::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = NodeProbe::new(&dir, Path::new("ragon"));
+        assert!(probe.state().unwrap().is_none());
+        std::fs::write(dir.join(STATE_FILE), "{\"a\":1}").unwrap();
+        let file = probe.state().unwrap().unwrap();
+        assert_eq!(file.text, "{\"a\":1}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_request_fails_when_ragon_is_missing_or_exits_non_zero() {
+        let dir = std::env::temp_dir();
+        let missing = NodeProbe::new(&dir, Path::new("/nonexistent/ragon-xyz"));
+        assert!(missing.request_start("a").unwrap_err().contains("could not run"));
+        let failing = NodeProbe::new(&dir, Path::new("/bin/false"));
+        assert!(failing.request_start("a").unwrap_err().starts_with("ragon server sidecar start a"));
+        let ok = NodeProbe::new(&dir, Path::new("/bin/true"));
+        assert!(ok.request_start("a").is_ok());
+    }
 }

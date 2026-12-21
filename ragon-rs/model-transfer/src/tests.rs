@@ -308,3 +308,142 @@ fn copy_verified_checks_both_hash_kinds_and_truncation() {
     copy_verified(&mut src, Vec::new(), &sha256, 3).unwrap();
     assert_eq!(src.position(), 3);
 }
+
+#[cfg(unix)]
+mod hub_cache {
+    use super::*;
+
+    const COMMIT: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+    fn sha(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    /// A hub cache holding `org/weights` at `COMMIT`, with a `main` ref, one
+    /// blob-linked file in a subfolder and one plain file.
+    fn cache(hub: &Path) -> io::Result<String> {
+        let root = hub.join("models--org--weights");
+        let snap = root.join("snapshots").join(COMMIT);
+        fs::create_dir_all(root.join("blobs"))?;
+        fs::create_dir_all(root.join("refs"))?;
+        fs::create_dir_all(snap.join("sub"))?;
+        let blob = sha(b"linked");
+        fs::write(root.join("blobs").join(&blob), b"linked")?;
+        std::os::unix::fs::symlink(format!("../../../blobs/{blob}"), snap.join("sub/a.bin"))?;
+        fs::write(snap.join("b.txt"), b"plain")?;
+        fs::write(root.join("refs/main"), format!("{COMMIT}\n"))?;
+        Ok(blob)
+    }
+
+    fn want() -> Vec<(String, String)> {
+        vec![("org/weights".to_owned(), "main".to_owned())]
+    }
+
+    #[test]
+    fn hub_resolves_a_ref_and_inventories_linked_and_plain_files() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let blob = cache(dir.path())?;
+        let source = Source::hub(dir.path(), &want())?;
+        let folder = &source.inventory.folders[0];
+        assert_eq!(
+            (folder.revision.as_str(), folder.snapshot.as_str()),
+            ("main", COMMIT)
+        );
+        let files: Vec<_> = folder
+            .files
+            .iter()
+            .map(|m| (m.path.as_str(), m.hash.clone(), m.size))
+            .collect();
+        assert_eq!(
+            files,
+            vec![("b.txt", sha(b"plain"), 5), ("sub/a.bin", blob, 6)]
+        );
+        // the revision differs from the snapshot: the ref name travels too
+        assert_eq!(source.archive_bytes(), 5 + 6 + COMMIT.len() as u64);
+        Ok(())
+    }
+
+    #[test]
+    fn hub_rejects_a_bad_ref_and_a_link_that_leaves_the_blobs() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        cache(dir.path())?;
+        let root = dir.path().join("models--org--weights");
+        fs::write(root.join("refs/main"), "not-a-commit\n")?;
+        let err = Source::hub(dir.path(), &want()).err().expect("bad ref");
+        assert!(err.to_string().contains("invalid snapshot ref"), "{err}");
+
+        fs::write(root.join("refs/main"), COMMIT)?;
+        let snap = root.join("snapshots").join(COMMIT);
+        fs::write(dir.path().join(sha(b"x")), b"x")?;
+        std::os::unix::fs::symlink(dir.path().join(sha(b"x")), snap.join("evil"))?;
+        let err = Source::hub(dir.path(), &want())
+            .err()
+            .expect("escaping link");
+        assert!(err.to_string().contains("leaves the repository"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn install_hub_publishes_links_and_a_ref_and_is_idempotent() -> io::Result<()> {
+        let from = tempfile::tempdir()?;
+        let blob = cache(from.path())?;
+        let source = Source::hub(from.path(), &want())?;
+        let to = tempfile::tempdir()?;
+        source.install_hub(to.path())?;
+        source.install_hub(to.path())?; // a second install changes nothing
+        let root = to.path().join("models--org--weights");
+        assert_eq!(fs::read_to_string(root.join("refs/main"))?, COMMIT);
+        let snap = root.join("snapshots").join(COMMIT);
+        assert_eq!(
+            fs::read_link(snap.join("sub/a.bin"))?,
+            Path::new(&format!("../../../blobs/{blob}"))
+        );
+        assert_eq!(fs::read(snap.join("sub/a.bin"))?, b"linked");
+        assert_eq!(fs::read(snap.join("b.txt"))?, b"plain");
+        let leftovers = fs::read_dir(root.join("snapshots"))?.count();
+        assert_eq!(leftovers, 1, "no staging directory remains");
+        Ok(())
+    }
+
+    #[test]
+    fn install_hub_refuses_a_conflicting_cached_blob_and_keeps_it() -> io::Result<()> {
+        let from = tempfile::tempdir()?;
+        let blob = cache(from.path())?;
+        let source = Source::hub(from.path(), &want())?;
+        let to = tempfile::tempdir()?;
+        let blobs = to.path().join("models--org--weights/blobs");
+        fs::create_dir_all(&blobs)?;
+        fs::write(blobs.join(&blob), b"LINKED")?; // right size, wrong bytes
+        assert!(source.install_hub(to.path()).is_err());
+        assert_eq!(fs::read(blobs.join(&blob))?, b"LINKED");
+        assert!(!to.path().join("models--org--weights/refs/main").exists());
+        // a different size is caught before the bytes are read
+        fs::write(blobs.join(&blob), b"short")?;
+        let err = source.install_hub(to.path()).err().expect("size conflict");
+        assert!(err.to_string().contains("differs"), "{err}");
+        Ok(())
+    }
+}
+
+#[test]
+fn archive_and_adoption_bytes_count_shared_blobs_once_and_add_the_ref_origin() {
+    let inventory = Inventory {
+        folders: vec![
+            folder(
+                "org/weights",
+                "main",
+                H1,
+                &[("a", H2, 10), ("b", H2, 10), ("c", H1, 7)],
+            ),
+            folder("org/other", H1, H1, &[("d", H2, 3)]),
+        ],
+    };
+    let source = Source {
+        inventory,
+        blobs: BTreeMap::new(),
+    };
+    // first folder: blobs 10 + 7 once each, plus the 40-byte snapshot id; second: 3
+    assert_eq!(source.archive_bytes(), 17 + 40 + 3);
+    let origin = format!("org/weights\tmain\t{H1}\n").len() as u64;
+    assert_eq!(source.adoption_bytes(), 60 + origin);
+}

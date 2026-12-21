@@ -176,7 +176,9 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
     let owner = Caller { device: laptop.clone(), name: "laptop".to_string(), agent: true, scope: auth::Scope::Control };
     let file = format!("rollout-2015-10-26T10-00-00-{T}.jsonl");
     server.sync_store().unwrap().append(T, &owner, &Upload::first(&file), b"{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/home/user/app\"}}\n").unwrap();
-    let (phone_id, phone_token) = auth::add_device(state, "phone").unwrap();
+    // A phone's device cookie: since sign-in replaced pairing, the device cookies that still open
+    // the hub are the Signal bridges' (a paired browser's opens nothing).
+    let (phone_id, phone_token) = auth::add_device(state, "signal-phone").unwrap();
     let phone = format!("{}={phone_token}", auth::DEVICE_COOKIE);
     let _ = phone_id;
     // A server on the laptop that the agent attaches to (the TUI's control socket, say).

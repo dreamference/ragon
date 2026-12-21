@@ -41,11 +41,25 @@ FAKE_RAGON = textwrap.dedent("""\
     # `ragon sandbox … -- <command>` is logged apart, with what the runner set for it, and the
     # command is run as it is: the suite never starts the real sandbox.
     import json, os, sys, time, uuid
+
+    def append_record(path, record):
+        # Hold a separate lock until the buffered append has closed.
+        with open(path + ".lock", "a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            with open(path, "a", encoding="utf-8") as log:
+                log.write(json.dumps(record) + "\\n")
+
     args = sys.argv[1:]
+    calls_path = os.environ["FAKE_RAGON_CALLS"]
     if args[0] == "sandbox":
-        with open(os.environ["FAKE_RAGON_CALLS"] + ".sandbox", "a") as log:
-            seen = {{name: os.environ.get(name) for name in ("CODEX_THREAD_ID", "DREAMFERENCE_RAGON_AIRGAPPED")}}
-            log.write(json.dumps({{"args": args, "env": seen, "cwd": os.getcwd()}}) + "\\n")
+        seen = {{name: os.environ.get(name) for name in ("CODEX_THREAD_ID", "DREAMFERENCE_RAGON_AIRGAPPED")}}
+        append_record(calls_path + ".sandbox", {{"args": args, "env": seen, "cwd": os.getcwd()}})
         command = args[args.index("--") + 1:]
         # What runs here is inside the sandbox: a planted hook tells by this whether it escaped.
         os.environ["FAKE_RAGON_SANDBOXED"] = "1"
@@ -60,13 +74,10 @@ FAKE_RAGON = textwrap.dedent("""\
                         exe = cand
             sys.exit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
-    with open(os.environ["FAKE_RAGON_CALLS"], "a") as log:
-        log.write(json.dumps(args) + "\\n")
-    with open(os.environ["FAKE_RAGON_CALLS"] + ".env", "a") as log:
-        log.write(json.dumps({{name: os.environ.get(name) for name in
-                               ("DREAMFERENCE_RAGON_PROMPT", "DREAMFERENCE_RAGON_REFINE",
-                                "DREAMFERENCE_RAGON_WORKLOAD",
-                                "DREAMFERENCE_RAGON_ADAPTER", "NO_PROXY", "no_proxy")}}) + "\\n")
+    append_record(calls_path, args)
+    env_names = ("DREAMFERENCE_RAGON_PROMPT", "DREAMFERENCE_RAGON_REFINE",
+                 "DREAMFERENCE_RAGON_WORKLOAD", "DREAMFERENCE_RAGON_ADAPTER", "NO_PROXY", "no_proxy")
+    append_record(calls_path + ".env", {{name: os.environ.get(name) for name in env_names}})
     cwd = args[args.index("-C") + 1]
     out = args[args.index("-o") + 1]
     resume = "resume" in args

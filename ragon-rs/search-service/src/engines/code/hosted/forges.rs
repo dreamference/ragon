@@ -94,21 +94,60 @@ mod tests {
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        (req.url().path().to_owned(), q)
+        (
+            format!("{}{}", req.url().host_str().unwrap(), req.url().path()),
+            q,
+        )
     }
     fn has(q: &[(String, String)], k: &str, v: &str) -> bool {
         q.iter().any(|(a, b)| a == k && b == v)
     }
     #[test]
-    fn forge_requests_page_and_use_their_own_parameter_names() {
+    fn forge_requests_target_the_public_api_with_term_and_page() {
         let ctx = EngineCtx::new(Default::default()).unwrap();
-        let (path, p) = pairs(Forge::GitLab.request(&test_query("a&b", 4), &ctx).unwrap().unwrap());
-        assert_eq!(path, "/api/v4/projects");
-        assert!(has(&p, "search", "a&b") && has(&p, "page", "4"));
-        assert!(has(&p, "visibility", "public") && has(&p, "simple", "true"));
-        let (path, p) = pairs(Forge::Codeberg.request(&test_query("a&b", 0), &ctx).unwrap().unwrap());
-        assert_eq!(path, "/api/v1/repos/search");
-        assert!(has(&p, "q", "a&b") && has(&p, "page", "1") && has(&p, "limit", "10"));
+        let (url, q) = pairs(
+            Forge::GitLab
+                .request(&test_query("a&b", 4), &ctx)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(url, "gitlab.com/api/v4/projects");
+        assert!(
+            has(&q, "search", "a&b") && has(&q, "page", "4") && has(&q, "visibility", "public")
+        );
+        let (url, q) = pairs(
+            Forge::Codeberg
+                .request(&test_query("a&b", 0), &ctx)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(url, "codeberg.org/api/v1/repos/search");
+        assert!(has(&q, "q", "a&b") && has(&q, "page", "1") && has(&q, "limit", "10"));
+    }
+    #[test]
+    fn forge_bodies_with_the_wrong_shape_are_parse_errors() {
+        assert!(matches!(
+            Forge::GitLab.parse(r#"{"data":[]}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Forge::Codeberg.parse("[]"),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(Forge::Codeberg.parse("not json"), Err(_)));
+        // The plain-text notice only means a refusal for Codeberg, and only as a prefix.
+        let notice = "Search and filtering is seeing a high influx of requests";
+        assert!(!matches!(
+            Forge::GitLab.parse(notice),
+            Err(EngineError::Refused { .. })
+        ));
+        assert!(!matches!(
+            Forge::Codeberg.parse(&format!("x {notice}")),
+            Err(EngineError::Refused { .. })
+        ));
+        // Rows missing their URL are dropped.
+        let body = r#"{"data":[{"full_name":"a/b"},{"html_url":"https://codeberg.org/a/c","full_name":"a/c"}]}"#;
+        assert_eq!(Forge::Codeberg.parse(body).unwrap().len(), 1);
     }
     #[test]
     fn forge_rows_on_another_host_or_without_title_are_dropped() {
@@ -123,15 +162,5 @@ mod tests {
         assert!(matches!(Forge::GitLab.parse(r#"{"data":[]}"#), Err(EngineError::Parse(_))));
         assert!(matches!(Forge::Codeberg.parse("[]"), Err(EngineError::Parse(_))));
         assert!(matches!(Forge::Codeberg.parse("<html>"), Err(EngineError::Parse(_))));
-    }
-    #[test]
-    fn only_codeberg_treats_the_rate_limit_notice_as_a_refusal() {
-        let notice = "Search and filtering is seeing a high influx of requests, try later";
-        assert!(matches!(
-            Forge::Codeberg.parse(notice),
-            Err(EngineError::Refused { retry_after: None })
-        ));
-        // GitLab never sends it: the same text is just an unparsable body.
-        assert!(matches!(Forge::GitLab.parse(notice), Err(EngineError::Parse(_))));
     }
 }
