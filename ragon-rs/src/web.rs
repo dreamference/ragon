@@ -106,6 +106,27 @@ pub async fn run_cli(args: &[String]) -> i32 {
     run_in(args, codex_home, home).await
 }
 
+/// The primary's web UI, found now by one browse for its node id: the address comes from the
+/// primary's own advertisement, never from a stored one (owner 2026-12-20). `None` when it does not
+/// answer or shares no web UI.
+fn find_primary_page(node_id: &str) -> Option<ragon_web_server::primary_only::PrimaryPage> {
+    use node::Browser;
+    let wanted = node::Node { node: node_id.to_string(), ..node::Node::default() };
+    primary_page_in(&node::MdnsBrowser.browse(Some(&wanted)), node_id)
+}
+
+/// The page of the advert whose id is `node_id`; any other id is ignored.
+pub fn primary_page_in(adverts: &[node::Advert], node_id: &str) -> Option<ragon_web_server::primary_only::PrimaryPage> {
+    if node_id.is_empty() {
+        return None;
+    }
+    adverts
+        .iter()
+        .filter(|advert| advert.node.node == node_id)
+        .find_map(|advert| advert.node.web_url())
+        .map(|url| ragon_web_server::primary_only::PrimaryPage { url })
+}
+
 /// `ragon web <args>` with `codex_home` and `home` resolved.
 async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
     let ragon = match std::env::current_exe() {
@@ -126,6 +147,8 @@ async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
     }));
     // The desk environment first on the `PATH` of a thread that works in a desk folder (desk_path.rs).
     ragon_web_server::desk_path::set_source(ragon_desk::shell_path::for_thread);
+    // On a secondary the page is the primary's, found by its node id at each request (primary_only.rs).
+    ragon_web_server::primary_only::set_finder(std::sync::Arc::new(find_primary_page));
     let environment = ragon_web_server::Environment { codex_home, home, ragon, child_env: child_env() };
     ragon_web_server::run_cli_with_runner_gate(args, environment, gate).await
 }
@@ -191,5 +214,24 @@ mod tests {
         assert_eq!(home, Home::Own);
         let note = note.unwrap();
         assert!(note.contains("elevated prompt") && note.contains("Ragon"), "{note}");
+    }
+
+    /// The primary's page comes from the advert carrying its id, read by the real browse parser;
+    /// another node's advert (even one sharing a web UI) and an advert without one are never used.
+    #[test]
+    fn the_primary_is_found_by_its_id_alone() {
+        let advert = |id: &str, web: Option<&str>| {
+            let mut records = vec![("proto".to_string(), "1".to_string()), ("node".to_string(), id.to_string())];
+            records.extend(web.map(|port| ("web".to_string(), port.to_string())));
+            let addresses: Vec<std::net::IpAddr> = ["192.168.50.105".parse().unwrap()].to_vec();
+            node::advert_from(&format!("{id}._ragon-node._tcp.local."), 8000, &addresses, &records).unwrap()
+        };
+        let primary = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
+        let other = "0d7a54f6-58a4-4b0c-9a7e-7c1e0c7ab002";
+        let found = primary_page_in(&[advert(other, Some("3100")), advert(primary, Some("3100"))], primary);
+        assert_eq!(found.map(|page| page.url).as_deref(), Some("http://192.168.50.105:3100"));
+        assert_eq!(primary_page_in(&[advert(other, Some("3100"))], primary), None);
+        assert_eq!(primary_page_in(&[advert(primary, None)], primary), None);
+        assert_eq!(primary_page_in(&[advert(primary, Some("3100"))], ""), None);
     }
 }

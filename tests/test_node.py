@@ -4169,3 +4169,18 @@ def test_web_start_gets_the_user_bus_without_a_login_session(monkeypatch, tmp_pa
     assert NodeAdvertiser._user_bus_environment()["XDG_RUNTIME_DIR"] == str(runtime)
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/elsewhere")
     assert NodeAdvertiser._user_bus_environment()["XDG_RUNTIME_DIR"] == "/elsewhere"
+
+
+def test_a_secondary_says_its_web_ui_is_the_primarys(machine):
+    """Only the primary serves the web UI (ASK §4.6): a secondary's status and enable say so."""
+    NodeSettings.save(advertise=True, web=True)
+    assert NodeSettings.web_elsewhere_line() is None
+    assert "sends browsers to the primary" not in NodeAdvertiser.status()
+    NodeSettings.set_self_primary()
+    assert NodeSettings.web_elsewhere_line() is None
+    NodeSettings.set_pinned_primary("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001")
+    line = NodeSettings.web_elsewhere_line()
+    assert line is not None and "node-7c1e0c7a" in line and "\n" not in line
+    text = NodeAdvertiser.status()
+    assert "Web UI (ragon web, port 3100): sends browsers to the primary" in text
+    assert "node-7c1e0c7a" in text

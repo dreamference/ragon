@@ -75,7 +75,7 @@ DISPATCH_INPUTS: Final[dict[str, str]] = {
 }
 
 # Mirrors scripts/release_asset_check.py's Windows names: none may be in a Linux and Mac pre-release.
-WINDOWS_ASSET: Final = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$|\.ps1$")
+WINDOWS_ASSET: Final = re.compile(r"pc-windows-msvc|-windows-|^ragon-wsl-|\.exe$|\.msi$|\.ps1$")
 # What a Linux and Mac pre-release must carry besides SHA256SUMS: the installer and the ragon
 # binaries for the arm64 Linux node and the Apple silicon Mac.
 REQUIRED_ASSETS: Final = (

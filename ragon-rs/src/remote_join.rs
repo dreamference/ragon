@@ -1658,12 +1658,12 @@ fn reset_pin_with(home: &Path, id: &str, os: &str, tool: Option<&str>, run: &mut
     let _lock = crate::node::node_file_lock(home).map_err(|error| error.to_string())?;
     let staged = ca_entry::staged_file(&home.join("remote"), id);
     let old = std::fs::read_to_string(&staged).ok();
-    let steps = ca_entry::remove_steps(os, id, tool, old.as_deref())?;
-    // On Linux the entry is one named file; with none there is no root step to ask for.
+    // On Linux the entry is one named file; with none (or no trust tool at all, so nothing could
+    // have installed it) there is no root step to ask for, and the steps are not even built.
     let steps = if os == "linux" && !tool.and_then(|tool| SystemStore::for_tool(Path::new("/"), tool)).is_some_and(|store| store.dir.join(format!("{}.crt", ca_entry::entry_name(id))).exists()) {
         Vec::new()
     } else {
-        steps
+        ca_entry::remove_steps(os, id, tool, old.as_deref())?
     };
     if !steps.is_empty() {
         run(&steps).map_err(|error| format!("{error}; the pin of {id} was kept. As an administrator run:\n{}\nthen run this again.", ca_entry::printable(&steps)))?;
@@ -3809,6 +3809,16 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_on_a_linux_without_a_trust_tool_forgets_the_pin_and_asks_for_no_root_step() {
+        let home = held_home("gx10-1a2b");
+        let gate = crate::auth::pin::path(home.path(), NODE_ID);
+        assert!(gate.exists());
+        let said = reset_pin_with(home.path(), NODE_ID, "linux", None, &mut |_| panic!("a root step ran")).unwrap();
+        assert!(said[0].contains("Forgot the pins"), "{said:?}");
+        assert!(!gate.exists() && !ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists());
+    }
+
+    #[test]
     fn a_claim_of_a_held_id_names_the_holder_and_installs_nothing() {
         let home = held_home("gx10-1a2b");
         let mut other = parse_bundle(&bundle_text(), "", true).unwrap();
@@ -3870,6 +3880,22 @@ mod tests {
             let dll = file_from_zip(&data, &wintun_member(arch).unwrap()).unwrap();
             assert!(wintun_fits(&dll, arch), "{arch}");
         }
+    }
+
+    /// The answer a Python node sent over HTTP (`tests/test_remote_enrolment_wire.py` makes the file
+    /// with a real CA and checks its proof with an independent HMAC): this client must accept it.
+    #[test]
+    fn python_nodes_enrolment_answer_verifies() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/enrol_answer.json")).unwrap();
+        let text = |key: &str| vector[key].as_str().unwrap().to_string();
+        let bundle = verify(&text("code"), &text("nonce"), &vector["answer"], &text("node_id")).expect("the node's own answer is refused");
+        assert_eq!(bundle.node, text("node_id"));
+        assert_eq!(bundle.setup_key, "SETUPKEY-0001");
+        assert!(!bundle.ca.is_empty() && !bundle.gate_ca.is_empty());
+        assert!(bundle.management_url.starts_with("https://"));
+        let mut wrong = vector["answer"].clone();
+        wrong["mac"] = serde_json::Value::String("0".repeat(64));
+        assert!(verify(&text("code"), &text("nonce"), &wrong, &text("node_id")).is_err());
     }
 }
 

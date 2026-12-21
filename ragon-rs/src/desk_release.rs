@@ -91,4 +91,25 @@ mod tests {
         let error = verify_with_keys(&unsigned, "https://r", "ragon-x.sha256sums", sums, &trusted).unwrap_err();
         assert!(error.contains("not signed"), "{error}");
     }
+
+    #[test]
+    fn a_missing_signature_a_non_text_signature_and_an_unlisted_sums_file_each_fail_with_their_reason() {
+        let key = SigningKey::from_bytes(&[5; 32]);
+        let trusted = [key.verifying_key().to_bytes()];
+        let sums = b"aaaa  ragon-desk-x.tar.zst\n";
+
+        let mut no_sig = release(&key, sums);
+        no_sig.0.remove("https://r/SHA256SUMS.sig");
+        let error = verify_with_keys(&no_sig, "https://r", "ragon-x.sha256sums", sums, &trusted).unwrap_err();
+        assert!(error.contains("SHA256SUMS.sig is missing"), "{error}");
+
+        let mut binary_sig = release(&key, sums);
+        binary_sig.0.insert("https://r/SHA256SUMS.sig".to_string(), vec![0xff, 0xfe, 0x00]);
+        let error = verify_with_keys(&binary_sig, "https://r", "ragon-x.sha256sums", sums, &trusted).unwrap_err();
+        assert!(error.contains("not text"), "{error}");
+
+        // The signed list names ragon-x.sha256sums only: another per-target file is not covered.
+        let signed = release(&key, sums);
+        assert!(verify_with_keys(&signed, "https://r", "ragon-y.sha256sums", sums, &trusted).is_err());
+    }
 }

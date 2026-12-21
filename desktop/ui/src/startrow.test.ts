@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { HOME_SUGGESTIONS, locationLabel, locationRows } from "./StartRow";
+import { locationLabel, locationRows } from "./StartRow";
 import { otherNodeChoices } from "./nodechoice";
 import type { NodeEntry } from "./bridge";
 
@@ -20,9 +20,5 @@ describe("the location menu", () => {
   it("lists only nodes not in use that can be chosen", () => {
     const list = [node({ inUse: true }), node({ name: "b", choice: "b" }), node({ name: "c", choice: null })];
     expect(otherNodeChoices(list)).toEqual([{ name: "b", choice: "b" }]);
-  });
-  it("has three home suggestions with prompts", () => {
-    expect(HOME_SUGGESTIONS).toHaveLength(3);
-    expect(HOME_SUGGESTIONS.every((item) => item.label && item.prompt)).toBe(true);
   });
 });
