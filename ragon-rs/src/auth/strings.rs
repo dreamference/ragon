@@ -94,6 +94,12 @@ table! {
         "Los nombres de usuario tienen de 1 a 32 letras, dígitos, '.', '_' o '-'.",
         "Benutzernamen bestehen aus 1-32 Buchstaben, Ziffern, '.', '_' oder '-'.",
         "Les noms d'utilisateur comptent de 1 à 32 lettres, chiffres, '.', '_' ou '-'."],
+    PasswordChangeRequired => [
+        "Choose a new password to sign in.",
+        "Escolha uma nova senha para entrar.",
+        "Elige una contraseña nueva para iniciar sesión.",
+        "Wähle ein neues Passwort, um dich anzumelden.",
+        "Choisissez un nouveau mot de passe pour vous connecter."],
     PasswordMismatch => [
         "The passwords do not match.",
         "As senhas não coincidem.",

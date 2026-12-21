@@ -19,6 +19,8 @@ const CLIENT_ID: &str = "ragon-cli";
 
 pub(super) enum TokenRefusal {
     PasswordChangeRequired,
+    WrongCredentials,
+    RefusedInWords(String),
     Other(String),
 }
 
@@ -26,7 +28,8 @@ impl TokenRefusal {
     fn message(self) -> String {
         match self {
             Self::PasswordChangeRequired => "Your password must be changed first: sign in on the node's web page or ask its admin.".to_string(),
-            Self::Other(text) => text,
+            Self::WrongCredentials => "Wrong username or password.".to_string(),
+            Self::RefusedInWords(text) | Self::Other(text) => text,
         }
     }
 }
@@ -380,10 +383,18 @@ impl Primary {
         if status.as_u16() == 400 && code == "password_change_required" && path == "/oauth/token" {
             return Ok(Err(TokenRefusal::PasswordChangeRequired));
         }
+        if path == "/oauth/token" && matches!(status.as_u16(), 400 | 401) && code == "invalid_grant" {
+            return Ok(Err(TokenRefusal::WrongCredentials));
+        }
+        if status.as_u16() == 400 && code == "invalid_request" && path == "/oauth/token" && body.get("new_password").is_some() {
+            let description = json.get("error_description").and_then(Value::as_str).filter(|text| !text.is_empty())
+                .unwrap_or("The accounts server refused the new password.");
+            return Ok(Err(TokenRefusal::RefusedInWords(description.to_string())));
+        }
         Ok(Err(TokenRefusal::Other(match (status.as_u16(), code) {
             (409, _) => "That username is taken.".to_string(),
             (400 | 422, _) if path.contains("/users") => "Usernames are 1-32 letters, digits, '.', '_' or '-'.".to_string(),
-            (400 | 401, _) => "Wrong username or password.".to_string(),
+            (400 | 401, _) if body.get("new_password").is_none() => "Wrong username or password.".to_string(),
             (403, _) if super::https_required(403, &text) => https_only_line(&self.primary_name(), &self.gate),
             (code, _) => format!("{} answered {code}.", self.primary_name()),
         })))

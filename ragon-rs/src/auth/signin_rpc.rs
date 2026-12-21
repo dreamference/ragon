@@ -13,6 +13,8 @@ pub const WRONG_CREDENTIALS: i64 = -32001;
 pub const NAME_TAKEN: i64 = -32002;
 /// JSON-RPC code: the accounts server could not be reached.
 pub const UNREACHABLE: i64 = -32003;
+/// JSON-RPC code: the node refused the request with an explanation.
+pub const REFUSED_IN_WORDS: i64 = -32004;
 /// JSON-RPC code: the node accepted the current password and requires a replacement.
 pub const PASSWORD_CHANGE_REQUIRED: i64 = -32005;
 
@@ -78,9 +80,12 @@ pub async fn sign_in_with_replacement(
     };
     match done {
         Err(error) => Err(refusal(UNREACHABLE, format!("{error:#}"))),
+        Ok(Err(TokenRefusal::RefusedInWords(text))) => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(TokenRefusal::Other(text))) if text.contains(" answered ") => Err(refusal(UNREACHABLE, text)),
         Ok(Err(TokenRefusal::Other(text))) if create && (text.starts_with("That username") || text.starts_with("Usernames are")) => Err(refusal(NAME_TAKEN, text)),
+        Ok(Err(TokenRefusal::Other(text))) if !create && new_password.is_some() => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(TokenRefusal::Other(text))) => Err(refusal(WRONG_CREDENTIALS, text)),
+        Ok(Err(TokenRefusal::WrongCredentials)) => Err(refusal(WRONG_CREDENTIALS, "Wrong username or password.")),
         Ok(Err(TokenRefusal::PasswordChangeRequired)) => {
             Err(refusal(PASSWORD_CHANGE_REQUIRED, "Choose a new password to sign in."))
         }

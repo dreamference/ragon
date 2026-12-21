@@ -86,6 +86,8 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                 ("POST", "/oauth/token") if name == "reset" && parsed["password"] == "fixture-temporary" => {
                     if parsed["new_password"] == " fixture-new " {
                         (200, tokens("reset", "user"))
+                    } else if parsed["new_password"].is_string() {
+                        (400, json!({"error": "invalid_request", "error_description": "The replacement is too short."}))
                     } else {
                         (400, json!({"error": "password_change_required", "error_description": "Choose a new password to sign in."}))
                     }
@@ -168,6 +170,15 @@ async fn the_signin_rpc_requires_replacement_before_storing_the_account() {
 
     let challenge = signin_rpc::sign_in(&home, false, "reset", "fixture-temporary").await.unwrap_err();
     assert_eq!(challenge.code, signin_rpc::PASSWORD_CHANGE_REQUIRED);
+    assert!(!home.join("auth.json").exists());
+
+    let refused = signin_rpc::sign_in_with_replacement(&home, false, "reset", "fixture-temporary", Some("")).await.unwrap_err();
+    assert_eq!(refused.code, signin_rpc::REFUSED_IN_WORDS);
+    assert_eq!(refused.message, "The replacement is too short.");
+    assert!(!home.join("auth.json").exists());
+
+    let wrong = signin_rpc::sign_in_with_replacement(&home, false, "reset", "fixture-wrong", Some(" fixture-new ")).await.unwrap_err();
+    assert_eq!(wrong.code, signin_rpc::WRONG_CREDENTIALS);
     assert!(!home.join("auth.json").exists());
 
     let signed_in = signin_rpc::sign_in_with_replacement(&home, false, "reset", "fixture-temporary", Some(" fixture-new ")).await.unwrap();
