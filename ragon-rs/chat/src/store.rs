@@ -157,6 +157,19 @@ impl TelegramConfig {
         write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
     }
 
+    /// Saves the metadata and keeps the inline `"token"` `telegram.json` already holds, so a token
+    /// that lives in the secret store is never copied into the file.
+    pub fn save_keeping_json_token(&self, dir: &Path) -> std::io::Result<()> {
+        let kept = read_json(&Self::path(dir)).get("token").and_then(Value::as_str).map(str::to_string);
+        match kept {
+            Some(token) => {
+                let text = json!({ "token": token, "consented": self.consented, "users": self.users });
+                write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+            }
+            None => self.save_metadata(dir),
+        }
+    }
+
     /// Saves only pairing metadata (`consented` and `users`, never `token`) to `telegram.json`.
     pub fn save_metadata(&self, dir: &Path) -> std::io::Result<()> {
         let text = json!({ "consented": self.consented, "users": self.users });

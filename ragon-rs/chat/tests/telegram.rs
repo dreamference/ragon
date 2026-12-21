@@ -1777,3 +1777,19 @@ async fn without_accounts_a_local_code_pairs_once_and_ten_wrong_codes_withdraw_t
     poller.handle(&private_message(444, &format!("/pair {good}"))).await;
     assert_eq!(TelegramConfig::load(&dir).unwrap().users, vec![222, 333]);
 }
+
+#[tokio::test]
+async fn a_local_pairing_does_not_copy_the_secret_store_token_into_telegram_json() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let dir = legacy_scratch("legacy-pair-secret");
+    let legacy = std::fs::read_to_string(TelegramConfig::path(&dir)).unwrap();
+    assert!(legacy.contains(TOKEN));
+    TelegramConfig::save_secret(&dir, "999:rotated-secret").unwrap();
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, dir.clone(), hub).with_accounts(false);
+    let code = store::issue_pairing_code(&dir).unwrap();
+    poller.handle(&private_message(333, &format!("/pair {code}"))).await;
+    assert_eq!(TelegramConfig::users_in(&dir), vec![222, 333]);
+    let after = std::fs::read_to_string(TelegramConfig::path(&dir)).unwrap();
+    assert!(!after.contains("rotated-secret"), "the secret-store token was copied into telegram.json: {after}");
+}
