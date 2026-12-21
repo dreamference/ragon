@@ -302,6 +302,7 @@ def _refuse_real_docker(monkeypatch, request):
                 Path(str(program)).name == "docker"
                 and _changes_something(argv)
                 and not _throwaway_forge(request, argv)
+                and not _throwaway_sshd(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -319,7 +320,16 @@ def _refuse_real_docker(monkeypatch, request):
             # machine's network, which a benchmark night or an SSH session depends on.
             if Path(str(program)).name in ("nmcli", "iw") and _changes_network(argv):
                 raise AssertionError(f"a test tried to change the network: {argv!r}; mock it")
-            if Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg"):
+            loopback_ssh = (
+                Path(str(program)).name == "ssh"
+                and request.node.get_closest_marker("loopback_ssh")
+                and isinstance(argv, (list, tuple))
+                and ("-G" in argv or any(str(word).endswith("@127.0.0.1") for word in argv))
+            )  # `ssh -G` only prints the config; the other form reaches this machine's loopback
+            if (
+                Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg")
+                and not loopback_ssh
+            ):
                 raise AssertionError(
                     f"a test tried to run a real {Path(str(program)).name}: {argv!r}; mock it"
                 )
@@ -399,6 +409,24 @@ def _throwaway_forge(request, argv) -> bool:
     if any(w == "ragon-forge" or w.startswith("ragon-forge:") for w in words):
         return False
     return any(THROWAWAY_FORGE_PREFIX in w for w in words) or words[1:2] == ["pull"]
+
+
+# The throwaway OpenSSH sshd container of tests/test_node_pairing.py: a test marked
+# `sshd_container` may import, start, inspect/exec and remove containers/images carrying its own
+# prefix, never pulling from the network or touching another container.
+SSHD_CONTAINER_MARK: str = "sshd_container"
+THROWAWAY_SSHD_PREFIX: str = "ragon-sshd-test-"
+
+
+def _throwaway_sshd(request, argv) -> bool:
+    if not request.node.get_closest_marker(SSHD_CONTAINER_MARK) or not isinstance(
+        argv, (list, tuple)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    return words[1:2] in (["import"], ["run"], ["rm"], ["rmi"], ["exec"]) and any(
+        THROWAWAY_SSHD_PREFIX in w for w in words
+    )
 
 
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)

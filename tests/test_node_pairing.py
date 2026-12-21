@@ -929,3 +929,543 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
     assert NodePairing.model_probe_addresses(["fixed-overlay"]) == {
         "fixed-overlay": [f"{overlay_fixed}:{DEFAULT_MODEL_PORT}"]
     }
+
+
+# -- real sshd in a container --------------------------------------------------------------------------
+
+REPO_ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
+CONTAINER_USER = "peer"
+CONTAINER_HOST = "peer-spark"
+CONTAINER_PORT = 2222
+CONTAINER_UID = 1000
+
+
+def _sshd_container_unavailable() -> str | None:
+    import os
+    import shutil
+    import sys
+    from pathlib import Path
+
+    if sys.platform != "linux":
+        return "throwaway Linux sshd container requires Linux"
+    for tool in ("docker", "ssh", "ssh-keygen", "openssl"):
+        if not shutil.which(tool):
+            return f"{tool} is not installed"
+    if not Path("/usr/sbin/sshd").is_file():
+        return "/usr/sbin/sshd is not installed"
+    info = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=15)
+    if info.returncode != 0:
+        return f"docker daemon is not reachable: {info.stderr.strip()[:120]}"
+    if os.environ.get("RAGON_SSHD_CONTAINER_TESTS") == "0":
+        return "RAGON_SSHD_CONTAINER_TESTS=0"
+    return None
+
+
+def _tar_add_dir(archive, name: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
+    import tarfile
+
+    entry = tarfile.TarInfo(name)
+    entry.type = tarfile.DIRTYPE
+    entry.mode, entry.uid, entry.gid = mode, uid, gid
+    archive.addfile(entry)
+
+
+def _tar_add_bytes(
+    archive, name: str, payload: bytes, *, mode: int = 0o644, uid: int = 0, gid: int = 0
+) -> None:
+    import io
+    import tarfile
+
+    entry = tarfile.TarInfo(name)
+    entry.size = len(payload)
+    entry.mode, entry.uid, entry.gid = mode, uid, gid
+    archive.addfile(entry, io.BytesIO(payload))
+
+
+def _tar_add_symlink(archive, name: str, target: str) -> None:
+    import tarfile
+
+    entry = tarfile.TarInfo(name)
+    entry.type = tarfile.SYMTYPE
+    entry.linkname = target
+    entry.mode = 0o777
+    archive.addfile(entry)
+
+
+def _build_sshd_rootfs(host_key_dir, password_hash: str) -> bytes:
+    import io
+    import os
+    import sys
+    import tarfile
+    from pathlib import Path
+
+    buf = io.BytesIO()
+    wrapper = (
+        "#!/bin/sh\n"
+        f'HOME=/home/{CONTAINER_USER} PYTHONPATH="{REPO_ROOT}" '
+        f'exec "{sys.executable}" -c "from dreamference.cli import main; raise SystemExit(main())" "$@"\n'
+    ).encode()
+    sshd_config = (
+        f"Port {CONTAINER_PORT}\n"
+        "ListenAddress 0.0.0.0\n"
+        "HostKey /etc/ssh/ssh_host_ed25519_key\n"
+        "PidFile /run/sshd/sshd.pid\n"
+        "UsePAM no\n"
+        "PermitRootLogin no\n"
+        f"AllowUsers {CONTAINER_USER}\n"
+        "PasswordAuthentication yes\n"
+        "KbdInteractiveAuthentication no\n"
+        "PubkeyAuthentication yes\n"
+        "AuthorizedKeysFile .ssh/authorized_keys\n"
+        "StrictModes yes\n"
+        "PermitEmptyPasswords no\n"
+        "LogLevel VERBOSE\n"
+    ).encode()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        for top in ("bin", "sbin", "lib", "lib64"):
+            host_top = Path(f"/{top}")
+            if host_top.is_symlink():
+                _tar_add_symlink(archive, top, os.fspath(host_top.readlink()))
+            elif host_top.is_dir():
+                _tar_add_dir(archive, top)
+        for folder in ("usr", "dev", "proc", "sys", "etc", "etc/ssh", "run", "run/sshd", "var"):
+            _tar_add_dir(archive, folder)
+        _tar_add_dir(archive, "var/empty")
+        _tar_add_dir(archive, "tmp", mode=0o1777)
+        _tar_add_dir(archive, "root", mode=0o700)
+        _tar_add_dir(archive, "home")
+        for rel, mode in (
+            ("", 0o755),
+            ("/.local", 0o755),
+            ("/.local/bin", 0o755),
+            ("/.local/share", 0o755),
+            ("/.local/share/dreamference", 0o755),
+            ("/.local/share/dreamference/venv", 0o755),
+            ("/.local/share/dreamference/venv/bin", 0o755),
+            ("/.config", 0o700),
+            ("/.config/dreamference", 0o700),
+        ):
+            _tar_add_dir(
+                archive,
+                f"home/{CONTAINER_USER}{rel}",
+                mode=mode,
+                uid=CONTAINER_UID,
+                gid=CONTAINER_UID,
+            )
+        _tar_add_bytes(
+            archive,
+            "etc/passwd",
+            (
+                "root:x:0:0:root:/root:/bin/sh\n"
+                "sshd:x:108:65534::/run/sshd:/usr/sbin/nologin\n"
+                f"{CONTAINER_USER}:x:{CONTAINER_UID}:{CONTAINER_UID}:peer:/home/{CONTAINER_USER}:/bin/sh\n"
+            ).encode(),
+        )
+        _tar_add_bytes(
+            archive,
+            "etc/group",
+            f"root:x:0:\nnogroup:x:65534:\n{CONTAINER_USER}:x:{CONTAINER_UID}:\n".encode(),
+        )
+        _tar_add_bytes(
+            archive,
+            "etc/shadow",
+            (
+                "root:*:19000:0:99999:7:::\n"
+                "sshd:*:19000:0:99999:7:::\n"
+                f"{CONTAINER_USER}:{password_hash}:19000:0:99999:7:::\n"
+            ).encode(),
+            mode=0o600,
+        )
+        _tar_add_bytes(
+            archive,
+            "etc/nsswitch.conf",
+            b"passwd: files\ngroup: files\nshadow: files\nhosts: files\n",
+        )
+        _tar_add_bytes(archive, "etc/shells", b"/bin/sh\n/bin/bash\n")
+        _tar_add_bytes(archive, "etc/hostname", f"{CONTAINER_HOST}\n".encode())
+        _tar_add_bytes(archive, "etc/hosts", f"127.0.0.1 localhost {CONTAINER_HOST}\n".encode())
+        ld_cache = Path("/etc/ld.so.cache")
+        if ld_cache.is_file():
+            _tar_add_bytes(archive, "etc/ld.so.cache", ld_cache.read_bytes())
+        _tar_add_bytes(
+            archive,
+            "etc/ssh/ssh_host_ed25519_key",
+            (host_key_dir / "host_key").read_bytes(),
+            mode=0o600,
+        )
+        _tar_add_bytes(
+            archive,
+            "etc/ssh/ssh_host_ed25519_key.pub",
+            (host_key_dir / "host_key.pub").read_bytes(),
+        )
+        _tar_add_bytes(archive, "etc/ssh/sshd_config", sshd_config)
+        _tar_add_bytes(
+            archive,
+            f"home/{CONTAINER_USER}/.config/dreamference/node-id",
+            f"{NODE}\n".encode(),
+            mode=0o600,
+            uid=CONTAINER_UID,
+            gid=CONTAINER_UID,
+        )
+        for admin_rel in (
+            ".local/bin/ragon-admin",
+            ".local/share/dreamference/venv/bin/ragon-admin",
+        ):
+            _tar_add_bytes(
+                archive,
+                f"home/{CONTAINER_USER}/{admin_rel}",
+                wrapper,
+                mode=0o755,
+                uid=CONTAINER_UID,
+                gid=CONTAINER_UID,
+            )
+    return buf.getvalue()
+
+
+def _sshd_ro_mounts() -> list[str]:
+    import sys
+    from pathlib import Path
+
+    args = ["-v", "/usr:/usr:ro"]
+    for top in ("bin", "sbin", "lib", "lib64"):
+        host_top = Path(f"/{top}")
+        if host_top.is_dir() and not host_top.is_symlink():
+            args.extend(["-v", f"/{top}:/{top}:ro"])
+    roots = {
+        REPO_ROOT,
+        Path(sys.prefix).resolve(),
+        Path(sys.base_prefix).resolve(),
+        Path(sys.executable).resolve().parent.parent,
+    }
+    for folder in sorted(roots):
+        text = str(folder)
+        if folder.is_dir() and text != "/" and text != "/usr" and not text.startswith("/usr/"):
+            args.extend(["-v", f"{text}:{text}:ro"])
+    return args
+
+
+def _ssh_banner_ready(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as probe:
+            probe.settimeout(0.5)
+            return probe.recv(16).startswith(b"SSH-2.0-")
+    except OSError:
+        return False
+
+
+def _wait_for_ssh_banner(port: int, container: str, timeout_s: float = 10.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _ssh_banner_ready(port):
+            return
+        time.sleep(0.05)
+    logs = subprocess.run(["docker", "logs", container], capture_output=True, text=True)
+    pytest.fail(f"sshd container {container} never answered on 127.0.0.1:{port}: {logs.stderr}")
+
+
+def _make_password_setter(tmp_path, monkeypatch):
+    import contextlib
+    import secrets
+    import shutil
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    from dreamference.node.fleet_askpass import FleetAskpass
+
+    client_admin = tmp_path / "client-ragon-admin"
+    client_admin.write_text(
+        f'#!/bin/sh\nPYTHONPATH="{REPO_ROOT}" '
+        f'exec "{sys.executable}" -c "from dreamference.cli import main; raise SystemExit(main())" "$@"\n'
+    )
+    client_admin.chmod(0o755)
+    ask_root = Path(tempfile.mkdtemp(prefix="ragon-ask-"))
+    active_askpass: list[FleetAskpass] = []
+
+    def set_password(secret: str | None) -> None:
+        while active_askpass:
+            active_askpass.pop().stop()
+        for key in (
+            "SSH_ASKPASS",
+            "SSH_ASKPASS_REQUIRE",
+            "RAGON_ASKPASS_SOCKET",
+            "RAGON_ASKPASS_HOST",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        if secret is None:
+            return
+        run_dir = ask_root / secrets.token_hex(4)
+        run_dir.mkdir(mode=0o700)
+        askpass = FleetAskpass(run_dir, {"127.0.0.1": secret})
+        askpass.start(str(client_admin))
+        active_askpass.append(askpass)
+        for key, value in askpass.environment("127.0.0.1").items():
+            monkeypatch.setenv(key, value)
+
+    def cleanup() -> None:
+        set_password(None)
+        with contextlib.suppress(OSError):
+            shutil.rmtree(ask_root, ignore_errors=True)
+
+    return set_password, cleanup
+
+
+@pytest.fixture
+def real_sshd_container(tmp_path, monkeypatch):
+    import os
+    import secrets
+
+    reason = _sshd_container_unavailable()
+    if reason is not None:
+        if os.environ.get("RAGON_REQUIRE_SSHD_CONTAINER") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
+    NodePairing.forget_resolved()
+    tag = f"ragon-sshd-test-{os.getpid()}-{secrets.token_hex(4)}"
+    image = f"{tag}:latest"
+    password = f"ragon-synth-{secrets.token_hex(12)}"
+    hashed = subprocess.run(
+        ["openssl", "passwd", "-6", "-salt", secrets.token_hex(6), "-stdin"],
+        input=password + "\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    key_dir = tmp_path / "sshd-host"
+    key_dir.mkdir()
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key_dir / "host_key")],
+        check=True,
+    )
+    rootfs = _build_sshd_rootfs(key_dir, hashed)
+    set_password, cleanup_password = _make_password_setter(tmp_path, monkeypatch)
+    imported = False
+    started = False
+    try:
+        subprocess.run(
+            ["docker", "import", "-", image], input=rootfs, capture_output=True, check=True
+        )
+        imported = True
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                tag,
+                "--hostname",
+                CONTAINER_HOST,
+                "-p",
+                f"127.0.0.1::{CONTAINER_PORT}",
+                *_sshd_ro_mounts(),
+                image,
+                "/usr/sbin/sshd",
+                "-D",
+                "-e",
+                "-f",
+                "/etc/ssh/sshd_config",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        started = True
+        mapped = subprocess.run(
+            ["docker", "port", tag, f"{CONTAINER_PORT}/tcp"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        port = int(mapped.splitlines()[0].rsplit(":", 1)[1])
+        _wait_for_ssh_banner(port, tag)
+        yield {
+            "container": tag,
+            "port": port,
+            "password": password,
+            "set_password": set_password,
+        }
+    finally:
+        cleanup_password()
+        if started:
+            subprocess.run(["docker", "rm", "-f", tag], capture_output=True)
+        if imported:
+            subprocess.run(["docker", "rmi", "-f", image], capture_output=True)
+        NodePairing.forget_resolved()
+
+
+def _run_node_add_cli(*extra: str) -> int:
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(["node", "add", *extra])
+    return int(exited.value.code or 0)
+
+
+def _assert_paired_key_refuses_shell(record: dict, container: str) -> None:
+    from dreamference.node.node_serve import REFUSAL
+
+    # Asking sshd for an interactive/login shell (no remote command) runs serve-job instead and is refused.
+    shell = subprocess.run(
+        ["ssh", *NodePairing.ssh_options(record), f"{CONTAINER_USER}@127.0.0.1"],
+        input="echo SHELL_OPEN\n",
+        capture_output=True,
+        text=True,
+    )
+    assert shell.returncode == 2
+    assert "SHELL_OPEN" not in shell.stdout
+    assert REFUSAL in shell.stderr
+
+    # Asking sshd to run a shell command with the paired key is also intercepted by serve-job and refused.
+    escaped = f"/home/{CONTAINER_USER}/escaped"
+    command = NodePairing.run(record, f"echo SHELL_COMMAND && touch {escaped}")
+    assert command.returncode == 2
+    assert "SHELL_COMMAND" not in command.stdout
+    assert REFUSAL in command.stderr
+    marker = subprocess.run(
+        ["docker", "exec", container, "test", "-e", escaped], capture_output=True
+    )
+    assert marker.returncode != 0
+
+
+def _assert_paired_key_runs_only_serve_job(record: dict, container: str) -> None:
+    info = NodePairing.run(record, "info")
+    assert info.returncode == 0, info.stderr
+    try:
+        payload = json.loads(info.stdout)
+    except ValueError:
+        payload = {}
+    assert isinstance(payload, dict) and payload.get("node") == NODE, info.stdout
+    _assert_paired_key_refuses_shell(record, container)
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_add_against_real_sshd_container_pairs_and_refuses_a_shell(
+    real_sshd_container, monkeypatch
+):
+    container = real_sshd_container["container"]
+    port = real_sshd_container["port"]
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(
+            lambda cls, **_kw: [
+                {"node": NODE, "name": CONTAINER_HOST, "address": "127.0.0.1"},
+            ]
+        ),
+    )
+    real_sshd_container["set_password"](real_sshd_container["password"])
+    assert _run_node_add_cli(CONTAINER_HOST, "--user", CONTAINER_USER, "--ssh-port", str(port)) == 0
+    # Remove the password helper completely: every later call must authenticate by the restricted key alone.
+    real_sshd_container["set_password"](None)
+
+    paired = NodePairing.paired()
+    assert len(paired) == 1 and paired[0]["node"] == NODE
+    record = paired[0]
+    _assert_paired_key_runs_only_serve_job(record, container)
+
+    assert NodePairing.remove(CONTAINER_HOST) is True
+    revoked = subprocess.run(
+        ["ssh", *NodePairing.ssh_options(record), f"{CONTAINER_USER}@127.0.0.1", "info"],
+        capture_output=True,
+        text=True,
+    )
+    assert revoked.returncode != 0
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_add_by_address_against_real_sshd_container_pairs_and_refuses_a_shell(
+    real_sshd_container, monkeypatch
+):
+    container = real_sshd_container["container"]
+    port = real_sshd_container["port"]
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, **_kw: []))
+    real_sshd_container["set_password"](real_sshd_container["password"])
+    assert _run_node_add_cli("127.0.0.1", "--user", CONTAINER_USER, "--ssh-port", str(port)) == 0
+    real_sshd_container["set_password"](None)
+
+    paired = NodePairing.paired()
+    assert len(paired) == 1 and paired[0]["node"] == NODE
+    record = dict(paired[0], address="127.0.0.1", address_fixed=True)
+    _assert_paired_key_runs_only_serve_job(record, container)
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_add_with_a_wrong_password_against_real_sshd_container_pairs_nothing(
+    real_sshd_container, monkeypatch
+):
+    container = real_sshd_container["container"]
+    port = real_sshd_container["port"]
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(
+            lambda cls, **_kw: [
+                {"node": NODE, "name": CONTAINER_HOST, "address": "127.0.0.1"},
+            ]
+        ),
+    )
+    real_sshd_container["set_password"]("wrong-synthetic-password")
+    assert _run_node_add_cli(CONTAINER_HOST, "--user", CONTAINER_USER, "--ssh-port", str(port)) == 1
+    assert NodePairing.paired() == []
+
+    # Unadvertised address path (`add_by_login` / `FleetSession`) with a wrong password also pairs nothing.
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, **_kw: []))
+    assert _run_node_add_cli("127.0.0.1", "--user", CONTAINER_USER, "--ssh-port", str(port)) == 1
+    assert NodePairing.paired() == []
+
+    key_check = subprocess.run(
+        ["docker", "exec", container, "test", "-s", f"/home/{CONTAINER_USER}/.ssh/authorized_keys"],
+        capture_output=True,
+    )
+    assert key_check.returncode != 0
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_paired_key_check_fails_when_forced_command_restriction_is_dropped(
+    real_sshd_container, monkeypatch
+):
+    container = real_sshd_container["container"]
+    port = real_sshd_container["port"]
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(
+            lambda cls, **_kw: [
+                {"node": NODE, "name": CONTAINER_HOST, "address": "127.0.0.1"},
+            ]
+        ),
+    )
+    real_sshd_container["set_password"](real_sshd_container["password"])
+    assert _run_node_add_cli(CONTAINER_HOST, "--user", CONTAINER_USER, "--ssh-port", str(port)) == 0
+    real_sshd_container["set_password"](None)
+    record = NodePairing.paired()[0]
+
+    # Strip `command="...",` from the paired key line inside the container while keeping the rest of
+    # the options and key intact: real sshd now grants a shell, and the serve-job check must fail.
+    subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-u",
+            CONTAINER_USER,
+            container,
+            "sh",
+            "-c",
+            f'sed -E \'s/^command="[^"]*",//\' /home/{CONTAINER_USER}/.ssh/authorized_keys '
+            f"> /home/{CONTAINER_USER}/.ssh/authorized_keys.unrestricted && "
+            f"mv /home/{CONTAINER_USER}/.ssh/authorized_keys.unrestricted "
+            f"/home/{CONTAINER_USER}/.ssh/authorized_keys && "
+            f"chmod 600 /home/{CONTAINER_USER}/.ssh/authorized_keys",
+        ],
+        check=True,
+    )
+    with pytest.raises(AssertionError):
+        _assert_paired_key_refuses_shell(record, container)
+    with pytest.raises(AssertionError):
+        _assert_paired_key_runs_only_serve_job(record, container)

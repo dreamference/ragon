@@ -86,6 +86,8 @@ warn_unused_configs = true
 
 [tool.pytest.ini_options]
 markers = [
+    "loopback_ssh: the test runs the real ssh client for `ssh -G` or against a loopback sshd it started (tests/conftest.py)",
     "installed_binary: the test runs the built `ragon` (and may reach the model server); everything else is offline by construction (tests/conftest.py)",
     "forge_container: the test runs a throwaway Forgejo in Docker (tests/test_forge_private.py); skipped unless RAGON_FORGE_CONTAINER_TESTS=1",
+    "sshd_container: the test runs a throwaway OpenSSH sshd in Docker on loopback (tests/test_node_pairing.py)",
 ]
