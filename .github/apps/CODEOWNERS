@@ -770,6 +770,8 @@
 /tests/test_accounts_feedback_store.py             @dreamference/nodes @dreamference/security
 /tests/test_accounts_feedback_store_retention.py   @dreamference/nodes @dreamference/security
 /tests/test_accounts_plugin_mirror.py            @dreamference/nodes @dreamference/security
+/tests/test_accounts_plugin_git.py               @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_secret_box.py     @dreamference/nodes @dreamference/security
 /tests/test_plugin_mirror_t18.py                 @dreamference/agent @dreamference/nodes
 /tests/test_sidecar_conformance_web.py            @dreamference/quality
 /tests/data/sidecar_conformance/README.md       @dreamference/quality

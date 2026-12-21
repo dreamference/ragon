@@ -69,3 +69,21 @@ def test_another_key_or_damaged_text_cannot_open(tmp_path):
         box.open(base64.b64encode(bytes(raw)).decode(), "p")
     with pytest.raises(EnterpriseError):
         box.open(base64.b64encode(b"\0" * (NONCE_BYTES - 1)).decode(), "p")
+
+
+def test_two_threads_making_the_key_at_once_do_not_collide(tmp_path, monkeypatch):
+    box = EnterpriseSecretBox(tmp_path / "enterprise-secret.key")
+    real = os.urandom
+    keys: list[bytes] = []
+
+    def urandom(count: int) -> bytes:
+        # The second thread arrives while the first has made its file and not yet linked it.
+        if not keys:
+            keys.append(b"")
+            keys.append(box.key())
+        return real(count)
+
+    monkeypatch.setattr(os, "urandom", urandom)
+    first = box.key()
+    assert first == keys[1]
+    assert not list(tmp_path.glob("*.new"))
