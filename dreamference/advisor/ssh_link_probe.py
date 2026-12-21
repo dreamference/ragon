@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from typing import Final
 
+from dreamference.advisor.link_operations import PROBE_OPERATION
 from dreamference.advisor.link_reading import LinkReading
 from dreamference.advisor.pair import REQUEST, AdvisorPair
 
@@ -55,7 +56,7 @@ class SshLinkProbe:
         address = argv[-2].rsplit("@", 1)[-1]
         try:
             rtt = min(self._connect_s(address) for _ in range(ROUNDS))
-            elapsed, size = self._stream(argv, f"head -c {PROBE_BYTES} /dev/zero")
+            elapsed, size = self._stream(argv, f"{PROBE_OPERATION} {PROBE_BYTES}")
         except (OSError, subprocess.SubprocessError) as error:
             raise RuntimeError(f"the link to {peer} could not be measured: {error}") from error
         mbit_s = size * 8 / 1e6 / max(elapsed, 1e-6)

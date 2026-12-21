@@ -43,6 +43,7 @@ class ProcessAdvisorEngine:
         binary: str = ENGINE_BINARY,
         spawn: Callable[[list[str], Path], int] | None = None,
         alive: Callable[[int], bool] | None = None,
+        identity: Callable[[int], str] | None = None,
     ) -> None:
         """Binds the state directory and the seams.
 
@@ -52,12 +53,15 @@ class ProcessAdvisorEngine:
             binary (str): The engine's stage program.
             spawn (Callable | None): Starts argv, logging to a path; returns the pid.
             alive (Callable | None): Whether a pid is a running process.
+            identity (Callable | None): A token that names the process behind a pid (its start
+                time); the pid file keeps it, so a reused pid is never taken for the engine.
         """
         self.root = root
         self.peer_address = peer_address
         self.binary = binary
         self._spawn = spawn or self._spawn_detached
         self._alive = alive or self._pid_alive
+        self._identity = identity or self._process_identity
         self.port = SERVE_PORT  # the loopback port served on; replaceable
         self.link_port = LINK_PORT  # the stage-1 link port; replaceable
         self.serving: Callable[[str, int], bool] = self._port_open  # seam: does (host, port) answer
@@ -95,6 +99,22 @@ class ProcessAdvisorEngine:
         except (OSError, IndexError):
             return True
 
+    @staticmethod
+    def _process_identity(pid: int) -> str:
+        """The start time of `pid` ("" when it cannot be read): fixed for the life of a process."""
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError):
+            pass
+        try:
+            done = subprocess.run(
+                ["ps", "-o", "lstart=", "-p", str(pid)],
+                capture_output=True, text=True, timeout=5, check=False,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout.strip()
+
     def argv(self, model_dir: Path, half: int) -> list[str]:
         """The stage command of `half`.
 
@@ -127,10 +147,13 @@ class ProcessAdvisorEngine:
         ]  # fmt: skip
 
     def _pid(self) -> int | None:
+        """The saved engine pid, only while it still names the process that was started."""
         try:
-            return int((self.root / PID_NAME).read_text().strip())
+            pid_text, _, token = (self.root / PID_NAME).read_text().strip().partition(" ")
+            pid = int(pid_text)
         except (OSError, ValueError):
             return None
+        return pid if self._identity(pid) == token else None
 
     def load(self, model_dir: Path, half: int) -> None:
         """Starts this box's half; an engine already running is stopped first.
@@ -142,7 +165,9 @@ class ProcessAdvisorEngine:
         self.unload()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         pid = self._spawn(self.command(argv, model_dir, half), self.root / LOG_NAME)
-        (self.root / PID_NAME).write_text(str(pid), encoding="utf-8")
+        (self.root / PID_NAME).write_text(
+            f"{pid} {self._identity(pid)}".strip(), encoding="utf-8"
+        )
         if not self._alive(pid):
             raise RuntimeError(f"the engine stopped at start; see {self.root / LOG_NAME}")
 

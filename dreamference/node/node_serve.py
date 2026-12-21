@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.advisor.link_operations import AdvisorLinkOperations
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
@@ -424,6 +425,8 @@ class NodeServe:
             from dreamference.node.node_adapter_sync import NodeAdapterSync
 
             return NodeAdapterSync.receive(arguments)
+        if AdvisorLinkOperations.handles(operation):
+            return AdvisorLinkOperations.run(operation, arguments)
         if operation in GIT_SERVICES and len(arguments) == 1:
             return cls.git_service(operation, arguments[0])
         if operation.startswith("job-"):

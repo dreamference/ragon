@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -165,6 +166,22 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
         spawn.reap()
 
 
+def test_engine_never_signals_a_reused_pid(root: Path) -> None:
+    """A pid file left by an earlier boot names whatever process holds that pid now."""
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        for saved in (f"{bystander.pid} 1", str(bystander.pid)):  # other start time; old bare pid
+            (root / "engine.pid").write_text(saved, encoding="utf-8")
+            engine = ProcessAdvisorEngine(root, lambda: "h")
+            engine.unload()
+            assert bystander.poll() is None
+            assert not (root / "engine.pid").exists()
+        assert not engine.healthy()
+    finally:
+        bystander.kill()
+        bystander.wait(timeout=5)
+
+
 def test_engine_reports_a_dead_start(root: Path) -> None:
     engine = ProcessAdvisorEngine(root, lambda: "h", spawn=lambda a, p: 1, alive=lambda pid: False)
     with pytest.raises(RuntimeError, match="stopped at start"):
@@ -235,7 +252,7 @@ def test_probe_measures_through_the_pair_link() -> None:
     probe = SshLinkProbe(Pair(), run, lambda: next(ticks))  # type: ignore[arg-type]
     probe._connect_s = lambda address: 0.001  # type: ignore[method-assign]
     reading = probe.measure("peer")
-    assert ran[0][-1].startswith("head -c") and "advisor-pair" not in ran[0]
+    assert ran[0][-1].startswith("advisor-link-probe ") and "advisor-pair" not in ran[0]
     assert reading.rtt_ms == pytest.approx(1.0)
     assert reading.mbit_s == pytest.approx(16.0)
 
@@ -246,7 +263,7 @@ def test_ssh_link_keys_reads_the_peer_key_over_the_pair_link() -> None:
             return ["ssh", "u@h", "advisor-pair"]
 
     def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
-        assert argv[:2] == ["ssh", "u@h"] and "ragon-node_ed25519.pub" in argv[-1]
+        assert argv[:2] == ["ssh", "u@h"] and argv[-1] == "advisor-link-key"
         return subprocess.CompletedProcess(argv, 0, stdout="ssh-ed25519 AAAAkey comment\n")
 
     keys = SshLinkKeys(Pair(), run)  # type: ignore[arg-type]
@@ -416,3 +433,71 @@ def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Pat
     finally:
         server.httpd.shutdown()
         server.httpd.server_close()
+
+
+def _dispatcher_run(monkeypatch, tmp_path, key_text: str | None):
+    """A `run` that feeds the client's final ssh word to the node dispatcher, as sshd would."""
+    from dreamference.node.node_pairing import KEY_NAME
+    from dreamference.node.node_serve import NodeServe
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if key_text is not None:
+        (tmp_path / ".ssh").mkdir()
+        (tmp_path / ".ssh" / f"{KEY_NAME}.pub").write_text(key_text)
+    answers: list[int] = []
+
+    def run(argv, **kw):
+        out = io.BytesIO()
+        monkeypatch.setattr("sys.stdout", types.SimpleNamespace(buffer=out, write=lambda s: len(s), flush=lambda: None))
+        answers.append(NodeServe.serve(argv[-1]))
+        if answers[-1] != 0:
+            raise subprocess.CalledProcessError(answers[-1], argv)
+        data = out.getvalue()
+        return subprocess.CompletedProcess(argv, 0, data if kw.get("text") is None else data.decode(), b"")
+
+    return run, answers
+
+
+def test_the_probe_and_the_key_request_are_served_by_the_restricted_dispatcher(
+    monkeypatch, tmp_path
+) -> None:
+    class Pair:
+        def link_argv(self, peer: str) -> list[str]:
+            return ["ssh", "u@127.0.0.1", "advisor-pair"]
+
+    run, answers = _dispatcher_run(monkeypatch, tmp_path, "ssh-ed25519 AAAAkey comment\n")
+    keys = SshLinkKeys(Pair(), run)  # type: ignore[arg-type]
+    assert keys.peer_public("p") == "ssh-ed25519 AAAAkey"
+    probe = SshLinkProbe(Pair(), run)  # type: ignore[arg-type]
+    probe._connect_s = lambda address: 0.001  # type: ignore[method-assign]
+    assert probe.measure("p").mbit_s > 0
+    assert answers == [0, 0]
+
+
+def test_the_dispatcher_refuses_other_probe_and_key_shapes(monkeypatch, tmp_path) -> None:
+    from dreamference.node.node_serve import NodeServe
+
+    _dispatcher_run(monkeypatch, tmp_path, None)
+    for request in (
+        "advisor-link-probe",
+        "advisor-link-probe -1",
+        "advisor-link-probe 999999999999",
+        "advisor-link-key extra",
+        "head -c 5 /dev/zero",
+    ):
+        assert NodeServe.serve(request) == 2
+    assert NodeServe.serve("advisor-link-key") == 1
+
+
+def test_the_pinned_digest_is_the_digest_of_the_recorded_release_manifest() -> None:
+    """The fixture is the 44 entries the pinned commit lists (name, sha256, half)."""
+    from dreamference.advisor.manifest_entry import ManifestEntry
+    from dreamference.advisor.release_manifest import RELEASE_MANIFEST_DIGEST
+    from dreamference.advisor.store import ModelStore
+
+    rows = json.loads(
+        (Path(__file__).parent / "fixtures" / "advisor" / "release_manifest.json").read_text()
+    )
+    entries = [ManifestEntry(name, sha, half) for name, sha, half in rows]
+    assert len(entries) == 44
+    assert ModelStore.manifest_digest(entries) == RELEASE_MANIFEST_DIGEST

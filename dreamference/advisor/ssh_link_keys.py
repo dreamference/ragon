@@ -5,8 +5,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.link_operations import KEY_OPERATION
 from dreamference.advisor.pair import AdvisorPair
-from dreamference.node.node_pairing import KEY_NAME, NodePairing
+from dreamference.node.node_pairing import NodePairing
 
 TIMEOUT_S: Final[int] = 30
 KEY_TYPE: Final[str] = "ssh-ed25519"
@@ -42,7 +43,7 @@ class SshLinkKeys:
             RuntimeError: The peer is refused, did not answer, or sent something else than a key.
         """
         argv = self.pair.link_argv(peer)
-        command = f"cat ~/.ssh/{KEY_NAME}.pub"
+        command = KEY_OPERATION
         try:
             done = self._run(
                 [*argv[:-1], command],
