@@ -47,9 +47,11 @@ class AccountsEnterpriseRecheckRunner:
 
     def run(self) -> None:
         """Ticks until stopped; a failed tick is logged by its type only and tried again."""
-        recheck = self.build()
+        recheck: AccountsEnterpriseRecheck | None = None
         while not self.stop.wait(WAKE_S):
             try:
+                if recheck is None:  # a store busy at startup is retried, never fatal
+                    recheck = self.build()
                 recheck.tick()
             except Exception as error:  # noqa: BLE001 - the re-check must outlive a bad tick
                 self.log(f"enterprise re-check: {type(error).__name__}")
