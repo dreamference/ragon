@@ -247,7 +247,7 @@ mod tests {
             json!({ "group": SECRET })
         );
         assert_eq!(
-            redact(catalogue, "node.user.invite", &json!({ "note": "for Sam" })),
+            redact(catalogue, "node.user.invite", &json!({ "note": "private note" })),
             json!({ "note": SECRET })
         );
         assert_eq!(

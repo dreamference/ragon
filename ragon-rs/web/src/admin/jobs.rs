@@ -1001,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_known_stoppable_action_may_be_cancelled() {
+    fn a_readable_action_outside_the_no_cancel_list_may_be_cancelled() {
         assert!(may_cancel(&json!({ "action": "backup.create" })));
         for action in NO_CANCEL {
             assert!(!may_cancel(&json!({ "action": action })), "{action}");
