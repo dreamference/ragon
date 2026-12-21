@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -111,7 +112,9 @@ def test_chat_telegram_setup_users_remove_and_off(
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/" + name)
     monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
     monkeypatch.setattr(EgressAudit, "_signal_instances", list)
-    assert AdminRunner._read_bridges()["telegram"] is True
+    with monkeypatch.context() as linux:
+        linux.setattr(sys, "platform", "linux")
+        assert AdminRunner._read_bridges()["telegram"] is True
     assert any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
     assert AdminLocalReads.choices("chat.telegram.users") == ["101", "202"]
     users_res = _run("chat.telegram.users", {})
