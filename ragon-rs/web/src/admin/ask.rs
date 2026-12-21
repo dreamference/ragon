@@ -1531,14 +1531,24 @@ fn stated_problems(said: &[String], value: &str) -> Option<String> {
 /// request's target), or the fleet out of a wide question. "not" and "only" are no exclusion: they are
 /// plain predicates ("Why is Build-Cache not responding?").
 const EXCLUDING: &[&str] =
-    ["exclude", "excluded", "excluding", "except", "without", "ignore", "ignored", "ignoring", "besides", "skip", "skipping", "leave", "aside", "omit", "scope", "unrelated", "irrelevant", "than"];
+    &["exclude", "excluded", "excluding", "except", "without", "ignore", "ignored", "ignoring", "besides", "skip", "skipping", "leave", "aside", "omit", "scope", "unrelated", "irrelevant", "than"];
 
 /// The ordinals the dashboard's node list is read by; the list is the fleet's own, in the order the node
 /// serves it to the page, never anything the page or the model says about it.
 const ORDINALS: [&str; 8] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
 
+/// The words of a request as written: a hyphen inside a word stays ("Build-Cache" is one word, "build cache" is two).
+fn written_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '-'))
+        .map(|word| word.trim_matches(['.', '-']))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn sentences(text: &str) -> Vec<Vec<String>> {
-    text.split(['?', '!', ';', '\n']).flat_map(|part| part.split(". ")).map(value_words).filter(|words| !words.is_empty()).collect()
+    text.split(['?', '!', ';', '\n']).flat_map(|part| part.split(". ")).map(written_words).filter(|words| !words.is_empty()).collect()
 }
 
 fn occurs(words: &[String], needle: &[String]) -> bool {
@@ -1549,7 +1559,7 @@ fn occurs(words: &[String], needle: &[String]) -> bool {
 /// none), by ordinal in the fleet's dashboard order ("the second node"), or, in a fleet of two, as "the
 /// other node". Ordinals and "other" never name the node in view.
 fn named_in(question: &Question, words: &[String]) -> Vec<String> {
-    let tokens = |text: &str| if text.trim().chars().count() < 3 { Vec::new() } else { value_words(text) };
+    let tokens = |text: &str| if text.trim().chars().count() < 3 { Vec::new() } else { written_words(text) };
     let mut named = Vec::new();
     for node in &question.fleet {
         let by_name = |own: &str| !tokens(own).is_empty() && question.fleet.iter().filter(|other| tokens(&other.name) == tokens(own)).count() == 1;
@@ -1599,11 +1609,12 @@ fn requested_other(question: &Question) -> Option<String> {
 }
 
 /// Whether a fact of the other node `node` may be published for this request: the request names it, or
-/// asks plainly about every node ("all nodes", "which node") in a sentence that excludes nothing.
+/// asks plainly about every node ("the nodes", "which node") in a sentence that excludes nothing.
 fn in_request_scope(question: &Question, node: &str) -> bool {
     let wide = sentences(&question.words).iter().any(|words| {
         !words.iter().any(|word| EXCLUDING.contains(&word.as_str()))
-            && words.windows(2).any(|pair| matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all") && matches!(pair[1].as_str(), "node" | "nodes"))
+            && (words.iter().any(|word| word == "nodes")
+                || words.windows(2).any(|pair| matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all") && pair[1] == "node"))
     });
     wide || request_scope(question).iter().any(|id| id == node)
 }
@@ -3373,6 +3384,8 @@ mod tests {
         assert!(on_second("Why is the second node red?") && on_second("Why is Build-Cache not responding?"));
         // The cited node's id and its stated problem arrive through the response path, and only that problem.
         let named = format!(r#"{{"answer":"The second node, Build-Cache, is red because its backup failed: the share did not answer.","cite":["fact.dashboard.problems@{second}"]}}"#);
+        let cites_second = |words: &str| ask(words, &named).iter().any(|c| c["node"] == second);
+        assert!(cites_second("Why are the nodes slow?") && !cites_second("Is this node healthy? Ignore the other nodes."));
         let row_01 = ask("Why is the second node red?", &named);
         let theirs: Vec<&Value> = row_01.iter().filter(|c| c["id"] == "fact.dashboard.problems" && c["node"] == second).collect();
         assert_eq!(theirs.len(), 1, "{row_01:?}");
