@@ -331,3 +331,13 @@ def test_ci_builds_and_publishes_the_five_archives() -> None:
         "/.github/workflows/desk-bundles.yml",
     ):
         assert path in codeowners
+
+
+@NEEDS_ZSTD
+def test_append_to_a_checksum_file_that_does_not_exist_yet_creates_it(tmp_path: Path) -> None:
+    """--append-to names a file the release may not have made yet: the line starts it."""
+    target = TARGETS[0]
+    pins, offline = make_fixtures(tmp_path, target)
+    sums = tmp_path / f"ragon-{target}.sha256sums"
+    archive = B.build(target, tmp_path / "o", pins, offline, "cc", sums)
+    assert sums.read_text(encoding="utf-8") == f"{B.sha256_file(archive)}  {archive.name}\n"
