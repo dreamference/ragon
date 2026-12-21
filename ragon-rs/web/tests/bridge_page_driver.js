@@ -22,16 +22,17 @@ if (cookie) {
   const eq = cookie.indexOf("=");
   jar.set(cookie.slice(0, eq), cookie.slice(eq + 1));
 }
-const record = { fetches: [], sockets: 0, body: null, openTarget: null, jar: [] };
+const record = { fetches: [], sockets: 0, socketUrls: [], upgraded: 0, socketRefused: [], body: null, openTarget: null, jar: [] };
 
 function fetch(url, init = {}) {
   return new Promise((resolve, reject) => {
     const headers = { Host: host, Origin: origin, ...(init.headers || {}) };
-    if (jar.size) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    // A browser sends the cookie jar unless the page asked for credentials: "omit".
+    if (jar.size && init.credentials !== "omit") headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
     const body = init.body === undefined ? null : Buffer.from(init.body);
     if (body) headers["Content-Length"] = body.length;
     const req = http.request(
-      { host: "127.0.0.1", port, path: url, method: init.method || "GET", headers },
+      { host: "localhost", family: 4, port, path: url, method: init.method || "GET", headers },
       (res) => {
         const chunks = [];
         res.on("data", (c) => chunks.push(c));
@@ -81,7 +82,39 @@ const window = {
   dispatchEvent() {},
   fetch,
 };
-class WebSocket { constructor() { record.sockets++; this.readyState = 0; } addEventListener() {} send() {} }
+// A WebSocket that performs the real upgrade handshake against the server, with the page's Host and
+// Origin and the cookie jar, as a browser does for a same-origin socket.
+class WebSocket {
+  constructor(url) {
+    this.readyState = 0;
+    this.listeners = {};
+    record.sockets++;
+    record.socketUrls.push(url);
+    const path = new URL(url).pathname;
+    const headers = {
+      Host: host,
+      Origin: origin,
+      Connection: "Upgrade",
+      Upgrade: "websocket",
+      "Sec-WebSocket-Version": "13",
+      "Sec-WebSocket-Key": require("crypto").randomBytes(16).toString("base64"),
+    };
+    if (jar.size) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    const req = http.request({ host: "localhost", family: 4, port, path, headers });
+    req.on("upgrade", (_res, socket) => {
+      record.upgraded++;
+      this.readyState = 1;
+      this.raw = socket;
+      socket.on("error", () => {});
+      socket.on("close", () => { this.readyState = 3; });
+    });
+    req.on("response", (res) => { record.socketRefused.push(res.statusCode); res.resume(); });
+    req.on("error", () => {});
+    req.end();
+  }
+  addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
+  send() {}
+}
 WebSocket.OPEN = 1;
 const context = {
   ...window, window, document, WebSocket, URLSearchParams, JSON, Promise, setTimeout, encodeURIComponent,
@@ -112,7 +145,7 @@ const tick = setInterval(() => {
     ? record.body !== null && record.body.includes("not paired")
     : expected === "signedout"
       ? record.fetches.length > 0 && Date.now() - lastFetchAt() > 300
-      : record.sockets > 0;
+      : record.upgraded > 0 || record.socketRefused.length > 0;
   if (done) {
     clearInterval(tick);
     clearTimeout(deadline);

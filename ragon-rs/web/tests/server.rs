@@ -2147,17 +2147,10 @@ async fn a_lan_server_accepts_bonjour_local_hosts_to_auth_and_refuses_foreign_ho
 
 /// Runs `static/bridge.js` as the Telegram Mini App page against the server on `port` and returns
 /// what it did (tests/bridge_page_driver.js: real HTTP with the page's Host and Origin and a cookie
-/// jar). None when Node is not installed, unless CI or RAGON_REQUIRE_NODE is set: there a missing
-/// Node fails the test rather than skipping it.
-async fn run_bridge_page(port: u16, init_data: &str, cookie: &str, expected: &str) -> Option<Value> {
+/// jar, a real WebSocket upgrade). A missing Node fails the test: the page is the thing under test.
+async fn run_bridge_page(port: u16, init_data: &str, cookie: &str, expected: &str) -> Value {
     let found = tokio::process::Command::new("node").arg("--version").output().await;
-    if !found.as_ref().is_ok_and(|out| out.status.success()) {
-        assert!(
-            std::env::var_os("CI").is_none() && std::env::var_os("RAGON_REQUIRE_NODE").is_none(),
-            "node is required to run the Mini App page and was not found"
-        );
-        return None;
-    }
+    assert!(found.as_ref().is_ok_and(|out| out.status.success()), "node is required to run the Mini App page and was not found");
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = tokio::process::Command::new("node")
         .arg(root.join("tests/bridge_page_driver.js"))
@@ -2173,7 +2166,7 @@ async fn run_bridge_page(port: u16, init_data: &str, cookie: &str, expected: &st
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    Some(serde_json::from_str(text.trim().lines().last().unwrap()).unwrap())
+    serde_json::from_str(text.trim().lines().last().unwrap()).unwrap()
 }
 
 /// Audit row 124: the page's own script, run in Node, checks its Telegram launch over real HTTP
@@ -2183,7 +2176,7 @@ async fn run_bridge_page(port: u16, init_data: &str, cookie: &str, expected: &st
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mini_app_page_checks_its_launch_over_real_http() {
     let scratch = scratch("tgpage");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut config = config(&scratch.dir, port, Vec::new());
     config.public_names = vec!["node.example.ts.net".to_string()];
@@ -2211,22 +2204,22 @@ async fn a_mini_app_page_checks_its_launch_over_real_http() {
 
     // A signed-in, paired user: one POST to the launch check, answered 200 with the cookie sent, then the socket.
     let init = telegram_launch("7:tok", 42, now);
-    let Some(page) = run_bridge_page(port, &init, &cookie, "connected").await else {
-        eprintln!("node is not installed: the Mini App page was not run");
-        return;
-    };
+    let page = run_bridge_page(port, &init, &cookie, "connected").await;
     assert_eq!(steps(&page), vec![("POST".into(), "/api/telegram/check".into(), 200, true)], "{page}");
     assert_eq!(page["sockets"], 1, "{page}");
+    assert_eq!(page["upgraded"], 1, "the server must complete the WebSocket upgrade: {page}");
+    assert_eq!(page["socketUrls"], serde_json::json!([format!("wss://node.example.ts.net/ws")]), "{page}");
+    assert_eq!(page["socketRefused"], serde_json::json!([]), "{page}");
 
     // A Telegram user the bot does not know is refused by the server, and the page says why.
     let stranger = telegram_launch("7:tok", 43, now);
-    let refused = run_bridge_page(port, &stranger, &cookie, "refused").await.unwrap();
+    let refused = run_bridge_page(port, &stranger, &cookie, "refused").await;
     assert_eq!(steps(&refused), vec![("POST".into(), "/api/telegram/check".into(), 200, true)], "{refused}");
     assert_eq!(refused["sockets"], 0, "{refused}");
     assert!(refused["body"].as_str().unwrap().contains("not paired"), "{refused}");
 
     // Signed out: the server answers 401 and the page neither connects nor covers the sign-in form.
-    let out = run_bridge_page(port, &init, "", "signedout").await.unwrap();
+    let out = run_bridge_page(port, &init, "", "signedout").await;
     assert_eq!(steps(&out), vec![("POST".into(), "/api/telegram/check".into(), 401, false)], "{out}");
     assert_eq!(out["sockets"], 0, "{out}");
     assert!(out["body"].is_null(), "{out}");
