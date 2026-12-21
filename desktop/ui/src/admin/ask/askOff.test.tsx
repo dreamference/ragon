@@ -49,9 +49,9 @@ describe("Ask as the app ships it", () => {
     localStorage.clear();
   });
 
-  function ports() {
+  function ports(names: Partial<AskProposal> = {}) {
     const proposal: AskProposal = { action: "node.user.invite", node: mockPrimary().nodes[0].id, inputs: { role: "user" },
-      review: { id: "rv-0123456789abcdef", expiresAt: "2099-01-01T00:00:00Z" } };
+      review: { id: "rv-0123456789abcdef", expiresAt: "2099-01-01T00:00:00Z" }, ...names };
     const actions = { review: vi.fn(async () => TICKET), execute: vi.fn(() => new Promise(() => {})), cancel: vi.fn(async () => {}) };
     const answer = {
       ask: vi.fn(async (_words: string, _context: { pendingReview?: string }) => ({ kind: "proposal" as const, text: "I prepared a user invite.", proposal })),
@@ -101,6 +101,17 @@ describe("Ask as the app ships it", () => {
       await box.click("ask-dropped-page");
       expect(document.querySelector("main h1")?.textContent).toContain(areas.accounts);
       expect(acted()).toBe(0);
+    });
+
+    it(`a change that names no action or node of this installation gets the note and no link (${on})`, async () => {
+      for (const names of [{ action: "node.made-up" }, { action: "server.stop", node: "no-such-node" }]) {
+        const box = await mount(actingNode().transport, phone, ports(names).ask);
+        await box.click("ask-open");
+        await box.question("Invite a user.");
+        expect(box.find("ask-review-dropped")?.textContent).toBe(NOTE);
+        expect(box.find("ask-dropped-page")).toBeNull();
+        box.leave();
+      }
     });
 
     it(`a card kept from an acting session is gone in the advisor session; the first open says so once (${on})`, async () => {
