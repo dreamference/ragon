@@ -422,7 +422,8 @@ describe("Box strings and header (18.1)", () => {
     const html = render(h(AdminLayout, { session: admin, transport, modes: null, phone: false }));
     expect(html).toContain('data-testid="ask-open"');
     expect(html).toContain('aria-keyshortcuts="Alt+Shift+A"');
-    expect(html).toContain(">Ask Ragon</button>");
+    expect(html).toContain('aria-label="Ask Ragon"');
+    expect(html).toContain('class="ask-preview-tag">Preview</span>');
     const live = { ...transport, preview: undefined };
     expect(render(h(AdminLayout, { session: admin, transport: live, modes: null, phone: false }))).not.toContain("ask-open");
   });
