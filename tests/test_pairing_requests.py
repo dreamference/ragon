@@ -9,6 +9,7 @@ from typing import NamedTuple
 from unittest.mock import Mock
 
 import pytest
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
@@ -48,6 +49,42 @@ def test_pairing_requests_imports_without_accounts() -> None:
             "import sys\n"
             "from dreamference.node.pairing_requests import PairingRequests, REQUEST_ID\n"
             "assert 'dreamference.accounts' not in sys.modules",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "entry_point",
+    [
+        "from dreamference.node.pairing_completion import PairingCompletion",
+        "from dreamference.node.pairing_requests import PairingRequests",
+        "from dreamference.node.node_admin_runtime import NodeAdminRuntime",
+        "from dreamference.node.node_admin_hop import NodeAdminHop",
+        """
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+assert not NodeSettings.features()[NODE_PAIRING_V2]
+NodeServe.admin_executable = lambda: "/opt/ragon/bin/ragon-admin"
+key = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
+assert NodeServe.authorize(key.decode("ascii"), issue_wipe=False)
+""",
+    ],
+    ids=["completion", "requests", "admin-runtime", "admin-hop", "authorize-switch-off"],
+)
+def test_fresh_pairing_entry_points(entry_point: str) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\nassert 'dreamference.accounts' not in sys.modules\n" + entry_point,
         ],
         cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
@@ -304,6 +341,8 @@ def test_secondary_does_not_host_the_primary_queue(service: AccountsOauth) -> No
         ("GET", PAIRING_REQUESTS_PATH),
         ("POST", PAIRING_STATUS_PATH),
         ("POST", PAIRING_APPROVE_PATH),
+        ("POST", PAIRING_PREPARE_PATH),
+        ("POST", PAIRING_COMPLETE_PATH),
     ],
 )
 def test_non_primary_accounts_service_refuses_pairing_routes(
@@ -325,6 +364,8 @@ def test_non_primary_accounts_service_refuses_pairing_routes(
         ("GET", PAIRING_REQUESTS_PATH),
         ("POST", PAIRING_STATUS_PATH),
         ("POST", PAIRING_APPROVE_PATH),
+        ("POST", PAIRING_PREPARE_PATH),
+        ("POST", PAIRING_COMPLETE_PATH),
         ("GET", "/ragon/v1/nodes/pairing"),
         ("POST", f"{PAIRING_REQUESTS_PATH}/?view=local"),
     ],
@@ -392,18 +433,26 @@ class CompletionFixture(NamedTuple):
 
 @pytest.fixture
 def completion_pair(tmp_path, monkeypatch, clock, audit):
-    primary_home = tmp_path / "primary"
-    secondary_home = tmp_path / "secondary"
+    with _completion_pair(
+        tmp_path / "primary", tmp_path / "secondary", monkeypatch, clock, audit
+    ) as pair:
+        yield pair
+
+
+@contextmanager
+def _completion_pair(primary_home, secondary_home, monkeypatch, clock, audit):
     with _node_home(monkeypatch, secondary_home):
         _switch(True)
         secondary_id = NodeIdentity.ensure()
-        identity = Ed25519PrivateKey.generate()
-        identity_public = identity.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
         identity_path = NodePairing.key_path()
-        identity_path.parent.mkdir()
-        identity_path.write_bytes(
-            identity.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption())
-        )
+        if not identity_path.exists():
+            identity = Ed25519PrivateKey.generate()
+            identity_path.parent.mkdir()
+            identity_path.write_bytes(
+                identity.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption())
+            )
+        identity = serialization.load_ssh_private_key(identity_path.read_bytes(), password=None)
+        identity_public = identity.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
     with _node_home(monkeypatch, primary_home):
         _switch(True)
         primary_id = NodeIdentity.ensure()
@@ -558,6 +607,7 @@ def _record_locked_probe(argv, kwargs, pair, monkeypatch):
     assert argv[-1] == "info"
     assert kwargs["timeout"] > 0
     with _node_home(monkeypatch, pair.secondary_home):
+        assert not NodeAdminHop.primary_key_path().exists()
         [line] = NodeServe.authorized_keys().read_text().splitlines()
         tag = PAIRING_PROBE_PREFIX + NodeServe.key_tag(pair.primary_ssh_key)
         assert line.startswith(f'command="/opt/ragon/bin/ragon-admin node serve-job --key {tag}"')
@@ -662,3 +712,100 @@ def test_completion_retries_with_one_locked_pairing(
     assert replies == {"probe": [409, 200], "record": [200], "reply": [200]}[interruption]
     assert len(writes) == 1
     _assert_primary_membership(pair, clock, audit)
+
+
+def _complete_fixture_pair(pair: CompletionFixture, adapter: PairingCompletion) -> bool:
+    return adapter.complete(
+        request_id=pair.fields["id"],
+        receipt=pair.fields["receipt"],
+        public_key=pair.fields["public_key"],
+        host_key=pair.fields["host_key"],
+        ssh_user=pair.fields["ssh_user"],
+    )
+
+
+@pytest.mark.parametrize("refusal", ["bad-request", "expired-during-probe", "expired-on-resume"])
+def test_terminal_completion_refusal_allows_pairing_with_another_primary(
+    completion_pair, tmp_path, monkeypatch, clock, audit, refusal
+):
+    pair = completion_pair
+    _approve(pair)
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
+    monkeypatch.setattr(NodePairing, "_advertised", lambda _node: {"address": "fixture.invalid"})
+
+    def verify_peer(_record, _public_key):
+        if refusal == "expired-during-probe":
+            clock[0] += GRANT_TTL_S
+        return refusal != "expired-on-resume"
+
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", verify_peer)
+    replies = []
+
+    def post(path, fields):
+        if path == PAIRING_COMPLETE_PATH:
+            assert not NodeAdminHop.primary_key_path().exists()
+            if refusal == "bad-request":
+                replies.append(400)
+                return 400, {}
+        with _node_home(monkeypatch, pair.primary_home):
+            result = _request(pair.service, path, dict(fields))
+        replies.append(result[0])
+        return result
+
+    with _node_home(monkeypatch, pair.secondary_home):
+        keys_path = NodeServe.authorized_keys()
+        keys_path.parent.mkdir(exist_ok=True)
+        other_key = _key() + " fixture-untouched\n"
+        keys_path.write_text(other_key)
+        adapter = PairingCompletion(pair.primary_id, post)
+        assert not _complete_fixture_pair(pair, adapter)
+        pending = NodeSettings.path().with_name("pairing-completion.json")
+        if refusal == "expired-on-resume":
+            assert pending.is_file()
+            assert (
+                PAIRING_PROBE_PREFIX + NodeServe.key_tag(pair.primary_ssh_key)
+                in keys_path.read_text()
+            )
+            clock[0] += GRANT_TTL_S
+            assert not adapter.resume()
+            assert replies == [200, 409, 404]
+        else:
+            assert replies == [200, 400 if refusal == "bad-request" else 404]
+        assert NodeSettings.primary_unchosen()
+        assert not NodeAdminHop.primary_key_path().exists()
+        assert keys_path.read_text() == other_key
+        assert not pending.exists()
+
+    with _node_home(monkeypatch, pair.primary_home):
+        assert _used_at(pair) is None
+        assert not NodePairing.record_path(pair.secondary_id).exists()
+
+    _assert_alternate_primary_pairs(tmp_path, pair, monkeypatch, clock, audit, other_key)
+
+
+def _assert_alternate_primary_pairs(tmp_path, pair, monkeypatch, clock, audit, other_key):
+    with _completion_pair(
+        tmp_path / "alternate-primary", pair.secondary_home, monkeypatch, clock, audit
+    ) as alternate:
+        _approve(alternate)
+        assert alternate.primary_id != pair.primary_id
+        assert alternate.secondary_id == pair.secondary_id
+
+        def post_alternate(path, fields):
+            with _node_home(monkeypatch, alternate.primary_home):
+                return _request(alternate.service, path, dict(fields))
+
+        monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda _record, _key: True)
+        with _node_home(monkeypatch, alternate.secondary_home):
+            assert _complete_fixture_pair(
+                alternate, PairingCompletion(alternate.primary_id, post_alternate)
+            )
+            assert NodeSettings.pinned_primary() == alternate.primary_id
+            assert (
+                NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())[0]
+                == alternate.primary_id
+            )
+            original, restricted = NodeServe.authorized_keys().read_text().splitlines()
+            assert original == other_key.rstrip()
+            assert f'--key {NodeServe.key_tag(alternate.primary_ssh_key)}",' in restricted
+        assert _used_at(alternate) is not None
