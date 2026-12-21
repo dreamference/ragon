@@ -61,6 +61,21 @@ jobs:
             echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"
             echo "RAGON_CANDIDATE_VERSION=$VERSION"
           } >> "$GITHUB_ENV"
+      # The keycloak-browser suite drives a real browser: the runner library and its browser come from the
+      # checked-out desktop app's lockfile, and RAGON_E2E_PLAYWRIGHT_DIR names that directory.
+      - name: Browser test runner for the keycloak-browser suite
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          # an absolute browser cache: the tests run with a fresh HOME, so the default cache would be empty
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+          npm ci
+          npx playwright install chromium
+          {
+            echo "RAGON_E2E_PLAYWRIGHT_DIR=$PWD"
+            echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
+          } >> "$GITHUB_ENV"
       - name: Env-gated suites, switched on
         run: python3 scripts/release_check_suites.py
       - name: Check packaged Admin entry on the disposable primaries
