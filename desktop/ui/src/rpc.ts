@@ -97,6 +97,12 @@ export class RpcClient {
   /** Sees each answer before the caller does (App.tsx: the threads a start, fork or resume loaded, loader.ts). */
   afterResponse: (method: string, result: unknown) => void = () => {};
 
+  /** Stops the turn before closing unified exec sessions, which can outlive it. */
+  async interruptTurn(threadId: string, turnId: string): Promise<void> {
+    await this.request("turn/interrupt", { threadId, turnId });
+    await this.request("thread/backgroundTerminals/clean", { threadId });
+  }
+
   private send<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResponseOf<M>> {
     const id = this.nextId++;
     return new Promise<ResponseOf<M>>((resolve, reject) => {
