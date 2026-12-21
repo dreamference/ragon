@@ -64,7 +64,12 @@ jobs:
       # b-file-05, the copy-paste commands in the docs parse on the built launcher.
       - name: b-file-05 docs commands run on the built ragon
         continue-on-error: true
-        run: RAGON_DOCS_BIN="$RAGON_BIN" python -m pytest tests/test_docs_commands_run.py -q -rs
+        # The test reads RAGON_DOCS_BIN as "the launcher", but the launcher itself reads that variable as the
+        # path of ragon-docs, so the launcher handed to the test is a wrapper that points it at ragon-docs (finding on tracker 23).
+        run: |
+          printf '#!/bin/sh\nRAGON_DOCS_BIN="%s"\nexport RAGON_DOCS_BIN\nexec "%s" "$@"\n' "$RAGON_DIR/ragon-docs" "$RAGON_BIN" > "$RUNNER_TEMP/ragon-docs-wrapper"
+          chmod +x "$RUNNER_TEMP/ragon-docs-wrapper"
+          RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs-wrapper" python -m pytest tests/test_docs_commands_run.py -q -rs
       # b-auto-02, tracker #43: an automation run through the real app-server.
       - name: b-auto-02 automation run through the real app-server (tracker 43)
         continue-on-error: true
@@ -74,7 +79,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo apt-get install -y --no-install-recommends libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils
-          RAGON_RELEASE_GATE=1 RAGON_DOCS_BIN="$RAGON_BIN" python -m pytest tests/test_desk_check_real_tools.py tests/test_desk_gate_cli.py -q -rs
+          RAGON_RELEASE_GATE=1 RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" python -m pytest tests/test_desk_check_real_tools.py tests/test_desk_gate_cli.py -q -rs
       # b-forge-03, tracker #48: the Forge scripts as far as Linux runs them; the macOS build itself is
       # forge-mac.yml (by hand, three hours, macOS runner) and the Windows service script runs on the box.
       - name: b-forge-03 forge native and Windows scripts (tracker 48)
@@ -94,7 +99,7 @@ jobs:
           cd desktop/electron
           npm ci
           test -x "$RAGON_DIR/ragon-docs"
-          RAGON_REAL_BIN="$RAGON_BIN" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts
+          RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" RAGON_REAL_BIN="$RAGON_BIN" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts
       # b-desktop-14, tracker #24: Settings > Node list against `ragon node list --json`.
       - name: b-desktop-14 desktop node discovery against the real ragon (tracker 24)
         continue-on-error: true
@@ -126,7 +131,9 @@ jobs:
         run: npm test
       - name: b-ide-01 ide-link suite in a real VS Code host
         continue-on-error: true
-        run: xvfb-run -a npm run test:ide-link
+        run: |
+          command -v xvfb-run || sudo apt-get install -y --no-install-recommends xvfb
+          xvfb-run -a npm run test:ide-link
 
   # b-ide-03 (no issue yet): the JetBrains plugin core.
   ide-jetbrains:
