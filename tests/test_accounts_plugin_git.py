@@ -202,8 +202,20 @@ def _cloned(tmp_path, members):
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
-def test_an_executable_member_stays_executable(tmp_path):
-    plugin = _cloned(tmp_path, {"bin/run.sh": (b"#!/bin/sh\n", 0o755), "a.txt": (b"x", 0o644)})
+@pytest.mark.parametrize(
+    "extra_members",
+    [
+        pytest.param({}, id="staged-only"),
+        pytest.param(
+            {"fixture/.git/hooks/sample": (b"sample", 0o755)},
+            id="unstaged-executable",
+        ),
+    ],
+)
+def test_an_executable_member_stays_executable(tmp_path, extra_members):
+    plugin = _cloned(
+        tmp_path, {"bin/run.sh": (b"#!/bin/sh\n", 0o755), "a.txt": (b"x", 0o644), **extra_members}
+    )
     files = subprocess.run(
         ["git", "ls-files", "--stage"],
         cwd=plugin,

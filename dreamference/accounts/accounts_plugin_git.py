@@ -125,7 +125,7 @@ class AccountsPluginGit:
         return executables
 
     @classmethod
-    def _run_git(cls, args: list[str], cwd: Path, *, stdin: bytes | None = None) -> None:
+    def _run_git(cls, args: list[str], cwd: Path, *, stdin: bytes | None = None) -> bytes:
         """Run one local ``git`` command with a clean, prompt-free environment."""
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -139,7 +139,7 @@ class AccountsPluginGit:
             "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
             "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
         }
-        subprocess.run(
+        return subprocess.run(
             ["git", *args],
             cwd=cwd,
             env=env,
@@ -147,7 +147,25 @@ class AccountsPluginGit:
             check=True,
             capture_output=True,
             timeout=GIT_TIMEOUT_S,
-        )
+        ).stdout
+
+    @classmethod
+    def _stage_executable_modes(cls, worktree: Path, executables: list[Path]) -> None:
+        """Restore executable bits for bundle files that Git added to the index."""
+        executable_paths = {
+            os.fsencode(path.relative_to(worktree).as_posix()) for path in executables
+        }
+        staged = cls._run_git(["ls-files", "--stage", "-z"], worktree)
+        paths = []
+        # Git can omit files under nested metadata even when add uses -f.
+        for entry in staged.split(b"\0")[:-1]:
+            metadata, path = entry.split(b"\t", 1)
+            if metadata.startswith((b"100644 ", b"100755 ")) and path in executable_paths:
+                paths.append(path + b"\0")
+        if paths:
+            cls._run_git(
+                ["update-index", "--chmod=+x", "-z", "--stdin"], worktree, stdin=b"".join(paths)
+            )
 
     def ensure_bare_repo(
         self, snapshot_digest: str, plugins: dict[str, dict[str, Any]]
@@ -210,13 +228,7 @@ class AccountsPluginGit:
             self._run_git(["add", "-f", "."], worktree)
             if executables:
                 # Windows working trees cannot convey POSIX execute bits to Git.
-                paths = b"".join(
-                    os.fsencode(path.relative_to(worktree).as_posix()) + b"\0"
-                    for path in executables
-                )
-                self._run_git(
-                    ["update-index", "--chmod=+x", "-z", "--stdin"], worktree, stdin=paths
-                )
+                self._stage_executable_modes(worktree, executables)
             self._run_git(["commit", "-q", "-m", "Plugin mirror snapshot"], worktree)
             staged_bare = work_root / "bare.git"
             self._run_git(["clone", "--bare", "-q", str(worktree), str(staged_bare)], work_root)
