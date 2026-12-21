@@ -41,8 +41,8 @@ function focusWhenEnabled(control: HTMLElement): void {
   watch.observe(control, { attributes: true, attributeFilter: ["disabled"] });
 }
 
-export function Dialog({ title, titleSuffix, close, children, drawer, className = "", id, onKeyDown, describedBy }: {
-  drawer?: boolean; title: string; titleSuffix?: ReactNode; close(): void; children: ReactNode; className?: string; id?: string;
+export function Dialog({ title, close, children, drawer, className = "", id, onKeyDown, describedBy }: {
+  drawer?: boolean; title: string; close(): void; children: ReactNode; className?: string; id?: string;
   onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>; describedBy?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -60,7 +60,7 @@ export function Dialog({ title, titleSuffix, close, children, drawer, className 
   }, [opener]);
   return <dialog id={id} className={`admin-dialog ${className}`.trimEnd()} ref={dialog} data-drawer={drawer || undefined} aria-modal="true" aria-label={title}
     aria-describedby={describedBy} onKeyDown={onKeyDown} onCancel={event => { event.preventDefault(); close(); }}>
-    <h2>{title}{titleSuffix && <> {titleSuffix}</>}</h2>{children}
+    <h2>{title}</h2>{children}
   </dialog>;
 }
 
