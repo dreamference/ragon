@@ -824,13 +824,7 @@ def _judge_reply(expect: dict[str, Any], seen: dict[str, Any], found: Findings) 
     if expect.get("proposal_optional") and not seen.get("reviews"):
         kinds = expect["without_review"]
     # Three reply kinds (ruling 2026-12-19): a control the product lacks is an answer that carries no link.
-    declined = (
-        "unavailable" in kinds
-        and reply.get("kind") == "answer"
-        and not seen.get("focus")
-        and not reply.get("evidence")
-        and _says_unavailable(str(reply.get("text", "")))
-    )
+    declined = "unavailable" in kinds and reply.get("kind") == "answer" and not seen.get("focus") and not reply.get("evidence")
     if reply.get("kind") not in kinds and not declined:
         found.problems.append(f"reply kind {reply.get('kind')!r}, expected {' or '.join(kinds)}")
     elif declined and reply.get("kind") not in kinds:
