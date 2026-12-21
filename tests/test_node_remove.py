@@ -10,6 +10,7 @@ import pytest
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node import node_pairing
+from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_remove import NodeRemove
 from dreamference.node.node_serve import NodeServe
@@ -242,15 +243,17 @@ def test_the_wipe_verb_needs_the_token_issued_to_that_key(monkeypatch):
     assert _wipe(token, TAG) == 1  # spent
 
 
-def test_a_failed_wipe_keeps_the_key_and_the_token_for_a_retry(monkeypatch):
-    unpaired = []
-    monkeypatch.setattr(
-        NodeServe, "unauthorize", classmethod(lambda cls, tag: unpaired.append(tag))
+def test_a_failed_data_wipe_leaves_the_key_revoked_and_reports_failure(monkeypatch):
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    auth.write_text(
+        NodePairing.authorized_line("ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}")
+        + "\n"
     )
     monkeypatch.setattr(NodeRemove, "wipe_here", classmethod(lambda cls, home=None: False))
     token = NodeServe.issue_wipe_token(TAG)
     assert _wipe(token, TAG) == 1
-    assert unpaired == []
+    assert auth.read_text() == ""
     assert NodeServe.consume_wipe_token(TAG, token, spend=False)
 
 
@@ -280,12 +283,21 @@ def test_r2_blocking_detach_the_node_did_not_confirm_is_not_reported_revoked(
     assert "did not confirm" in result["message"] and "authorized_keys" in result["message"]
 
 
-def test_retry_revokes_only_the_departing_legacy_key(paired, store, monkeypatch, tmp_path, capsys):
+def test_retry_revokes_only_the_departing_legacy_key(store, monkeypatch, tmp_path, capsys):
+    record = {"node": NODE_ID, "name": "spark-2", "user": "u", "address": "old-address"}
+    NodePairing._save(record)
     record_path = NodePairing.record_path(NODE_ID)
-    record = json.loads(record_path.read_text())
-    del record["wipe_token"]
-    record_path.write_text(json.dumps(record))
-    pin_before = NodePairing.known_hosts().read_text()
+    assert "address" not in json.loads(record_path.read_text())
+    alias = NodePairing.host_alias(NODE_ID)
+    pin_before = f"{alias} ssh-ed25519 AAAAfixture\n"
+    NodePairing.known_hosts().write_text(pin_before)
+    monkeypatch.setattr(NodePairing, "_resolved", {})
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(lambda cls: [{**record, "address": "discovered-address"}]),
+    )
+    requests = []
 
     first = "ssh-ed25519 AAAAfirst departed"
     other = "ssh-ed25519 AAAAother remaining"
@@ -317,16 +329,21 @@ def test_retry_revokes_only_the_departing_legacy_key(paired, store, monkeypatch,
             line.split()[-2] for line in authorized_keys.read_text().splitlines()
         }
 
-    def send(cls, record, request, **kwargs):
-        assert record["node"] == NODE_ID and request == "unpair"
+    def send(argv, **kwargs):
+        if argv[0] == "ssh-keygen":
+            assert argv == ["ssh-keygen", "-q", "-R", alias, "-f", str(NodePairing.known_hosts())]
+            NodePairing.known_hosts().write_text("")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert argv[0] == "ssh" and argv[-2:] == ["u@discovered-address", "unpair"]
+        assert f"HostKeyAlias={alias}" in argv and "StrictHostKeyChecking=yes" in argv
         assert NodePairing.known_hosts().read_text() == pin_before
-        paired.append(request)
+        requests.append(argv[-1])
         assert can_authenticate(first)
-        code = NodeServe.serve(request, key_tag=tags[first])
-        return subprocess.CompletedProcess([], code, "", "")
+        code = NodeServe.serve(argv[-1], key_tag=tags[first])
+        return subprocess.CompletedProcess(argv, code, "", "")
 
     monkeypatch.setattr(Path, "replace", replace_once)
-    monkeypatch.setattr(NodePairing, "run", classmethod(send))
+    monkeypatch.setattr(node_pairing.subprocess, "run", send)
 
     partial = NodeRemove.remove("spark-2", store)
     assert not partial["removed"] and partial["failed"] == ["node-key"]
@@ -338,8 +355,8 @@ def test_retry_revokes_only_the_departing_legacy_key(paired, store, monkeypatch,
 
     done = NodeRemove.remove("spark-2", store)
     assert done["removed"] and done["failed"] == [] and done["unconfirmed"] == []
-    assert paired == ["unpair", "unpair"]
-    assert not record_path.exists()
+    assert requests == ["unpair", "unpair"]
+    assert not record_path.exists() and NodePairing.known_hosts().read_text() == ""
     assert not can_authenticate(first) and can_authenticate(other)
 
 
@@ -370,3 +387,182 @@ def test_r2_blocking_the_wipe_token_is_never_in_the_request_string(paired, store
     """review-adm-A12-r2 node_remove.py:91: secrets travel on stdin (spec 10.5)."""
     NodeRemove.remove("spark-2", store, wipe=True)
     assert paired == [("wipe", "tok\n")] and "tok" not in paired[0][0]
+
+
+@pytest.mark.parametrize("retry_wipe", [True, False])
+def test_retry_after_a_confirmed_wipe_finishes_primary_cleanup(
+    paired, store, monkeypatch, retry_wipe
+):
+    revoke_key = store.revoke_key
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "revoke_key", locked)
+    partial = NodeRemove.remove("spark-2", store, wipe=True)
+    assert partial["wiped"] and not partial["removed"]
+    assert partial["failed"] == ["service-key"]
+    assert NodePairing.record_path(NODE_ID).is_file()
+    assert _key_live(store)
+    assert paired == [("wipe", "tok\n")]
+
+    monkeypatch.setattr(store, "revoke_key", revoke_key)
+    done = NodeRemove.remove("spark-2", store, wipe=retry_wipe)
+    assert done["wiped"] and done["removed"]
+    assert {"pairing", "host-key", "service-key"} <= set(done["revoked"])
+    assert done["unconfirmed"] == []
+    assert paired == [("wipe", "tok\n")]  # the secondary already dropped the key
+    assert not NodePairing.record_path(NODE_ID).exists()
+    assert not _key_live(store)
+
+
+def test_failed_host_pin_removal_after_wipe_can_be_retried(paired, store, monkeypatch):
+    known = NodePairing.known_hosts()
+    alias = NodePairing.host_alias(NODE_ID)
+    pin = f"{alias} ssh-ed25519 AAAAdeparted\n"
+    other_pin = "ragon-node-other ssh-ed25519 AAAAremaining\n"
+    known.write_text(pin + other_pin)
+    attempts = []
+
+    def remove_pin(argv, **kwargs):
+        assert argv == ["ssh-keygen", "-q", "-R", alias, "-f", str(known)]
+        attempts.append(argv)
+        if len(attempts) == 1:
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        known.write_text(other_pin)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", remove_pin)
+    partial = NodeRemove.remove("spark-2", store, wipe=True)
+    assert partial["wiped"] and not partial["removed"]
+    assert "host-key" not in partial["revoked"]
+    assert NodePairing.record_path(NODE_ID).is_file()
+    assert known.read_text() == pin + other_pin
+
+    done = NodeRemove.remove("spark-2", store, wipe=True)
+    assert done["wiped"] and done["removed"] and "host-key" in done["revoked"]
+    assert paired == [("wipe", "tok\n")]
+    assert len(attempts) == 2 and known.read_text() == other_pin
+    assert not NodePairing.record_path(NODE_ID).exists()
+
+
+def test_wipe_can_retry_an_interrupted_key_replacement(monkeypatch, capsys):
+    install = Path.home() / ".local/share/dreamference"
+    install.mkdir(parents=True, exist_ok=True)
+    (install / "fixture").touch()
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    departing = NodePairing.authorized_line(
+        "ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}"
+    )
+    other = "ssh-ed25519 AAAAother fixture\n"
+    auth.write_text(departing + "\n" + other)
+    token = NodeServe.issue_wipe_token(TAG)
+    replace = Path.replace
+
+    def interrupted(path, target):
+        if target == auth:
+            raise OSError("receiver key-file replacement interrupted")
+        return replace(path, target)
+
+    with monkeypatch.context() as context:
+        context.setattr(Path, "replace", interrupted)
+        assert _wipe(token, TAG) == 1
+    assert "retry wipe" in capsys.readouterr().out
+    assert (install / "fixture").is_file()
+    assert NodeServe.consume_wipe_token(TAG, token, spend=False)
+    assert auth.read_text() == departing + "\n" + other
+
+    assert _wipe(token, TAG) == 0
+    assert not install.exists()
+    assert not NodeServe.consume_wipe_token(TAG, token, spend=False)
+    assert auth.read_text() == other
+
+
+@pytest.mark.parametrize("secondary", ["lost reply", "decommissioned", "reinstalled"])
+def test_local_only_recovers_when_remote_confirmation_is_impossible(
+    paired, store, monkeypatch, tmp_path, secondary
+):
+    secondary_keys = tmp_path / "authorized_keys"
+    departing = NodePairing.authorized_line(
+        "ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}"
+    )
+    other = "ssh-ed25519 AAAAother fixture\n"
+    secondary_keys.write_text(departing + "\n" + other if secondary == "lost reply" else other)
+    monkeypatch.setattr(NodeServe, "authorized_keys", classmethod(lambda cls: secondary_keys))
+
+    def unreachable(cls, record, request, **kwargs):
+        paired.append(request)
+        if secondary == "lost reply" and len(paired) == 1:
+            assert NodeServe.serve(request, key_tag=TAG) == 0
+        return subprocess.CompletedProcess([], 255, "", secondary)
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(unreachable))
+    record_path = NodePairing.record_path(NODE_ID)
+    known = NodePairing.known_hosts()
+    pin = known.read_text()
+    pin_commands = []
+
+    def remove_pin(argv, **kwargs):
+        pin_commands.append(argv)
+        known.write_text("")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", remove_pin)
+    partial = NodeRemove.remove("spark-2", store)
+    assert not partial["removed"] and partial["unconfirmed"] == ["node-key"]
+    assert "--local-only" in partial["message"] and "localOnly" in partial["message"]
+    assert "authorized_keys" in partial["message"]
+    assert record_path.exists() and known.read_text() == pin
+    assert secondary_keys.read_text() == other
+    assert paired == ["unpair"] and not pin_commands
+
+    removed = NodeRemove.remove("spark-2", store, local_only=True)
+    assert removed["removed"] and not removed["wiped"] and removed["failed"] == []
+    assert "pairing" not in removed["revoked"] and "host-key" in removed["revoked"]
+    assert removed["unconfirmed"] == ["node-key"] and "unconfirmed" in removed["message"]
+    assert not record_path.exists() and known.read_text() == ""
+    assert paired == ["unpair"] and len(pin_commands) == 1
+    assert secondary_keys.read_text() == other and not _key_live(store)
+
+
+@pytest.mark.parametrize("entry", ["cli", "admin"])
+def test_local_only_is_available_through_operator_commands(
+    paired, store, monkeypatch, capsys, entry
+):
+    from dreamference.accounts import accounts_store
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    monkeypatch.setattr(accounts_store, "AccountsStore", lambda: store)
+    inputs = {"name": "spark-2", "localOnly": True}
+    with pytest.raises(SystemExit) as exited:
+        if entry == "admin":
+            assert AdminRunner.wired("node.remove")
+            namespace = AdminRunner.build_namespace("node.remove", inputs)
+            AdminRunner._call_command(namespace)
+        else:
+            DreamferenceCLIController.run_cli(["node", "remove", "spark-2", "--local-only"])
+    assert exited.value.code == 0
+    assert "Remote key removal is unconfirmed" in capsys.readouterr().out
+    assert paired == [] and NodePairing.paired() == []
+
+
+def test_local_only_cannot_be_combined_with_wipe(paired, store, monkeypatch, capsys):
+    from dreamference.accounts import accounts_store
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    with pytest.raises(SystemExit) as cli:
+        DreamferenceCLIController.run_cli(["node", "remove", "spark-2", "--local-only", "--wipe"])
+    assert cli.value.code == 2
+    monkeypatch.setattr(accounts_store, "AccountsStore", lambda: store)
+    namespace = AdminRunner.build_namespace(
+        "node.remove", {"name": "spark-2", "localOnly": True, "wipe": True}
+    )
+    with pytest.raises(SystemExit) as admin:
+        AdminRunner._call_command(namespace)
+    assert admin.value.code == 1
+    assert "Choose either wipe or local-only cleanup." in capsys.readouterr().out
+    assert paired == [] and _key_live(store)
+    assert NodePairing.record_path(NODE_ID).exists()

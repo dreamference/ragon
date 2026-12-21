@@ -45,6 +45,11 @@ NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 # The marker that tells Ragon's lines in `authorized_keys` from the user's own.
 KEY_COMMENT: Final[str] = "ragon-node"
 UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
+LOCAL_ONLY_GUIDANCE: Final[str] = (
+    "Use `ragon-admin node remove <name> --local-only` or Admin node.remove with localOnly "
+    "only after verifying the pairing key is absent from the secondary's authorized_keys "
+    "or the secondary was decommissioned or reinstalled without the key."
+)
 MIN_KEY_FIELDS: Final[int] = 2
 MIN_PARTIAL_ID_LENGTH: Final[int] = 4
 MIN_ANSWER_LINES: Final[int] = 2
@@ -882,7 +887,8 @@ class NodePairing:
         if pinned and not pinned & set(keys):
             print(
                 f"❌ The host key of {node_id[:8]}… differs from the one pinned at an earlier pairing; "
-                f"refusing. If the machine was reinstalled, `ragon-admin node remove` it first."
+                f"refusing. If the machine was reinstalled without the old key, "
+                "use `ragon-admin node remove <name> --local-only` first."
             )
             return False
         if pinned:
@@ -1001,7 +1007,8 @@ class NodePairing:
 
         Args:
             record: The node's record (resolved once by the caller).
-            ask_node: Send `unpair` first (False after a wipe: the key is gone there).
+            ask_node: Send `unpair` first unless already confirmed. False after a confirmed
+                wipe or when the operator explicitly requests local-only cleanup.
 
         Returns:
             str: A warning if revocation is unconfirmed and the record was retained.
@@ -1014,8 +1021,7 @@ class NodePairing:
             if cls.run(record, "unpair").returncode != 0:
                 return (
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
-                    "The pairing was kept. Retry when the node is reachable. If it still "
-                    "cannot confirm, check the pairing key in the node's authorized_keys."
+                    f"The pairing was kept. Retry when the node is reachable. {LOCAL_ONLY_GUIDANCE}"
                 )
             # Once revoked, the key cannot authenticate another cleanup request.
             cls._save({**record, UNPAIR_CONFIRMED: True})
@@ -1028,7 +1034,7 @@ class NodePairing:
                 text=True,
                 check=False,
             )
-            if ask_node and result.returncode != 0:
+            if result.returncode != 0:
                 raise OSError("Could not remove the node's host pin")
         cls.record_path(node_id).unlink(missing_ok=True)
         return ""

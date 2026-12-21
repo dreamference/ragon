@@ -794,10 +794,11 @@ mod tests {
         std::fs::create_dir(&staging).unwrap();
 
         assert!(unauthorize(&path, &tag).is_err());
+        assert_eq!(report_unpair(&path, &tag), 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         std::fs::remove_dir(&staging).unwrap();
 
-        assert!(unauthorize(&path, &tag).unwrap());
+        assert_eq!(report_unpair(&path, &tag), 0);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             without_tag(&before, &tag).unwrap()

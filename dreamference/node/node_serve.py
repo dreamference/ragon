@@ -252,7 +252,8 @@ class NodeServe:
     def wipe(cls, token: str, key_tag: str) -> int:
         """Deletes this node's Ragon data for the key that holds the wipe token.
 
-        The key line and the token go only after the wipe succeeded, so a failed one can be retried.
+        Remove the key before deleting data. If replacing authorized_keys fails, the
+        installation and the token are available for retry.
 
         Args:
             token: What the caller sent.
@@ -266,10 +267,17 @@ class NodeServe:
         if not cls.consume_wipe_token(key_tag, token, spend=False):
             _say("not wiped: this key holds no valid wipe token")
             return 1
-        wiped = NodeRemove.wipe_here()
-        if wiped:
-            cls.consume_wipe_token(key_tag, token)
+        try:
             cls.unauthorize(key_tag)
+        except OSError:
+            _say("not wiped: could not update authorized_keys; retry wipe")
+            return 1
+        try:
+            wiped = NodeRemove.wipe_here()
+            if wiped:
+                cls.consume_wipe_token(key_tag, token)
+        except OSError:
+            wiped = False
         _say("wiped" if wiped else "not wiped")
         return 0 if wiped else 1
 
