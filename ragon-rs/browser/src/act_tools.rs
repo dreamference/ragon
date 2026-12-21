@@ -5868,7 +5868,7 @@ mod tests {
         attached: bool,
         click_nav: &[(u32, &str)],
     ) -> MutationFixture {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let channel = channel_in(dir.path());
         let turn = FakeTurnOwner::start(&channel, "turn-1");
         let mut root = ax_root("Notes");
