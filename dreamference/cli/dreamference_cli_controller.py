@@ -2596,8 +2596,14 @@ class DreamferenceCLIController:
             "remove", help="Unpair a node: remove the key on both sides"
         )
         node_remove_parser.add_argument("name", help="The paired node")
-        node_remove_parser.add_argument(
+        node_remove_mode = node_remove_parser.add_mutually_exclusive_group()
+        node_remove_mode.add_argument(
             "--wipe", action="store_true", help="Also delete the node's Ragon data"
+        )
+        node_remove_mode.add_argument(
+            "--local-only",
+            action="store_true",
+            help="Finish cleanup on this primary after verifying the secondary's pairing key is gone",
         )
         node_set_parser = node_subparsers.add_parser(
             "set", help="Assign a model to a paired node and start it there"
@@ -5155,9 +5161,13 @@ class DreamferenceCLIController:
                 from dreamference.accounts.accounts_store import AccountsStore
                 from dreamference.node.node_remove import NodeRemove
 
-                outcome = NodeRemove.remove(args.name, AccountsStore(), wipe=args.wipe)
+                outcome = NodeRemove.remove(
+                    args.name, AccountsStore(), wipe=args.wipe, local_only=args.local_only
+                )
                 print(outcome["message"])
-                sys.exit(0 if outcome["removed"] and not outcome.get("unconfirmed") else 1)
+                unconfirmed = outcome.get("unconfirmed")
+                complete = not unconfirmed or (args.local_only and unconfirmed == ["node-key"])
+                sys.exit(0 if outcome["removed"] and complete else 1)
             if args.node_command == _ARG_SET:
                 sys.exit(NodeRemote.set_model(args.name, args.model))
             if args.node_command == _ARG_START:
