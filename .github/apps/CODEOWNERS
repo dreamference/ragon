@@ -133,6 +133,7 @@
 /dreamference/cli/                              @dreamference/agent
 /dreamference/config/                           @dreamference/agent
 /dreamference/config/log_level_spec.py            @dreamference/agent
+/dreamference/config/trace_storage_budget.py      @dreamference/agent
 /dreamference/__init__.py                       @dreamference/agent
 /dreamference.toml                              @dreamference/agent
 
