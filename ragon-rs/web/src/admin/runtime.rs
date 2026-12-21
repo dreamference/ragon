@@ -1895,6 +1895,34 @@ mod tests {
         assert!(fleet.complete_nodes().is_none());
     }
 
+    /// A node picked by name is pinned to its pairing record alone: a corrupt tag store never stales it
+    /// (`node_revision` reads the store and fails closed; `pairing_revision` must not touch it).
+    #[test]
+    fn pairing_revision_ignores_the_tag_store_and_fails_closed_without_a_member_record() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config/dreamference");
+        std::fs::create_dir_all(config.join("nodes")).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let peer = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(config.join("node-id"), id).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+        let server = Server::new(Config::for_test(home.path(), home.path().join("ragon"), 3100)).unwrap();
+        install(&server, home.path());
+        let fleet = server.admin.parts().fleet.clone();
+        let member = NodeInfo { id: peer.into(), name: "attic".into() };
+        // No member record: both fail closed.
+        assert!(fleet.pairing_revision(&member).is_none());
+        std::fs::write(config.join("nodes").join(format!("{peer}.json")), r#"{"name":"attic"}"#).unwrap();
+        let tags = home.path().join(".local/state/dreamference/admin-fleet-tags.json");
+        std::fs::create_dir_all(tags.parent().unwrap()).unwrap();
+        std::fs::write(&tags, b"{not json").unwrap();
+        let pairing = fleet.pairing_revision(&member).expect("a corrupt tag store does not unpin the pairing");
+        assert!(fleet.node_revision(&member).is_none(), "the tag-bound revision still fails closed on a corrupt store");
+        // A replaced pairing record changes the revision.
+        std::fs::write(config.join("nodes").join(format!("{peer}.json")), r#"{"name":"attic","key":"new"}"#).unwrap();
+        assert_ne!(fleet.pairing_revision(&member), Some(pairing));
+    }
+
     #[tokio::test]
     async fn startup_dispatches_only_the_local_node_through_admin_exec() {
         let home =

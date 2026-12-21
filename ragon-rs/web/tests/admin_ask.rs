@@ -2460,5 +2460,6 @@ async fn an_unreadable_tag_store_does_not_stale_a_scalar_node_review() {
     let inputs = json!({ "name": "attic" });
     let card = reviewed(&env, &review("Remove node attic without wiping.", N1, "node.remove", inputs.clone())).await;
     let (status, body) = send(&env, &ask_run(N1, "node.remove", inputs, 1, &ticket(&card), Some("attic")).with_step_up("good")).await;
-    assert_ne!(refused(&body).as_str(), "ask_stale", "{status} {body}");
+    assert!(status.is_success(), "{status} {body}");
+    assert_eq!(runs(&env), 1, "{body}");
 }

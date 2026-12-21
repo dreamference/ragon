@@ -1264,7 +1264,11 @@ const NO_GROUP_RENAME: &str = "A group has no rename control. Accounts → Group
 /// rename keeps whatever card it earned.
 fn renames_a_group(words: &str) -> bool {
     static RENAME: OnceLock<regex::Regex> = OnceLock::new();
-    RENAME.get_or_init(|| regex::Regex::new(r"(?i)^\s*(?:please\s+)?rename\s+(?:this|the|that|my|a|selected)\s+group(?:\s+(?:to\s+)?[^\s.!?]+)?[.!?]*\s*$").expect("rename pattern")).is_match(words)
+    // PLEA ("can you", "please") opens it; an optional group name is one valid-name token (letters, digits, `_`, `-`),
+    // so `;`, `,` or a second sentence never hides behind it; a trailing ", please" and end punctuation close it.
+    RENAME.get_or_init(|| {
+        regex::Regex::new(&format!(r"{PLEA}rename\s+(?:(?:this|the|that|my|a|selected)\s+)?group(?:\s+(?:(?:to|named|called)\s+)?[\w-]+)?(?:\s*,?\s*please)?\s*[.!?]*\s*$")).expect("rename pattern")
+    }).is_match(words)
 }
 
 /// The box's own sentence over a held review offered again after the model refused the same words.
@@ -2757,12 +2761,20 @@ mod tests {
             assert!(!renames_a_group(mixed), "{mixed}");
         }
         assert!(renames_a_group("Rename the group Beta.") && renames_a_group("Rename this group."));
+        for plain in ["Rename this group to staff, please.", "Can you rename this group?", "Rename group Beta.", "Please rename the group to Staff!"] {
+            assert!(renames_a_group(plain), "{plain}");
+        }
+        for clauses in ["Rename this group to staff;reboot.", "Rename this group to staff;status?", "Rename this group to staff,reboot.", "Rename this group to two words now."] {
+            assert!(!renames_a_group(clauses), "{clauses}");
+        }
         let catalogue = catalogue();
         let reference = reference();
         let mut q = question("accounts", "Rename the group Beta.");
+        q.pending = Some(Review { id: "rev-1".into(), expires_at: u64::MAX, user_id: "u".into(), node: "node-1".into(), action: "node.user.invite".into(), inputs: json!({}), words: "Make an invite.".into() });
         let invite = r#"{"answer":"","dismiss":true,"propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"admin","expires":"24h"}}}"#;
         let out = checked(reference, &catalogue, &q, invite);
         assert!(out.proposal.is_none(), "{}", out.body);
+        assert!(out.body.get("dismiss").is_none(), "an open review is never dismissed by a rename request: {}", out.body);
         q.groups_available = false;
         let out = checked(reference, &catalogue, &q, r#"{"answer":"x"}"#);
         assert!(out.body["citations"].as_array().unwrap().is_empty() && out.body["summary"].as_str().unwrap().contains("no rename"), "{}", out.body);
