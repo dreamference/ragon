@@ -183,6 +183,10 @@ jobs:
         run: |
           npm ci
           npm run typecheck
+          # Packaged without ragon (BUNDLED=false) there is no launcher to test against.
+          if [[ "$BUNDLED" == "true" ]]; then
+            export RAGON_BIN="$GITHUB_WORKSPACE/desktop/electron/resources/ragon" RAGON_RELEASE_GATE=1
+          fi
           npm test
       # As the Linux job, but `package` instead of `make`: the dmg is made below, after the checks.
       # Forge writes out/Ragon-darwin-<arch>/Ragon.app, flips the fuses and signs it ad hoc.
@@ -195,6 +199,9 @@ jobs:
           # here, with one retry, before any test; a no-op when it is already there.
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
           npm run typecheck
+          if [[ "$BUNDLED" == "true" ]]; then
+            export RAGON_BIN="$GITHUB_WORKSPACE/desktop/electron/resources/ragon" RAGON_RELEASE_GATE=1
+          fi
           npm test
           npm run package
           npm run test:bundles
