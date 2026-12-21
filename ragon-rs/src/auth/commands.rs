@@ -567,13 +567,17 @@ fn with_echo_off<T>(body: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<
 
 #[cfg(windows)]
 fn with_echo_off<T>(body: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{
         ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
     };
 
-    // SAFETY: the mode word is initialized, and the handle belongs to the standard input console.
+    // SAFETY: the mode word is initialized, and the standard input handle is checked before use.
     unsafe {
         let handle = GetStdHandle(STD_INPUT_HANDLE);
+        if handle == 0 || handle == INVALID_HANDLE_VALUE {
+            bail!("Cannot hide password input on this terminal.");
+        }
         let mut mode = 0;
         if GetConsoleMode(handle, &mut mode) == 0
             || SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) == 0

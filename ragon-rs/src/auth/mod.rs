@@ -832,8 +832,8 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path) -> bool {
 fn node_pairing_v2() -> bool {
     ragon_airgapped::user_config_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| text.parse::<toml::Value>().ok())
-        .and_then(|config| config.get("features")?.get("node_pairing_v2")?.as_bool())
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|config| config.get("features")?.as_table()?.get("node_pairing_v2")?.as_bool())
         .unwrap_or(false)
 }
 
@@ -1021,6 +1021,8 @@ mod tests {
             write_setting(&config, setting);
             assert_eq!(node_pairing_v2(), enabled, "{setting}");
         }
+        std::fs::write(&config, "[features]\nnode_pairing_v2 = true\n[").unwrap();
+        assert!(!node_pairing_v2(), "a malformed document cannot opt in");
         std::env::set_current_dir(previous_dir).unwrap();
     }
 
