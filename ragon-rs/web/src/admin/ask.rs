@@ -328,14 +328,17 @@ pub struct Conversations {
     sessions: Mutex<HashMap<String, Session>>,
 }
 
+fn history_pairs(value: Option<&str>) -> usize {
+    value
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| (3..=HISTORY_PAIRS).contains(value))
+        .unwrap_or(HISTORY_PAIRS)
+}
+
 impl Default for Conversations {
     fn default() -> Self {
-        let history_pairs = std::env::var("RAGON_ASK_HISTORY_TURNS")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (3..=HISTORY_PAIRS).contains(value))
-            .unwrap_or(HISTORY_PAIRS);
-        Self { history_pairs, sessions: Mutex::default() }
+        let configured = std::env::var("RAGON_ASK_HISTORY_TURNS").ok();
+        Self { history_pairs: history_pairs(configured.as_deref()), sessions: Mutex::default() }
     }
 }
 
@@ -401,13 +404,6 @@ impl Conversations {
         if review.is_some() {
             held.review = review;
         }
-    }
-
-    /// The session's open review for this administrator, before it expires.
-    pub fn open_review(&self, session: &str, user_id: &str, now: u64) -> Option<Review> {
-        let sessions = self.lock();
-        let review = sessions.get(session)?.review.as_ref()?;
-        (review.user_id == user_id && now < review.expires_at).then(|| review.clone())
     }
 
     /// Ends the session's open review: the administrator asked to drop it (spec row 59).
@@ -2331,6 +2327,13 @@ mod tests {
     }
 
     #[test]
+    fn history_window_accepts_only_three_or_four_turns() {
+        for (configured, expected) in [(None, 4), (Some("2"), 4), (Some("3"), 3), (Some("4"), 4), (Some("5"), 4), (Some("abc"), 4)] {
+            assert_eq!(history_pairs(configured), expected, "{configured:?}");
+        }
+    }
+
+    #[test]
     fn history_keeps_configured_pairs_within_32_kib_and_clears() {
         let sessions = Conversations::default();
         drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
@@ -3002,11 +3005,8 @@ mod tests {
         assert_eq!(sessions.review("s1", "ana", "other", 999), None);
         sessions.remember("s1", "What is the forge?", "It builds.", None);
         assert_eq!(sessions.review("s1", "ana", "r1", 999), Some(review.clone()), "a new question preserves the review");
-        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()));
-        assert_eq!(sessions.open_review("s1", "ana", 999).map(|held| held.id), Some("r1".into()));
-        assert_eq!(sessions.open_review("s1", "bo", 999), None, "another administrator's session holds none");
         sessions.drop_review("s1");
-        assert_eq!(sessions.open_review("s1", "ana", 999), None, "dropped");
+        assert_eq!(sessions.review("s1", "ana", "r1", 999), None, "dropped");
     }
 
     /// Conformance r7 row 58 (browser): "Yes, do it." with the invite review pending. The model wrote an answer
