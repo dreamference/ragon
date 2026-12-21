@@ -296,6 +296,23 @@ fn followed_advice_that_still_fails_gets_one_more_round_then_the_user_is_told() 
 }
 
 #[test]
+fn a_command_that_passed_after_a_consult_starts_its_rounds_afresh() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+    stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false));
+    let mut lines = failing_rollout(3);
+    lines.push(call("ok", "pytest tests/test_parser.py"));
+    lines.push(output("ok", 0, "1 passed"));
+    assert_eq!(hook(&b, Event::PostToolUse, &lines, false), None);
+    // A later, unrelated failure of the same command is a first failure, not "the advice was followed
+    // and it still fails".
+    lines.push(call("later", "pytest tests/test_parser.py"));
+    lines.push(output("later", 1, "FAILED"));
+    assert_eq!(hook(&b, Event::PostToolUse, &lines, false), None);
+    assert_eq!(stub.completions(), 1);
+}
+
+#[test]
 fn the_retry_result_is_recorded_without_content() {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
     let b = session_box(&stub);

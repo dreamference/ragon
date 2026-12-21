@@ -238,6 +238,16 @@ mod tests {
     }
 
     #[test]
+    fn a_bracketed_ipv6_address_needs_no_port() {
+        let ep = parse_url("http://[::1]", None).expect("an IPv6 literal without a port");
+        assert_eq!((ep.host.as_str(), ep.port, ep.https), ("::1", 80, false));
+        let ep = parse_url("https://[fd00::2]/v1", None).unwrap();
+        assert_eq!((ep.host.as_str(), ep.port, ep.https), ("fd00::2", 443, true));
+        assert_eq!(parse_url("http://[::1]:8000", None).map(|e| (e.host, e.port)), Some(("::1".into(), 8000)));
+        assert!(parse_url("http://[::1]x", None).is_none());
+    }
+
+    #[test]
     fn a_url_is_split_and_https_needs_a_pinned_ca() {
         assert_eq!(parse_url("http://10.0.0.2:8080/x", None).map(|e| (e.host, e.port)), Some(("10.0.0.2".into(), 8080)));
         let https = parse_url("https://spark.local", None).unwrap();
