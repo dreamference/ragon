@@ -96,3 +96,101 @@ def test_out_with_fewer_than_three_runs_is_refused(capsys):
     with pytest.raises(SystemExit):
         decode_speed.main(["--runs", "2", "--out", "x.json"])
     assert "at least 3" in capsys.readouterr().err
+
+
+# --- the three bars from two matched recorded runs (tracker #313) ---
+
+
+def arm(engine, ttft=10.0, steady=80.0, conc=90.0, **over):
+    record = {
+        "engine": engine,
+        "machine_id": "box-1",
+        "prompts_sha256": "p1",
+        "model": "w1",
+        "precision": "NVFP4",
+        "quality": {"check": "paired-v1", "passed": True},
+        "bars": {
+            "ttft_long_s": {"32768": ttft},
+            "steady_tok_s": {"all": steady},
+            "concurrent_tok_s": {"4": conc},
+        },
+    }
+    record.update(over)
+    return record
+
+
+def test_each_bar_is_compared_in_its_own_direction():
+    out = decode_speed.compare_bars(arm("a", 50, 80, 90), arm("b", 100, 40, 30))
+    bars = out["bars"]
+    assert bars["ttft_long_s"]["rows"]["32768"]["ratio"] == 2.0  # lower time is better
+    assert bars["steady_tok_s"]["rows"]["all"]["ratio"] == 2.0
+    assert bars["concurrent_tok_s"]["rows"]["4"]["ratio"] == 3.0
+    assert out["all_met"]
+    worse = decode_speed.compare_bars(arm("a", 200, 80, 90), arm("b", 100, 40, 30))
+    assert worse["bars"]["ttft_long_s"]["met"] is False and not worse["all_met"]
+    slower = decode_speed.compare_bars(arm("a", 50, 20, 90), arm("b", 100, 40, 30))
+    assert slower["bars"]["steady_tok_s"]["met"] is False
+
+
+@pytest.mark.parametrize(
+    ("over", "match"),
+    [
+        ({"machine_id": "box-2"}, "machine_id differs"),
+        ({"prompts_sha256": "p2"}, "prompts_sha256 differs"),
+        ({"model": "w2"}, "model differs"),
+        ({"model": ""}, "model missing"),
+        ({"quality": None}, "quality proof missing"),
+        ({"quality": {"check": "paired-v1", "passed": False}}, "quality proof missing"),
+        ({"quality": {"check": "other", "passed": True}}, "same check"),
+        ({"precision": "Q4_K_M"}, "no recorded reason"),
+    ],
+)
+def test_a_mismatched_or_unproven_pair_is_refused(over, match):
+    with pytest.raises(ValueError, match=match):
+        decode_speed.compare_bars(arm("a"), arm("b", **over))
+
+
+def test_a_precision_difference_with_a_reason_is_allowed_and_recorded():
+    other = arm("b", precision="Q4_K_M", precision_reason="engine cannot load NVFP4")
+    out = decode_speed.compare_bars(arm("a"), other)
+    assert out["precision_reason"] == "engine cannot load NVFP4"
+
+
+def test_a_bar_with_no_common_row_is_refused():
+    other = arm("b")
+    other["bars"]["ttft_long_s"] = {"8192": 5.0}
+    with pytest.raises(ValueError, match="no row in common"):
+        decode_speed.compare_bars(arm("a"), other)
+
+
+def test_bars_fold_from_bench_rows():
+    rows = []
+    for rep, t in enumerate((10.0, 12.0, 11.0)):
+        rows.append({"id": f"cold-1024-r{rep}", "ttft": t})
+    rows.append({"id": "code-01", "usage": {"completion_tokens": 101}, "decode_s": 2.0})
+    for i in range(2):
+        rows.append(
+            {
+                "id": f"sess-{i}",
+                "sessions": 2,
+                "rep": 1,
+                "t_send": 0.0,
+                "t_total": 10.0,
+                "usage": {"completion_tokens": 100},
+            }
+        )
+    bars = decode_speed.bars_from_rows(rows)
+    assert bars["ttft_long_s"] == {"1024": 11.0}
+    assert bars["steady_tok_s"]["all"] == 50.0
+    assert bars["concurrent_tok_s"] == {"2": 20.0}
+
+
+def test_compare_cli_exit_codes(tmp_path, capsys):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(arm("a", 50, 80, 90)))
+    b.write_text(json.dumps(arm("b", 100, 40, 30)))
+    assert decode_speed.main(["--compare", str(a), str(b)]) == 0
+    assert decode_speed.main(["--compare", str(b), str(a)]) == 1
+    b.write_text(json.dumps(arm("b", machine_id="x")))
+    assert decode_speed.main(["--compare", str(a), str(b)]) == 2
+    assert "refused" in capsys.readouterr().err
