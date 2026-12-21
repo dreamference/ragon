@@ -192,7 +192,7 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     secondary.wait_serving();
 
     // The primary serves the page and answers.
-    let page = request(primary.port, "GET", "/pair");
+    let page = request(primary.port, "GET", "/");
     assert_eq!(page.status, 200, "{}", primary.output());
     assert!(page.body.contains("<html") || page.body.contains("<!DOCTYPE") || page.body.contains("<!doctype"), "{}", page.body);
     assert_eq!(request(primary.port, "GET", "/healthz").status, 401, "the primary's API asks for a credential");
@@ -204,11 +204,11 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
 
     // Every request to the secondary is sent on to the same path on the primary, and that lands on
     // the primary's page.
-    let sent = request(secondary.port, "GET", "/pair?code=12345678");
+    let sent = request(secondary.port, "GET", "/?code=12345678");
     assert_eq!(sent.status, 307, "{}", sent.body);
-    assert_eq!(sent.header("location"), Some(format!("{primary_url}/pair").as_str()), "the query (a one-time code) is not passed on");
+    assert_eq!(sent.header("location"), Some(format!("{primary_url}/").as_str()), "the query (a one-time code) is not passed on");
     let port: u16 = sent.header("location").unwrap().rsplit(':').next().unwrap().split('/').next().unwrap().parse().unwrap();
-    let landed = request(port, "GET", "/pair");
+    let landed = request(port, "GET", "/");
     assert_eq!((landed.status, landed.body.len()), (page.status, page.body.len()), "the redirect lands on the primary's page");
 
     // It serves nothing else: no page, no API, no static file, no cookie, whatever is asked.
@@ -239,7 +239,7 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     // The child is a test binary: libtest's own words come first, the printed URL last.
     assert_eq!((code, out.split_whitespace().last()), (0, Some(format!("{primary_url}/").as_str())), "{out}{err}");
     let (code, out, err) = secondary.run("pair", &pages);
-    assert!(code == 0 && out.contains(&format!("{primary_url}/pair")), "{out}{err}");
+    assert!(code == 0 && out.contains(&format!("{primary_url}/")) && !out.contains("/pair"), "{out}{err}");
     let (code, out, _) = secondary.run("status", &pages);
     assert!(code == 0 && out.contains("node-7c1e0c7a"), "{out}");
     // On the primary, `open` is its own one-time link, as before.
@@ -276,7 +276,7 @@ fn a_single_node_serves_its_own_page_as_before() {
         single.serve(&format!("{PRIMARY_ID}=http://127.0.0.1:9"));
         single.wait_serving();
         assert!(single.output().contains("Ragon web server on"), "{}", single.output());
-        assert_eq!(request(single.port, "GET", "/pair").status, 200, "{name}");
+        assert_eq!(request(single.port, "GET", "/").status, 200, "{name}");
         assert_eq!(request(single.port, "GET", "/healthz").status, 401, "{name}");
         let (code, out, err) = single.run("open --print-url", "");
         assert!(code == 0 && out.contains(&format!("127.0.0.1:{}", single.port)), "{name}: {out}{err}");

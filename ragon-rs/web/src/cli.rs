@@ -1412,7 +1412,7 @@ fn on_secondary(command: &str, primary: &str, print_only: bool) -> i32 {
         "open" if print_only => println!("{url}"),
         "open" if open_browser(&url) => println!("Opened the primary's web UI in your browser: {url}"),
         "open" => println!("{line}"),
-        "pair" => println!("{line} Pair devices there: {url}pair"),
+        "pair" => println!("{} Sign in with your Ragon username and password at the primary: {url}", crate::server::PAIRING_REPLACED),
         _ => println!("{line}"),
     }
     0
