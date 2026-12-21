@@ -53,7 +53,9 @@ class FleetFile:
     """Builds and reads the encrypted fleet file; stateless."""
 
     @classmethod
-    def _key(cls, passphrase: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    def _key(
+        cls, passphrase: str, salt: bytes, n: int, r: int, p: int, normalise: bool = True
+    ) -> bytes:
         """Derive the 256-bit key from the passphrase by scrypt.
 
         Args:
@@ -62,13 +64,14 @@ class FleetFile:
             n: scrypt cost.
             r: scrypt block size.
             p: scrypt parallelism.
+            normalise: Fold the passphrase to NFC first (files before 0.9.11 did not).
 
         Returns:
             The 32-byte key.
         """
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-        typed = unicodedata.normalize("NFC", passphrase)
+        typed = unicodedata.normalize("NFC", passphrase) if normalise else passphrase
         return Scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(typed.encode("utf-8"))
 
     @classmethod
@@ -122,6 +125,33 @@ class FleetFile:
         return out
 
     @classmethod
+    def _decrypt(
+        cls,
+        passphrase: str,
+        salt: bytes,
+        cost: tuple[int, int, int],
+        nonce: bytes,
+        body: bytes,
+        header: Mapping[str, Any],
+    ) -> bytes:
+        """Decrypts the body; a 0.9.10 file's key came from the passphrase as typed.
+
+        Raises:
+            ValueError: Neither the normalised nor the typed passphrase opens the file.
+        """
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        folded = unicodedata.normalize("NFC", passphrase) != passphrase
+        for normalise in (True, False) if folded else (True,):
+            key = cls._key(passphrase, salt, *cost, normalise)
+            try:
+                return AESGCM(key).decrypt(nonce, body, cls._aad(header))
+            except InvalidTag:
+                continue
+        raise ValueError(MESSAGES["fleet.file.wrong_passphrase"])
+
+    @classmethod
     def open(cls, blob: bytes, passphrase: str) -> dict[str, Any]:
         """Decrypt a fleet file and return its sections.
 
@@ -136,9 +166,6 @@ class FleetFile:
             ValueError: Not a fleet file, too large, another version, an unknown section, or a
                 wrong passphrase or changed file (the two are not told apart).
         """
-        from cryptography.exceptions import InvalidTag
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
         if len(blob) > MAX_BYTES:
             raise ValueError(MESSAGES["fleet.file.too_large"])
         try:
@@ -170,11 +197,10 @@ class FleetFile:
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
         if len(salt) != SALT_BYTES or len(nonce) != NONCE_BYTES:
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
-        key = cls._key(passphrase, salt, n_cost, r_cost, p_cost)
+        plain = cls._decrypt(passphrase, salt, (n_cost, r_cost, p_cost), nonce, body, header)
         try:
-            plain = AESGCM(key).decrypt(nonce, body, cls._aad(header))
             sections = json.loads(plain)["sections"]
-        except (InvalidTag, ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(MESSAGES["fleet.file.wrong_passphrase"]) from exc
         if not isinstance(sections, dict) or set(sections) - set(APPLY_ORDER):
             raise ValueError(MESSAGES["fleet.file.unknown_section"])
