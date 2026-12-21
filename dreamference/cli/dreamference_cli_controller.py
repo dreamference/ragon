@@ -8,6 +8,7 @@ renders Rich terminal user interfaces, and coordinates backend component executi
 import argparse
 import contextlib
 import functools
+import json
 import os
 import pathlib
 import shlex
@@ -2573,6 +2574,7 @@ class DreamferenceCLIController:
             default=None,
             help="A paired node: show its `ragon-admin status` instead",
         )
+        node_subparsers.add_parser("features", help="List this node's feature switches as JSON")
         node_subparsers.add_parser(
             "id", help="Print this node's id, writing it first if this machine has none yet"
         )
@@ -4679,6 +4681,11 @@ class DreamferenceCLIController:
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
         if log_startup:
             setup_logging("admin")
+        if args.command == _ARG_NODE and args.node_command == "features":
+            from dreamference.node.node_settings import NodeSettings
+
+            print(json.dumps(NodeSettings.features()))
+            return
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
 
