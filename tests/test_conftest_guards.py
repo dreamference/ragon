@@ -1,5 +1,6 @@
 """The suite is offline by construction (AGENTS.md): the guards of conftest.py, tested as rules."""
 
+import dataclasses
 import os
 import pathlib
 import socket
@@ -11,13 +12,41 @@ from conftest import (
     MODEL_SERVER_PORTS,
     OVERLAY_LIVE_ENV,
     REAL_HOME,
+    THROWAWAY_OVERLAY_OWNER_LABEL,
     THROWAWAY_OVERLAY_SERVER_ADDRESS,
     THROWAWAY_OVERLAY_SERVER_IMAGE,
     THROWAWAY_OVERLAY_SERVER_PORT,
     THROWAWAY_OVERLAY_SUBNET,
+    OverlayFixtureLease,
     _installed_binary,
     _throwaway_overlay,
+    register_overlay_fixture,
 )
+
+
+def _make_fake_checkout_ragon(directory: pathlib.Path) -> pathlib.Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    binary = directory / "ragon"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    return binary.resolve()
+
+
+def _make_test_lease(
+    tmp_path: pathlib.Path,
+    *,
+    run_id: str = "ragon-overlay-test-1234abcd",
+    owner_token: str = "0123456789abcdef0123456789abcdef",
+) -> OverlayFixtureLease:
+    owned_root = (tmp_path / "owned").resolve()
+    owned_root.mkdir(parents=True, exist_ok=True)
+    ragon_bin = _make_fake_checkout_ragon(tmp_path / "build-bin")
+    return OverlayFixtureLease.create(
+        run_id=run_id,
+        owned_root=owned_root,
+        ragon_binary=ragon_bin,
+        owner_token=owner_token,
+    )
 
 
 def test_the_installed_binaries_are_recognised_by_path_link_and_name(tmp_path, monkeypatch):
@@ -42,7 +71,7 @@ def test_the_installed_binaries_are_recognised_by_path_link_and_name(tmp_path, m
     assert _installed_binary("ragon") == ""
 
 
-def test_running_the_installed_agent_fails_the_test(monkeypatch):
+def test_running_the_installed_agent_fails_the_test():
     path = os.fspath(pathlib.Path(REAL_HOME, ".local/bin/ragon"))
     with pytest.raises(AssertionError, match=r"installed .*ragon"):
         subprocess.run([path, "--version"], capture_output=True)
@@ -103,65 +132,159 @@ def test_connecting_to_the_model_server_fails_the_test(listener, monkeypatch):
 
 
 @pytest.mark.overlay_containers
-def test_overlay_guard_requires_explicit_opt_in_even_when_marked(request, monkeypatch):
-    run_id = "ragon-overlay-test-1234abcd"
+def test_overlay_guard_requires_explicit_opt_in_even_when_marked(request, tmp_path, monkeypatch):
+    lease = _make_test_lease(tmp_path)
     monkeypatch.delenv(OVERLAY_LIVE_ENV, raising=False)
-    assert not _throwaway_overlay(request, ["docker", "rm", "-f", f"{run_id}-laptop"])
+    with (
+        pytest.raises(AssertionError, match=OVERLAY_LIVE_ENV),
+        register_overlay_fixture(request, lease),
+    ):
+        pass
+    assert not _throwaway_overlay(request, ["docker", "rm", "-f", lease.laptop_container])
     with pytest.raises(AssertionError, match="real docker command"):
-        subprocess.run(["docker", "rm", "-f", f"{run_id}-laptop"], capture_output=True)
-    with pytest.raises(AssertionError, match="off this machine"):
-        sock = socket.socket()
-        try:
-            sock.connect((THROWAWAY_OVERLAY_SERVER_ADDRESS, THROWAWAY_OVERLAY_SERVER_PORT))
-        finally:
-            sock.close()
+        subprocess.run(["docker", "rm", "-f", lease.laptop_container], capture_output=True)
+    with pytest.raises(AssertionError, match="off this machine"), socket.socket() as sock:
+        sock.connect((THROWAWAY_OVERLAY_SERVER_ADDRESS, THROWAWAY_OVERLAY_SERVER_PORT))
 
 
-def test_overlay_guard_requires_marker_even_when_opted_in(request, monkeypatch):
+def test_overlay_guard_requires_marker_even_when_opted_in(request, tmp_path, monkeypatch):
+    lease = _make_test_lease(tmp_path)
     monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
-    assert not _throwaway_overlay(
-        request, ["docker", "rm", "-f", "ragon-overlay-test-1234abcd-laptop"]
-    )
+    with (
+        pytest.raises(AssertionError, match="overlay_containers"),
+        register_overlay_fixture(request, lease),
+    ):
+        pass
+    assert not _throwaway_overlay(request, ["docker", "rm", "-f", lease.laptop_container])
 
 
 @pytest.mark.overlay_containers
-def test_overlay_guard_validates_owned_resources_and_options(request, monkeypatch):
+def test_overlay_guard_denies_before_and_after_fixture_ownership(request, tmp_path, monkeypatch):
+    lease = _make_test_lease(tmp_path)
+    owned_root = lease.owned_roots[0]
     monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
-    run_id = "ragon-overlay-test-1234abcd"
-    peer_image = f"ragon-test/overlay-peer:{run_id}"
-    test_home = pathlib.Path(os.environ["HOME"])
-    data_dir = test_home / "server"
+    monkeypatch.setenv("HOME", str(owned_root))
+    monkeypatch.setenv("DOCKER_CONFIG", str(owned_root / ".docker"))
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+
+    # Marked and opted-in, but no fixture lease has been established yet.
+    assert not _throwaway_overlay(request, ["docker", "rm", "-f", lease.laptop_container])
+    with pytest.raises(AssertionError, match="real docker command"):
+        subprocess.run(["docker", "rm", "-f", lease.laptop_container], capture_output=True)
+    with pytest.raises(AssertionError, match="off this machine"), socket.socket() as sock:
+        sock.connect((THROWAWAY_OVERLAY_SERVER_ADDRESS, THROWAWAY_OVERLAY_SERVER_PORT))
+
+    with register_overlay_fixture(request, lease):
+        assert _throwaway_overlay(request, ["docker", "rm", "-f", lease.laptop_container])
+        with (
+            pytest.raises(AssertionError, match="already active"),
+            register_overlay_fixture(request, lease),
+        ):
+            pass
+
+    # Once the lease exits, both Docker and management-socket exceptions are revoked immediately.
+    assert not _throwaway_overlay(request, ["docker", "rm", "-f", lease.laptop_container])
+    with pytest.raises(AssertionError, match="off this machine"), socket.socket() as sock:
+        sock.connect((THROWAWAY_OVERLAY_SERVER_ADDRESS, THROWAWAY_OVERLAY_SERVER_PORT))
+
+
+@pytest.mark.overlay_containers
+def test_overlay_lease_validation_rejects_unowned_roots_and_binaries(
+    request, tmp_path, tmp_path_factory, monkeypatch
+):
+    monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
+    lease = _make_test_lease(tmp_path)
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+
+    invalid_leases = [
+        dataclasses.replace(lease, run_id="ragon-overlay-test-UPPER"),
+        dataclasses.replace(lease, peer_image="ragon-test/overlay-peer:0.80.0"),
+        dataclasses.replace(lease, owner_label="wrong.label=0123456789abcdef"),
+        dataclasses.replace(lease, management_endpoint=("10.99.0.10", 443)),
+        dataclasses.replace(lease, management_endpoint=(THROWAWAY_OVERLAY_SERVER_ADDRESS, 8000)),
+        dataclasses.replace(lease, owned_roots=(pathlib.Path(REAL_HOME).resolve(),)),
+        dataclasses.replace(lease, owned_roots=(basetemp,)),
+        dataclasses.replace(lease, owned_roots=(repo_root,)),
+        dataclasses.replace(
+            lease, ragon_binary=pathlib.Path(REAL_HOME, ".local/bin/ragon").resolve()
+        ),
+    ]
+    for bad in invalid_leases:
+        with pytest.raises(AssertionError), register_overlay_fixture(request, bad):
+            pass
+
+
+@pytest.mark.overlay_containers
+def test_overlay_guard_binds_exact_run_resources_paths_and_binary(
+    request, tmp_path, tmp_path_factory, monkeypatch
+):
+    monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
+    lease = _make_test_lease(tmp_path)
+    owned_root = lease.owned_roots[0]
+    monkeypatch.setenv("HOME", str(owned_root))
+    monkeypatch.setenv("DOCKER_CONFIG", str(owned_root / ".docker"))
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+
+    data_dir = owned_root / "server"
     data_dir.mkdir(parents=True, exist_ok=True)
-    ca_file = test_home / "ca.crt"
+    ca_file = owned_root / "ca.crt"
     ca_file.write_text("pem\n", encoding="utf-8")
     repo_root = pathlib.Path(__file__).resolve().parents[1]
 
+    # Another hypothetical run and sibling pytest temp root under the same session basetemp.
+    other_run = "ragon-overlay-test-deadbeef"
+    other_image = f"ragon-test/overlay-peer:{other_run}"
+    other_label = f"{THROWAWAY_OVERLAY_OWNER_LABEL}=fedcba9876543210fedcba9876543210"
+    sibling_tmp = tmp_path_factory.mktemp("other-overlay-run").resolve()
+    sibling_ca = sibling_tmp / "ca.crt"
+    sibling_ca.write_text("other\n", encoding="utf-8")
+    unregistered_ragon = _make_fake_checkout_ragon(sibling_tmp / "bin")
+
     allowed = [
-        ["docker", "build", "-q", "-t", peer_image, "-"],
-        ["docker", "image", "rm", "-f", peer_image],
-        ["docker", "rmi", "-f", peer_image],
-        ["docker", "network", "create", "--internal", "--subnet", THROWAWAY_OVERLAY_SUBNET, run_id],
-        ["docker", "network", "rm", run_id],
-        ["docker", "rm", "-f", "-v", f"{run_id}-server"],
-        ["docker", "exec", "-i", f"{run_id}-node", "sh"],
-        ["docker", "cp", str(ca_file), f"{run_id}-node:/root/ca.crt"],
-        ["docker", "cp", "/tmp/build/ragon", f"{run_id}-laptop:/usr/local/bin/ragon"],
+        ["docker", "build", "-q", "-t", lease.peer_image, "--label", lease.owner_label, "-"],
+        ["docker", "image", "rm", "-f", lease.peer_image],
+        ["docker", "rmi", "-f", lease.peer_image],
+        [
+            "docker",
+            "network",
+            "create",
+            "--internal",
+            "--subnet",
+            THROWAWAY_OVERLAY_SUBNET,
+            "--label",
+            lease.owner_label,
+            lease.run_id,
+        ],
+        ["docker", "network", "rm", lease.run_id],
+        ["docker", "rm", "-f", "-v", lease.server_container],
+        ["docker", "container", "rm", "-f", lease.node_container],
+        ["docker", "logs", "--tail", "40", lease.server_container],
+        ["docker", "exec", "-i", lease.node_container, "sh"],
+        ["docker", "cp", str(ca_file), f"{lease.node_container}:/root/ca.crt"],
+        ["docker", "cp", str(lease.ragon_binary), f"{lease.laptop_container}:/usr/local/bin/ragon"],
         [
             "docker",
             "run",
             "-d",
             "--name",
-            f"{run_id}-server",
+            lease.server_container,
             "--restart",
             "unless-stopped",
             "--network",
-            run_id,
+            lease.run_id,
             "--ip",
             THROWAWAY_OVERLAY_SERVER_ADDRESS,
             "--memory",
             "512m",
             "--memory-swap",
             "512m",
+            "--label",
+            "dreamference.service=remote-access",
+            "--label",
+            lease.owner_label,
             "-v",
             f"{data_dir}:/nb",
             "-e",
@@ -175,11 +298,13 @@ def test_overlay_guard_validates_owned_resources_and_options(request, monkeypatc
             "run",
             "-d",
             "--name",
-            f"{run_id}-node",
+            lease.node_container,
+            "--label",
+            lease.owner_label,
             "--hostname",
             "ragon-test",
             "--network",
-            run_id,
+            lease.run_id,
             "--add-host",
             f"box.ragon.test:{THROWAWAY_OVERLAY_SERVER_ADDRESS}",
             "--cap-add",
@@ -187,10 +312,10 @@ def test_overlay_guard_validates_owned_resources_and_options(request, monkeypatc
             "--device",
             "/dev/net/tun",
             "-v",
-            f"{test_home}:/node-home",
+            f"{owned_root}:/node-home",
             "-v",
             f"{repo_root}:/src:ro",
-            peer_image,
+            lease.peer_image,
             "netbird",
             "service",
             "run",
@@ -200,133 +325,225 @@ def test_overlay_guard_validates_owned_resources_and_options(request, monkeypatc
             "run",
             "--rm",
             "--name",
-            f"{run_id}-clean",
+            lease.clean_container,
+            "--label",
+            lease.owner_label,
             "--network",
             "none",
             "-v",
             f"{data_dir}:/x",
-            peer_image,
+            lease.peer_image,
             "find",
             "/x",
             "-delete",
         ],
     ]
-    for argv in allowed:
-        assert _throwaway_overlay(request, argv), f"expected allowed: {argv!r}"
-
     rejected = [
-        # Shared fixed image tag or unowned image removal.
-        ["docker", "build", "-q", "-t", "ragon-test/overlay-peer:0.80.0", "-"],
-        ["docker", "image", "rm", "-f", peer_image, "ubuntu:24.04"],
-        # Mixed owned + unowned targets.
-        ["docker", "rm", "-f", f"{run_id}-node", "other-container"],
+        # Another run's container, peer image, network, or mixed run IDs in one command.
+        ["docker", "rm", "-f", f"{other_run}-node"],
+        ["docker", "rm", "-f", lease.node_container, f"{other_run}-node"],
+        ["docker", "image", "rm", "-f", other_image],
+        ["docker", "image", "rm", "-f", lease.peer_image, other_image],
+        ["docker", "rmi", "-f", other_image],
+        ["docker", "network", "rm", other_run],
+        ["docker", "network", "rm", lease.run_id, other_run],
+        ["docker", "exec", "-i", f"{other_run}-node", "sh"],
+        ["docker", "logs", "--tail", "20", f"{other_run}-server"],
+        # Missing or mismatched owner label on build, network create, or run.
+        ["docker", "build", "-q", "-t", lease.peer_image, "-"],
+        ["docker", "build", "-q", "-t", lease.peer_image, "--label", other_label, "-"],
+        [
+            "docker",
+            "network",
+            "create",
+            "--internal",
+            "--subnet",
+            THROWAWAY_OVERLAY_SUBNET,
+            lease.run_id,
+        ],
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            lease.laptop_container,
+            "--network",
+            lease.run_id,
+            lease.peer_image,
+        ],
+        # Sibling pytest temp directory, unregistered ragon binary, or unowned container names.
+        ["docker", "cp", str(sibling_ca), f"{lease.node_container}:/root/ca.crt"],
+        ["docker", "cp", str(unregistered_ragon), f"{lease.laptop_container}:/usr/local/bin/ragon"],
+        ["docker", "cp", str(lease.ragon_binary), f"{lease.node_container}:/usr/local/bin/ragon"],
+        ["docker", "cp", f"{lease.node_container}:/root/ca.crt", str(sibling_ca)],
         ["docker", "rm", "-f", "dreamference-remote"],
-        ["docker", "network", "rm", run_id, "bridge"],
-        # Missing --internal or wrong subnet on network create.
-        ["docker", "network", "create", "--subnet", THROWAWAY_OVERLAY_SUBNET, run_id],
-        ["docker", "network", "create", "--internal", "--subnet", "10.99.0.0/24", run_id],
-        # Unsafe run flags, host network, published ports, extra capabilities, unowned volumes/images.
+        ["docker", "rm", "-f", f"{lease.run_id}-unknown"],
+        # Unsafe run options: wrong profile, repo_root rw or on laptop, extra capabilities, host net.
         [
             "docker",
             "run",
             "-d",
             "--privileged",
             "--name",
-            f"{run_id}-x",
+            lease.laptop_container,
+            "--label",
+            lease.owner_label,
             "--network",
-            run_id,
-            peer_image,
+            lease.run_id,
+            lease.peer_image,
         ],
-        ["docker", "run", "-d", "--name", f"{run_id}-x", "--network", "host", peer_image],
         [
             "docker",
             "run",
             "-d",
-            "-p",
-            "8080:80",
             "--name",
-            f"{run_id}-x",
+            lease.laptop_container,
+            "--label",
+            lease.owner_label,
             "--network",
-            run_id,
-            peer_image,
+            "host",
+            lease.peer_image,
         ],
         [
             "docker",
             "run",
             "-d",
-            "--cap-add",
-            "SYS_ADMIN",
             "--name",
-            f"{run_id}-x",
+            lease.laptop_container,
+            "--label",
+            lease.owner_label,
             "--network",
-            run_id,
-            peer_image,
-        ],
-        [
-            "docker",
-            "run",
-            "-d",
+            lease.run_id,
             "-v",
-            "/etc:/host-etc",
-            "--name",
-            f"{run_id}-x",
-            "--network",
-            run_id,
-            peer_image,
+            f"{sibling_tmp}:/other",
+            lease.peer_image,
         ],
         [
             "docker",
             "run",
             "-d",
+            "--name",
+            lease.laptop_container,
+            "--label",
+            lease.owner_label,
+            "--network",
+            lease.run_id,
+            "-v",
+            f"{repo_root}:/src:ro",
+            lease.peer_image,
+        ],
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            lease.node_container,
+            "--label",
+            lease.owner_label,
+            "--network",
+            lease.run_id,
             "-v",
             f"{repo_root}:/src",
-            "--name",
-            f"{run_id}-x",
-            "--network",
-            run_id,
-            peer_image,
+            lease.peer_image,
         ],
-        ["docker", "run", "-d", "--name", f"{run_id}-x", "--network", run_id, "ubuntu:24.04"],
-        # Privileged exec or cp touching unowned container or host file outside test HOME.
-        ["docker", "exec", "--privileged", f"{run_id}-node", "sh"],
-        ["docker", "cp", str(ca_file), "other-container:/root/ca.crt"],
-        ["docker", "cp", "/etc/passwd", f"{run_id}-node:/root/passwd"],
-        ["docker", "cp", f"{run_id}-node:/root/ca.crt", "/tmp/outside-home.crt"],
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            lease.server_container,
+            "--label",
+            lease.owner_label,
+            "--network",
+            lease.run_id,
+            "--cap-add",
+            "NET_ADMIN",
+            THROWAWAY_OVERLAY_SERVER_IMAGE,
+        ],
     ]
-    for argv in rejected:
-        assert not _throwaway_overlay(request, argv), f"expected rejected: {argv!r}"
+    with register_overlay_fixture(request, lease):
+        for argv in allowed:
+            assert _throwaway_overlay(request, argv), f"expected allowed: {argv!r}"
+        for argv in rejected:
+            assert not _throwaway_overlay(request, argv), f"expected rejected: {argv!r}"
 
 
 @pytest.mark.overlay_containers
-def test_overlay_socket_guard_allows_only_management_endpoint(monkeypatch):
+def test_overlay_guard_keeps_fixture_on_local_docker_daemon(request, tmp_path, monkeypatch):
     monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
-    called: list[tuple[str, int]] = []
+    lease = _make_test_lease(tmp_path)
+    owned_root = lease.owned_roots[0]
+    base_env = {
+        "HOME": str(owned_root),
+        "DOCKER_CONFIG": str(owned_root / ".docker"),
+    }
+    monkeypatch.setenv("HOME", base_env["HOME"])
+    monkeypatch.setenv("DOCKER_CONFIG", base_env["DOCKER_CONFIG"])
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
 
-    def fake_connect(self, address):
-        called.append(address)
+    rm_cmd = ["docker", "rm", "-f", lease.laptop_container]
+    with register_overlay_fixture(request, lease):
+        assert _throwaway_overlay(request, rm_cmd, base_env)
+        assert _throwaway_overlay(
+            request, rm_cmd, {**base_env, "DOCKER_HOST": "unix:///var/run/docker.sock"}
+        )
+        # Global daemon-selection flags are denied even on read-only subcommands.
+        for cli_override in (
+            ["docker", "-H", "tcp://127.0.0.1:2375", "rm", "-f", lease.laptop_container],
+            ["docker", "--context", "remote", "rm", "-f", lease.laptop_container],
+            ["docker", "--config", "/tmp", "rm", "-f", lease.laptop_container],
+        ):
+            assert not _throwaway_overlay(request, cli_override, base_env)
+        with pytest.raises(AssertionError, match="local docker daemon"):
+            subprocess.run(
+                ["docker", "-H", "tcp://127.0.0.1:2375", "info"],
+                env=base_env,
+                capture_output=True,
+            )
 
-    # Patch the underlying socket connect inside a fresh check by testing non-management refusals
-    # first against the active _no_model_server guard, then confirming management passes the guard.
-    for denied in (
-        ("172.31.231.11", THROWAWAY_OVERLAY_SERVER_PORT),
-        (THROWAWAY_OVERLAY_SERVER_ADDRESS, 80),
-        (THROWAWAY_OVERLAY_SERVER_ADDRESS, 3190),
-        ("192.0.2.1", 443),
-    ):
-        sock = socket.socket()
-        try:
-            with pytest.raises(AssertionError, match="off this machine"):
+        bad_envs = [
+            {**base_env, "DOCKER_HOST": "tcp://127.0.0.1:2375"},
+            {**base_env, "DOCKER_HOST": "ssh://remote-box"},
+            {**base_env, "DOCKER_HOST": f"unix://{tmp_path / 'other.sock'}"},
+            {**base_env, "DOCKER_CONTEXT": "remote"},
+            {**base_env, "DOCKER_TLS_VERIFY": "1"},
+            {**base_env, "DOCKER_CERT_PATH": str(tmp_path)},
+            {**base_env, "DOCKER_CONFIG": str(pathlib.Path(REAL_HOME, ".docker"))},
+            {"PATH": "/usr/bin"},
+        ]
+        for bad_env in bad_envs:
+            assert not _throwaway_overlay(request, rm_cmd, bad_env), f"expected denied: {bad_env!r}"
+        with pytest.raises(AssertionError, match="local docker daemon"):
+            subprocess.run(
+                ["docker", "info"],
+                env={**base_env, "DOCKER_HOST": "tcp://127.0.0.1:2375"},
+                capture_output=True,
+            )
+
+
+@pytest.mark.overlay_containers
+def test_overlay_socket_guard_allows_only_active_registered_management_endpoint(
+    request, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
+    custom_endpoint = ("172.31.231.20", 8443)
+    lease = dataclasses.replace(_make_test_lease(tmp_path), management_endpoint=custom_endpoint)
+
+    with register_overlay_fixture(request, lease):
+        for denied in (
+            (THROWAWAY_OVERLAY_SERVER_ADDRESS, THROWAWAY_OVERLAY_SERVER_PORT),
+            ("172.31.231.20", 443),
+            ("172.31.231.11", 8443),
+            ("192.0.2.1", 443),
+        ):
+            with socket.socket() as sock, pytest.raises(AssertionError, match="off this machine"):
                 sock.connect(denied)
-        finally:
-            sock.close()
 
-    # Replace OS connect only beneath _no_model_server's closure is not possible after wrap, so
-    # verify _no_model_server itself lets (SERVER_ADDRESS, SERVER_PORT) reach the OS connect call
-    # without raising AssertionError (we use a non-blocking UDP/TCP connect_ex or stubbed fixture).
-    sock = socket.socket()
-    sock.setblocking(False)
-    try:
-        err = sock.connect_ex((THROWAWAY_OVERLAY_SERVER_ADDRESS, THROWAWAY_OVERLAY_SERVER_PORT))
-        assert err != 0 or not called  # reached OS connect_ex without AssertionError from guard
-    finally:
-        sock.close()
+        with socket.socket() as sock:
+            sock.setblocking(False)
+            err = sock.connect_ex(custom_endpoint)
+            assert isinstance(err, int)
+
+    with socket.socket() as sock, pytest.raises(AssertionError, match="off this machine"):
+        sock.connect(custom_endpoint)
