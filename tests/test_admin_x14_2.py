@@ -304,3 +304,39 @@ def test_shared_chat_unit_does_not_take_the_supervised_telegram_line(
     assert len(lines) == 1
     assert "bridge-telegram" in lines[0]
     assert CHAT_UNIT not in lines[0]
+
+
+def test_accounts_node_pairings_are_read_and_removed_from_bindings_json(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With accounts the pairings are bindings; telegram.json/discord.json `users` are emptied (row 26)."""
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "bindings.v2").write_text("accounts\n")
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
+    (cdir / "discord.json").write_text(json.dumps({"token": "d" * 30, "consented": 1, "users": {}}))
+    binding = {"username": "ada", "key": "k", "chat": "x"}
+    (cdir / "bindings.json").write_text(
+        json.dumps(
+            {
+                "bindings": {
+                    "telegram:42": binding,
+                    "telegram:43": binding,
+                    "discord:77": binding,
+                    "matrix:@a:b": binding,
+                }
+            }
+        )
+    )
+    assert AdminLocalReads.choices("chat.telegram.users") == ["42", "43"]
+    status = {row["id"]: row for row in _run("chat.status", {})["fields"]["items"]}
+    assert status["telegram"]["pairedUsers"] == 2 and status["discord"]["pairedUsers"] == 1
+    assert _run("chat.telegram.remove", {"id": "99"})["ok"] is False
+    assert _run("chat.telegram.remove", {"id": "42"})["ok"] is True
+    assert AdminLocalReads.choices("chat.telegram.users") == ["43"]
+    assert _run("chat.telegram.off", {})["ok"] is True
+    kept = json.loads((cdir / "bindings.json").read_text())["bindings"]
+    assert sorted(kept) == ["discord:77", "matrix:@a:b"]
+    assert _run("chat.discord.off", {})["ok"] is True
+    kept = json.loads((cdir / "bindings.json").read_text())["bindings"]
+    assert sorted(kept) == ["matrix:@a:b"]
