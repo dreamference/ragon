@@ -130,6 +130,13 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   useEffect(() => () => {
     store?.dispose();
   }, [store, ports]);
+  // A dropped card is also over in the session: its turn is discarded (now, and for any proposal that still
+  // arrives while the node is an advisor), so the next question carries no pending review.
+  useEffect(() => {
+    if (acting || !store) return;
+    store.discardOpen();
+    return store.subscribe(() => store.discardOpen());
+  }, [acting, store]);
   const text = useMemo(() => askText(options.locale), [options.locale]);
   const [open, setOpen] = useState(false);
   const [previewNoticeFor, setPreviewNoticeFor] = useState<string>();
