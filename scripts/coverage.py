@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final
 
@@ -17,8 +18,33 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 REGISTRY: Final = ROOT / "tests/coverage/components.toml"
 RUST_ROOT: Final = ROOT / "ragon-rs"
 TS_TOTAL: Final = "total"
+TS_ROOT_KEY: Final = "root"
 DIRECTORY_TAILS: Final = ("", os.curdir, os.pardir)
 COUNT_KEYS: Final = ("lines", "lines_covered", "branches", "branches_covered")
+
+
+@dataclass(frozen=True)
+class TsPackageScope:
+    """Configured TypeScript coverage scope for one Vitest package."""
+
+    package: str
+    root: PurePosixPath
+    source: PurePosixPath
+    extensions: tuple[str, ...]
+    exclude_suffixes: tuple[str, ...] = ()
+    exclude_dirs: tuple[PurePosixPath, ...] = ()
+
+    @classmethod
+    def from_spec(cls, package: str, spec: dict) -> "TsPackageScope":
+        """Build a package coverage scope from its `components.toml` table entry."""
+        return cls(
+            package=package,
+            root=PurePosixPath(spec[TS_ROOT_KEY]),
+            source=PurePosixPath(spec["source"]),
+            extensions=tuple(spec["extensions"]),
+            exclude_suffixes=tuple(spec.get("exclude_suffixes", ())),
+            exclude_dirs=tuple(PurePosixPath(d) for d in spec.get("exclude_dirs", ())),
+        )
 
 
 def component_for(path: PurePosixPath, owners: dict[str, str]) -> str | None:
@@ -300,40 +326,69 @@ def parse_ts_package_root(raw: str, root: PurePosixPath) -> PurePosixPath:
     return path
 
 
+def validate_ts_scope(path: PurePosixPath, scope: TsPackageScope) -> None:
+    """Require a canonical file path inside the package's configured TypeScript coverage scope."""
+    source_root = scope.root / scope.source
+    if not path.is_relative_to(source_root):
+        raise ValueError(f"{path} is outside {source_root}")
+    if path.suffix not in scope.extensions:
+        raise ValueError(f"{path} is outside TypeScript file scope for {scope.package}")
+    if scope.exclude_suffixes and path.name.endswith(scope.exclude_suffixes):
+        raise ValueError(f"{path} is excluded from TypeScript coverage for {scope.package}")
+    rel = path.relative_to(scope.root)
+    if any(rel.is_relative_to(excluded) for excluded in scope.exclude_dirs):
+        raise ValueError(f"{path} is excluded from TypeScript coverage for {scope.package}")
+
+
+def validate_ts_no_collisions(paths: list[PurePosixPath]) -> None:
+    """Reject duplicate canonical paths and file/ancestor directory collisions."""
+    seen = set(paths)
+    if len(seen) != len(paths):
+        raise ValueError("duplicate file path in the report")
+    for path in paths:
+        for ancestor in path.parents:
+            if ancestor in seen:
+                raise ValueError(
+                    f"file path {ancestor} cannot also be an ancestor directory of {path}"
+                )
+
+
 def resolve_ts_paths(
-    package: str,
     raw_paths: list[str],
-    root: PurePosixPath,
-    source: PurePosixPath,
+    scope: TsPackageScope,
     package_root: str | None = None,
 ) -> list[PurePosixPath]:
-    """Resolve report keys to repository-relative paths against the package directory."""
-    source_root = root / source
-    explicit_dir = parse_ts_package_root(package_root, root) if package_root is not None else None
+    """Resolve report keys to validated repository-relative file paths for `scope`."""
+    source_root = scope.root / scope.source
+    explicit_dir = (
+        parse_ts_package_root(package_root, scope.root) if package_root is not None else None
+    )
     parsed = [(raw, *parse_ts_file_path(raw)) for raw in raw_paths]
     candidates_by_abs: list[set[PurePosixPath]] = []
     for raw, path, is_abs in parsed:
         if not is_abs:
-            if not path.is_relative_to(source_root) or path == source_root:
-                raise ValueError(f"{raw} is outside {source_root}")
             continue
-        candidates = set(ts_package_candidates(path, root, source))
+        candidates = set(ts_package_candidates(path, scope.root, scope.source))
         if not candidates or (explicit_dir is not None and explicit_dir not in candidates):
-            target = explicit_dir / source if explicit_dir is not None else source_root
+            target = explicit_dir / scope.source if explicit_dir is not None else source_root
             raise ValueError(f"{raw} is outside {target}")
         candidates_by_abs.append(candidates)
     pkg_dir = explicit_dir
     if pkg_dir is None and candidates_by_abs:
         common = set.intersection(*candidates_by_abs)
         if not common:
-            raise ValueError(f"conflicting package directories for {package}")
+            raise ValueError(f"conflicting package directories for {scope.package}")
         if len(common) > 1:
-            raise ValueError(f"ambiguous package directory for {package}")
+            raise ValueError(f"ambiguous package directory for {scope.package}")
         pkg_dir = next(iter(common))
-    return [
-        root / path.relative_to(pkg_dir) if is_abs and pkg_dir is not None else path
+    resolved = [
+        scope.root / path.relative_to(pkg_dir) if is_abs and pkg_dir is not None else path
         for _, path, is_abs in parsed
     ]
+    for path in resolved:
+        validate_ts_scope(path, scope)
+    validate_ts_no_collisions(resolved)
+    return resolved
 
 
 def ts_file(path: PurePosixPath, record: object) -> dict:
@@ -357,23 +412,18 @@ def ts_rows(package: str, data: dict, package_root: str | None = None) -> dict:
     Keys other than the report's own total are files; that total must equal the sum of its files.
     """
     registry = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["typescript"]
-    if package not in registry:
+    if package not in registry or TS_ROOT_KEY not in registry[package]:
         raise ValueError(f"unknown TypeScript package {package}")
     spec = registry[package]
     if not isinstance(data, dict) or TS_TOTAL not in data:
         raise ValueError("expected a vitest json-summary report with a total entry")
     entries = [(raw, record) for raw, record in data.items() if raw != TS_TOTAL]
     resolved = resolve_ts_paths(
-        package,
         [raw for raw, _ in entries],
-        PurePosixPath(spec["root"]),
-        PurePosixPath(spec["source"]),
+        TsPackageScope.from_spec(package, spec),
         package_root,
     )
     files = [ts_file(path, record) for path, (_, record) in zip(resolved, entries, strict=True)]
-    paths = [file["path"] for file in files]
-    if len(set(paths)) != len(paths):
-        raise ValueError("duplicate file path in the report")
     result = None
     if files:
         result = {key: sum(file[key] for file in files) for key in COUNT_KEYS}
