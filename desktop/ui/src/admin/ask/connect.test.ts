@@ -84,6 +84,45 @@ describe("production Ask ports (connect.ts)", () => {
     expect(seen[2]).toMatchObject({ type: "admin/run", action: "node.user.remove", node: NODE, ask: TICKET, confirm: "ana" });
   });
 
+  // The revocation (finding 6 of the #1943 review): seen at the page's own send, not at the adapter.
+  it("an explicit Discard names its review to the primary, before and after a ticket, and waits for the answer", async () => {
+    let acknowledge: Reply = { status: 200, body: { cancelled: true, state: "cancelled" } };
+    const { seen, ports } = await connect(() => acknowledge);
+    const actions = ports.actions!;
+    const held = { ticket: TICKET, target: { id: NODE, name: "studio" }, risk: "danger" as const };
+    const review = "rv-0123456789abcdef";
+    await actions.discard!(review, true);
+    await actions.discard!(review);
+    await actions.cancel!(held, review);
+    await actions.cancel!(held);
+    expect(seen).toEqual([
+      { type: "admin/v1/askCancel", review, intent: true },
+      { type: "admin/v1/askCancel", review },
+      { type: "admin/v1/askCancel", review, ticket: TICKET, intent: true },
+      { type: "admin/v1/askCancel", ticket: TICKET },
+    ]);
+    acknowledge = { status: 200, body: { cancelled: false, state: "used" } };
+    await expect(actions.discard!(review, true)).rejects.toMatchObject({ state: "used" });
+    await expect(actions.cancel!(held, review)).rejects.toMatchObject({ state: "used" });
+  });
+
+  it("a Discard sends nothing to an advisor node and is not reported done when the mode cannot be read", async () => {
+    let nodes: Reply = { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: "acting" } };
+    const seen: Message[] = [];
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") return nodes;
+      if (message.type === "admin/catalogue") return { status: 200, body: { actions: {} } };
+      seen.push(message);
+      return { status: 200, body: { cancelled: true, state: "cancelled" } };
+    }, true);
+    const actions = connectAsk(transport).actions!;
+    nodes = { status: 500, body: {} };
+    await expect(actions.discard!("rv-0123456789abcdef", true)).rejects.toBeInstanceOf(AskModeUnknownError);
+    nodes = { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: "advisor" } };
+    await actions.discard!("rv-0123456789abcdef", true);
+    expect(seen).toEqual([]);
+  });
+
   it("reads the reference page by page and hands a busy model's Retry-After to the box", async () => {
     const { seen, ports } = await connect(message => {
       if (message.type === "admin/v1/adminReference") return { status: 200, body: { summary: "", items: [
