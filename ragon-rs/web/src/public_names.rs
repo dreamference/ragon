@@ -136,6 +136,9 @@ pub(crate) struct LiveNames {
     primary: String,
     legacy_primary: std::sync::atomic::AtomicBool,
     staging: bool,
+    /// What TLS serves behind the public checks: built once at start, so sessions and lockouts
+    /// live as long as the page, not as long as one refresh.
+    front: Router,
     state: std::sync::RwLock<LiveRoutes>,
 }
 
@@ -147,9 +150,9 @@ struct LiveRoutes {
 }
 
 impl LiveNames {
-    pub(crate) fn open(root: PathBuf, primary: &str, staging: bool) -> Arc<Self> {
+    pub(crate) fn open(root: PathBuf, primary: &str, staging: bool, front: Router) -> Arc<Self> {
         let names = Arc::new(Self {
-            root, primary: primary.to_owned(), staging,
+            root, primary: primary.to_owned(), staging, front,
             legacy_primary: std::sync::atomic::AtomicBool::new(true),
             state: std::sync::RwLock::new(LiveRoutes {
                 stores: BTreeMap::new(), https: Router::new(), http: Router::new(),
@@ -197,7 +200,7 @@ impl LiveNames {
         }
         let names: Vec<String> = stores.keys().cloned().collect();
         let configs = names.iter().filter_map(|name| PublicConfig::new(name, !self.staging)).collect();
-        let https = crate::public::public_router_names(configs, crate::public::deny_router())
+        let https = crate::public::public_router_names(configs, self.front.clone())
             .unwrap_or_else(|| Router::new().fallback(|| async { StatusCode::FORBIDDEN }));
         let http = challenge_router_names_pending(&names, self.root.join("acme-challenge"), Some(self.root.join("acme-pending")))
             .expect("validated host names and a pending directory");

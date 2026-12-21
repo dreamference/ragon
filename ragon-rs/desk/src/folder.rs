@@ -162,20 +162,24 @@ mod tests {
         assert_eq!(FolderView::parse("Files"), None);
     }
 
-    /// The list is the window's: `PROJECT_FILES` in `desktop/ui/src/desk.ts`.
+    /// The window opens every folder in the Work view and only the header switch changes it
+    /// (`folderViewMode` in `desktop/ui/src/desk.ts`); the launcher's `--view` override is the same
+    /// choice, so a saved `files` or `code` always wins over the folder's contents.
     #[test]
-    fn the_list_is_the_one_the_window_uses() {
+    fn the_window_and_the_launcher_agree_on_the_explicit_view_override() {
+        let code = folder_with(&["Cargo.toml", "a.docx"]);
+        let docs = folder_with(&["a.docx"]);
+        assert_eq!(FolderView::parse("files"), Some(FolderView::Files));
+        assert!(is_desk_folder(code.path(), Some(FolderView::Files)));
+        assert!(!is_desk_folder(docs.path(), Some(FolderView::Code)));
+        // Without a choice the folder's own files decide (the launcher's PATH rule).
+        assert!(is_desk_folder(docs.path(), None));
+        assert!(!is_desk_folder(code.path(), None));
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/ui/src/desk.ts");
-        let Ok(text) = fs::read_to_string(source) else {
-            // A release export has no desktop sources; the checkout runs the comparison.
-            return;
-        };
-        // The window no longer carries a copy of the list (it opens every folder in the Work view);
-        // when it does not, there is nothing to compare.
-        let Some(block) = text.split("export const PROJECT_FILES = [").nth(1).and_then(|rest| rest.split("] as const").next()) else {
-            return;
-        };
-        let window: Vec<&str> = block.lines().filter_map(|line| line.trim().strip_prefix('"')?.split('"').next()).collect();
-        assert_eq!(window, PROJECT_FILES.to_vec());
+        if let Ok(text) = fs::read_to_string(source) {
+            // The window's side of the boundary: the saved choice is the only thing that switches it.
+            assert!(text.contains("export function folderViewMode"));
+            assert!(text.contains("picked === \"code\" || picked === \"files\""));
+        }
     }
 }

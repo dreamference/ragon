@@ -49,8 +49,18 @@ describe("credentials stay in the main process", () => {
     expect(imports.sort()).toEqual(["./api", "./theme", "electron"]);
     expect(fs.readFileSync(path.join(ROOT, "src", "theme.ts"), "utf8")).not.toMatch(/^import /m);
   });
+});
 
-  it("are not in the built bundles, the main process's included", { skip: !fs.existsSync(PRELOAD_BUNDLE) }, () => {
+// The built bundles exist only after `npm run package`/`make`, so `npm test` leaves this out (a skipped
+// test reads as green) and `npm run test:bundles` (vitest.bundles.config.ts, RAGON_TEST_BUNDLES=1)
+// runs it after the build: there a missing bundle FAILS, it never skips.
+describe.skipIf(process.env.RAGON_TEST_BUNDLES !== "1")("credentials stay out of the built bundles", () => {
+  it("the preload, the main process and the renderer were built", () => {
+    for (const bundle of [PRELOAD_BUNDLE, MAIN_BUNDLE]) expect(fs.existsSync(bundle), `${path.relative(ROOT, bundle)} is missing: run npm run package first`).toBe(true);
+    expect(filesUnder(RENDERER_BUNDLE).length, `${path.relative(ROOT, RENDERER_BUNDLE)} is empty: run npm run package first`).toBeGreaterThan(0);
+  });
+
+  it("are not in the built bundles, the main process's included", () => {
     const bundles = [PRELOAD_BUNDLE, MAIN_BUNDLE, ...filesUnder(RENDERER_BUNDLE)];
     expect(bundles.length).toBeGreaterThan(2);
     // Only main may contain the pinned Admin web login endpoint. All other markers remain forbidden.

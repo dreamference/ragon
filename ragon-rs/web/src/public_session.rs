@@ -83,6 +83,8 @@ pub struct View {
 struct Entry {
     view: View,
     tokens: Tokens,
+    /// When the primary last confirmed the session (PW-31; `public_signin::Upstream`).
+    checked: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,7 +229,7 @@ impl Store {
             last_seen: now,
             csrf: random_hex(32),
         };
-        self.sessions.insert(key, Entry { view: view.clone(), tokens: new.tokens });
+        self.sessions.insert(key, Entry { view: view.clone(), tokens: new.tokens, checked: now });
         Ok((id, view))
     }
 
@@ -252,9 +254,44 @@ impl Store {
         Some(e.view.clone())
     }
 
+    /// The live session with this store key, its idle time NOT restarted: what an open WebSocket's
+    /// check reads, so a socket alone never keeps a session past its idle timeout. A session past a
+    /// lifetime is ended (its tokens queued for revocation) and None returned.
+    pub fn live(&mut self, key: &str, now: u64) -> Option<View> {
+        let now = self.tick(now);
+        let dead = self.over(&self.sessions.get(key)?.view, now);
+        if dead {
+            self.drop_key(key);
+            return None;
+        }
+        self.sessions.get(key).map(|e| e.view.clone())
+    }
+
     /// The node-side access token of a live session, for the requests the node makes for it.
     pub fn access_token(&self, key: &str) -> Option<&str> {
         self.sessions.get(key).map(|e| e.tokens.access.as_str())
+    }
+
+    /// The token set of the session with this store key.
+    pub fn tokens(&self, key: &str) -> Option<Tokens> {
+        self.sessions.get(key).map(|e| e.tokens.clone())
+    }
+
+    /// Whether a session with this store key is live in the store.
+    pub fn has(&self, key: &str) -> bool {
+        self.sessions.contains_key(key)
+    }
+
+    /// The primary confirmed the session now, with a renewed token set when it gave one. The
+    /// replaced set is not revoked: the primary rotated it away.
+    pub fn upstream_seen(&mut self, key: &str, now: u64, renewed: Option<Tokens>) {
+        let now = self.tick(now);
+        if let Some(e) = self.sessions.get_mut(key) {
+            e.checked = now;
+            if let Some(t) = renewed {
+                e.tokens = t;
+            }
+        }
     }
 
     /// Ends the session with this store key; true if there was one.

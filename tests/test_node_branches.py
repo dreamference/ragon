@@ -807,6 +807,10 @@ def test_model_sync_accounts_for_the_actual_tar_payload(monkeypatch, tmp_path, c
 # -- askpass: the failing reads of `ask`
 
 
+@pytest.mark.skipif(
+    not hasattr(__import__("socket"), "AF_UNIX"),
+    reason="the fleet askpass talks over a Unix-domain socket, which this Python does not have",
+)
 def test_askpass_ask_fails_without_its_variables_or_a_socket(monkeypatch, capsys, tmp_path):
     from dreamference.node import fleet_askpass as mod
 
@@ -820,6 +824,10 @@ def test_askpass_ask_fails_without_its_variables_or_a_socket(monkeypatch, capsys
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.skipif(
+    not hasattr(__import__("socket"), "AF_UNIX"),
+    reason="the fleet askpass talks over a Unix-domain socket, which this Python does not have",
+)
 def test_askpass_ask_fails_on_an_empty_reply(monkeypatch, capsys, tmp_path):
     import socket
     import threading

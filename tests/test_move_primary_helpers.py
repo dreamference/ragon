@@ -8,6 +8,7 @@ restore that skips an unchanged file, the JWT public half and the forced command
 from __future__ import annotations
 
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,9 @@ import pytest
 from dreamference.node import move_primary as mp
 from dreamference.node.fleet_hub_fetch import FleetHubFetch
 from dreamference.node.move_primary import MovePrimary
+
+# NTFS has no POSIX mode bits (chmod only toggles read-only), so mode asserts are POSIX-only.
+POSIX = sys.platform != "win32"
 
 
 def test_large_request_gate_checks_size_ascii_and_structure() -> None:
@@ -53,7 +57,8 @@ def test_sqlite_copy_keeps_the_targets_inode_and_sets_its_mode(tmp_path: Path) -
     inode = target.stat().st_ino
     MovePrimary.sqlite_copy(src, target, 0o600)
     assert target.stat().st_ino == inode
-    assert target.stat().st_mode & 0o777 == 0o600
+    if POSIX:
+        assert target.stat().st_mode & 0o777 == 0o600
     with sqlite3.connect(target) as db:
         assert db.execute("select v from t").fetchall() == [(7,)]
 
@@ -64,7 +69,8 @@ def test_sqlite_copy_creates_missing_parent_folders(tmp_path: Path) -> None:
     target = tmp_path / "a" / "b" / "dst.db"
     MovePrimary.sqlite_copy(src, target, 0o640)
     assert target.exists()
-    assert target.stat().st_mode & 0o777 == 0o640
+    if POSIX:
+        assert target.stat().st_mode & 0o777 == 0o640
 
 
 def test_restore_file_leaves_an_equal_file_alone_and_rewrites_a_changed_one(
@@ -86,7 +92,8 @@ def test_restore_file_leaves_an_equal_file_alone_and_rewrites_a_changed_one(
     assert path.read_bytes() == b"new"
     path.chmod(0o644)
     MovePrimary.restore_file("note", path, folder)
-    assert path.stat().st_mode & 0o777 == 0o600
+    if POSIX:
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_restore_file_defaults_an_empty_mode_file_to_600(tmp_path: Path) -> None:
@@ -97,7 +104,8 @@ def test_restore_file_defaults_an_empty_mode_file_to_600(tmp_path: Path) -> None
     path = tmp_path / "out" / "note"
     MovePrimary.restore_file("note", path, folder)
     assert path.read_bytes() == b"x"
-    assert path.stat().st_mode & 0o777 == 0o600
+    if POSIX:
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_jwt_public_is_empty_without_a_key_and_pem_with_one(tmp_path: Path) -> None:
@@ -138,3 +146,50 @@ def test_forced_command_names_a_read_only_rrsync_on_the_folder() -> None:
 )
 def test_forced_command_refuses_a_path_that_is_not_plain(rrsync, hub, folder) -> None:
     assert FleetHubFetch.forced_command(rrsync, hub, folder) is None
+
+
+def test_mode_holds_compares_the_mode_bits_on_posix(tmp_path: Path) -> None:
+    path = tmp_path / "f"
+    path.write_bytes(b"x")
+    path.chmod(0o600)
+    if POSIX:
+        assert MovePrimary.mode_holds(path, 0o600, private=True)
+        assert not MovePrimary.mode_holds(path, 0o640, private=True)
+
+
+def _open_up(path: Path) -> None:
+    """Makes `path` readable by others: a Users read ACL on Windows, 0644/0755 on POSIX."""
+    from dreamference.node.service_key import set_windows_acl
+
+    set_windows_acl(path, private=False)
+    if POSIX:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def test_a_restored_secret_is_private_after_replacement_and_after_an_equal_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real snapshot-to-restore flow into a readable parent folder (NTFS records 0666)."""
+    from dreamference.node.service_key import is_private_path
+
+    live = tmp_path / "live" / "signing-key"
+    live.parent.mkdir()
+    _open_up(live.parent)  # a staged replacement inherits this readable parent ACL
+    live.write_bytes(b"sk-ragon-secret")
+    _open_up(live)  # NTFS: readable ACL and a recorded 0666; POSIX records the real 0600 below
+    if POSIX:
+        live.chmod(0o600)
+    monkeypatch.setattr(MovePrimary, "paths", classmethod(lambda cls: {"signingKey": live}))
+    monkeypatch.setattr(MovePrimary, "copy_dir", classmethod(lambda cls, _i: tmp_path / "copy"))
+    inputs = {"move": "m1", "files": ["signingKey"]}
+    MovePrimary.node_snapshot(inputs)
+    if not POSIX:
+        assert (tmp_path / "copy" / "signingKey.mode").read_text() in {"666", "444"}
+    live.write_bytes(b"changed")
+    _open_up(live)
+    MovePrimary.node_restore(inputs)  # different bytes: a replacement
+    assert live.read_bytes() == b"sk-ragon-secret"
+    assert is_private_path(live)
+    _open_up(live)
+    MovePrimary.node_restore(inputs)  # equal bytes, readable file: must be repaired
+    assert is_private_path(live)

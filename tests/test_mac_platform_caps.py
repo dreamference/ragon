@@ -6,7 +6,6 @@ from dreamference.chat.mac_cap_error import CapError
 from dreamference.chat.mac_platform_caps import (
     DEFAULT_CAPS,
     GIB,
-    MAX_CAP_BYTES,
     PlatformCaps,
 )
 
@@ -29,9 +28,10 @@ def test_a_cap_overrides_only_its_sidecar_and_total_sums_all_three() -> None:
 
 
 def test_the_upper_bound_is_inclusive() -> None:
-    assert PlatformCaps.parse(entry({"speech": MAX_CAP_BYTES})).limits["speech"] == MAX_CAP_BYTES
+    limit = 16 * 1024**3
+    assert PlatformCaps.parse(entry({"speech": limit})).limits["speech"] == limit
     with pytest.raises(CapError):
-        PlatformCaps.parse(entry({"speech": MAX_CAP_BYTES + 1}))
+        PlatformCaps.parse(entry({"speech": limit + 1}))
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, False, 1.5, "1024", None])

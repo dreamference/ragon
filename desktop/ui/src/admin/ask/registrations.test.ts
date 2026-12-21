@@ -25,6 +25,7 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../ActionForm.tsx", "value={proof}"],
   ["../ActionForm.tsx", "type={accounts ? \"password\" : \"text\"}"], // the proof field, uncontrolled so a password never reaches markup
   ["../ActionForm.tsx", "value={typed}"],
+  ["../ActionForm.tsx", "value={name}"], // the typed node name of a protection switched off (owner Q76b)
   // The read-only field shows a one-time value for a hand copy after the clipboard refused it.
   ["../ActionForm.tsx", "aria-label={en.manualCopyLabel(label)}"],
   // The first-run wizard is the shell's overlay, not a page of the fleet: nothing navigates into it.
