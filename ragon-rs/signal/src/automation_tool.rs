@@ -1301,4 +1301,90 @@ mod tests {
             assert_eq!(parse_automation_confirmation(alias), None, "{alias} must not confirm an automation");
         }
     }
+
+    #[test]
+    fn only_the_automation_tool_in_its_namespace_is_recognised() {
+        assert!(is_automation_tool(None, "automation_update"));
+        assert!(is_automation_tool(Some("codex_app"), "automation_update"));
+        assert!(!is_automation_tool(Some("other_app"), "automation_update"));
+        assert!(!is_automation_tool(Some("codex_app"), "automation_delete"));
+        assert!(!is_automation_tool(None, ""));
+    }
+
+    #[test]
+    fn a_tool_reply_carries_the_flag_and_one_text_item() {
+        let ok = tool_reply(true, "done");
+        assert_eq!(ok["success"], true);
+        assert_eq!(ok["contentItems"], json!([{ "type": "inputText", "text": "done" }]));
+        assert_eq!(tool_reply(false, String::from("no"))["success"], false);
+    }
+
+    #[test]
+    fn generated_ids_are_slugs_with_a_fixed_suffix_and_a_bounded_length() {
+        assert_eq!(generated_id_for_name("Morning Lint"), "morning-lint-000000");
+        assert_eq!(generated_id_for_name("  --Nightly   build!!  "), "nightly-build-000000");
+        assert_eq!(generated_id_for_name("a_b"), "a-b-000000");
+        assert_eq!(generated_id_for_name("!!! ???"), "automation-000000");
+        assert_eq!(generated_id_for_name(""), "automation-000000");
+        assert_eq!(generated_id_for_name("日本語"), "automation-000000");
+        let long = generated_id_for_name(&"x".repeat(500));
+        assert_eq!(long.len(), MAX_SLUG_LEN + "-000000".len());
+        assert!(validate_id(&long).is_ok(), "{long}");
+        let dashed = generated_id_for_name(&format!("{} tail", "y".repeat(MAX_SLUG_LEN - 1)));
+        assert!(!dashed.contains("--") && !dashed.ends_with("-000000-000000"), "{dashed}");
+        assert!(validate_id(&dashed).is_ok(), "{dashed}");
+    }
+
+    #[test]
+    fn a_confirmation_code_is_placed_before_the_final_reply_line() {
+        let del = AutomationOp::Delete { id: "morning-lint".to_string() };
+        let plain = phone_question(&del).unwrap();
+        assert_eq!(phone_question_with_code(&del, "").unwrap(), plain);
+        let coded = phone_question_with_code(&del, "ab12").unwrap();
+        assert!(coded.contains("Confirmation code: ab12 (reply YES ab12 or NO ab12"), "{coded}");
+        assert!(coded.ends_with("\n\nReply YES or NO."), "{coded}");
+        assert!(coded.starts_with("Delete scheduled automation `morning-lint`?"), "{coded}");
+        let view = AutomationOp::View { id: None };
+        assert_eq!(phone_question_with_code(&view, "ab12"), None);
+        assert_eq!(phone_question(&view), None);
+    }
+
+    #[test]
+    fn the_view_response_lists_everything_or_one_automation_or_says_why_not() {
+        let body = json!({"automations": [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}]});
+        let all = format_view_response(&body, None).unwrap();
+        assert!(all.contains("\"a\"") && all.contains("\"b\""), "{all}");
+        let one = format_view_response(&body, Some("b")).unwrap();
+        assert!(one.contains("\"name\": \"B\"") && !one.contains("\"a\""), "{one}");
+        assert_eq!(format_view_response(&body, Some("zzz")).unwrap_err(), "not found: zzz");
+        assert!(format_view_response(&json!({"other": []}), None).is_err());
+        assert!(format_view_response(&json!({"automations": "x"}), Some("a")).is_err());
+    }
+
+    #[test]
+    fn a_confirmed_mutation_maps_to_one_method_and_path_and_a_view_sends_nothing() {
+        let body = json!({"name": "N"});
+        let create = AutomationOp::Create {
+            body: body.clone(),
+            summary: CreateSummary {
+                name: "N".into(),
+                kind: "cron".into(),
+                status: "ACTIVE".into(),
+                rrule: "FREQ=DAILY".into(),
+                prompt: "p".into(),
+                cwds: vec![],
+                run_in: None,
+            },
+        };
+        assert_eq!(mutation_request(&create), Some(("POST", "/api/automations".to_string(), Some(body.clone()))));
+        let update = AutomationOp::Update {
+            id: "x-1".to_string(),
+            body: body.clone(),
+            summary: UpdateSummary { id: "x-1".into(), changed: vec![] },
+        };
+        assert_eq!(mutation_request(&update), Some(("PATCH", "/api/automations/x-1".to_string(), Some(body))));
+        let delete = AutomationOp::Delete { id: "x-1".to_string() };
+        assert_eq!(mutation_request(&delete), Some(("DELETE", "/api/automations/x-1".to_string(), None)));
+        assert_eq!(mutation_request(&AutomationOp::View { id: Some("x-1".to_string()) }), None);
+    }
 }
