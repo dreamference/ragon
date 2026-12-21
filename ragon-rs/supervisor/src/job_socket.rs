@@ -78,13 +78,14 @@ impl Wake {
         self.cvar.notify_all();
     }
 
-    pub fn wait_timeout(&self, timeout: Duration) {
+    /// Waits up to `timeout`; true when a [`Wake::notify`] came (before or during the wait).
+    pub fn wait_timeout(&self, timeout: Duration) -> bool {
         let mut pending = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !*pending {
             let (guard, _) = self.cvar.wait_timeout(pending, timeout).unwrap_or_else(|e| e.into_inner());
             pending = guard;
         }
-        *pending = false;
+        std::mem::take(&mut *pending)
     }
 }
 
