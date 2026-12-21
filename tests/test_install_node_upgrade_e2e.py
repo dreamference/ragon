@@ -9,6 +9,7 @@ checksum and signature checks, the venv and pip are the shipped ones.
 """
 
 import base64
+import io
 import hashlib
 import subprocess
 import sys
@@ -56,11 +57,11 @@ def _wheel(version: str) -> bytes:
         record.append(f"{name},sha256={digest.decode()},{len(text.encode())}")
     record.append(f"{dist}/RECORD,,")
     files[f"{dist}/RECORD"] = "\n".join(record) + "\n"
-    path = Path(__import__("tempfile").mkdtemp()) / "w.whl"
-    with zipfile.ZipFile(path, "w") as archive:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
         for name, text in files.items():
             archive.writestr(name, text)
-    return path.read_bytes()
+    return buffer.getvalue()
 
 
 def _bundle(root: Path, version: str, *, tamper: bool = False) -> Path:

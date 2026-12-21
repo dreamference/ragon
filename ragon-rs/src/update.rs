@@ -634,11 +634,13 @@ struct ReleaseSource {
     install_dir: Option<PathBuf>,
     extra_keys: Vec<[u8; 32]>,
     offer_prerelease: bool,
+    /// The release this process counts as running; production passes its own build's.
+    running: Option<&'static str>,
 }
 
 impl ReleaseSource {
     fn github() -> Self {
-        Self { api: GITHUB_API.to_string(), install_dir: None, extra_keys: Vec::new(), offer_prerelease: false }
+        Self { api: GITHUB_API.to_string(), install_dir: None, extra_keys: Vec::new(), offer_prerelease: false, running: RAGON_VERSION }
     }
 }
 
@@ -730,7 +732,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
     let sibling_missing = runner_missing || cli_missing || mirror_missing;
-    let version_decision = decide(RAGON_VERSION, latest);
+    let version_decision = decide(source.running, latest);
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
@@ -752,7 +754,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
             false
         }
         Decision::Install => {
-            match RAGON_VERSION {
+            match source.running {
                 Some(current) => println!("⬆️  Updating Ragon {current} → {latest}"),
                 None => println!("⬆️  This ragon was built from source; installing release {latest}"),
             }
@@ -965,7 +967,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
         return node_result;
     }
     if let Err(error) = install_binaries_async(
-        install_dir, &exe_name, latest, RAGON_VERSION, binaries,
+        install_dir, &exe_name, latest, source.running, binaries,
     )
     .await
     {

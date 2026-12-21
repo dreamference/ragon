@@ -105,6 +105,7 @@ fn update(release: &Served, bin: &Path, signer: &SigningKey, offer_prerelease: b
         install_dir: Some(bin.to_path_buf()),
         extra_keys: parse_keys_for_test(signer),
         offer_prerelease,
+        running: Some(OLD),
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
