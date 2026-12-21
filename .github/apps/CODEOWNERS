@@ -841,3 +841,8 @@
 /tests/enterprise_signin_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_mac_platform_caps_parse.py            @dreamference/quality
 /tests/test_remote_public_web_settings_edges.py   @dreamference/quality
+
+/scripts/coverage.py                        @dreamference/quality
+/tests/coverage/components.toml             @dreamference/quality
+/tests/test_component_coverage.py           @dreamference/quality
+/tests/coverage/python_branch.json          @dreamference/quality
