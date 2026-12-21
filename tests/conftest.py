@@ -565,28 +565,304 @@ def _throwaway_keycloak(request, argv) -> bool:
     return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
 
 
+from dreamference.remote.remote_settings import (  # noqa: E402
+    SERVER_IMAGE as THROWAWAY_OVERLAY_SERVER_IMAGE,
+)
+
 # The throwaway overlay of tests/test_remote_overlay_live.py: a test marked `overlay_containers`, run
-# only when RAGON_OVERLAY_LIVE=1, may build its own peer image and run, remove, exec into and copy
-# into containers (and make networks) of its own name, never the node's `dreamference-remote`.
+# only when RAGON_OVERLAY_LIVE=1, may build and remove its own run-scoped peer image and run, remove,
+# exec into and copy into containers (and make networks) of its own name, never `dreamference-remote`.
 OVERLAY_CONTAINER_MARK: str = "overlay_containers"
+OVERLAY_LIVE_ENV: str = "RAGON_OVERLAY_LIVE"
 THROWAWAY_OVERLAY_PREFIX: str = "ragon-overlay-test-"
-THROWAWAY_OVERLAY_IMAGE: str = "ragon-test/overlay-peer:"
+THROWAWAY_OVERLAY_IMAGE_PREFIX: str = "ragon-test/overlay-peer:ragon-overlay-test-"
 THROWAWAY_OVERLAY_SUBNET: str = "172.31.231.0/24"
+THROWAWAY_OVERLAY_SERVER_ADDRESS: str = "172.31.231.10"
+THROWAWAY_OVERLAY_SERVER_PORT: int = 443
+
+
+def _overlay_live_enabled(request) -> bool:
+    return (
+        os.environ.get(OVERLAY_LIVE_ENV) == "1"
+        and request.node.get_closest_marker(OVERLAY_CONTAINER_MARK) is not None
+    )
+
+
+def _overlay_owned_name(value: str) -> bool:
+    return (
+        bool(value)
+        and value.startswith(THROWAWAY_OVERLAY_PREFIX)
+        and len(value) > len(THROWAWAY_OVERLAY_PREFIX)
+        and all(ch.isalnum() or ch == "-" for ch in value)
+    )
+
+
+def _overlay_owned_image(value: str) -> bool:
+    suffix = value[len(THROWAWAY_OVERLAY_IMAGE_PREFIX) :]
+    return (
+        value.startswith(THROWAWAY_OVERLAY_IMAGE_PREFIX)
+        and bool(suffix)
+        and all(ch.isalnum() or ch == "-" for ch in suffix)
+    )
+
+
+def _under_isolated_test_home(path_text: str) -> bool:
+    home_env = os.environ.get("HOME", "")
+    if not home_env or not path_text:
+        return False
+    test_home = Path(home_env).resolve()
+    real_home = Path(REAL_HOME).resolve()
+    if test_home == real_home:
+        return False
+    candidate = Path(path_text).resolve()
+    return candidate == test_home or test_home in candidate.parents
+
+
+def _overlay_allowed_volume(spec: str) -> bool:
+    parts = spec.split(":")
+    if len(parts) not in (2, 3):
+        return False
+    src, dst = parts[0], parts[1]
+    mode = parts[2] if len(parts) == 3 else "rw"
+    if not src.startswith("/") or not dst.startswith("/") or dst == "/":
+        return False
+    if _under_isolated_test_home(src) and mode in ("rw", "ro"):
+        return True
+    repo_root = Path(__file__).resolve().parents[1]
+    return mode == "ro" and Path(src).resolve() == repo_root
+
+
+def _overlay_allowed_cp(src: str, dst: str) -> bool:
+    def split_container(endpoint: str) -> tuple[str, str] | None:
+        if ":" not in endpoint or endpoint.startswith(("/", ".")):
+            return None
+        container, _, path = endpoint.partition(":")
+        return (container, path)
+
+    src_c, dst_c = split_container(src), split_container(dst)
+    if (src_c is None) == (dst_c is None):
+        return False
+    if dst_c is not None:
+        container, container_path = dst_c
+        if not (_overlay_owned_name(container) and container_path.startswith("/")):
+            return False
+        if _under_isolated_test_home(src):
+            return True
+        return container_path == "/usr/local/bin/ragon" and Path(src).name == "ragon"
+    assert src_c is not None
+    container, container_path = src_c
+    return (
+        _overlay_owned_name(container)
+        and container_path.startswith("/")
+        and _under_isolated_test_home(dst)
+    )
+
+
+OVERLAY_RUN_BOOL_FLAGS: frozenset[str] = frozenset(
+    {"-d", "--detach", "--rm", "-i", "--interactive"}
+)
+OVERLAY_RUN_PASSTHROUGH_FLAGS: frozenset[str] = frozenset(
+    {
+        "-e",
+        "--env",
+        "--memory",
+        "--memory-swap",
+        "--log-driver",
+        "--log-opt",
+        "--ulimit",
+        "--label",
+    }
+)
+
+
+def _overlay_in_subnet(addr: str) -> bool:
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(addr) in ipaddress.ip_network(THROWAWAY_OVERLAY_SUBNET)
+    except ValueError:
+        return False
+
+
+def _overlay_valid_add_host(val: str) -> bool:
+    host, sep, addr = val.partition(":")
+    return bool(host and sep) and _overlay_in_subnet(addr)
+
+
+def _overlay_check_run_kv(flag: str, val: str, seen: dict[str, str]) -> bool:
+    if flag == "--name":
+        seen["name"] = val
+        return _overlay_owned_name(val)
+    if flag == "--network":
+        seen["network"] = val
+        return val == "none" or _overlay_owned_name(val)
+    validators = {
+        "--hostname": lambda v: bool(v) and all(ch.isalnum() or ch == "-" for ch in v),
+        "--add-host": _overlay_valid_add_host,
+        "--cap-add": lambda v: v == "NET_ADMIN",
+        "--device": lambda v: v == "/dev/net/tun",
+        "--ip": _overlay_in_subnet,
+        "-v": _overlay_allowed_volume,
+        "--volume": _overlay_allowed_volume,
+        "--restart": lambda v: v in ("no", "unless-stopped"),
+    }
+    if flag in validators:
+        return validators[flag](val)
+    return flag in OVERLAY_RUN_PASSTHROUGH_FLAGS and bool(val)
+
+
+def _overlay_allowed_run(args: list[str]) -> bool:
+    seen: dict[str, str] = {}
+    idx = 0
+    while idx < len(args) and args[idx].startswith("-"):
+        token = args[idx]
+        if token in OVERLAY_RUN_BOOL_FLAGS:
+            idx += 1
+            continue
+        flag, eq, inline_val = token.partition("=")
+        if not eq and idx + 1 >= len(args):
+            return False
+        val = inline_val if eq else args[idx + 1]
+        idx += 1 if eq else 2
+        if not _overlay_check_run_kv(flag, val, seen):
+            return False
+    if idx >= len(args) or "name" not in seen or "network" not in seen:
+        return False
+    image = args[idx]
+    return image == THROWAWAY_OVERLAY_SERVER_IMAGE or _overlay_owned_image(image)
+
+
+def _overlay_allowed_targets(args: list[str], allowed_flags: set[str], check_target) -> bool:
+    targets = [t for t in args if t not in allowed_flags]
+    return bool(targets) and all(not t.startswith("-") and check_target(t) for t in targets)
+
+
+def _overlay_allowed_build(rest: list[str]) -> bool:
+    tags: list[str] = []
+    contexts: list[str] = []
+    idx = 0
+    while idx < len(rest):
+        token = rest[idx]
+        if token in ("-q", "--quiet"):
+            idx += 1
+        elif token in ("-t", "--tag") and idx + 1 < len(rest):
+            tags.append(rest[idx + 1])
+            idx += 2
+        elif token.startswith("--tag="):
+            tags.append(token.split("=", 1)[1])
+            idx += 1
+        elif token == "-":
+            contexts.append(token)
+            idx += 1
+        else:
+            return False
+    return bool(tags) and all(_overlay_owned_image(t) for t in tags) and contexts == ["-"]
+
+
+def _overlay_allowed_network_create(args: list[str]) -> bool:
+    internal = False
+    subnet: str | None = None
+    names: list[str] = []
+    idx = 0
+    while idx < len(args):
+        token = args[idx]
+        if token == "--internal":
+            internal = True
+            idx += 1
+        elif token == "--subnet" and idx + 1 < len(args):
+            subnet = args[idx + 1]
+            idx += 2
+        elif token.startswith("--subnet="):
+            subnet = token.split("=", 1)[1]
+            idx += 1
+        elif token.startswith("-"):
+            return False
+        else:
+            names.append(token)
+            idx += 1
+    return (
+        internal
+        and subnet == THROWAWAY_OVERLAY_SUBNET
+        and len(names) == 1
+        and _overlay_owned_name(names[0])
+    )
+
+
+def _overlay_allowed_network(rest: list[str]) -> bool:
+    if rest[:1] == ["create"]:
+        return _overlay_allowed_network_create(rest[1:])
+    if rest[:1] == ["rm"]:
+        return _overlay_allowed_targets(rest[1:], {"-f", "--force"}, _overlay_owned_name)
+    return False
+
+
+def _overlay_allowed_logs(rest: list[str]) -> bool:
+    names: list[str] = []
+    idx = 0
+    while idx < len(rest):
+        token = rest[idx]
+        if token == "--tail" and idx + 1 < len(rest):
+            idx += 2
+        elif token.startswith("--tail="):
+            idx += 1
+        elif token.startswith("-") or not _overlay_owned_name(token):
+            return False
+        else:
+            names.append(token)
+            idx += 1
+    return len(names) == 1
+
+
+def _overlay_allowed_exec(rest: list[str]) -> bool:
+    idx = 0
+    while idx < len(rest) and rest[idx].startswith("-"):
+        token = rest[idx]
+        if token in ("-i", "--interactive", "-d", "--detach"):
+            idx += 1
+        elif token in ("-e", "--env", "-w", "--workdir", "-u", "--user") and idx + 1 < len(rest):
+            idx += 2
+        elif token.startswith(("--env=", "--workdir=", "--user=")):
+            idx += 1
+        else:
+            return False
+    return idx + 1 < len(rest) and _overlay_owned_name(rest[idx])
+
+
+def _overlay_allowed_cp_cmd(rest: list[str]) -> bool:
+    allowed_flags = {"-L", "--follow-link", "-a", "--archive", "-q", "--quiet"}
+    positionals = [t for t in rest if t not in allowed_flags]
+    return (
+        len(positionals) == 2
+        and all(not t.startswith("-") for t in positionals)
+        and _overlay_allowed_cp(positionals[0], positionals[1])
+    )
 
 
 def _throwaway_overlay(request, argv) -> bool:
-    if not request.node.get_closest_marker(OVERLAY_CONTAINER_MARK) or not isinstance(
-        argv, (list, tuple)
-    ):
+    if not _overlay_live_enabled(request) or not isinstance(argv, (list, tuple)):
         return False
     words = [str(w) for w in argv]
+    if len(words) < 2 or words[1].startswith("-"):
+        return False
     if any(w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words):
         return False
-    if words[1:2] == ["build"]:
-        return any(w.startswith(THROWAWAY_OVERLAY_IMAGE) for w in words)
-    named = any(w.startswith(THROWAWAY_OVERLAY_PREFIX) for w in words)
-    networks = words[1:3] in (["network", "create"], ["network", "rm"])
-    return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["cp"]) or networks)
+    verb, rest = words[1], words[2:]
+    if verb == "image" and rest[:1] == ["rm"]:
+        return _overlay_allowed_targets(rest[1:], {"-f", "--force"}, _overlay_owned_image)
+    handlers = {
+        "build": _overlay_allowed_build,
+        "rmi": lambda r: _overlay_allowed_targets(r, {"-f", "--force"}, _overlay_owned_image),
+        "network": _overlay_allowed_network,
+        "rm": lambda r: _overlay_allowed_targets(
+            r, {"-f", "--force", "-v", "--volumes", "-fv", "-vf"}, _overlay_owned_name
+        ),
+        "logs": _overlay_allowed_logs,
+        "exec": _overlay_allowed_exec,
+        "cp": _overlay_allowed_cp_cmd,
+        "run": _overlay_allowed_run,
+    }
+    handler = handlers.get(verb)
+    return handler(rest) if handler is not None else False
 
 
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)
@@ -663,9 +939,12 @@ def _no_model_server(monkeypatch, request):
                 ip = ipaddress.ip_address(address[0].split("%")[0])
             except ValueError:
                 return  # a name: socket.connect gets resolved addresses, so this is not a connect
-            overlay = request.node.get_closest_marker(OVERLAY_CONTAINER_MARK)
-            if overlay and ip in ipaddress.ip_network(THROWAWAY_OVERLAY_SUBNET):
-                return  # the throwaway overlay's own internal Docker network
+            if (
+                _overlay_live_enabled(request)
+                and ip == ipaddress.ip_address(THROWAWAY_OVERLAY_SERVER_ADDRESS)
+                and port == THROWAWAY_OVERLAY_SERVER_PORT
+            ):
+                return  # the throwaway overlay's own management endpoint
             if not (ip.is_loopback or ip.is_unspecified):
                 raise AssertionError(
                     f"a test tried to connect to {address!r}, off this machine; "
