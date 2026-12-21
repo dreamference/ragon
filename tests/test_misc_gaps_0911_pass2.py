@@ -16,7 +16,9 @@ def as_windows():
         yield
 
 
-@pytest.mark.parametrize("bad", ["", "..", "a/../b", "/abs", "C:/x", "a/b:stream", "\\root", "a\\..\\b"])
+@pytest.mark.parametrize(
+    "bad", ["", "..", "a/../b", "/abs", "C:/x", "a/b:stream", "\\root", "a\\..\\b"]
+)
 def test_windows_parts_refuses_escapes(as_windows, bad) -> None:
     with pytest.raises(ValueError):
         SweBenchScratch.parts(bad)
@@ -65,11 +67,13 @@ def test_windows_open_refuses_a_directory_as_a_file(as_windows, tmp_path: Path) 
 
 
 def test_windows_write_removes_staging_when_the_replace_fails(as_windows, tmp_path: Path) -> None:
-    with mock.patch.object(
-        SweBenchScratch, "_replace_windows", side_effect=PermissionError("locked")
+    with (
+        mock.patch.object(
+            SweBenchScratch, "_replace_windows", side_effect=PermissionError("locked")
+        ),
+        pytest.raises(PermissionError),
     ):
-        with pytest.raises(PermissionError):
-            SweBenchScratch.write_text(tmp_path, "f.txt", "x")
+        SweBenchScratch.write_text(tmp_path, "f.txt", "x")
     assert list(tmp_path.iterdir()) == []
 
 
@@ -97,9 +101,11 @@ def test_windows_replace_unlinks_a_link_target_on_permission_error(tmp_path: Pat
 def test_windows_replace_reraises_for_a_plain_target(tmp_path: Path) -> None:
     staging = tmp_path / "s"
     staging.write_text("x")
-    with mock.patch.object(Path, "replace", side_effect=PermissionError("busy")):
-        with pytest.raises(PermissionError):
-            SweBenchScratch._replace_windows(staging, tmp_path / "plain")
+    with (
+        mock.patch.object(Path, "replace", side_effect=PermissionError("busy")),
+        pytest.raises(PermissionError),
+    ):
+        SweBenchScratch._replace_windows(staging, tmp_path / "plain")
 
 
 def test_windows_files_lists_without_entering_links(as_windows, tmp_path: Path) -> None:
@@ -128,10 +134,11 @@ def test_log_sink_on_windows_closes_before_rotating(tmp_path: Path) -> None:
     sink = LogFileSink(tmp_path, "comp", max_bytes=10)
     (tmp_path / "comp.log").write_text("x" * 20)
     order: list[str] = []
-    with mock.patch.object(os, "name", "nt"), mock.patch.object(
-        LogFileSink, "close", lambda self: order.append("close")
-    ), mock.patch.object(LogFileSink, "_shift", lambda self: order.append("shift")), mock.patch.object(
-        LogFileSink, "_open", lambda self: order.append("open")
+    with (
+        mock.patch.object(os, "name", "nt"),
+        mock.patch.object(LogFileSink, "close", lambda self: order.append("close")),
+        mock.patch.object(LogFileSink, "_shift", lambda self: order.append("shift")),
+        mock.patch.object(LogFileSink, "_open", lambda self: order.append("open")),
     ):
         assert sink.rotate() is True
     assert order == ["close", "shift", "open"]
@@ -141,9 +148,11 @@ def test_log_sink_on_posix_does_not_close_before_shifting(tmp_path: Path) -> Non
     sink = LogFileSink(tmp_path, "comp", max_bytes=10)
     (tmp_path / "comp.log").write_text("x" * 20)
     order: list[str] = []
-    with mock.patch.object(LogFileSink, "close", lambda self: order.append("close")), mock.patch.object(
-        LogFileSink, "_shift", lambda self: order.append("shift")
-    ), mock.patch.object(LogFileSink, "_open", lambda self: order.append("open")):
+    with (
+        mock.patch.object(LogFileSink, "close", lambda self: order.append("close")),
+        mock.patch.object(LogFileSink, "_shift", lambda self: order.append("shift")),
+        mock.patch.object(LogFileSink, "_open", lambda self: order.append("open")),
+    ):
         assert sink.rotate() is True
     assert order == ["shift", "open"]
 
@@ -151,9 +160,10 @@ def test_log_sink_on_posix_does_not_close_before_shifting(tmp_path: Path) -> Non
 def test_log_sink_open_on_windows_uses_the_handle_opener(tmp_path: Path) -> None:
     real = os.open(tmp_path / "w.log", os.O_WRONLY | os.O_CREAT)
     sink = LogFileSink(tmp_path, "comp")
-    with mock.patch.object(os, "name", "nt"), mock.patch.object(
-        LogFileSink, "_open_windows", return_value=real
-    ) as opener:
+    with (
+        mock.patch.object(os, "name", "nt"),
+        mock.patch.object(LogFileSink, "_open_windows", return_value=real) as opener,
+    ):
         sink._open()
     opener.assert_called_once()
     sink.close()
