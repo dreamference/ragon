@@ -959,3 +959,5 @@
 /desktop/electron/src/handoff.ts @dreamference/desktop
 /desktop/electron/src/handoff.test.ts @dreamference/desktop
 /desktop/electron/src/handoff.appserver.test.ts @dreamference/desktop
+/desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
+/desktop/electron/src/real-stub.test.ts         @dreamference/desktop
