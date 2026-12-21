@@ -442,6 +442,56 @@ async fn a_command_approval_is_answered_with_the_protocols_payload() {
     assert_eq!(rig.log.responses.lock().unwrap().len(), 1);
 }
 
+/// The app server's side of the deal: only an accepted decision runs the command; anything
+/// else leaves it alone.
+fn app_server_runs(request_command: &str, response: &Value, marker: &std::path::Path) {
+    if response["decision"] == "accept" {
+        let cwd = marker.parent().unwrap_or(std::path::Path::new("."));
+        std::process::Command::new("sh").arg("-c").arg(request_command).current_dir(cwd).spawn().unwrap().wait().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
+    // Declined: the app server never runs the command.
+    let mut declined = rig("gate-declined", default_script(), false, |_| {});
+    std::fs::create_dir_all(&declined.dir).unwrap();
+    let declined_marker = declined.dir.join("declined-marker.txt");
+    let (declined_id, _, _) = open_approval(
+        &mut declined,
+        "item/commandExecution/requestApproval",
+        json!({ "command": format!("touch {}", declined_marker.display()), "cwd": "/w" }),
+    )
+    .await;
+    declined.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: declined_id.clone(), choice: 1 }).unwrap();
+    assert_eq!(
+        next_settled(&mut declined.telegram).await,
+        Outbound::ApprovalClosed { chat: CHAT.into(), id: declined_id.clone(), outcome: "Declined.".into() }
+    );
+    let (_, response) = declined.log.responses.lock().unwrap().last().unwrap().clone();
+    app_server_runs(&format!("touch {}", declined_marker.display()), &response, &declined_marker);
+    assert!(!declined_marker.exists(), "the declined command must stay unrun");
+
+    // Approved: the app server runs the command.
+    let mut approved = rig("gate-approved", default_script(), false, |_| {});
+    std::fs::create_dir_all(&approved.dir).unwrap();
+    let approved_marker = approved.dir.join("approved-marker.txt");
+    let (approved_id, _, _) = open_approval(
+        &mut approved,
+        "item/commandExecution/requestApproval",
+        json!({ "command": format!("touch {}", approved_marker.display()), "cwd": "/w" }),
+    )
+    .await;
+    approved.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: approved_id.clone(), choice: 0 }).unwrap();
+    assert_eq!(
+        next_settled(&mut approved.telegram).await,
+        Outbound::ApprovalClosed { chat: CHAT.into(), id: approved_id.clone(), outcome: "Approved.".into() }
+    );
+    let (_, response) = approved.log.responses.lock().unwrap().last().unwrap().clone();
+    app_server_runs(&format!("touch {}", approved_marker.display()), &response, &approved_marker);
+    assert!(approved_marker.exists(), "the approved command must run");
+}
+
 #[tokio::test]
 async fn no_declines_by_text_and_silence_declines_in_time() {
     let mut rig = rig("decline", default_script(), false, |config| config.approval_timeout = Duration::from_millis(300));
