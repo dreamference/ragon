@@ -955,4 +955,57 @@ mod tests {
             assert!(matches_project_marker(&name.to_ascii_lowercase()), "{marker}");
         }
     }
+
+    #[test]
+    fn the_word_splitter_joins_quotes_keeps_empty_words_and_refuses_shell_syntax() {
+        let words = |text: &str| split_simple_shell_words(text);
+        assert_eq!(words(""), Some(vec![]));
+        assert_eq!(words("   "), Some(vec![]));
+        assert_eq!(words("a  b\tc"), Some(vec!["a".into(), "b".into(), "c".into()]));
+        assert_eq!(words(r#"a"b c"d"#), Some(vec!["ab cd".into()]));
+        assert_eq!(words("x '' y"), Some(vec!["x".into(), "".into(), "y".into()]));
+        assert_eq!(words(r#"'a "b" c'"#), Some(vec![r#"a "b" c"#.into()]));
+        // Operators are refused even inside quotes; grouping and escapes outside them.
+        for bad in ["a;b", "a&b", "a|b", "a>b", "a<b", "a$b", "a`b", "a\nb", "a\rb", "'a;b'", "\"$HOME\"", "(a)", "{a}", r"a\ b", "'unclosed"] {
+            assert_eq!(words(bad), None, "{bad:?}");
+        }
+        assert_eq!(words("'(a)'"), Some(vec!["(a)".into()]));
+    }
+
+    #[test]
+    fn the_filter_knows_the_program_the_subcommand_and_the_check_argument_count() {
+        for yes in [
+            "ragon desk undo",
+            "RAGON.EXE desk look-hook",
+            "/usr/bin/ragon desk snapshot",
+            r#""C:\x\Ragon.exe" desk undo --task t1"#,
+            "ragon desk check one.docx",
+            "'ragon' 'desk' 'check' 'a b.docx'",
+        ] {
+            assert!(is_unchained_desk_check_or_undo(yes), "{yes:?}");
+        }
+        for no in [
+            "",
+            "ragon",
+            "ragon desk",
+            "ragon desk check",
+            "ragon desk check a.docx b.docx",
+            "ragon desk add numpy",
+            "ragon exec desk undo",
+            "ragon2 desk undo",
+            "xragon.exe desk undo",
+            "ragon desk undo (x)",
+            r"C:\x\ragon.exe desk undo",
+            "ragon desk undo 2>&1",
+        ] {
+            assert!(!is_unchained_desk_check_or_undo(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn the_unavailable_sentence_never_quotes_a_store_error_that_can_carry_a_path() {
+        let text = unavailable_reason(&undo::UndoError::UnsafeFolder("/secret/place".to_string()));
+        assert_eq!(text, "The folder's snapshot store could not be used.");
+        assert!(!text.contains("secret"));
+    }
 }
