@@ -75,11 +75,10 @@ class RequestDeadline:
     def retarget(self, old: socket.socket, new: socket.socket) -> None:
         """Replaces `old` by `new`, the socket that owns its handle after TLS wrapped it."""
         with self._lock:
-            for index, target in enumerate(self._targets):
-                if target is old:
-                    self._targets[index] = new
-                    if self.expired.is_set():
-                        self._shut(self._sockets[index], new)
+            for index in [i for i, target in enumerate(self._targets) if target is old]:
+                self._targets[index] = new
+                if self.expired.is_set():
+                    self._shut(self._sockets[index], new)
 
     def _expire(self) -> None:
         with self._lock:
@@ -150,6 +149,4 @@ def _registering(connection: type[HTTPConnection]) -> type[HTTPConnection]:
             # TLS wrapping handed the raw socket's handle to the wrapper: expiry must close that.
             registered[0].retarget(registered[1], self.sock)
 
-    return type(
-        connection.__name__, (connection,), {"_new_conn": new_conn, "connect": connect}
-    )
+    return type(connection.__name__, (connection,), {"_new_conn": new_conn, "connect": connect})
