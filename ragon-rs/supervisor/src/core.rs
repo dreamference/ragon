@@ -257,6 +257,8 @@ impl<E: Engine, P: Probe> Supervisor<E, P> {
             }
             Err(e) => {
                 self.last_error = Some(format!("start: {e}"));
+                // A start that failed is no exit: the code of the run before it is not this one's.
+                self.last_exit = None;
                 self.schedule_restart(now)
             }
         }

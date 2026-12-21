@@ -15,7 +15,11 @@ def test_sessions_answer_has_the_keys_the_cli_and_its_stub_use(tmp_path: Path) -
     uid = store.db.execute("SELECT user_id FROM users WHERE username = 'ana'").fetchone()[0]
     rows = AccountsOauth.session_list(SimpleNamespace(store=store), {"user_id": uid}, None)
     (row,) = rows
-    assert isinstance(row["id"], int) and row["client_id"] == "ragon-cli" and row["machine"] == "laptop"
+    assert (
+        isinstance(row["id"], int)
+        and row["client_id"] == "ragon-cli"
+        and row["machine"] == "laptop"
+    )
     assert set(row) == {"id", "client_id", "machine", "created", "last_use", "current"}
     commands = (RUST / "src/auth/commands.rs").read_text(encoding="utf-8")
     stub = (RUST / "tests/auth_commands.rs").read_text(encoding="utf-8")

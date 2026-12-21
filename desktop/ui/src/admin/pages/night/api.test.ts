@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AdminTransport } from "../../transport";
-import { mockNight, move, transportNight, WINDOW, type NightStatus } from "./api";
+import { move, transportNight, WINDOW, type NightStatus } from "./api";
+
+import contract from "../contract.fixture.json";
 
 type Run = AdminTransport["run"];
 type Answer = Awaited<ReturnType<Run>>;
@@ -62,20 +64,13 @@ describe("night api", () => {
     expect(ids).toEqual(["a", "b", "c"]);
   });
 
-  it("mocks the primary state", async () => {
-    const m = mockNight();
-    await m.reorder(["t3", "t1", "t2"]);
-    expect((await m.status()).queue.map(t => t.id)).toEqual(["t3", "t1", "t2"]);
-    await expect(m.reorder(["t1"])).rejects.toThrow();
-    await expect(m.setWindow("bad")).rejects.toThrow();
-    await m.pause("1h");
-    expect(m.state.pausedUntil).toBe("1h");
-    await m.resume();
-    expect(m.state.pausedUntil).toBeUndefined();
-    expect(await m.report("2026-12-01.md")).toBe("# 2026-12-01.md");
-    await expect(m.report("x")).rejects.toThrow();
-    await m.decide("t0", "taken");
-    await expect(m.decide("t0", "dropped")).rejects.toThrow();
-    expect(m.calls).toEqual(["reorder", "reorder", "window", "pause", "resume", "taken", "dropped"]);
+  it("reads the real AdminRunner night.status answer (shared contract fixture)", async () => {
+    const real = contract["night.status"];
+    const transport = { catalogue: () => [], read: async (_n: string, action: string) => (action === "night.status" ? real : null) } as unknown as AdminTransport;
+    const status = await transportNight(transport, "n1").status();
+    expect(status.queue.map(t => t.text)).toEqual(["Check the build", "Rerun the slow suite"]);
+    expect(status.finished).toEqual([{ id: "t0", status: "done", text: "Earlier job", decision: "taken" }]);
+    expect(status.reports).toEqual(["2026-12-01.md"]);
+    expect(status.window).toBe("22:00-06:00");
   });
 });

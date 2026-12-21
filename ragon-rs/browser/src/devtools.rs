@@ -675,4 +675,126 @@ mod tests {
             io::ErrorKind::BrokenPipe
         );
     }
+
+    fn reply(writer: &mut PipeWriter, value: Value) {
+        let mut frame = serde_json::to_vec(&value).unwrap();
+        frame.push(0);
+        writer.write_all(&frame).unwrap();
+    }
+
+    #[test]
+    fn a_snapshot_query_needs_a_target_session_and_sends_nothing_without_one() {
+        let (mut client, reader, _writer) = connection();
+        let error = client
+            .snapshot_query("", SnapshotQuery::Document, deadline(), |_| {})
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        // The connection is still usable and the refused query never reached the pipe.
+        client
+            .send("Browser.getVersion", json!({}), None, deadline())
+            .unwrap();
+        let mut frame = Vec::new();
+        BufReader::new(reader).read_until(0, &mut frame).unwrap();
+        frame.pop();
+        let message: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(message["method"], "Browser.getVersion");
+    }
+
+    #[test]
+    fn snapshot_query_errors_name_the_method_and_bad_results_are_invalid_data() {
+        // A reply carrying an error object fails with the method's name.
+        let (mut client, _reader, mut writer) = connection();
+        reply(
+            &mut writer,
+            json!({"id": 1, "sessionId": "tab", "error": {"code": -1}}),
+        );
+        let error = client
+            .snapshot_query("tab", SnapshotQuery::Document, deadline(), |_| {})
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains("Page.getFrameTree"), "{error}");
+
+        // A reply with no result, and one whose result is not an object, are refused.
+        for message in [
+            json!({"id": 1, "sessionId": "tab"}),
+            json!({"id": 1, "sessionId": "tab", "result": [1, 2]}),
+        ] {
+            let (mut client, _reader, mut writer) = connection();
+            reply(&mut writer, message);
+            let error = client
+                .snapshot_query("tab", SnapshotQuery::Document, deadline(), |_| {})
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("missing"), "{error}");
+        }
+
+        // A reply from another session, or a success with no session, is refused.
+        for message in [
+            json!({"id": 1, "sessionId": "other", "result": {}}),
+            json!({"id": 1, "result": {}}),
+        ] {
+            let (mut client, _reader, mut writer) = connection();
+            reply(&mut writer, message);
+            let error = client
+                .snapshot_query("tab", SnapshotQuery::Document, deadline(), |_| {})
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("unexpected session"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_frame_that_is_json_but_not_an_object_closes_the_transport() {
+        let (mut client, _reader, mut writer) = connection();
+        writer.write_all(b"[1,2]\0").unwrap();
+        assert_eq!(
+            client.receive(deadline()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            client.receive(deadline()).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+
+    #[test]
+    fn a_command_over_the_frame_limit_is_refused_without_closing_the_pipe() {
+        let (mut client, reader, _writer) = connection();
+        let params = json!({"payload": "x".repeat(MAX_FRAME)});
+        assert_eq!(
+            client
+                .send("Page.enable", params, None, deadline())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let id = client
+            .send("Browser.getVersion", json!({}), None, deadline())
+            .unwrap();
+        let mut frame = Vec::new();
+        BufReader::new(reader).read_until(0, &mut frame).unwrap();
+        assert_eq!(frame.pop(), Some(0));
+        let message: Value = serde_json::from_slice(&frame).unwrap();
+        // Nothing of the refused command was written ahead of this one.
+        assert_eq!(message["method"], "Browser.getVersion");
+        assert_eq!(message["id"], id);
+    }
+
+    #[test]
+    fn writing_to_a_browser_that_closed_its_end_fails_and_closes_the_pipe() {
+        let (mut client, reader, _writer) = connection();
+        drop(reader);
+        assert_eq!(
+            client
+                .send("Page.enable", json!({}), None, deadline())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        let error = client
+            .send("Page.enable", json!({}), None, deadline())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(error.to_string().contains("closed"), "{error}");
+    }
 }

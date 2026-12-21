@@ -238,7 +238,7 @@ fn status_base(lang: Lang) -> Value {
         Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
     json!({
         "lang": lang.code(), "text": text, "reachable": false, "accounts": false, "setup": false, "local": false,
-        "node": null, "primary": null, "company": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null,
+        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null,
     })
 }
 
@@ -257,6 +257,7 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         doc["setup"] = Value::Bool(setup.open);
         doc["local"] = Value::Bool(setup.local);
         doc["company"] = Value::Bool(setup.company);
+        doc["passwordLogin"] = Value::Bool(setup.password_login);
     }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
@@ -380,10 +381,19 @@ impl Primary {
     /// # Errors
     /// The accounts server is unreachable or the entry cannot be written; a refusal is `Ok(Err(text))`.
     pub async fn sign_in(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        let body = json!({
+        self.password_sign_in(username, password, false).await
+    }
+
+    /// The app's policy-checked password message uses the same source restriction and failure
+    /// counter as a browser. The issued account credential keeps the launcher's client id.
+    pub(super) async fn password_sign_in(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
+        let mut body = json!({
             "grant_type": "password", "username": username, "password": password,
             "client_id": CLIENT_ID, "machine": machine_name(),
         });
+        if desktop {
+            body["surface"] = json!("desktop");
+        }
         self.store(self.token_request("/oauth/token", body).await?)
     }
 
@@ -392,7 +402,12 @@ impl Primary {
     /// # Errors
     /// As [`Primary::sign_in`].
     pub async fn create_account(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        let body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
+        self.create_account_for(username, password, false).await
+    }
+
+    pub(super) async fn create_account_for(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
+        let mut body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
+        if desktop { body["surface"] = json!("desktop"); }
         self.store(self.token_request("/ragon/v1/users", body).await?)
     }
 

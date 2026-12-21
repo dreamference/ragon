@@ -5952,24 +5952,7 @@ mod tests {
     }
 
     async fn owner_cookie(server: &Arc<Server>) -> String {
-        let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-        let req = Request::builder()
-            .uri(format!("/login?code={code}"))
-            .header(header::HOST, HOST)
-            .body(Body::empty())
-            .unwrap();
-        let response = server::router(server.clone()).oneshot(req).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        response
-            .headers()
-            .get(header::SET_COOKIE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
+        format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
     }
 
     #[test]
@@ -6555,7 +6538,7 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
         // 4. Device with watch scope is refused with 403.
-        let (dev_id, dev_token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
+        let (dev_id, dev_token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
         auth::set_scope(&server.config.state_dir, &dev_id, auth::Scope::Watch).unwrap();
         let watch_cookie = format!("{}={dev_token}", auth::DEVICE_COOKIE);
         let watch_req = Request::builder()
@@ -6870,8 +6853,8 @@ mod tests {
         )
         .unwrap();
         let cookie1 = owner_cookie(&server).await;
-        let (_dev_id, dev_token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-        let cookie2 = format!("{}={dev_token}", auth::DEVICE_COOKIE);
+        // Another caller: a second owner session has its own nonce identity.
+        let cookie2 = owner_cookie(&server).await;
 
         let (_, open1, _) = post_json(
             &server,
@@ -10497,9 +10480,9 @@ mod tests {
             get_json(&server, &owner, "/api/repos/current?bridge=telegram&chat=123").await;
         assert_eq!(st_curr_owner, StatusCode::FORBIDDEN);
 
-        // Paired device -> 403
+        // A paired browser device opens nothing -> 401
         let (st_dev, _, _) = get_json(&server, &device, "/api/repos/notices?after=0").await;
-        assert_eq!(st_dev, StatusCode::FORBIDDEN);
+        assert_eq!(st_dev, StatusCode::UNAUTHORIZED);
 
         // Record events across signal, matrix, telegram, discord
         server.chat_repos.record_event(
