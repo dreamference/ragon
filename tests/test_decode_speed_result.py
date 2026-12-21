@@ -156,6 +156,11 @@ def test_a_precision_difference_with_a_reason_is_allowed_and_recorded():
     assert out["precision_reason"] == "engine cannot load NVFP4"
 
 
+def test_different_weight_files_need_a_recorded_reason():
+    other = arm("b", model="w2", precision_reason="engine cannot load w1")
+    assert decode_speed.compare_bars(arm("a"), other)["all_met"] is not None
+
+
 def test_a_bar_with_no_common_row_is_refused():
     other = arm("b")
     other["bars"]["ttft_long_s"] = {"8192": 5.0}
