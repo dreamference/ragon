@@ -322,10 +322,9 @@ def _refuse_real_docker(monkeypatch, request):
                 raise AssertionError(f"a test tried to change the network: {argv!r}; mock it")
             loopback_ssh = (
                 Path(str(program)).name == "ssh"
-                and request.node.get_closest_marker("loopback_ssh")
-                and isinstance(argv, (list, tuple))
-                and ("-G" in argv or any(str(word).endswith("@127.0.0.1") for word in argv))
-            )  # `ssh -G` only prints the config; the other form reaches this machine's loopback
+                and bool(request.node.get_closest_marker("loopback_ssh"))
+                and _is_loopback_ssh(argv)
+            )  # `ssh -G <host>` prints config; live connections may target loopback only
             if (
                 Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg")
                 and not loopback_ssh
@@ -411,11 +410,242 @@ def _throwaway_forge(request, argv) -> bool:
     return any(THROWAWAY_FORGE_PREFIX in w for w in words) or words[1:2] == ["pull"]
 
 
+_SSH_OPTS_WITH_ARG: frozenset[str] = frozenset("BbcDEeFIiJLlmOopPRSWw")
+_SSH_FORBIDDEN_OPTS: frozenset[str] = frozenset("DJWw")
+_SSH_BOOL_OPTS: frozenset[str] = frozenset("46AaCfGgKkMNnqsTtVvXxYy")
+_SSH_USER_RE = __import__("re").compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _valid_ssh_o_option(raw: str) -> bool:
+    stripped = raw.strip()
+    if "=" in stripped:
+        key, _, value = stripped.partition("=")
+    else:
+        parts = stripped.split(None, 1)
+        key = parts[0] if parts else ""
+        value = parts[1] if len(parts) > 1 else ""
+    opt_key = key.strip().lower()
+    opt_val = value.strip()
+    if opt_key in ("proxyjump", "proxycommand"):
+        return opt_val.lower() == "none"
+    if opt_key == "hostname":
+        return opt_val in ("127.0.0.1", "::1")
+    return bool(opt_key)
+
+
+def _valid_ssh_forward_spec(raw: str) -> bool:
+    parts = [segment.strip("[]") for segment in raw.strip().split(":")]
+    if len(parts) not in (3, 4):
+        return False
+    hosts = [parts[1]] if len(parts) == 3 else [parts[0], parts[2]]
+    ports = [parts[0], parts[2]] if len(parts) == 3 else [parts[1], parts[3]]
+    return all(h == "127.0.0.1" for h in hosts) and all(p.isdigit() for p in ports)
+
+
+def _valid_ssh_arg_option(flag: str, arg: str) -> bool:
+    if flag == "o":
+        return _valid_ssh_o_option(arg)
+    if flag in ("L", "R"):
+        return _valid_ssh_forward_spec(arg)
+    return bool(arg)
+
+
+def _consume_ssh_option_word(words: list[str], index: int) -> tuple[int, bool, bool]:
+    word = words[index]
+    saw_print_config = False
+    pos = 1
+    while pos < len(word):
+        flag = word[pos]
+        if flag in _SSH_FORBIDDEN_OPTS:
+            return index, False, False
+        if flag == "G":
+            saw_print_config = True
+            pos += 1
+            continue
+        if flag in _SSH_BOOL_OPTS:
+            pos += 1
+            continue
+        if flag not in _SSH_OPTS_WITH_ARG:
+            return index, False, False
+        rest = word[pos + 1 :]
+        if rest:
+            return index + 1, saw_print_config, _valid_ssh_arg_option(flag, rest)
+        if index + 1 >= len(words):
+            return index, False, False
+        return index + 2, saw_print_config, _valid_ssh_arg_option(flag, words[index + 1])
+    return index + 1, saw_print_config, True
+
+
+def _is_loopback_destination(destination: str) -> bool:
+    if not destination or destination.startswith("-") or "://" in destination:
+        return False
+    user, sep, host = destination.rpartition("@")
+    if sep and not _SSH_USER_RE.fullmatch(user):
+        return False
+    return host in ("127.0.0.1", "::1", "[::1]")
+
+
+def _is_loopback_ssh(argv) -> bool:
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2:
+        return False
+    words = [str(w) for w in argv]
+    print_config = False
+    destination: str | None = None
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            destination = words[index + 1] if index + 1 < len(words) else None
+            break
+        if word.startswith("-") and word != "-":
+            index, saw_g, valid = _consume_ssh_option_word(words, index)
+            if not valid:
+                return False
+            print_config = print_config or saw_g
+            continue
+        destination = word
+        break
+    if not destination:
+        return False
+    return True if print_config else _is_loopback_destination(destination)
+
+
 # The throwaway OpenSSH sshd container of tests/test_node_pairing.py: a test marked
-# `sshd_container` may import, start, inspect/exec and remove containers/images carrying its own
-# prefix, never pulling from the network or touching another container.
+# `sshd_container` may import, start (`--network none` only), exec and remove disposable
+# containers/images whose target resource matches `ragon-sshd-test-<id>`, never pulling from the
+# network or touching another container or image.
 SSHD_CONTAINER_MARK: str = "sshd_container"
 THROWAWAY_SSHD_PREFIX: str = "ragon-sshd-test-"
+_SSHD_NAME_RE = __import__("re").compile(r"^ragon-sshd-test-[a-z0-9-]+$")
+_SSHD_IMAGE_RE = __import__("re").compile(r"^ragon-sshd-test-[a-z0-9-]+:latest$")
+_SSHD_RUN_BOOL_FLAGS: frozenset[str] = frozenset(
+    {"-d", "--detach", "--rm", "--read-only", "--init"}
+)
+_SSHD_RUN_ARG_FLAGS: frozenset[str] = frozenset(
+    {
+        "--name",
+        "--hostname",
+        "--network",
+        "--net",
+        "-v",
+        "--volume",
+        "--tmpfs",
+        "--cap-drop",
+        "--cap-add",
+        "--security-opt",
+        "--pids-limit",
+        "--memory",
+        "--memory-swap",
+        "-u",
+        "--user",
+        "-e",
+        "--env",
+        "-l",
+        "--label",
+        "--pull",
+    }
+)
+_SSHD_EXEC_BOOL_FLAGS: frozenset[str] = frozenset(
+    {"-i", "--interactive", "-t", "--tty", "-d", "--detach"}
+)
+_SSHD_EXEC_ARG_FLAGS: frozenset[str] = frozenset({"-u", "--user", "-e", "--env", "-w", "--workdir"})
+
+
+def _consume_docker_flag(
+    words: list[str], index: int, bool_flags: frozenset[str], arg_flags: frozenset[str]
+) -> tuple[int, str, str] | None:
+    word = words[index]
+    if word in bool_flags:
+        return index + 1, word, ""
+    if word.startswith("--") and "=" in word:
+        opt, _, val = word.partition("=")
+        return (index + 1, opt, val) if opt in arg_flags else None
+    if word in arg_flags and index + 1 < len(words):
+        return index + 2, word, words[index + 1]
+    return None
+
+
+def _valid_sshd_ro_mount(spec: str) -> bool:
+    parts = spec.split(":")
+    if len(parts) != 3 or not parts[0] or not parts[1]:
+        return False
+    modes = set(parts[2].split(","))
+    if "ro" not in modes or "rw" in modes:
+        return False
+    return os.path.realpath(parts[0]) not in REAL_DOCKER_SOCKETS
+
+
+def _valid_sshd_docker_run(words: list[str]) -> bool:
+    name = ""
+    network = ""
+    index = 2
+    while index < len(words) and words[index].startswith("-"):
+        parsed = _consume_docker_flag(words, index, _SSHD_RUN_BOOL_FLAGS, _SSHD_RUN_ARG_FLAGS)
+        if parsed is None:
+            return False
+        index, opt, val = parsed
+        if opt == "--name":
+            name = val
+        elif opt in ("--network", "--net"):
+            network = val
+        elif opt in ("-v", "--volume") and not _valid_sshd_ro_mount(val):
+            return False
+    image = words[index] if index < len(words) else ""
+    has_command = index + 1 < len(words)
+    return (
+        bool(_SSHD_NAME_RE.fullmatch(name))
+        and network == "none"
+        and image == f"{name}:latest"
+        and has_command
+    )
+
+
+def _valid_sshd_docker_exec(words: list[str]) -> bool:
+    index = 2
+    while index < len(words) and words[index].startswith("-"):
+        parsed = _consume_docker_flag(words, index, _SSHD_EXEC_BOOL_FLAGS, _SSHD_EXEC_ARG_FLAGS)
+        if parsed is None:
+            return False
+        index = parsed[0]
+    container = words[index] if index < len(words) else ""
+    return bool(_SSHD_NAME_RE.fullmatch(container)) and index + 1 < len(words)
+
+
+def _valid_sshd_remove_targets(args: list[str], flags: frozenset[str], pattern) -> bool:
+    targets: list[str] = []
+    after_dashdash = False
+    for word in args:
+        if not after_dashdash and word == "--":
+            after_dashdash = True
+        elif not after_dashdash and word.startswith("-"):
+            if word not in flags:
+                return False
+        else:
+            targets.append(word)
+    return bool(targets) and all(pattern.fullmatch(target) for target in targets)
+
+
+def _valid_sshd_docker_import(words: list[str]) -> bool:
+    return len(words) == 4 and words[2] == "-" and bool(_SSHD_IMAGE_RE.fullmatch(words[3]))
+
+
+def _valid_sshd_docker_rm(words: list[str]) -> bool:
+    return _valid_sshd_remove_targets(
+        words[2:], frozenset({"-f", "--force", "-v", "--volumes"}), _SSHD_NAME_RE
+    )
+
+
+def _valid_sshd_docker_rmi(words: list[str]) -> bool:
+    return _valid_sshd_remove_targets(words[2:], frozenset({"-f", "--force"}), _SSHD_IMAGE_RE)
+
+
+_SSHD_DOCKER_VERBS = {
+    "import": _valid_sshd_docker_import,
+    "run": _valid_sshd_docker_run,
+    "exec": _valid_sshd_docker_exec,
+    "rm": _valid_sshd_docker_rm,
+    "rmi": _valid_sshd_docker_rmi,
+}
 
 
 def _throwaway_sshd(request, argv) -> bool:
@@ -424,9 +654,8 @@ def _throwaway_sshd(request, argv) -> bool:
     ):
         return False
     words = [str(w) for w in argv]
-    return words[1:2] in (["import"], ["run"], ["rm"], ["rmi"], ["exec"]) and any(
-        THROWAWAY_SSHD_PREFIX in w for w in words
-    )
+    validator = _SSHD_DOCKER_VERBS.get(words[1] if len(words) > 1 else "")
+    return validator(words) if validator is not None else False
 
 
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)

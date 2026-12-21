@@ -938,27 +938,94 @@ CONTAINER_USER = "peer"
 CONTAINER_HOST = "peer-spark"
 CONTAINER_PORT = 2222
 CONTAINER_UID = 1000
+SSHD_CONTAINER_ENV = "RAGON_SSHD_CONTAINER_TESTS"
+REQUIRE_SSHD_CONTAINER_ENV = "RAGON_REQUIRE_SSHD_CONTAINER"
+DOCKER_TIMEOUT_S = 30
+SSH_TIMEOUT_S = 20
+SSH_TRANSPORT_EXIT = 255
+
+_CONTAINER_TCP_RELAY = (
+    "import contextlib, os, socket, sys, threading\n"
+    "sock = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=5.0)\n"
+    "def stdin_to_sock():\n"
+    "    try:\n"
+    "        while True:\n"
+    "            chunk = os.read(0, 16384)\n"
+    "            if not chunk:\n"
+    "                break\n"
+    "            sock.sendall(chunk)\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "    with contextlib.suppress(OSError):\n"
+    "        sock.shutdown(socket.SHUT_WR)\n"
+    "worker = threading.Thread(target=stdin_to_sock, daemon=True)\n"
+    "worker.start()\n"
+    "try:\n"
+    "    while True:\n"
+    "        data = sock.recv(16384)\n"
+    "        if not data:\n"
+    "            break\n"
+    "        view = memoryview(data)\n"
+    "        while view:\n"
+    "            written = os.write(1, view)\n"
+    "            view = view[written:]\n"
+    "except OSError:\n"
+    "    pass\n"
+    "finally:\n"
+    "    with contextlib.suppress(OSError):\n"
+    "        sock.close()\n"
+)
 
 
-def _sshd_container_unavailable() -> str | None:
-    import os
+def _sshd_missing_prerequisite() -> str | None:
     import shutil
     import sys
     from pathlib import Path
 
     if sys.platform != "linux":
         return "throwaway Linux sshd container requires Linux"
-    for tool in ("docker", "ssh", "ssh-keygen", "openssl"):
-        if not shutil.which(tool):
-            return f"{tool} is not installed"
+    missing = next(
+        (tool for tool in ("docker", "ssh", "ssh-keygen", "openssl") if not shutil.which(tool)),
+        None,
+    )
+    if missing is not None:
+        return f"{missing} is not installed"
     if not Path("/usr/sbin/sshd").is_file():
         return "/usr/sbin/sshd is not installed"
-    info = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=15)
+    try:
+        info = subprocess.run(
+            ["docker", "info"], capture_output=True, text=True, timeout=15, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"docker daemon probe failed: {exc}"
     if info.returncode != 0:
         return f"docker daemon is not reachable: {info.stderr.strip()[:120]}"
-    if os.environ.get("RAGON_SSHD_CONTAINER_TESTS") == "0":
-        return "RAGON_SSHD_CONTAINER_TESTS=0"
     return None
+
+
+def _sshd_container_gate() -> tuple[bool, str | None]:
+    import os
+
+    required = os.environ.get(REQUIRE_SSHD_CONTAINER_ENV) == "1"
+    enabled = os.environ.get(SSHD_CONTAINER_ENV)
+    if enabled == "0":
+        reason = (
+            f"{REQUIRE_SSHD_CONTAINER_ENV}=1 conflicts with {SSHD_CONTAINER_ENV}=0"
+            if required
+            else f"{SSHD_CONTAINER_ENV}=0"
+        )
+        return required, reason
+    if enabled != "1" and not required:
+        return False, f"set {SSHD_CONTAINER_ENV}=1 to run the throwaway sshd container"
+    return required, _sshd_missing_prerequisite()
+
+
+def _enforce_sshd_container_gate() -> None:
+    required, reason = _sshd_container_gate()
+    if reason is not None:
+        if required:
+            pytest.fail(reason)
+        pytest.skip(reason)
 
 
 def _tar_add_dir(archive, name: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
@@ -1007,7 +1074,7 @@ def _build_sshd_rootfs(host_key_dir, password_hash: str) -> bytes:
     ).encode()
     sshd_config = (
         f"Port {CONTAINER_PORT}\n"
-        "ListenAddress 0.0.0.0\n"
+        "ListenAddress 127.0.0.1\n"
         "HostKey /etc/ssh/ssh_host_ed25519_key\n"
         "PidFile /run/sshd/sshd.pid\n"
         "UsePAM no\n"
@@ -1126,34 +1193,249 @@ def _sshd_ro_mounts() -> list[str]:
     import sys
     from pathlib import Path
 
+    mounted: list[Path] = [Path("/usr")]
     args = ["-v", "/usr:/usr:ro"]
     for top in ("bin", "sbin", "lib", "lib64"):
         host_top = Path(f"/{top}")
         if host_top.is_dir() and not host_top.is_symlink():
+            mounted.append(host_top)
             args.extend(["-v", f"/{top}:/{top}:ro"])
-    roots = {
+    candidates = {
         REPO_ROOT,
+        REPO_ROOT.resolve(),
+        Path(sys.prefix),
         Path(sys.prefix).resolve(),
+        Path(sys.base_prefix),
         Path(sys.base_prefix).resolve(),
         Path(sys.executable).resolve().parent.parent,
     }
-    for folder in sorted(roots):
+    extra_dirs = sorted(
+        (folder for folder in candidates if folder.is_dir() and not folder.is_symlink()),
+        key=lambda item: len(item.parts),
+    )
+    for folder in extra_dirs:
+        if folder == Path("/") or any(folder.is_relative_to(parent) for parent in mounted):
+            continue
+        mounted.append(folder)
         text = str(folder)
-        if folder.is_dir() and text != "/" and text != "/usr" and not text.startswith("/usr/"):
-            args.extend(["-v", f"{text}:{text}:ro"])
+        args.extend(["-v", f"{text}:{text}:ro"])
     return args
+
+
+def _isolate_ssh_client(tmp_path, monkeypatch):
+    import os
+    import shlex
+    import shutil
+
+    real_ssh = shutil.which("ssh")
+    assert real_ssh is not None, "ssh binary is required"
+    for var in (
+        "SSH_AUTH_SOCK",
+        "SSH_AGENT_PID",
+        "SSH_ASKPASS",
+        "SSH_ASKPASS_REQUIRE",
+        "RAGON_ASKPASS_SOCKET",
+        "RAGON_ASKPASS_HOST",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "KRB5CCNAME",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    ssh_dir = tmp_path / "isolated-ssh"
+    ssh_dir.mkdir(mode=0o700)
+    ssh_config = ssh_dir / "ssh_config"
+    ssh_config.write_text(
+        "Host *\n"
+        "    GlobalKnownHostsFile /dev/null\n"
+        "    IdentityAgent none\n"
+        "    PKCS11Provider none\n"
+        "    SecurityKeyProvider none\n"
+        "    GSSAPIAuthentication no\n"
+        "    ForwardAgent no\n"
+        "    ForwardX11 no\n"
+        "    ProxyCommand none\n",
+        encoding="utf-8",
+    )
+    ssh_config.chmod(0o600)
+    bin_dir = ssh_dir / "bin"
+    bin_dir.mkdir(mode=0o700)
+    wrapper = bin_dir / "ssh"
+    wrapper.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(real_ssh)} -F {shlex.quote(str(ssh_config))} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    return ssh_config
+
+
+def _pump_socket_to_pipe(client: socket.socket, pipe) -> None:
+    import contextlib
+
+    try:
+        while True:
+            chunk = client.recv(16384)
+            if not chunk:
+                break
+            pipe.write(chunk)
+            pipe.flush()
+    except OSError:
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            pipe.close()
+
+
+def _pump_pipe_to_socket(pipe, client: socket.socket, proc: subprocess.Popen) -> None:
+    import contextlib
+
+    try:
+        while True:
+            chunk = pipe.read1(16384) if hasattr(pipe, "read1") else pipe.read(16384)
+            if not chunk:
+                break
+            client.sendall(chunk)
+    except OSError:
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            client.shutdown(socket.SHUT_WR)
+        with contextlib.suppress(OSError):
+            client.close()
+        with contextlib.suppress(OSError):
+            pipe.close()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+
+
+def _stop_bridge_proc(proc: subprocess.Popen) -> None:
+    import contextlib
+
+    if proc.poll() is not None:
+        return
+    with contextlib.suppress(OSError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+
+
+class _LoopbackSshdRelay:
+    def __init__(self, container: str) -> None:
+        import threading
+
+        self._container = container
+        self._closed = threading.Event()
+        self._lock = threading.Lock()
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(16)
+        self.port = int(self._listener.getsockname()[1])
+        self._clients: list[socket.socket] = []
+        self._procs: list[subprocess.Popen] = []
+        self._threads: list[threading.Thread] = []
+
+    def start(self) -> None:
+        import threading
+
+        accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        accept_thread.start()
+        self._threads.append(accept_thread)
+
+    def _spawn_bridge(self, client: socket.socket) -> None:
+        import contextlib
+        import sys
+        import threading
+
+        try:
+            proc = subprocess.Popen(
+                [
+                    "docker",
+                    "exec",
+                    "-i",
+                    self._container,
+                    sys.executable,
+                    "-u",
+                    "-c",
+                    _CONTAINER_TCP_RELAY,
+                    str(CONTAINER_PORT),
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            with contextlib.suppress(OSError):
+                client.close()
+            return
+        with self._lock:
+            if self._closed.is_set():
+                with contextlib.suppress(OSError):
+                    client.close()
+                proc.kill()
+                proc.wait(timeout=2)
+                return
+            self._clients.append(client)
+            self._procs.append(proc)
+        to_proc = threading.Thread(
+            target=_pump_socket_to_pipe, args=(client, proc.stdin), daemon=True
+        )
+        from_proc = threading.Thread(
+            target=_pump_pipe_to_socket, args=(proc.stdout, client, proc), daemon=True
+        )
+        to_proc.start()
+        from_proc.start()
+        with self._lock:
+            self._threads.extend([to_proc, from_proc])
+
+    def _accept_loop(self) -> None:
+        while not self._closed.is_set():
+            try:
+                client, _ = self._listener.accept()
+            except OSError:
+                return
+            self._spawn_bridge(client)
+
+    def close(self) -> None:
+        import contextlib
+
+        self._closed.set()
+        with contextlib.suppress(OSError):
+            self._listener.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(OSError):
+            self._listener.close()
+        with self._lock:
+            clients = list(self._clients)
+            procs = list(self._procs)
+            threads = list(self._threads)
+        for client in clients:
+            with contextlib.suppress(OSError):
+                client.shutdown(socket.SHUT_RDWR)
+            with contextlib.suppress(OSError):
+                client.close()
+        for proc in procs:
+            _stop_bridge_proc(proc)
+        for thread in threads:
+            thread.join(timeout=3)
 
 
 def _ssh_banner_ready(port: int) -> bool:
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as probe:
-            probe.settimeout(0.5)
+        with socket.create_connection(("127.0.0.1", port), timeout=0.75) as probe:
+            probe.settimeout(0.75)
             return probe.recv(16).startswith(b"SSH-2.0-")
     except OSError:
         return False
 
 
-def _wait_for_ssh_banner(port: int, container: str, timeout_s: float = 10.0) -> None:
+def _wait_for_ssh_banner(port: int, container: str, timeout_s: float = 12.0) -> None:
     import time
 
     deadline = time.monotonic() + timeout_s
@@ -1161,8 +1443,40 @@ def _wait_for_ssh_banner(port: int, container: str, timeout_s: float = 10.0) -> 
         if _ssh_banner_ready(port):
             return
         time.sleep(0.05)
-    logs = subprocess.run(["docker", "logs", container], capture_output=True, text=True)
+    logs = subprocess.run(
+        ["docker", "logs", container],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
     pytest.fail(f"sshd container {container} never answered on 127.0.0.1:{port}: {logs.stderr}")
+
+
+def _cleanup_sshd_container(tag: str, image: str) -> list[str]:
+    errors: list[str] = []
+    for cmd in (["docker", "rm", "-f", tag], ["docker", "rmi", "-f", image]):
+        try:
+            subprocess.run(
+                cmd, capture_output=True, text=True, timeout=DOCKER_TIMEOUT_S, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(f"{' '.join(cmd)} failed: {exc}")
+    for kind, target in (("container", tag), ("image", image)):
+        try:
+            inspect = subprocess.run(
+                ["docker", kind, "inspect", target],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(f"docker {kind} inspect {target} failed: {exc}")
+            continue
+        if inspect.returncode == 0:
+            errors.append(f"disposable {kind} {target} still exists after cleanup")
+    return errors
 
 
 def _make_password_setter(tmp_path, monkeypatch):
@@ -1174,6 +1488,15 @@ def _make_password_setter(tmp_path, monkeypatch):
     from pathlib import Path
 
     from dreamference.node.fleet_askpass import FleetAskpass
+
+    prompt_counter = [0]
+
+    class _CountingAskpass(FleetAskpass):
+        def answer_for(self, host: str) -> str | None:
+            secret = super().answer_for(host)
+            if secret is not None:
+                prompt_counter[0] += 1
+            return secret
 
     client_admin = tmp_path / "client-ragon-admin"
     client_admin.write_text(
@@ -1192,13 +1515,14 @@ def _make_password_setter(tmp_path, monkeypatch):
             "SSH_ASKPASS_REQUIRE",
             "RAGON_ASKPASS_SOCKET",
             "RAGON_ASKPASS_HOST",
+            "DISPLAY",
         ):
             monkeypatch.delenv(key, raising=False)
         if secret is None:
             return
         run_dir = ask_root / secrets.token_hex(4)
         run_dir.mkdir(mode=0o700)
-        askpass = FleetAskpass(run_dir, {"127.0.0.1": secret})
+        askpass = _CountingAskpass(run_dir, {"127.0.0.1": secret})
         askpass.start(str(client_admin))
         active_askpass.append(askpass)
         for key, value in askpass.environment("127.0.0.1").items():
@@ -1209,7 +1533,7 @@ def _make_password_setter(tmp_path, monkeypatch):
         with contextlib.suppress(OSError):
             shutil.rmtree(ask_root, ignore_errors=True)
 
-    return set_password, cleanup
+    return set_password, lambda: prompt_counter[0], cleanup
 
 
 @pytest.fixture
@@ -1217,12 +1541,9 @@ def real_sshd_container(tmp_path, monkeypatch):
     import os
     import secrets
 
-    reason = _sshd_container_unavailable()
-    if reason is not None:
-        if os.environ.get("RAGON_REQUIRE_SSHD_CONTAINER") == "1":
-            pytest.fail(reason)
-        pytest.skip(reason)
+    _enforce_sshd_container_gate()
     NodePairing.forget_resolved()
+    ssh_config = _isolate_ssh_client(tmp_path, monkeypatch)
     tag = f"ragon-sshd-test-{os.getpid()}-{secrets.token_hex(4)}"
     image = f"{tag}:latest"
     password = f"ragon-synth-{secrets.token_hex(12)}"
@@ -1231,34 +1552,49 @@ def real_sshd_container(tmp_path, monkeypatch):
         input=password + "\n",
         capture_output=True,
         text=True,
+        timeout=15,
         check=True,
     ).stdout.strip()
     key_dir = tmp_path / "sshd-host"
     key_dir.mkdir()
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key_dir / "host_key")],
+        timeout=15,
         check=True,
     )
     rootfs = _build_sshd_rootfs(key_dir, hashed)
-    set_password, cleanup_password = _make_password_setter(tmp_path, monkeypatch)
-    imported = False
-    started = False
+    set_password, askpass_count, cleanup_password = _make_password_setter(tmp_path, monkeypatch)
+    relay: _LoopbackSshdRelay | None = None
+    active_error: BaseException | None = None
     try:
         subprocess.run(
-            ["docker", "import", "-", image], input=rootfs, capture_output=True, check=True
+            ["docker", "import", "-", image],
+            input=rootfs,
+            capture_output=True,
+            timeout=DOCKER_TIMEOUT_S,
+            check=True,
         )
-        imported = True
         subprocess.run(
             [
                 "docker",
                 "run",
                 "-d",
+                "--pull",
+                "never",
+                "--network",
+                "none",
                 "--name",
                 tag,
                 "--hostname",
                 CONTAINER_HOST,
-                "-p",
-                f"127.0.0.1::{CONTAINER_PORT}",
+                "--security-opt",
+                "no-new-privileges",
+                "--pids-limit",
+                "64",
+                "--memory",
+                "256m",
+                "--memory-swap",
+                "256m",
                 *_sshd_ro_mounts(),
                 image,
                 "/usr/sbin/sshd",
@@ -1269,30 +1605,35 @@ def real_sshd_container(tmp_path, monkeypatch):
             ],
             capture_output=True,
             text=True,
+            timeout=DOCKER_TIMEOUT_S,
             check=True,
         )
-        started = True
-        mapped = subprocess.run(
-            ["docker", "port", tag, f"{CONTAINER_PORT}/tcp"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        port = int(mapped.splitlines()[0].rsplit(":", 1)[1])
-        _wait_for_ssh_banner(port, tag)
+        relay = _LoopbackSshdRelay(tag)
+        relay.start()
+        _wait_for_ssh_banner(relay.port, tag)
         yield {
             "container": tag,
-            "port": port,
+            "port": relay.port,
             "password": password,
             "set_password": set_password,
+            "askpass_count": askpass_count,
+            "ssh_config": ssh_config,
         }
+    except BaseException as exc:
+        active_error = exc
+        raise
     finally:
+        if relay is not None:
+            relay.close()
         cleanup_password()
-        if started:
-            subprocess.run(["docker", "rm", "-f", tag], capture_output=True)
-        if imported:
-            subprocess.run(["docker", "rmi", "-f", image], capture_output=True)
+        cleanup_errors = _cleanup_sshd_container(tag, image)
         NodePairing.forget_resolved()
+        if cleanup_errors:
+            summary = "; ".join(cleanup_errors)
+            if active_error is not None:
+                active_error.add_note(f"sshd container cleanup failed: {summary}")
+            else:
+                pytest.fail(summary)
 
 
 def _run_node_add_cli(*extra: str) -> int:
@@ -1301,6 +1642,56 @@ def _run_node_add_cli(*extra: str) -> int:
     with pytest.raises(SystemExit) as exited:
         DreamferenceCLIController.run_cli(["node", "add", *extra])
     return int(exited.value.code or 0)
+
+
+def _assert_container_artifact_absent(
+    container: str, path: str, *, allow_empty: bool = False
+) -> None:
+    probe = subprocess.run(
+        [
+            "docker",
+            "exec",
+            container,
+            "sh",
+            "-ceu",
+            'kill -0 "$(cat /run/sshd/sshd.pid)" && '
+            'if [ ! -e "$1" ]; then echo "ARTIFACT_STATE:absent"; '
+            'elif [ ! -s "$1" ]; then echo "ARTIFACT_STATE:empty"; '
+            'else echo "ARTIFACT_STATE:present"; fi',
+            "sh",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=DOCKER_TIMEOUT_S,
+        check=False,
+    )
+    assert probe.returncode == 0, (
+        f"healthy container acknowledgement failed for {path} in {container}: "
+        f"rc={probe.returncode} stderr={probe.stderr!r}"
+    )
+    allowed = (
+        ("ARTIFACT_STATE:absent", "ARTIFACT_STATE:empty")
+        if allow_empty
+        else ("ARTIFACT_STATE:absent",)
+    )
+    observed = probe.stdout.strip()
+    assert observed in allowed, f"expected {path} in {allowed}, observed {observed!r}"
+
+
+def _container_failed_password_count(container: str) -> int:
+    logs = subprocess.run(
+        ["docker", "logs", container],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert logs.returncode == 0, f"could not read sshd logs for {container}: {logs.stderr!r}"
+    combined = f"{logs.stdout}\n{logs.stderr}"
+    return sum(
+        1 for line in combined.splitlines() if f"Failed password for {CONTAINER_USER}" in line
+    )
 
 
 def _assert_paired_key_refuses_shell(record: dict, container: str) -> None:
@@ -1312,32 +1703,223 @@ def _assert_paired_key_refuses_shell(record: dict, container: str) -> None:
         input="echo SHELL_OPEN\n",
         capture_output=True,
         text=True,
+        timeout=SSH_TIMEOUT_S,
     )
-    assert shell.returncode == 2
-    assert "SHELL_OPEN" not in shell.stdout
-    assert REFUSAL in shell.stderr
+    assert shell.returncode != SSH_TRANSPORT_EXIT, (
+        f"ssh transport or authentication failed on interactive shell probe: {shell.stderr!r}"
+    )
+    assert shell.returncode == 2 and "SHELL_OPEN" not in shell.stdout and REFUSAL in shell.stderr, (
+        f"paired key granted an interactive shell instead of serve-job refusal: "
+        f"rc={shell.returncode} stdout={shell.stdout!r} stderr={shell.stderr!r}"
+    )
 
     # Asking sshd to run a shell command with the paired key is also intercepted by serve-job and refused.
     escaped = f"/home/{CONTAINER_USER}/escaped"
     command = NodePairing.run(record, f"echo SHELL_COMMAND && touch {escaped}")
-    assert command.returncode == 2
-    assert "SHELL_COMMAND" not in command.stdout
-    assert REFUSAL in command.stderr
-    marker = subprocess.run(
-        ["docker", "exec", container, "test", "-e", escaped], capture_output=True
+    assert command.returncode != SSH_TRANSPORT_EXIT, (
+        f"ssh transport or authentication failed on command refusal probe: {command.stderr!r}"
     )
-    assert marker.returncode != 0
+    assert (
+        command.returncode == 2
+        and "SHELL_COMMAND" not in command.stdout
+        and REFUSAL in command.stderr
+    ), (
+        f"paired key executed remote command instead of serve-job refusal: "
+        f"rc={command.returncode} stdout={command.stdout!r} stderr={command.stderr!r}"
+    )
+    _assert_container_artifact_absent(container, escaped)
 
 
 def _assert_paired_key_runs_only_serve_job(record: dict, container: str) -> None:
     info = NodePairing.run(record, "info")
-    assert info.returncode == 0, info.stderr
+    assert info.returncode != SSH_TRANSPORT_EXIT, (
+        f"ssh transport or authentication failed on serve-job info probe: {info.stderr!r}"
+    )
     try:
-        payload = json.loads(info.stdout)
+        payload = json.loads(info.stdout) if info.returncode == 0 else {}
     except ValueError:
         payload = {}
-    assert isinstance(payload, dict) and payload.get("node") == NODE, info.stdout
+    assert info.returncode == 0 and isinstance(payload, dict) and payload.get("node") == NODE, (
+        f"paired key did not run serve-job info: "
+        f"rc={info.returncode} stdout={info.stdout!r} stderr={info.stderr!r}"
+    )
     _assert_paired_key_refuses_shell(record, container)
+
+
+def test_sshd_container_is_explicit_opt_in_before_probing_docker(monkeypatch):
+    monkeypatch.delenv(SSHD_CONTAINER_ENV, raising=False)
+    monkeypatch.delenv(REQUIRE_SSHD_CONTAINER_ENV, raising=False)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: pytest.fail(f"unexpected subprocess probe without opt-in: {a!r}"),
+    )
+    required, reason = _sshd_container_gate()
+    assert required is False
+    assert reason == f"set {SSHD_CONTAINER_ENV}=1 to run the throwaway sshd container"
+
+    monkeypatch.setenv(SSHD_CONTAINER_ENV, "0")
+    required_zero, reason_zero = _sshd_container_gate()
+    assert required_zero is False and reason_zero == f"{SSHD_CONTAINER_ENV}=0"
+
+    monkeypatch.setenv(REQUIRE_SSHD_CONTAINER_ENV, "1")
+    with pytest.raises(pytest.fail.Exception, match="conflicts with"):
+        _enforce_sshd_container_gate()
+
+
+def test_sshd_container_required_mode_treats_missing_prerequisites_as_failures(monkeypatch):
+    monkeypatch.setenv(SSHD_CONTAINER_ENV, "1")
+    monkeypatch.setenv(REQUIRE_SSHD_CONTAINER_ENV, "1")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 1, "", "daemon down"),
+    )
+    with pytest.raises(pytest.fail.Exception, match="docker daemon is not reachable"):
+        _enforce_sshd_container_gate()
+
+
+def test_conftest_loopback_ssh_and_throwaway_sshd_guards_validate_real_targets():
+    import conftest
+
+    class _FakeNode:
+        def __init__(self, mark: str) -> None:
+            self._mark = mark
+
+        def get_closest_marker(self, name: str):
+            return True if name == self._mark else None
+
+    class _FakeRequest:
+        def __init__(self, mark: str) -> None:
+            self.node = _FakeNode(mark)
+
+    assert conftest._is_loopback_ssh(["ssh", "-G", "peer-spark"]) is True
+    assert (
+        conftest._is_loopback_ssh(
+            ["ssh", "-F", "/tmp/ssh_config", "-p", "2222", "peer@127.0.0.1", "info"]
+        )
+        is True
+    )
+    assert (
+        conftest._is_loopback_ssh(["ssh", "remote.example.org", "echo", "peer@127.0.0.1"]) is False
+    )
+    assert conftest._is_loopback_ssh(["ssh", "remote.example.org", "-G"]) is False
+    assert (
+        conftest._is_loopback_ssh(["ssh", "-J", "peer@127.0.0.1", "peer@remote.example.org"])
+        is False
+    )
+    assert (
+        conftest._is_loopback_ssh(
+            ["ssh", "-o", "Hostname=remote.example.org", "peer@127.0.0.1", "info"]
+        )
+        is False
+    )
+    assert (
+        conftest._is_loopback_ssh(["ssh", "-o", "ProxyCommand=sh -c id", "peer@127.0.0.1", "info"])
+        is False
+    )
+
+    req = _FakeRequest("sshd_container")
+    tag = "ragon-sshd-test-1234-abcd"
+    image = f"{tag}:latest"
+    assert conftest._throwaway_sshd(req, ["docker", "import", "-", image]) is True
+    assert conftest._throwaway_sshd(req, ["docker", "import", "-", "other:latest"]) is False
+    assert (
+        conftest._throwaway_sshd(
+            req,
+            [
+                "docker",
+                "run",
+                "-d",
+                "--network",
+                "none",
+                "--name",
+                tag,
+                "-v",
+                "/usr:/usr:ro",
+                image,
+                "/usr/sbin/sshd",
+            ],
+        )
+        is True
+    )
+    assert (
+        conftest._throwaway_sshd(
+            req,
+            ["docker", "run", "-d", "--name", tag, image, "/usr/sbin/sshd"],
+        )
+        is False
+    )
+    assert (
+        conftest._throwaway_sshd(
+            req,
+            [
+                "docker",
+                "run",
+                "-d",
+                "--network",
+                "none",
+                "--name",
+                tag,
+                "-v",
+                "/tmp:/tmp:rw",
+                image,
+                "/usr/sbin/sshd",
+            ],
+        )
+        is False
+    )
+    assert conftest._throwaway_sshd(req, ["docker", "exec", "-i", tag, "true"]) is True
+    assert (
+        conftest._throwaway_sshd(req, ["docker", "exec", "other-container", "echo", tag]) is False
+    )
+    assert conftest._throwaway_sshd(req, ["docker", "rm", "-f", tag]) is True
+    assert conftest._throwaway_sshd(req, ["docker", "rm", "-f", tag, "other-container"]) is False
+    assert conftest._throwaway_sshd(req, ["docker", "rmi", "-f", image]) is True
+    assert conftest._throwaway_sshd(req, ["docker", "rmi", "-f", image, "other:latest"]) is False
+
+
+def test_sshd_container_cleanup_verifies_removal_even_after_partial_startup(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        words = [str(w) for w in argv]
+        calls.append(words)
+        rc = 1 if words[1:3] in (["container", "inspect"], ["image", "inspect"]) else 0
+        return subprocess.CompletedProcess(words, rc, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tag = "ragon-sshd-test-99-deadbeef"
+    image = f"{tag}:latest"
+    assert _cleanup_sshd_container(tag, image) == []
+    assert calls == [
+        ["docker", "rm", "-f", tag],
+        ["docker", "rmi", "-f", image],
+        ["docker", "container", "inspect", tag],
+        ["docker", "image", "inspect", image],
+    ]
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **_kw: subprocess.CompletedProcess(argv, 0, "still-here", ""),
+    )
+    errors = _cleanup_sshd_container(tag, image)
+    assert len(errors) == 2 and "container" in errors[0] and "image" in errors[1]
+
+
+def test_release_build_workflow_requires_sshd_container_tests():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["test"]["steps"]
+    assert any("openssh-server" in step.get("run", "") for step in steps)
+    test_step = next(step for step in steps if step.get("name") == "Test")
+    env = test_step.get("env", {})
+    assert env.get(SSHD_CONTAINER_ENV) == "1"
+    assert env.get(REQUIRE_SSHD_CONTAINER_ENV) == "1"
 
 
 @pytest.mark.sshd_container
@@ -1345,8 +1927,31 @@ def _assert_paired_key_runs_only_serve_job(record: dict, container: str) -> None
 def test_node_add_against_real_sshd_container_pairs_and_refuses_a_shell(
     real_sshd_container, monkeypatch
 ):
+    import os
+
     container = real_sshd_container["container"]
     port = real_sshd_container["port"]
+    assert os.environ.get("SSH_AUTH_SOCK") is None
+    ssh_cfg = subprocess.run(
+        ["ssh", "-G", CONTAINER_HOST],
+        capture_output=True,
+        text=True,
+        timeout=SSH_TIMEOUT_S,
+        check=True,
+    ).stdout.lower()
+    assert "identityagent none" in ssh_cfg
+    assert "globalknownhostsfile /dev/null" in ssh_cfg
+    networks = json.loads(
+        subprocess.run(
+            ["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", container],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        ).stdout
+    )
+    assert set(networks) == {"none"} and not networks["none"].get("IPAddress")
+
     monkeypatch.setattr(
         NodeBrowser,
         "browse",
@@ -1367,12 +1972,30 @@ def test_node_add_against_real_sshd_container_pairs_and_refuses_a_shell(
     _assert_paired_key_runs_only_serve_job(record, container)
 
     assert NodePairing.remove(CONTAINER_HOST) is True
-    revoked = subprocess.run(
+    _assert_container_artifact_absent(
+        container, f"/home/{CONTAINER_USER}/.ssh/authorized_keys", allow_empty=True
+    )
+    unpinned = subprocess.run(
         ["ssh", *NodePairing.ssh_options(record), f"{CONTAINER_USER}@127.0.0.1", "info"],
         capture_output=True,
         text=True,
+        timeout=SSH_TIMEOUT_S,
     )
-    assert revoked.returncode != 0
+    assert unpinned.returncode == SSH_TRANSPORT_EXIT
+    assert "host key verification failed" in unpinned.stderr.lower(), unpinned.stderr
+    revoked = subprocess.run(
+        [
+            "ssh",
+            *NodePairing.ssh_options(record, accept_new=True),
+            f"{CONTAINER_USER}@127.0.0.1",
+            "info",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=SSH_TIMEOUT_S,
+    )
+    assert revoked.returncode == SSH_TRANSPORT_EXIT
+    assert "permission denied" in revoked.stderr.lower(), revoked.stderr
 
 
 @pytest.mark.sshd_container
@@ -1396,10 +2019,11 @@ def test_node_add_by_address_against_real_sshd_container_pairs_and_refuses_a_she
 @pytest.mark.sshd_container
 @pytest.mark.loopback_ssh
 def test_node_add_with_a_wrong_password_against_real_sshd_container_pairs_nothing(
-    real_sshd_container, monkeypatch
+    real_sshd_container, monkeypatch, capsys
 ):
     container = real_sshd_container["container"]
     port = real_sshd_container["port"]
+    askpass_count = real_sshd_container["askpass_count"]
     monkeypatch.setattr(
         NodeBrowser,
         "browse",
@@ -1410,19 +2034,32 @@ def test_node_add_with_a_wrong_password_against_real_sshd_container_pairs_nothin
         ),
     )
     real_sshd_container["set_password"]("wrong-synthetic-password")
+    prompts_before_adv = askpass_count()
+    failed_before_adv = _container_failed_password_count(container)
     assert _run_node_add_cli(CONTAINER_HOST, "--user", CONTAINER_USER, "--ssh-port", str(port)) == 1
+    adv_io = capsys.readouterr()
+    prompts_after_adv = askpass_count()
+    failed_after_adv = _container_failed_password_count(container)
+    assert prompts_after_adv > prompts_before_adv
+    assert failed_after_adv > failed_before_adv
+    assert "❌ The node did not authorise the key." in adv_io.out
+    assert "permission denied" in adv_io.err.lower()
+    assert f"The login as {CONTAINER_USER!r} was refused." in adv_io.err
     assert NodePairing.paired() == []
 
     # Unadvertised address path (`add_by_login` / `FleetSession`) with a wrong password also pairs nothing.
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, **_kw: []))
     assert _run_node_add_cli("127.0.0.1", "--user", CONTAINER_USER, "--ssh-port", str(port)) == 1
+    direct_io = capsys.readouterr()
+    assert askpass_count() > prompts_after_adv
+    assert _container_failed_password_count(container) > failed_after_adv
+    assert f"❌ Could not log in to {CONTAINER_USER}@127.0.0.1." in direct_io.out
+    assert f"The login as {CONTAINER_USER!r} was refused." in direct_io.out
     assert NodePairing.paired() == []
 
-    key_check = subprocess.run(
-        ["docker", "exec", container, "test", "-s", f"/home/{CONTAINER_USER}/.ssh/authorized_keys"],
-        capture_output=True,
+    _assert_container_artifact_absent(
+        container, f"/home/{CONTAINER_USER}/.ssh/authorized_keys", allow_empty=True
     )
-    assert key_check.returncode != 0
 
 
 @pytest.mark.sshd_container
@@ -1446,8 +2083,11 @@ def test_paired_key_check_fails_when_forced_command_restriction_is_dropped(
     real_sshd_container["set_password"](None)
     record = NodePairing.paired()[0]
 
+    # Baseline: with the forced-command restriction intact, serve-job info works and shells are refused.
+    _assert_paired_key_runs_only_serve_job(record, container)
+
     # Strip `command="...",` from the paired key line inside the container while keeping the rest of
-    # the options and key intact: real sshd now grants a shell, and the serve-job check must fail.
+    # the options and key intact.
     subprocess.run(
         [
             "docker",
@@ -1456,16 +2096,37 @@ def test_paired_key_check_fails_when_forced_command_restriction_is_dropped(
             CONTAINER_USER,
             container,
             "sh",
-            "-c",
+            "-ceu",
             f'sed -E \'s/^command="[^"]*",//\' /home/{CONTAINER_USER}/.ssh/authorized_keys '
             f"> /home/{CONTAINER_USER}/.ssh/authorized_keys.unrestricted && "
             f"mv /home/{CONTAINER_USER}/.ssh/authorized_keys.unrestricted "
             f"/home/{CONTAINER_USER}/.ssh/authorized_keys && "
-            f"chmod 600 /home/{CONTAINER_USER}/.ssh/authorized_keys",
+            f"chmod 600 /home/{CONTAINER_USER}/.ssh/authorized_keys && "
+            f"test -s /home/{CONTAINER_USER}/.ssh/authorized_keys && "
+            f"! grep -q '^command=' /home/{CONTAINER_USER}/.ssh/authorized_keys",
         ],
+        timeout=DOCKER_TIMEOUT_S,
         check=True,
     )
-    with pytest.raises(AssertionError):
+
+    # Establish that the same paired key still authenticates cleanly over SSH after stripping `command=`.
+    authenticated = subprocess.run(
+        [
+            "ssh",
+            *NodePairing.ssh_options(record),
+            f"{CONTAINER_USER}@127.0.0.1",
+            'printf "AUTH_OK:%s" "$USER"',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=SSH_TIMEOUT_S,
+    )
+    assert authenticated.returncode == 0, authenticated.stderr
+    assert authenticated.stdout == f"AUTH_OK:{CONTAINER_USER}"
+
+    with pytest.raises(
+        AssertionError, match="paired key granted an interactive shell instead of serve-job refusal"
+    ):
         _assert_paired_key_refuses_shell(record, container)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="paired key did not run serve-job info"):
         _assert_paired_key_runs_only_serve_job(record, container)
