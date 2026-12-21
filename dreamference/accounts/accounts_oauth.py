@@ -38,6 +38,7 @@ from dreamference.accounts.accounts_store import (
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
+    PAIRING_MESSENGER_PATH,
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
@@ -176,6 +177,7 @@ class AccountsOauth:
             PAIRING_REQUESTS_PATH: ((GET, POST), self.pairing_queue),
             PAIRING_STATUS_PATH: ((POST,), self.pairing_status),
             PAIRING_APPROVE_PATH: ((POST,), self.pairing_approve),
+            PAIRING_MESSENGER_PATH: ((POST,), self.pairing_messenger),
             FORGEJO_CLIENTS_PATH: ((POST,), self.register_forgejo),
             BINDINGS_PATH: ((GET, POST), self.bindings_root),
             BINDINGS_PATH + "/redeem": ((POST,), self.redeem_binding),
@@ -293,7 +295,12 @@ class AccountsOauth:
             return self.unauthorized()
         # Pseudo-headers (as HTTP/2 has them, so no real header collides) carry what a route needs.
         headers = {**headers, ":method": method, ":query": urllib.parse.urlsplit(path).query}
-        pairing_route = route in (PAIRING_REQUESTS_PATH, PAIRING_STATUS_PATH, PAIRING_APPROVE_PATH)
+        pairing_route = route in (
+            PAIRING_REQUESTS_PATH,
+            PAIRING_STATUS_PATH,
+            PAIRING_APPROVE_PATH,
+            PAIRING_MESSENGER_PATH,
+        )
         if pairing_route and not self.pairing.enabled():
             return self.api_error(404, "unknown_url", "Node pairing requests are unavailable.")
         fixed = self.routes.get(route)
@@ -1034,6 +1041,30 @@ class AccountsOauth:
             return self.api_error(403, "forbidden", "An admin session is required.")
         fields = self.parse_body(headers, body) or {}
         status = self.pairing.approve(fields.get("id"), *actor)
+        if status != HTTPStatus.OK:
+            return self.api_error(
+                status, "approval_refused", "The pairing request was not approved."
+            )
+        return status, {}, {"status": "approved", "id": fields["id"]}
+
+    def pairing_messenger(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Lists requests or records a decision for a currently bound admin messenger."""
+        fields = self.parse_body(headers, body) or {}
+        credential = self.credential(headers) or ""
+
+        def actor() -> tuple[str, str] | None:
+            admin = self.bindings.pairing_admin(
+                credential, fields.get("kind"), fields.get("identity")
+            )
+            return (str(admin["user_id"]), str(admin["username"])) if admin else None
+
+        if "id" not in fields:
+            requests = self.pairing.pending(authorize=lambda: actor() is not None)
+            if requests:
+                return HTTPStatus.OK, {"Cache-Control": "no-store"}, requests
+            return self.api_error(403, "forbidden", "An admin messenger binding is required.")
+
+        status = self.pairing.approve_as(fields["id"], actor)
         if status != HTTPStatus.OK:
             return self.api_error(
                 status, "approval_refused", "The pairing request was not approved."

@@ -193,9 +193,18 @@ class PairingRequests:
         ).fetchone()
         return self._status_view(row) if row is not None else None
 
-    def pending(self) -> dict[str, object]:
-        """Returns the admin view and the persistent overflow notification."""
+    def pending(self, *, authorize: Callable[[], bool] | None = None) -> dict[str, object]:
+        """Returns the admin view and the persistent overflow notification.
+
+        Args:
+            authorize: Optional check of the recipient under the same queue transaction.
+
+        Returns:
+            The queue view, or an empty mapping when authorization fails.
+        """
         with self._transaction():
+            if authorize is not None and not authorize():
+                return {}
             self._clear_overflow()
             db = self.store.db
             rows = db.execute(
@@ -220,12 +229,32 @@ class PairingRequests:
 
     def approve(self, request_id: object, user_id: str, session_id: int) -> HTTPStatus:
         """Approves a pending request and records the actor and grant in one transaction."""
+
+        def actor() -> tuple[str, str] | None:
+            name = self.admin(user_id, session_id)
+            return (user_id, name) if name is not None else None
+
+        return self.approve_as(request_id, actor)
+
+    def approve_as(
+        self, request_id: object, authorize: Callable[[], tuple[str, str] | None]
+    ) -> HTTPStatus:
+        """Approves and records a decision from an actor resolved in the queue transaction.
+
+        Args:
+            request_id: The pending request selected by the admin.
+            authorize: Resolves the admin's id and name, or refuses the action with None.
+
+        Returns:
+            The status of the decision.
+        """
         if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
             return HTTPStatus.NOT_FOUND
         with self._transaction() as current:
-            admin_name = self.admin(user_id, session_id)
-            if admin_name is None:
+            actor = authorize()
+            if actor is None:
                 return HTTPStatus.FORBIDDEN
+            user_id, admin_name = actor
             result = self.store.db.execute(
                 "UPDATE pairing_requests SET approved_at = ?, admin_id = ?, admin_name = ?,"
                 " code = NULL, expires = ? WHERE id = ? AND approved_at IS NULL"

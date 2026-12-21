@@ -9,11 +9,12 @@ re-pairing moves it. Each binding has its own API key for the bridge, revoked wi
 import hashlib
 import re
 import secrets
+import sqlite3
 import time
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
-from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.accounts_store import ROLE_ADMIN, AccountsStore
 
 CODE_LENGTH: Final[int] = 6
 CODE_LIFETIME_S: Final[int] = 3600
@@ -270,6 +271,29 @@ class AccountsBindings:
             f"Cannot verify whether live key {name} of {owner} belongs to this legacy binding;"
             f" revoke key {name} before unbinding or re-pairing."
         )
+
+    def pairing_admin(self, credential: str, kind: object, identity: object) -> sqlite3.Row | None:
+        """Resolves the human admin still bound to this exact messenger identity.
+
+        Args:
+            credential: The bearer credential minted for the binding.
+            kind: The messenger kind.
+            identity: The messenger's authenticated sender identifier.
+
+        Returns:
+            The current admin's id and name, or None.
+        """
+        if kind not in CHAT_KINDS or not isinstance(identity, str) or not identity:
+            return None
+        return self.store.db.execute(
+            "SELECT u.user_id, u.username FROM binding_credentials c"
+            " JOIN bindings b USING (chat_kind, chat_identity)"
+            " JOIN keys k ON k.key_hash = c.key_hash AND k.user_id = b.user_id"
+            " JOIN users u ON u.user_id = k.user_id"
+            " WHERE c.key_hash = ? AND b.chat_kind = ? AND b.chat_identity = ?"
+            " AND k.revoked IS NULL AND u.removed IS NULL AND u.service = 0 AND u.role = ?",
+            (self.store._hash(credential), kind, identity, ROLE_ADMIN),
+        ).fetchone()
 
     def verified(self, credential: str, user_id: str, role: str) -> bool:
         """Check the profile's recipient and role against the presented live binding key."""

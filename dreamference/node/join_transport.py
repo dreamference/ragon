@@ -6,6 +6,7 @@ from typing import Any, Final, Protocol
 PAIRING_REQUESTS_PATH: Final[str] = "/ragon/v1/nodes/pairing/requests"
 PAIRING_STATUS_PATH: Final[str] = "/ragon/v1/nodes/pairing/status"
 PAIRING_APPROVE_PATH: Final[str] = "/ragon/v1/nodes/pairing/approve"
+PAIRING_MESSENGER_PATH: Final[str] = "/ragon/v1/nodes/pairing/messenger"
 
 CODE_GROUPS: Final[int] = 4
 GROUP_LEN: Final[int] = 4
