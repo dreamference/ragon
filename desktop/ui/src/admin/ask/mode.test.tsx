@@ -114,6 +114,28 @@ describe("Ask's mode through the Admin shell", () => {
       expect([port.review.mock.calls.length, port.execute.mock.calls.length, port.cancel.mock.calls.length]).toEqual([0, 0, 0]);
     });
 
+    // Review ask-advisor-mode round 2 (P3): the dropped card's turn is over in the session too, so the next
+    // question names no pending review.
+    it(`a dropped card's turn is discarded: the next question carries no pending review (${phone ? "phone" : "desktop"})`, async () => {
+      const proposal: AskProposal = { action: "node.user.invite", node: mockPrimary().nodes[0].id, inputs: { role: "user" },
+        review: { id: "rv-0123456789abcdef", expiresAt: "2099-01-01T00:00:00Z" } };
+      const asked: (string | undefined)[] = [];
+      const ask: AskPorts = {
+        answer: { ask: async (_words, context) => { asked.push(context.pendingReview); return { kind: "proposal" as const, text: "I prepared a user invite.", proposal }; } },
+        actions: { review: vi.fn(), execute: vi.fn(), cancel: vi.fn() } as unknown as AskActionPort,
+      };
+      const fleet = node("acting");
+      const box = await mount(fleet.transport, phone, ask);
+      await box.open();
+      await box.question("Invite a user.");
+      await box.question("And another one.");
+      expect(asked).toEqual(["none", "rv-0123456789abcdef"]);
+      await act(async () => { fleet.restart("advisor"); });
+      await settle();
+      await box.question("What about now?");
+      expect(asked[2]).toBe("none");
+    });
+
     // Review ask-advisor-mode round 2 (P2): an unread mode is not an advisor. The cancel is not reported done,
     // nothing is sent, the card keeps its ticket and Discard tries again.
     it(`a review or cancel while the node's mode cannot be read sends nothing, is not acknowledged and can be tried again (${phone ? "phone" : "desktop"})`, async () => {
