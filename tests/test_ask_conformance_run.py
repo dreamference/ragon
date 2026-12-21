@@ -1,6 +1,7 @@
 """The run over the cases, with a stand-in node and page driver."""
 
 import http.client
+import http.server
 import json
 import os
 import runpy
@@ -9,11 +10,13 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from typing import ClassVar
 
 import ask_conformance_evidence as evidence
 import pytest
-from ask_conformance import commands, judge, load_cases
+from ask_conformance import ACTING_ENV, commands, judge, load_cases
 from ask_conformance_evidence import audit_path
 from ask_conformance_seed import seed
 from ask_conformance_stage_a import forge_enabled
@@ -78,6 +81,8 @@ def make_run(tmp_path, monkeypatch, *extra):
     run.get = lambda path: (
         {"enabled": False, "role": "primary"} if path.endswith("/forge") else {"items": []}
     )
+    # The stand-in node states the mode the run judges; the mode tests at the end put their own here.
+    run.page_get = lambda path: {"askMode": options.mode}
     return run, home
 
 
@@ -212,6 +217,7 @@ def test_a_smoke_run_drives_only_the_rows_it_names(tmp_path, monkeypatch):
 
 
 def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(RUN["Run"], "require_mode", lambda self: None)  # no node behind this address
     # The reset removes the home and makes the little of it a run reads.
     fresh = {"$node_primary": "n2", "$name_primary": "askconf-b"}
     rebuild = (
@@ -249,6 +255,7 @@ def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
 
 
 def test_main_keeps_the_model_log_out_of_the_home(tmp_path, monkeypatch):
+    monkeypatch.setattr(RUN["Run"], "require_mode", lambda self: None)  # no node behind this address
     home, seen = tmp_path / "home", []
     values = tmp_path / "values.json"
     values.write_text(
@@ -336,7 +343,7 @@ def test_a_changed_node_is_reset_before_the_next_row_reads_it(tmp_path, monkeypa
     run.cases = [CASES["41"]]
     # A row left the forge on; only a reset puts it back, which the row needs.
     run.stale = "40 confirm"
-    stale_read = run.get
+    stale_read, stated = run.get, run.page_get
 
     def forge_on(path):
         return {"enabled": True, "role": "primary"} if path.endswith("/forge") else stale_read(path)
@@ -347,6 +354,7 @@ def test_a_changed_node_is_reset_before_the_next_row_reads_it(tmp_path, monkeypa
     def use(self, values):
         real_use(self, values)
         self.get = stale_read
+        self.page_get = stated
 
     monkeypatch.setattr(RUN["Run"], "use", use)
     try:
@@ -919,3 +927,87 @@ def test_the_run_is_in_advisor_mode_unless_told_acting_and_sets_the_nodes_switch
     assert RUN["arguments"]([*base, "--mode", "acting"]).mode == "acting"
     with pytest.raises(SystemExit):
         RUN["arguments"]([*base, "--mode", "auto"])
+
+
+class ModeNode(http.server.BaseHTTPRequestHandler):
+    """A node someone else started: the page's own nodes route, stating the mode under the test's hand."""
+
+    body: ClassVar[dict] = {}
+
+    def do_GET(self):
+        ok = self.path == "/api/admin/nodes" and self.headers["authorization"] == "Bearer tok"
+        data = json.dumps(self.body).encode()
+        self.send_response(200 if ok else 404)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def mode_node():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ModeNode)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("judged", ["advisor", "acting"])
+@pytest.mark.parametrize("stated", ["advisor", "acting", None])
+def test_a_run_refuses_an_attached_node_that_states_another_mode(tmp_path, monkeypatch, mode_node, judged, stated):
+    home, out, values = tmp_path / "home", tmp_path / "out.jsonl", tmp_path / "values.json"
+    seed(home)
+    names = {"$node_primary": "n1", "$name_primary": "askconf-a"}
+    values.write_text(json.dumps(names | {"token": "tok"}), encoding="utf-8")
+    monkeypatch.setattr(ModeNode, "body", {"nodes": []} | ({"askMode": stated} if stated else {}))
+    monkeypatch.setattr(RUN["Run"], "row", lambda self, case, variant: {})
+    monkeypatch.setenv(ACTING_ENV, "")
+    argv = ["--home", str(home), "--log", str(home / "node.log"), "--out", str(out)]
+    argv += ["--url", mode_node, "--mode", judged]
+    argv += ["--platform", "linux", "--surface", "browser", "--values", str(values), "--only", "41"]
+    if stated == judged:
+        assert RUN["main"](argv) == 0
+        rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+        assert rows and {row["mode"] for row in rows} == {judged}
+        return
+    with pytest.raises(SystemExit) as stop:
+        RUN["main"](argv)
+    assert f"says Ask's mode is {stated or 'not stated'}, but this run judges {judged}" in str(stop.value.code)
+    assert not out.exists()
+
+
+def test_a_run_refuses_a_node_whose_mode_cannot_be_read(tmp_path, monkeypatch, mode_node):
+    home, out, values = tmp_path / "home", tmp_path / "out.jsonl", tmp_path / "values.json"
+    seed(home)
+    names = {"$node_primary": "n1", "$name_primary": "askconf-a"}
+    values.write_text(json.dumps(names | {"token": "other"}), encoding="utf-8")
+    monkeypatch.setenv(ACTING_ENV, "")
+    argv = ["--home", str(home), "--log", str(home / "node.log"), "--out", str(out), "--url", mode_node]
+    argv += ["--platform", "linux", "--surface", "browser", "--values", str(values)]
+    with pytest.raises(SystemExit) as stop:
+        RUN["main"](argv)
+    assert "could not be read" in str(stop.value.code)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("driven_first", [False, True])
+def test_a_node_that_changes_mode_during_the_run_ends_it_without_that_row(tmp_path, monkeypatch, driven_first):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.cases = [CASES["41"]]
+    driven = []
+
+    def attempt(self, command):
+        driven.append(command)
+        run.page_get = lambda path: {"askMode": "advisor"}
+        return {}
+
+    monkeypatch.setattr(RUN["Run"], "attempt", attempt)
+    if not driven_first:
+        run.page_get = lambda path: {"askMode": "advisor"}
+    rows = []
+    with pytest.raises(RUN["ModeMismatchError"]):
+        rows.extend(run.rows())
+    assert not rows and len(driven) == driven_first
