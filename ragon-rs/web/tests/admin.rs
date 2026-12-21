@@ -4961,14 +4961,27 @@ async fn ask_in_advisor_mode_refuses_every_review_cancel_and_run_of_a_review_for
         assert!(body.contains("ask_advisor"), "{action}: {body}");
         let mut legacy = run_body(N1, action, json!({}), 7);
         legacy["ask"] = json!("rv-0123456789abcdef");
+        // The advisor refusal itself, not the old route's shape check (review ask-advisor-mode, P3).
         let (status, body) = send(&env, &Spec::post("run", legacy)).await;
-        assert!(status.is_client_error(), "{action}: a run carrying an Ask review: {status} {body}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{action}: a run carrying an Ask review: {body}");
+        assert!(body.contains("ask_advisor"), "{action}: {body}");
     }
     let (status, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": "t" }))).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    // A named v1 route that carries an Ask review never runs.
+    assert!(body.contains("ask_advisor"), "{body}");
+    // A named v1 route that carries an Ask review never runs, with its idempotency key too. A ticket kept from an
+    // acting node (valid) is `a_ticket_kept_from_acting_mode_is_refused_at_every_step_once_the_node_is_an_advisor`.
     let mut named = Spec::post(&format!("v1/nodes/{N1}/forge:on"), json!({}));
     named.headers.push(("admin-review", "rv-0123456789abcdef"));
-    assert_eq!(send(&env, &named).await.0, StatusCode::FORBIDDEN);
+    named.headers.push(("idempotency-key", "00000000-0000-4000-8000-000000000001"));
+    let (status, body) = send(&env, &named).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("ask_advisor"), "{body}");
     assert_eq!(runs(&env), 0, "nothing ran");
+    // The node tells the page its mode on every connect (the page drops cards it kept from an acting node).
+    let (_, body) = send(&env, &Spec::get("nodes")).await;
+    assert_eq!(json_of(&body)["askMode"], "advisor", "{body}");
+    env.server.admin.set_parts(|parts| parts.ask_acting = true);
+    let (_, body) = send(&env, &Spec::get("nodes")).await;
+    assert_eq!(json_of(&body)["askMode"], "acting", "{body}");
 }
