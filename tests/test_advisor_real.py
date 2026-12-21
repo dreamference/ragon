@@ -316,11 +316,13 @@ def _tokenizer_json(path: Path) -> None:
     tok.save(str(path))
 
 
-def _chat(url: str, content: str = "hi") -> tuple[int, dict]:
+def _chat(url: str, content: str = "hi", **fields: object) -> tuple[int, dict]:
     import urllib.error
     import urllib.request
 
-    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": content}]}).encode()
+    body = json.dumps(
+        {"model": "m", "messages": [{"role": "user", "content": content}], **fields}
+    ).encode()
     request = urllib.request.Request(
         url + "/v1/chat/completions", body, {"Content-Type": "application/json"}
     )
@@ -402,6 +404,39 @@ def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
         peer.close()
 
 
+def test_advisor_effort_reaches_stage(tmp_path: Path) -> None:
+    import threading
+
+    from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+    from dreamference.advisor.stage_generator import StageGenerator
+
+    efforts = []
+
+    def run(argv, **kwargs):
+        efforts.append(argv[argv.index("--efforts") + 1])
+        Path(argv[argv.index("--out") + 1]).write_text('{"ids": [1]}')
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    server = AdvisorHttpServer(
+        StageGenerator(["stage"], tmp_path, run=run, decode=lambda *_: "ok"), 0
+    )
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        host, port = server.httpd.server_address[:2]
+        url = f"http://{host}:{port}"
+        for fields in ({"reasoning_effort": "high"}, {"reasoning_effort": "low"}, {}):
+            assert _chat(url, **fields)[0] == 200
+        assert efforts == ["high", "low", "low"]  # Older clients omit the field.
+        for invalid in ("low,high", None, ["high"]):
+            assert _chat(url, reasoning_effort=invalid)[0] == 400
+        assert len(efforts) == 3
+    finally:
+        server.httpd.shutdown()
+        thread.join()
+        server.httpd.server_close()
+
+
 def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Path) -> None:
     import threading
 
@@ -448,12 +483,17 @@ def _dispatcher_run(monkeypatch, tmp_path, key_text: str | None):
 
     def run(argv, **kw):
         out = io.BytesIO()
-        monkeypatch.setattr("sys.stdout", types.SimpleNamespace(buffer=out, write=lambda s: len(s), flush=lambda: None))
+        monkeypatch.setattr(
+            "sys.stdout",
+            types.SimpleNamespace(buffer=out, write=lambda s: len(s), flush=lambda: None),
+        )
         answers.append(NodeServe.serve(argv[-1]))
         if answers[-1] != 0:
             raise subprocess.CalledProcessError(answers[-1], argv)
         data = out.getvalue()
-        return subprocess.CompletedProcess(argv, 0, data if kw.get("text") is None else data.decode(), b"")
+        return subprocess.CompletedProcess(
+            argv, 0, data if kw.get("text") is None else data.decode(), b""
+        )
 
     return run, answers
 

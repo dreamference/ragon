@@ -63,7 +63,7 @@ class StageGenerator:
         except OSError:
             return False
 
-    def complete(self, messages: list[dict], max_tokens: int) -> str:
+    def complete(self, messages: list[dict], max_tokens: int, effort: str = "low") -> str:
         """The answer text for `messages`.
 
         Raises:
@@ -78,7 +78,7 @@ class StageGenerator:
                 *self.stage_argv,
                 "--prompts", str(prompts),
                 "--tokenizer", str(self.ckpt / "tokenizer.json"),
-                "--efforts", "low",
+                "--efforts", effort,
                 "--max-new", str(max_tokens),
                 "--out", str(out),
             ]  # fmt: skip

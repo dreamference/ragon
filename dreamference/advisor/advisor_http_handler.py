@@ -37,13 +37,22 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         state = "ready" if self.server.generator.peer_up() else "loading"  # type: ignore[attr-defined]
         self._send(HTTPStatus.OK, {"data": [{"id": MODEL_ID, "object": "model", "state": state}]})
 
-    def _request(self) -> tuple[list[dict], int] | None:
+    def _request(self) -> tuple[list[dict], int, str] | None:
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_BODY:
                 return None
             request = json.loads(self.rfile.read(length))
-            return list(request["messages"]), int(request.get("max_tokens") or DEFAULT_MAX_NEW)
+            if not isinstance(request, dict):
+                return None
+            effort = request.get("reasoning_effort", "low")  # Earlier clients omitted the field.
+            if effort not in ("low", "high"):
+                return None
+            return (
+                list(request["messages"]),
+                int(request.get("max_tokens") or DEFAULT_MAX_NEW),
+                effort,
+            )
         except (ValueError, KeyError, TypeError):
             return None
 
