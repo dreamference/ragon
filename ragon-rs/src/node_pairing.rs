@@ -146,11 +146,36 @@ pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str)
 }
 
 /// The node half of `unpair`: true when a line was removed.
-pub fn unauthorize(path: &Path, tag: &str) -> bool {
-    let Ok(existing) = std::fs::read_to_string(path) else { return false };
-    match without_tag(&existing, tag) {
-        Some(text) => write_private(path, &text).is_ok(),
-        None => false,
+pub fn unauthorize(path: &Path, tag: &str) -> std::io::Result<bool> {
+    if !is_tag(tag) {
+        return Ok(false);
+    }
+    let existing = match std::fs::read_to_string(path) {
+        Ok(existing) => existing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Some(text) = without_tag(&existing, tag) else {
+        return Ok(false);
+    };
+    write_private(path, &text)?;
+    Ok(true)
+}
+
+fn report_unpair(path: &Path, tag: &str) -> i32 {
+    match unauthorize(path, tag) {
+        Ok(true) => {
+            println!("unpaired");
+            0
+        }
+        Ok(false) => {
+            println!("no such key");
+            1
+        }
+        Err(_) => {
+            eprintln!("Could not update authorized_keys; retry unpair.");
+            1
+        }
     }
 }
 
@@ -485,9 +510,11 @@ pub fn run_serve_job(args: &[String]) -> i32 {
             }
         },
         Served::Unpair => {
-            let removed = home().is_some_and(|h| unauthorize(&authorized_keys_path(&h), tag));
-            println!("{}", if removed { "unpaired" } else { "no such key" });
-            if removed { 0 } else { 1 }
+            let Some(home) = home() else {
+                eprintln!("Could not locate authorized_keys; retry unpair.");
+                return 1;
+            };
+            report_unpair(&authorized_keys_path(&home), tag)
         }
         Served::Night(words) => serve_night(&words),
         Served::Model(key, size) => serve_model(&key, Some(&size)),
@@ -600,15 +627,7 @@ pub fn run_node_side(args: &[String]) -> i32 {
         }
         [cmd] if cmd == "id" => run_id(),
         [cmd, ..] if cmd == "serve-job" => run_serve_job(args),
-        [cmd, tag] if cmd == "unauthorize" => {
-            if unauthorize(&path, tag) {
-                println!("unpaired");
-                0
-            } else {
-                println!("no such key");
-                1
-            }
-        }
+        [cmd, tag] if cmd == "unauthorize" => report_unpair(&path, tag),
         _ => 2,
     }
 }
@@ -758,9 +777,32 @@ mod tests {
         let second = "ssh-ed25519 AAAAsecond b";
         authorize(&path, KEY, &command).unwrap();
         authorize(&path, second, &command).unwrap();
-        assert!(unauthorize(&path, &key_tag(KEY).unwrap()));
+        assert!(unauthorize(&path, &key_tag(KEY).unwrap()).unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("AAAAfirst") && text.contains("AAAAsecond"));
+    }
+
+    #[test]
+    fn unpairing_retries_after_the_key_file_could_not_be_replaced() {
+        let home = dir("unpair-retry");
+        let path = authorized_keys_path(&home);
+        let tag = key_tag(KEY).unwrap();
+        authorize(&path, KEY, &command).unwrap();
+        authorize(&path, "ssh-ed25519 AAAAsecond b", &command).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let staging = path.with_file_name(format!(".authorized_keys.{}.tmp", std::process::id()));
+        std::fs::create_dir(&staging).unwrap();
+
+        assert!(unauthorize(&path, &tag).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        std::fs::remove_dir(&staging).unwrap();
+
+        assert!(unauthorize(&path, &tag).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            without_tag(&before, &tag).unwrap()
+        );
+        assert!(!unauthorize(&path, &tag).unwrap());
     }
 
     #[test]
@@ -770,7 +812,7 @@ mod tests {
         authorize(&path, KEY, &command).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
         for tag in ["", "not-a-tag", "0123456789abcdef --key x"] {
-            assert!(!unauthorize(&path, tag), "{tag:?}");
+            assert!(!unauthorize(&path, tag).unwrap(), "{tag:?}");
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
@@ -950,7 +992,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let tag = key_tag(KEY).unwrap();
         assert!(text.contains(&format!("command=\"C:\\Ragon\\bin\\ragon.exe node serve-job --key {tag}\",restrict,")), "{text}");
-        assert!(unauthorize(&path, &tag));
+        assert!(unauthorize(&path, &tag).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "ssh-ed25519 AAAAown my laptop\n");
         let _ = std::fs::remove_dir_all(&d);
     }

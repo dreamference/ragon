@@ -44,6 +44,7 @@ NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
 # The marker that tells Ragon's lines in `authorized_keys` from the user's own.
 KEY_COMMENT: Final[str] = "ragon-node"
+UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
 MIN_KEY_FIELDS: Final[int] = 2
 MIN_PARTIAL_ID_LENGTH: Final[int] = 4
 MIN_ANSWER_LINES: Final[int] = 2
@@ -984,45 +985,53 @@ class NodePairing:
         if record is None:
             print(f"❌ No paired node named {name}.")
             return False
-        message = cls.forget(record)
-        if message:
-            print(message)
+        try:
+            warning = cls.forget(record)
+        except OSError:
+            warning = f"⚠️  Could not finish local cleanup for {record['name']}; retry removal."
+        if warning:
+            print(warning)
+            return False
         print(f"✅ {record['name']} is no longer paired.")
         return True
 
     @classmethod
     def forget(cls, record: dict[str, Any], ask_node: bool = True) -> str:
-        """Drops a pairing: asks the node to drop the key's line, then forgets the node here.
+        """Drops a pairing after the node confirms that it removed the restricted key.
 
         Args:
             record: The node's record (resolved once by the caller).
             ask_node: Send `unpair` first (False after a wipe: the key is gone there).
 
         Returns:
-            str: A warning when the node did not confirm, else an empty string.
+            str: A warning if revocation is unconfirmed and the record was retained.
+
+        Raises:
+            OSError: Local cleanup could not finish; the record remains available for retry.
         """
-        warning = ""
-        if ask_node and cls.run(record, "unpair").returncode != 0:
-            warning = (
-                f"⚠️  {record['name']} did not confirm; its authorized_keys may still hold the key "
-                f"(remove the line ending in `{KEY_COMMENT}` there)."
+        node_id = record["node"]
+        if ask_node and record.get(UNPAIR_CONFIRMED) is not True:
+            if cls.run(record, "unpair").returncode != 0:
+                return (
+                    f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
+                    "The pairing was kept. Retry when the node is reachable. If it still "
+                    "cannot confirm, check the pairing key in the node's authorized_keys."
+                )
+            # Once revoked, the key cannot authenticate another cleanup request.
+            cls._save({**record, UNPAIR_CONFIRMED: True})
+        (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
+        known_hosts = cls.known_hosts()
+        if known_hosts.exists():
+            result = subprocess.run(
+                ["ssh-keygen", "-q", "-R", cls.host_alias(node_id), "-f", str(known_hosts)],
+                capture_output=True,
+                text=True,
+                check=False,
             )
-        cls.record_path(record["node"]).unlink(missing_ok=True)
-        (cls.nodes_dir() / "model-probe" / f"{record['node']}.json").unlink(missing_ok=True)
-        subprocess.run(
-            [
-                "ssh-keygen",
-                "-q",
-                "-R",
-                cls.host_alias(record["node"]),
-                "-f",
-                str(cls.known_hosts()),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return warning
+            if ask_node and result.returncode != 0:
+                raise OSError("Could not remove the node's host pin")
+        cls.record_path(node_id).unlink(missing_ok=True)
+        return ""
 
     @classmethod
     def run(

@@ -274,9 +274,96 @@ def test_r2_blocking_detach_the_node_did_not_confirm_is_not_reported_revoked(
         classmethod(lambda cls, rec, request, **kw: subprocess.CompletedProcess([], 1, "", "")),
     )
     result = NodeRemove.remove("spark-2", store, wipe=False)
-    assert result["removed"] and NodePairing.paired() == []  # a dead node stays removable
+    assert not result["removed"] and NodePairing.record_path(NODE_ID).is_file()
     assert "pairing" not in result["revoked"] and result["unconfirmed"] == ["node-key"]
+    assert result["failed"] == ["node-key"]
     assert "did not confirm" in result["message"] and "authorized_keys" in result["message"]
+
+
+def test_retry_revokes_only_the_departing_legacy_key(paired, store, monkeypatch, tmp_path, capsys):
+    record_path = NodePairing.record_path(NODE_ID)
+    record = json.loads(record_path.read_text())
+    del record["wipe_token"]
+    record_path.write_text(json.dumps(record))
+    pin_before = NodePairing.known_hosts().read_text()
+
+    first = "ssh-ed25519 AAAAfirst departed"
+    other = "ssh-ed25519 AAAAother remaining"
+    secondary_home = tmp_path / "secondary"
+    secondary_home.mkdir()
+    authorized_keys = secondary_home / "authorized_keys"
+    tags = {key: NodeServe.key_tag(key) for key in (first, other)}
+    authorized_keys.write_text(
+        "\n".join(
+            NodePairing.authorized_line(key, f"ragon-admin node serve-job --key {tag}")
+            for key, tag in tags.items()
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(NodeServe, "authorized_keys", classmethod(lambda cls: authorized_keys))
+
+    replace = Path.replace
+    interrupt = True
+
+    def replace_once(path, target):
+        nonlocal interrupt
+        if target == authorized_keys and interrupt:
+            interrupt = False
+            raise OSError("receiver key-file replacement interrupted")
+        return replace(path, target)
+
+    def can_authenticate(key):
+        return key.split()[1] in {
+            line.split()[-2] for line in authorized_keys.read_text().splitlines()
+        }
+
+    def send(cls, record, request, **kwargs):
+        assert record["node"] == NODE_ID and request == "unpair"
+        assert NodePairing.known_hosts().read_text() == pin_before
+        paired.append(request)
+        assert can_authenticate(first)
+        code = NodeServe.serve(request, key_tag=tags[first])
+        return subprocess.CompletedProcess([], code, "", "")
+
+    monkeypatch.setattr(Path, "replace", replace_once)
+    monkeypatch.setattr(NodePairing, "run", classmethod(send))
+
+    partial = NodeRemove.remove("spark-2", store)
+    assert not partial["removed"] and partial["failed"] == ["node-key"]
+    assert "Retry" in partial["message"]
+    assert "Could not update authorized_keys; retry unpair." in capsys.readouterr().err
+    assert record_path.is_file() and NodePairing.known_hosts().read_text() == pin_before
+    assert can_authenticate(first) and can_authenticate(other)
+    assert not _key_live(store)
+
+    done = NodeRemove.remove("spark-2", store)
+    assert done["removed"] and done["failed"] == [] and done["unconfirmed"] == []
+    assert paired == ["unpair", "unpair"]
+    assert not record_path.exists()
+    assert not can_authenticate(first) and can_authenticate(other)
+
+
+def test_retry_after_confirmed_unpair_finishes_local_cleanup_without_ssh(
+    paired, store, monkeypatch
+):
+    codes = iter([1, 0])
+    pin_commands = []
+
+    def remove_pin(argv, **kwargs):
+        pin_commands.append(argv)
+        return subprocess.CompletedProcess([], next(codes), "", "")
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", remove_pin)
+    incomplete = NodeRemove.remove("spark-2", store)
+    assert not incomplete["removed"] and incomplete["failed"] == ["pairing"]
+    assert "retry removal" in incomplete["message"]
+    assert NodePairing.record_path(NODE_ID).is_file()
+
+    done = NodeRemove.remove("spark-2", store)
+    assert done["removed"] and done["failed"] == []
+    assert not NodePairing.record_path(NODE_ID).exists()
+    assert paired == ["unpair"]
+    assert len(pin_commands) == 2
 
 
 def test_r2_blocking_the_wipe_token_is_never_in_the_request_string(paired, store):

@@ -333,9 +333,12 @@ class NodeServe:
             bool: True if a line was removed.
         """
         path = cls.authorized_keys()
-        if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
+        if not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
             return False
-        lines = path.read_text(encoding="utf-8").splitlines()
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return False
         kept = [
             entry
             for entry in lines
@@ -399,8 +402,13 @@ class NodeServe:
             # The token comes on standard input, never in the argument list (spec §10.5).
             return cls.wipe(sys.stdin.readline().strip(), key_tag or "")
         if operation == UNPAIR_OPERATION and not arguments:
-            removed = cls.unauthorize(key_tag or "")
-            _say("unpaired" if removed else "no such key")
+            try:
+                removed = cls.unauthorize(key_tag or "")
+            except (OSError, UnicodeError):
+                _say("Could not update authorized_keys; retry unpair.", stream=sys.stderr)
+                removed = False
+            else:
+                _say("unpaired" if removed else "no such key")
             return 0 if removed else 1
         return None
 
