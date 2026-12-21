@@ -322,4 +322,22 @@ mod tests {
         let urls: Vec<&str> = kept.iter().map(|(c, _)| c.image_url.as_str()).collect();
         assert_eq!(urls, ["c", "b"]);
     }
+
+    #[test]
+    fn shrink_bounds_the_edge_and_returns_undecodable_bytes_unchanged() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(THUMB_EDGE_PIXELS * 3, THUMB_EDGE_PIXELS).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let out = shrink(&png.into_inner(), 60);
+        assert!(out.starts_with(b"\xff\xd8\xff"));
+        let small = image::load_from_memory(&out).unwrap();
+        assert!(small.width() <= THUMB_EDGE_PIXELS && small.height() <= THUMB_EDGE_PIXELS);
+        assert_eq!(shrink(b"not an image", 60), b"not an image".to_vec());
+    }
+
+    #[test]
+    fn parallel_map_keeps_input_order_and_handles_empty_input() {
+        let items: Vec<usize> = (0..50).collect();
+        assert_eq!(parallel_map(&items, |i| i * 2), (0..50).map(|i| i * 2).collect::<Vec<_>>());
+        assert!(parallel_map(&[] as &[usize], |i| *i).is_empty());
+    }
 }
