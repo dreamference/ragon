@@ -11,15 +11,15 @@
       "mutation": {"tool": "mutmut", "scope": "sample", "killed": 0, "survived": 2, "timeout": 0}
     },
     {
-      "id": "rs:airgapped",
+      "id": "rust:ragon-airgapped",
       "mutation": {"tool": "cargo-mutants", "scope": "sample", "killed": 2, "survived": 1, "timeout": 1, "equivalent": 1, "mutants": 6}
     },
     {
-      "id": "rs:update",
+      "id": "rust:ragon-launcher:update",
       "mutation": {"tool": "cargo-mutants", "scope": "sample", "killed": 1, "survived": 2, "timeout": 0}
     },
     {
-      "id": "ts:signin",
+      "id": "ts:desktop-ui:signin",
       "mutation": {"tool": "stryker", "scope": "sample", "killed": 2, "survived": 0, "timeout": 0}
     }
   ]

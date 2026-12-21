@@ -71,6 +71,11 @@ class = "S"
 teams = ["nodes", "security"]
 paths = ["dreamference/remote/"]
 
+[python."py:sandbox"]
+class = "S"
+teams = ["nodes", "security"]
+paths = ["dreamference/remote/cloud_task_sandbox.py"]
+
 [python."py:runner"]
 class = "P"
 teams = ["agent"]
@@ -111,10 +116,43 @@ class = "T"
 teams = ["quality"]
 paths = ["scripts/"]
 
-# Security components that have mutation rows before they have line coverage rows.
-# Accounts sign-in already has a line coverage row under py:accounts.
-[mutation_only]
-"py:sandbox" = "S"     # dreamference/remote/cloud_task_sandbox.py
-"rs:airgapped" = "S"   # ragon-rs/airgapped/
-"rs:update" = "S"      # ragon-rs/src/update.rs
-"ts:signin" = "S"      # desktop/ui/src/admin/pages/signin/
+
+[rust."rust:ragon-airgapped"]
+class = "S"
+teams = ["security"]
+package = "ragon-airgapped"
+paths = ["ragon-rs/airgapped/src/"]
+
+[rust."rust:ragon-launcher"]
+class = "P"
+teams = ["agent"]
+package = "ragon-launcher"
+paths = ["ragon-rs/src/"]
+
+# Split paths are in the form emitted by their parent coverage reader.
+[rust."rust:ragon-launcher:update"]
+class = "S"
+teams = ["release"]
+package = "ragon-launcher"
+parent = "rust:ragon-launcher"
+paths = ["src/update.rs"]
+
+[typescript."ts:desktop-electron"]
+class = "P"
+teams = ["desktop"]
+root = "desktop/electron"
+
+[typescript."ts:desktop-ui"]
+class = "P"
+teams = ["desktop"]
+root = "desktop/ui"
+
+[typescript."ts:desktop-ui:signin"]
+class = "S"
+teams = ["desktop"]
+parent = "ts:desktop-ui"
+paths = [
+    "desktop/ui/src/admin/pages/signin/SigninPage.tsx",
+    "desktop/ui/src/admin/pages/signin/english.ts",
+    "desktop/ui/src/admin/pages/signin/signin.ts",
+]
