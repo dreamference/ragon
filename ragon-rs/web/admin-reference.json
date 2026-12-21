@@ -18990,6 +18990,30 @@
    "action": null
   },
   {
+   "path": "web public deny",
+   "help": "Bar an account from the internet sign-in (PW-6); it stays valid on the LAN",
+   "options": [
+    {
+     "name": "user",
+     "dest": "user",
+     "help": ""
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public allow",
+   "help": "Lift an account's internet bar",
+   "options": [
+    {
+     "name": "user",
+     "dest": "user",
+     "help": ""
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "cloud",
    "help": "Turn cloud tasks on or off on this node and manage task environments",
    "options": [],

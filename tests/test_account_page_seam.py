@@ -153,7 +153,9 @@ SIGN_OUT = "POST " + V1 + ":sign-out"
 @pytest.mark.parametrize("how", ["refuse", "fail"])
 def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_and_says_so(how):
     # Audit row 59: a refused or unreachable revoke used to clear the tokens and reload as if signed out.
-    extra = {how: {SIGN_OUT: {"error": {"code": "accounts_unavailable"}} if how == "refuse" else True}}
+    extra = {
+        how: {SIGN_OUT: {"error": {"code": "accounts_unavailable"}} if how == "refuse" else True}
+    }
     page = run_page({}, "telegram", "signout", stored={"ragon.account.refresh": "r1"}, **extra)
     assert [s["body"] for s in page["sent"] if s["path"] == V1 + ":sign-out"] == [{"token": "r1"}]
     assert page["removed"] == [] and page["reloads"] == 0
@@ -178,7 +180,9 @@ def test_sign_out_click_revokes_the_session_at_the_real_service_and_clears_the_p
     # given that answer. A Rust-side test of the handler itself still needs a build host (see the PR notes).
     status, _, body = post_form(oauth, "/oauth/revoke", {"token": sent[0]["body"]["token"]})
     assert (status, body) == (200, {})
-    answer = {"state": "signed_out"} if status == 200 else {"error": {"code": "accounts_unavailable"}}
+    answer = (
+        {"state": "signed_out"} if status == 200 else {"error": {"code": "accounts_unavailable"}}
+    )
     assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 401
     assert call(oauth, "GET", "/ragon/v1/users/me", other["access_token"])[0] == 200
     page = run_page({SIGN_OUT: answer}, "telegram", "signout", stored=stored)
