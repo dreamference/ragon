@@ -8,6 +8,7 @@ import { areas, en, type Area } from "../english";
 import type { AdminTransport, NodeInfo, Session } from "../transport";
 import { AskReview } from "./AskReview";
 import { knownControl, ReferenceSearch } from "./ReferenceSearch";
+import { ASK_ACTIONS_IN_APP, ASK_IN_APP } from "../askSwitch";
 import { askToDraw, selectedRow } from "./anchors";
 import type { AskPorts, AskReferenceEntry, AskReply, AskRow, AskTarget, ModelState } from "./port";
 import { resolveProposal, resolveTarget, type ResolvedTarget } from "./resolve";
@@ -115,8 +116,30 @@ export function reveal(element: HTMLElement): void {
   }, 4000);
 }
 
+/** A review card the box no longer holds: which change it was, never its inputs or its ticket. */
+interface DroppedCard { action: string; node: string }
+/** Per administrator, for this page load only: the card that ended with its session, until the box says so. */
+const droppedCards = new Map<string, DroppedCard>();
+
+/** Says that a dropped card's change was not applied and links to the page where the administrator makes it. */
+function CardDropped({ card, transport, t, resolve, go }: {
+  card: DroppedCard; transport: AdminTransport; t: AskT;
+  resolve(target: AskTarget): (ResolvedTarget & { label?: string }) | null; go(target: ResolvedTarget & { label?: string }): void;
+}) {
+  // An account change named from a member lives on the primary, as resolveProposal has it.
+  const [node, action] = [card.node, transport.primary].flatMap(id =>
+    transport.catalogue(id).filter(item => item.id === card.action).map(item => [id, item] as const))[0] ?? [];
+  const page = action && (resolve({ area: action.area, node, control: action.id }) ?? resolve({ area: action.area, node }));
+  return <>
+    <p className="ask-note" data-testid="ask-review-dropped">{t("admin.ask.cardDropped")}</p>
+    {page && <button type="button" className="ask-link" data-testid="ask-dropped-page" data-area={page.area}
+      data-control={page.control} onClick={() => go(page)}>{linkLabel(t, page.place)}</button>}
+  </>;
+}
+
 export function useAskBox(options: AskBoxOptions): AskBox {
-  const { ports, transport, area, node, phone } = options;
+  const { transport, area, node, phone } = options;
+  const ports = ASK_IN_APP ? options.ports : undefined;
   // Ask's mode on the node: the shell passes it as `acting`; without it, the transport's last reading. Only an
   // acting node shows review cards: when the node says advisor (at connect, or read again before a card sends),
   // every card the box still holds is dropped, and a dropped card sends nothing.
@@ -125,11 +148,17 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     () => transport.askMode?.() ?? "advisor",
     () => transport.askMode?.() ?? "advisor",
   );
-  const acting = options.acting ?? nodeMode === "acting";
+  const acting = ASK_ACTIONS_IN_APP && (options.acting ?? nodeMode === "acting");
   const store = useMemo(() => ports ? new AskSession(ports.answer) : null, [ports]);
+  const [droppedCard, setDroppedCard] = useState<DroppedCard>();
+  const previewKey = `ragon.admin.ask.previewSeen.${JSON.stringify([options.session.accounts, options.session.user])}`;
+  // A session that ends (a lock, a new connection, leaving Admin) takes its card with it: the next time this
+  // administrator opens the box, it says once that the change was not applied, and where to make it.
   useEffect(() => () => {
+    const waiting = store?.waitingCard();
+    if (waiting) droppedCards.set(previewKey, { action: waiting.action, node: waiting.node });
     store?.dispose();
-  }, [store, ports]);
+  }, [store, ports, previewKey]);
   // A dropped card is also over in the session: its turn is discarded (now, and for any proposal that still
   // arrives while the node is an advisor), so the next question carries no pending review.
   useEffect(() => {
@@ -141,7 +170,6 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   const [open, setOpen] = useState(false);
   const [previewNoticeFor, setPreviewNoticeFor] = useState<string>();
   const previewSeen = useRef(new Set<string>());
-  const previewKey = `ragon.admin.ask.previewSeen.${JSON.stringify([options.session.accounts, options.session.user])}`;
   const [field, setField] = useState<string>();
   const [focusTick, setFocusTick] = useState(0);
   const [model, setModel] = useState<ModelState>("ready");
@@ -199,6 +227,14 @@ export function useAskBox(options: AskBoxOptions): AskBox {
 
   const close = useCallback(() => setOpen(false), []);
 
+  // Told once: when the box opens, or at once in a box that was open when its session ended.
+  useEffect(() => {
+    const dropped = open && store ? droppedCards.get(previewKey) : undefined;
+    if (!dropped) return;
+    droppedCards.delete(previewKey);
+    setDroppedCard(dropped);
+  }, [open, store, previewKey]);
+
   // After the frame: the phone sheet's showModal() moves focus to its first button, so focus the input after it.
   useEffect(() => {
     if (!focusTick) return;
@@ -215,7 +251,10 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     }
     keepFocus.current = false;
     wasOpen.current = open;
-    if (!open) setPreviewNoticeFor(undefined);
+    if (!open) {
+      setPreviewNoticeFor(undefined);
+      setDroppedCard(undefined);
+    }
   }, [open]);
 
   useEffect(() => {
@@ -312,7 +351,7 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   if (!open) return { open, button, panel: null, show };
 
   const body = <AskPanelBody {...{ store, text, phone, area, node, model, field, row, close, go, input, transport, entries }} visible={options.visible}
-    titleBadge={titleBadge} previewNotice={previewNoticeFor === previewKey} acting={acting}
+    titleBadge={titleBadge} previewNotice={previewNoticeFor === previewKey} acting={acting} droppedCard={droppedCard}
     session={options.session} actions={acting ? ports?.actions : undefined} openJob={options.openJob}
     openArea={(next, id) => options.openArea(next as Area, id)} />;
   const panel = phone
@@ -336,8 +375,8 @@ function noticeText(t: AskT, notice: Notice): string {
   }
 }
 
-function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries, titleBadge, previewNotice, acting }: {
-  titleBadge: ReactNode; previewNotice: boolean; acting: boolean;
+function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries, titleBadge, previewNotice, acting, droppedCard }: {
+  droppedCard?: DroppedCard; titleBadge: ReactNode; previewNotice: boolean; acting: boolean;
   visible?: readonly Area[]; entries?: readonly AskReferenceEntry[]; store: AskSession; text: ReturnType<typeof askText>; phone: boolean; area: Area; node: NodeInfo; model: ModelState;
   field?: string; row?: AskRow; close(): void; go(target: ResolvedTarget & { label?: string }): void;
   input: RefObject<HTMLTextAreaElement | null>; transport: AdminTransport; session: Session;
@@ -381,6 +420,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
             title={t("admin.ask.close")} onClick={close}>×</button>
         </header>}
     {previewNotice && <p className="ask-state ask-preview-notice">{t(acting ? "admin.ask.actingNotice" : "admin.ask.previewNotice")} {t("admin.ask.testedEnglish")}</p>}
+    {droppedCard && <div role="status"><CardDropped card={droppedCard} {...{ transport, t, resolve, go }} /></div>}
     <p className="ask-context">{isolate(t("admin.ask.context", { area: areas[area], node: mark }), node.name)}</p>
     {fieldLabel && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), fieldLabel)}</p>}
     {modelState !== "ready" && <p role="status" className="ask-state" data-testid={modelState === "busy" ? "ask-busy" : "ask-down"}>
@@ -499,10 +539,11 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
     }
     case "proposal":
       // A card kept from an acting node is dropped once the node is an advisor: never rendered, so it sends nothing.
-      if (!acting) return <>{said}{notes}<p className="ask-note" data-testid="ask-review-dropped">{t("admin.ask.cardDropped")}</p></>;
+      if (!acting) return <>{said}{notes}<CardDropped card={reply.proposal} {...{ transport, t, resolve, go }} /></>;
       return <>{said}{notes}
         <AskReview proposal={reply.proposal} state={turn.proposal ?? "discarded"} outcome={turn.outcome} words={turn.words}
           {...{ transport, session, actions, t, openJob, openArea }}
+          onSubmitting={now => store.setSubmitting(turn.id, now)}
           onState={(next, outcome) => store.setProposal(turn.id, next, outcome)} /></>;
     case "busy":
       return <p data-testid="ask-busy">{t("admin.ask.busy")}</p>;

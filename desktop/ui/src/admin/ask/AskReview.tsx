@@ -40,9 +40,10 @@ export function TargetLine({ ticket, node, selected = node.id, t }: { ticket?: A
   </div>;
 }
 
-export function AskReview({ proposal, state, outcome, words, transport, session, actions, t, onState, openArea, openJob }: {
+export function AskReview({ proposal, state, outcome, words, transport, session, actions, t, onState, onSubmitting, openArea, openJob }: {
   proposal: AskProposal; state: ProposalState; outcome?: string; words: string; transport: AdminTransport; session: Session;
   actions?: AskActionPort; t: AskT; onState(next: "discarded" | "done", outcome?: string): void;
+  onSubmitting?(submitting: boolean): void;
   openArea(area: string, node: string): void; openJob(id: string): void;
 }) {
   const resolved = useMemo(() => resolveProposal(transport, proposal), [transport, proposal]);
@@ -53,7 +54,8 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   const [result, setResult] = useState<{ summary: string; node: string; job?: string; undo?: AskProposal; failed?: boolean }>();
   const [once, setOnce] = useState<Record<string, string>>();
   const [undo, setUndo] = useState<AskProposal>();
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, noteSubmitting] = useState(false);
+  const setSubmitting = (now: boolean) => { noteSubmitting(now); onSubmitting?.(now); };
   const [cancelling, setCancelling] = useState<"pending" | "failed">();
   // The node's mode could not be read before a review or a run: nothing was sent; the card stays to try again.
   const [unreached, setUnreached] = useState(false);

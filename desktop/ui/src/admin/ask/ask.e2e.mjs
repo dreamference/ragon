@@ -25,6 +25,10 @@ after(async () => {
   if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
 });
 
+// The review card stays covered: these renderers run with the app's Ask action switch on (a built app has it off).
+const actionsOn = page => page.route("**/src/admin/askSwitch.ts", route => route.fulfill({ contentType: "text/javascript",
+  body: "export const ASK_ACTIONS_IN_APP = true;\nexport const ASK_IN_APP = true;\n" }));
+
 async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1280, height: 800 }, clock = false, heading = "Fleet overview" } = {}) {
   const context = await browser.newContext({ bypassCSP: true, locale, viewport });
   const page = await context.newPage();
@@ -40,6 +44,7 @@ async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1
     if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
     return route.continue();
   });
+  await actionsOn(page);
   await page.addInitScript(host => {
     window.ragonWindowType = host;
     localStorage.setItem("ragon.account.token", "sample-session");
@@ -465,6 +470,7 @@ test("the Electron renderer gets the same box", async () => {
   try {
     await page.route("**/*", route => new URL(route.request().url()).origin === origin && !/^\/(api|ragon)\//.test(new URL(route.request().url()).pathname)
       ? route.continue() : route.abort());
+    await actionsOn(page);
     await page.addInitScript(() => {
       window.ragonWindowType = "electron";
       localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));

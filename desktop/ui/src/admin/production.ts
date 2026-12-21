@@ -50,6 +50,7 @@ import {
   parseJobRecord,
 } from "./pages/jobs/jobs";
 import type { Action, AskMode, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import { ASK_ACTIONS_IN_APP } from "./askSwitch";
 import { AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, isAskActing } from "./transport";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
@@ -829,9 +830,12 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     askMode = next;
     for (const listener of askModeListeners) listener();
   };
-  // Every message leaves through here: an Ask message that acts or controls an action (isAskActing) goes out only
-  // while the node's last reading is `acting`, whatever path sends it (a card, a page form, a replay after unlock).
+  // Every message leaves through here, the one place that calls the page's send (askSwitch.test.ts holds that): an
+  // Ask message that acts or controls an action (isAskActing) never goes out of an app built without
+  // ASK_ACTIONS_IN_APP, on any connection; with it, only while the node's last reading is `acting`, whatever path
+  // sends it (a card, a page form, a replay after unlock).
   const send: Send = async message => {
+    if (isAskActing(message) && !ASK_ACTIONS_IN_APP) throw new AskAdvisorError();
     if (isAskActing(message) && askMode !== "acting") throw new AskAdvisorError();
     const reply = await sendRaw(message);
     if (reply.status === 403 && object(reply.body).refused === "ask_advisor") setAskMode("advisor");
@@ -1480,6 +1484,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
           : fallback;
       return { fileName, bytes };
     },
+    // The type comes last: an input can never rename the message.
+    askAnswer: (operation, inputs) => send({ ...inputs, type: `admin/v1/${operation}` }),
     async askReview({ node, action, inputs, words }: AskReviewRequest): Promise<AskReview | AskRefusal> {
       known(node);
       if (!Object.hasOwn(actions, action)) throw new Error(en.failed);

@@ -1,5 +1,5 @@
 // The production Ask ports, built once per Admin connection beside connectAdmin (App.tsx). The answer
-// port asks askAdmin and adminReference as Admin messages on the same send as the page; the action
+// port asks askAdmin and adminReference over the page's own connection (transport.askAnswer); the action
 // port is the page's own adapter over the connected transport, so a proposal the administrator
 // confirms in the page runs the route a click runs, with its review ticket, step-up and checks.
 import { createAskActionPort } from "../askActions/askActions";
@@ -7,13 +7,12 @@ import { AskAdvisorError, AskModeUnknownError, type AdminTransport, type AskMode
 import { createAskAnswerPort } from "./answer";
 import type { AskActionPort, AskPorts } from "./port";
 
-export type AdminSend = (message: { type: string } & Record<string, unknown>) =>
-  Promise<{ status: number; body: unknown; retryAfter?: number }>;
-
-export function connectAsk(send: AdminSend, transport: AdminTransport): AskPorts {
+export function connectAsk(transport: AdminTransport): AskPorts {
   return {
-    // The type comes last: an input can never rename the message.
-    answer: createAskAnswerPort(call => send({ ...call.inputs, type: `admin/v1/${call.operation}` })),
+    answer: createAskAnswerPort(async ({ operation, inputs }) => {
+      if (!transport.askAnswer) throw new Error("unavailable");
+      return transport.askAnswer(operation, inputs);
+    }),
     actions: actingOnly(createAskActionPort(transport), transport),
   };
 }

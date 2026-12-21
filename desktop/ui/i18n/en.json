@@ -1104,7 +1104,7 @@
   "admin.ask.shortcut": "Shortcut: {keys}",
   "admin.ask.close": "Close Ask Ragon",
   "admin.ask.actingNotice": "Ask is a preview. It can be wrong. It never acts without your confirmation. Check what it proposes before you confirm.",
-  "admin.ask.cardDropped": "Ask no longer prepares changes on this node: make the change on its page.",
+  "admin.ask.cardDropped": "The change was not applied: Ask does not apply changes from the app. To make the change yourself, open its page.",
   "admin.ask.back": "Back to the page",
   "admin.ask.context": "Context: {area} on {node}",
   "admin.ask.field": "Selected field: {field}",

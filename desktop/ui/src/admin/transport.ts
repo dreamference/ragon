@@ -49,11 +49,12 @@ export type AskMode = "acting" | "advisor";
 
 /**
  * An Ask message that acts or controls an action (review, cancel, a reviewed run or step-up): only an acting node
- * is sent one. Questions and the reference (`askAdmin`, `adminReference`) are not acting messages.
+ * is sent one, and only by an app built with ASK_ACTIONS_IN_APP. Questions and the reference (`askAdmin`,
+ * `adminReference`) are not acting messages; every other Ask message is, also one that is added later.
  */
 export function isAskActing(message: { type: string } & Record<string, unknown>): boolean {
   // A run or step-up confirming a review carries its ticket as `ask`; any message that carries one is Ask's.
-  return message.type === "admin/v1/askReview" || message.type === "admin/v1/askCancel" || message.ask !== undefined;
+  return message.ask !== undefined || (message.type.startsWith("admin/v1/ask") && message.type !== "admin/v1/askAdmin");
 }
 
 /** An Ask request refused on the page because the node is an advisor (nothing was sent). */
@@ -266,6 +267,7 @@ export interface AdminTransport {
    */
   refreshAskMode?(): Promise<AskMode | "unknown">;
   /** The Ask Ragon box: the primary resolves a proposal into a single-use review (ADMIN_UI §18.2). */
+  askAnswer?(operation: "askAdmin" | "adminReference", inputs: Record<string, unknown>): Promise<{ status: number; body: unknown; retryAfter?: number }>;
   askReview?(proposal: AskReviewRequest): Promise<AskReview | AskRefusal>;
   /** The administrator dismissed a review: returns the server's acknowledgement and ticket state. */
   askCancel?(ticket: string): Promise<AskCancelResult>;

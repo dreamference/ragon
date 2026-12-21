@@ -2,7 +2,10 @@
 // reference and a confirmed proposal, and the web page's v1 routes for them.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectAdmin, webAdminMessage } from "../production";
-import { AskAdvisorError, AskModeUnknownError, connectAsk, type AdminSend } from "./connect";
+import { AskAdvisorError, AskModeUnknownError, connectAsk } from "./connect";
+
+// The acting paths stay covered: these tests run with the app's Ask action switch on (askSwitch.test.ts has it off).
+vi.mock("../askSwitch", () => ({ ASK_ACTIONS_IN_APP: true, ASK_IN_APP: true }));
 
 const NODE = "11111111-1111-4111-8111-111111111111";
 const TICKET = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -13,7 +16,7 @@ type Reply = { status: number; body: unknown; retryAfter?: number };
 
 async function connect(answer: (message: Message) => Reply) {
   const seen: Message[] = [];
-  const send: AdminSend = async message => {
+  const send: Parameters<typeof connectAdmin>[0] = async message => {
     // An acting node (`RAGON_ASK_ACTING=1`): only then do the card's messages go out.
     if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: "acting" } };
     if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" } } } };
@@ -21,7 +24,7 @@ async function connect(answer: (message: Message) => Reply) {
     return answer(message);
   };
   const transport = await connectAdmin(send, true);
-  return { seen, ports: connectAsk(send, transport) };
+  return { seen, ports: connectAsk(transport) };
 }
 
 describe("production Ask ports (connect.ts)", () => {
@@ -185,7 +188,7 @@ describe("production Ask ports (connect.ts)", () => {
     for (const proof of [undefined, "password"]) {
       it(`the card's confirm kept by the lock ${proof ? "with" : "without"} a step-up comes back as mode unknown, unsent`, async () => {
         const node = await lockedNode("unreadable");
-        const { actions } = connectAsk(async () => ({ status: 200, body: {} }), node.transport);
+        const { actions } = connectAsk(node.transport);
         const ticket = { ticket: TICKET, target: { id: NODE, name: "studio" }, risk: "danger" as const };
         const kept = actions!.execute(REMOVE, ticket, "ana", proof).then(() => "sent", (error: unknown) => error);
         await vi.waitFor(() => expect(node.sentAsk()).toBe(1));
