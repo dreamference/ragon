@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,36 +28,41 @@ def _recording_docker(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     return calls
 
 
-def _start(tmp_path: Path, user: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids: bool) -> list[str]:
     calls = _recording_docker(monkeypatch)
     monkeypatch.setattr(SweBenchDocker, "image_path", classmethod(lambda cls, image: "/usr/bin"))
-    run = object.__new__(Run)
-    run.stop_event = threading.Event()
-    run.container = "box"
-    run.scratch = tmp_path / "scratch"
-    run.log_path = tmp_path / "logs" / "run.log"
-    run.store = SimpleNamespace(name="r1")
-    run.image = "img:1"
-    run.base_commit = "abc"
-    run.model_url = "http://127.0.0.1:1"
-    run.extra_env = {}
-    run.extra_mounts = []
-    run.hooks = []
-    run.code_index = None
-    run.runtime_dir = tmp_path / "runtime"
-    run.settings = SimpleNamespace(task_memory="8g", task_cpus=2)
-    run.user = user
+    if ids:
+        monkeypatch.setattr(os, "getuid", lambda: 1234, raising=False)
+        monkeypatch.setattr(os, "getgid", lambda: 5678, raising=False)
+    else:
+        monkeypatch.delattr(os, "getuid", raising=False)
+        monkeypatch.delattr(os, "getgid", raising=False)
+    store = SimpleNamespace(
+        name="r1",
+        directory=tmp_path / "store",
+        log_path=lambda instance: tmp_path / "logs" / f"{instance}.log",
+    )
+    run = Run(
+        store,  # type: ignore[arg-type]
+        {"instance_id": "acme__widget-1", "base_commit": "abc", "problem_statement": "p"},
+        "img:1",
+        "model",
+        SimpleNamespace(task_memory="8g", task_cpus=2, task_context=1000),  # type: ignore[arg-type]
+        tmp_path / "runtime",
+        "http://model.invalid:8000",
+        10**12,
+    )
     assert run._start_container() is None
     return next(c for c in calls if c[0] == "run")
 
 
 def test_start_container_passes_the_user_when_the_host_has_ids(tmp_path, monkeypatch) -> None:
-    command = _start(tmp_path, "1234:5678", monkeypatch)
+    command = _start(tmp_path, monkeypatch, ids=True)
     assert command[command.index("--user") + 1] == "1234:5678"
 
 
 def test_start_container_omits_user_when_the_host_has_no_ids(tmp_path, monkeypatch) -> None:
-    command = _start(tmp_path, "", monkeypatch)
+    command = _start(tmp_path, monkeypatch, ids=False)
     assert "--user" not in command and "--memory" in command
 
 
