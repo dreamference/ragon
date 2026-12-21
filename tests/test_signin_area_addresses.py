@@ -167,6 +167,7 @@ def test_terminal_password_grant_does_not_enrol_a_client(node):
     assert not NodePairing.key_path().exists()
     store = node["accounts"]["store"]
     assert store.db.execute("SELECT COUNT(*) FROM bindings").fetchone()[0] == 0
+    assert store.db.execute("SELECT COUNT(*) FROM users WHERE service = 1").fetchone()[0] == 0
 
     grant = {"grant_type": "password", "username": "t-alice", "client_id": "ragon"}
     status, refused = ask(node, "POST", "/oauth/token", {**grant, "password": "fixture-wrong"})
@@ -183,6 +184,7 @@ def test_terminal_password_grant_does_not_enrol_a_client(node):
     assert not NodePairing.nodes_dir().exists()
     assert not NodePairing.key_path().exists()
     assert store.db.execute("SELECT COUNT(*) FROM bindings").fetchone()[0] == 0
+    assert store.db.execute("SELECT COUNT(*) FROM users WHERE service = 1").fetchone()[0] == 0
 
 
 def test_the_first_account_cannot_be_forged_local_from_another_machine(node, monkeypatch):
