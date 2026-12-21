@@ -736,12 +736,16 @@ def test_setup_adds_no_hooks_route_when_hooks_are_off(monkeypatch, _secret_file)
     assert keys.count("permitlisten") == len(_FORWARD_PORTS)
 
 
-def test_setup_stops_before_upload_when_the_installed_tunnel_lacks_the_hooks_forward(monkeypatch, tmp_path):
+def test_setup_stops_before_upload_when_the_installed_tunnel_lacks_the_hooks_forward(
+    monkeypatch, tmp_path
+):
     """An existing hooks unit that still forwards 8444 must not get a relay pointing at 8445."""
     from dreamference.remote.remote_settings import HOOKS_PORT
     from dreamference.remote.remote_tunnel import RemoteTunnel
 
-    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": "hooks.example.org"}))
+    monkeypatch.setattr(
+        RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": "hooks.example.org"})
+    )
     unit = tmp_path / "tunnel.service"
     monkeypatch.setattr(RemoteTunnel, "unit_path", classmethod(lambda cls: unit))
     calls = _seam(monkeypatch)
