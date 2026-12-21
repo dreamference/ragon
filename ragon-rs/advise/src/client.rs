@@ -169,7 +169,11 @@ pub fn probe(ep: &Endpoint, timeout: Duration) -> Probe {
 
 /// One completion; blocks until the server answers (the caller owns the deadline).
 pub fn complete(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32) -> Result<String, CallError> {
-    let body = json!({"model": model, "max_tokens": max_tokens, "temperature": 0, "stream": false,
+    complete_with_effort(ep, model, system, user, max_tokens, "high")
+}
+
+pub(crate) fn complete_with_effort(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32, effort: &str) -> Result<String, CallError> {
+    let body = json!({"model": model, "reasoning_effort": effort, "max_tokens": max_tokens, "temperature": 0, "stream": false,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
     let response = request(ep, "POST", "/v1/chat/completions", Some(&body.to_string()), None).map_err(CallError::Failed)?;
     match response.status {

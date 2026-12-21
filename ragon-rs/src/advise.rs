@@ -23,6 +23,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         None => false,
     };
     if consults {
+        env.set_effort_rule(&crate::compaction::dreamference_settings());
         bind_trusted_record(&mut env);
     }
     match args.first().map(String::as_str) {

@@ -336,6 +336,65 @@ fn the_request_carries_the_packet_in_the_fixed_order_and_the_bearer_token() {
     assert!(packet.contains("*** Update File: src/cli.py"));
 }
 
+fn sent_efforts(stub: &Stub) -> Vec<String> {
+    stub.requests().into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .map(|request| {
+            let body: Value = serde_json::from_str(&request.body).unwrap();
+            body["reasoning_effort"].as_str().expect("explicit advisor effort").to_owned()
+        })
+        .collect()
+}
+
+// Recorded synthetic consults. Acceptance is exact agreement on this labelled corpus.
+#[test]
+fn advisor_effort_on_matches_recorded_labels() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.set_effort_rule(&"[features]\nadvisor_effort_rule = true".parse().unwrap());
+    let cases = [
+        ("Where is the retry limit defined?", "low"),
+        ("WHICH FILE DEFINES the report format?", "low"),
+        ("What command lists the workspace members?", "low"),
+        ("What is the name of the configuration file?", "low"),
+        ("Which flag prints the version?", "low"),
+        ("Which module contains the date parser?", "low"),
+        ("Why does the queue stall after a retry?", "high"),
+        ("Which file defines the timeout and why does it reset?", "high"),
+        ("Where is the cache stored? Can two writers race?", "high"),
+        ("Review the migration for data loss.", "high"),
+        ("Is this correct?", "high"),
+        ("What is blocking progress?", "high"),
+    ];
+    for (question, _) in cases {
+        ragon_advise::ask(&b.env, question, &b.dir).unwrap();
+    }
+    assert_eq!(sent_efforts(&stub), cases.map(|(_, label)| label));
+}
+
+#[test]
+fn advisor_effort_off_always_sends_high() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    for config in ["", "[features]\nadvisor_effort_rule = false", "[features]\nadvisor_effort_rule = 'true'"] {
+        b.env.set_effort_rule(&config.parse().unwrap());
+        for question in ["Which file defines the report format?", "Review the retry protocol."] {
+            ragon_advise::ask(&b.env, question, &b.dir).unwrap();
+        }
+    }
+    assert_eq!(sent_efforts(&stub), ["high"; 6]);
+}
+
+#[test]
+fn advisor_effort_survives_schema_retry_and_automatic_review() {
+    let stub = Stub::start(Mode::Normal, vec!["invalid".into(), ragon_advise::stub::ACCEPT.into()]);
+    let mut b = session_box(&stub);
+    b.env.set_effort_rule(&"[features]\nadvisor_effort_rule = true".parse().unwrap());
+    ragon_advise::ask(&b.env, "Which flag prints the version?", &b.dir).unwrap();
+    hook(&b, Event::Stop, &turn_lines(), false);
+    assert_eq!(sent_efforts(&stub), ["low", "low", "high"]);
+}
+
 #[test]
 fn nothing_goes_wrong_when_the_advisor_is_absent_off_or_the_input_is_bad() {
     let stub = Stub::start(Mode::Normal, vec![]);

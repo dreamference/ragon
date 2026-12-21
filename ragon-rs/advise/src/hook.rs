@@ -64,6 +64,7 @@ pub struct Env {
     /// The launcher creates this file when the user presses the skip key.
     pub skip_file: PathBuf,
     pub cap_chars: usize,
+    effort_rule: bool,
 }
 
 impl Env {
@@ -82,7 +83,14 @@ impl Env {
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
             cap_chars: packet::DEFAULT_CAP_CHARS,
+            effort_rule: false,
         }
+    }
+
+    /// Read the opt-in from the Dreamference config used for this consult.
+    pub fn set_effort_rule(&mut self, settings: &toml::Table) {
+        self.effort_rule = settings.get("features").and_then(|f| f.get("advisor_effort_rule"))
+            .and_then(toml::Value::as_bool) == Some(true);
     }
 
     pub fn from_process() -> Env {
@@ -148,7 +156,7 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
 
 /// The probe, then one worker thread that waits its turn, calls and validates (one retry on an
 /// invalid answer); this thread watches the deadline and the skip file.
-fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
+fn consult(env: &Env, system: &str, user: &str, question: &str) -> Result<Answer, Ended> {
     if !env.set_up {
         return Err(ended("skipped", "advisor is not set up"));
     }
@@ -169,6 +177,7 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
     let _ = std::fs::remove_file(&env.skip_file);
     let deadline = Instant::now() + env.wait;
     let (tx, rx) = mpsc::channel();
+    let effort = gate::reasoning_effort(env.effort_rule, question);
     let (system_owned, user_owned, queue_wait) = (system.to_string(), user.to_string(), env.queue_wait);
     std::thread::spawn(move || {
         let poll = (queue_wait / 10).clamp(Duration::from_millis(10), Duration::from_secs(1));
@@ -177,7 +186,7 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
         let mut last_raw = String::new();
         for attempt in 0..2 {
             let content = loop {
-                match client::complete(&endpoint, &model, &system_owned, &user_text, 700) {
+                match client::complete_with_effort(&endpoint, &model, &system_owned, &user_text, 700, effort) {
                     Ok(content) => break content,
                     Err(CallError::Busy) if Instant::now() < queue_deadline => std::thread::sleep(poll),
                     Err(CallError::Busy) => {
@@ -340,7 +349,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     let ledger_text = ledger(&rollout_text, &cwd);
     let user = packet::build(&Inputs { items: &items, ledger: &ledger_text, diff: &current_diff, question: &question, cap_chars: env.cap_chars });
     let started = Instant::now();
-    let result = consult(env, packet::SYSTEM_PROMPT, &user);
+    let result = consult(env, packet::SYSTEM_PROMPT, &user, &question);
     let millis = started.elapsed().as_millis();
 
     // The consult counts as asked even when it failed: the same gate does not fire again at once.
@@ -398,7 +407,7 @@ pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
     let diff = git(cwd, &["diff", "HEAD"]);
     let user = packet::build(&Inputs { items: &[Item::User(question.to_string())], ledger: "", diff: &diff, question, cap_chars: env.cap_chars });
     let started = Instant::now();
-    let result = consult(env, packet::SYSTEM_PROMPT, &user);
+    let result = consult(env, packet::SYSTEM_PROMPT, &user, question);
     let millis = started.elapsed().as_millis();
     match result {
         Ok(answer) => {

@@ -2,6 +2,25 @@
 use crate::rollout::{Item, turn_start};
 use crate::store::State;
 
+/// Only short, single lookup questions qualify for low effort. Reviews, diagnosis,
+/// compound requests and unrecognized phrasing keep the conservative high setting.
+pub(crate) fn reasoning_effort(enabled: bool, question: &str) -> &'static str {
+    if !enabled || question.len() > 160 {
+        return "high";
+    }
+    let text = question.trim().trim_end_matches('?').trim_end().to_ascii_lowercase();
+    let compound = text.contains(['?', ';', '\n', ','])
+        || text.split_whitespace().any(|w| matches!(w, "and" | "or" | "if" | "when" | "why" | "without"));
+    let lookup_prefixes = [
+        "which file defines ", "which module contains ", "what is the name of ",
+        "what command lists ", "which flag prints ",
+    ];
+    let lookup = lookup_prefixes.iter().any(|prefix| text.starts_with(prefix))
+        || (text.starts_with("where is ")
+            && [" defined", " declared", " stored"].iter().any(|end| text.ends_with(end)));
+    if lookup && !compound { "low" } else { "high" }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Consult {
     /// The same command failed after two fix attempts (round 1), or the advice was followed and it
