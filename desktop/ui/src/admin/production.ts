@@ -864,7 +864,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     }
     return lines;
   };
-  const ingestJobs = (rawList: unknown, scopedNode?: string) => {
+  // `before`: the jobs known when the list was asked for; one started since is newer than the list, not gone from it.
+  const ingestJobs = (rawList: unknown, scopedNode?: string, before?: ReadonlySet<string>) => {
     if (!Array.isArray(rawList)) return;
     const seen = new Set<string>();
     for (const item of rawList) {
@@ -875,7 +876,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     }
     for (const [id, existing] of jobs) {
       if (scopedNode && existing.node !== scopedNode) continue;
-      if (!seen.has(id) && existing.state !== "cancelling") {
+      if (!seen.has(id) && existing.state !== "cancelling" && (!before || before.has(id))) {
         jobs.delete(id);
       }
     }
@@ -1289,7 +1290,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         for (const value of body.items) {
           const job = object(value);
           if (job.node !== node || typeof job.id !== "string") throw Error(en.failed);
-          if (job.state === "succeeded" || job.state === "failed" || job.state === "cancelled") continue;
+          if (job.state === "succeeded" || job.state === "failed" || job.state === "cancelled" || job.state === "interrupted") continue;
           running.push({ id: job.id, node, state: "running", label: String(job.action ?? ""), log: [] });
         }
         if (typeof body.nextPageToken !== "string") return running;
@@ -1304,9 +1305,17 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     },
     async refreshJobs(targetNode) {
       if (targetNode !== undefined) known(targetNode);
+      // A node that cannot be read fails the refresh, but never hides the jobs of the nodes that answered.
+      let failure: unknown;
       for (const node of targetNode !== undefined ? [targetNode] : nodes.map(item => item.id)) {
-        ingestJobs(await listOperations(node), node);
+        try {
+          const before = new Set(jobs.keys());
+          ingestJobs(await listOperations(node), node, before);
+        } catch (error) {
+          failure ??= error;
+        }
       }
+      if (failure !== undefined) throw failure;
       return targetNode !== undefined
         ? [...jobs.values()].filter(job => job.node === targetNode)
         : [...jobs.values()];

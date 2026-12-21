@@ -99,7 +99,7 @@ describe("work that blocks an unforced power cut", () => {
     }
   });
 
-  it.each(["succeeded", "failed", "cancelled"])("a %s operation does not", async state => {
+  it.each(["succeeded", "failed", "cancelled", "interrupted"])("a %s operation does not", async state => {
     const transport = await connect(state);
     expect(await transport.runningJobs!("n1")).toEqual([]);
   });
