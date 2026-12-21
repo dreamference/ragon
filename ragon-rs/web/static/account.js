@@ -265,11 +265,14 @@
       cell(tr, when(k.created || k.createdAt));
       cell(tr, when(k.last_use || k.lastUse));
       var td = document.createElement("td");
-      td.appendChild(button(t("access.js.revoke", "Revoke"), function () {
-        return api("DELETE", V1 + "/account/keys/" + encodeURIComponent(k.name), undefined, {
+      var revoke = button(t("access.js.revoke", "Revoke"), function () {
+        // A browser folds a path segment of `.` or `..` away, so those two names travel as `~1` and `~2`.
+        var seg = k.name === "." ? "~1" : k.name === ".." ? "~2" : encodeURIComponent(k.name);
+        return api("DELETE", V1 + "/account/keys/" + seg, undefined, {
           "Admin-Confirm-Target": String(k.name)
         });
-      }, "danger-button"));
+      }, "danger-button");
+      td.appendChild(revoke);
       tr.appendChild(td);
       return tr;
     }));
@@ -428,7 +431,11 @@
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: refresh_token })
-    }).then(done, done);
+    }).then(function (response) {
+      // A refusal or an unreachable service did not end the session: say so, keep the page signed in.
+      if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
+      done();
+    }).catch(function (error) { say(error.message, true); });
   });
 
   $("revoke-all").addEventListener("click", function () {

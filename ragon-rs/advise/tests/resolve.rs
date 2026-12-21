@@ -107,3 +107,13 @@ fn adv_n4_the_forced_use_warning_names_the_node_and_the_reason() {
     assert!(text.starts_with("Warning: adv-a is the advisor node"), "{text}");
     assert!(text.contains("page cache") && text.contains("queue rule"), "{text}");
 }
+
+#[test]
+fn ad1_f7_the_registered_binary_is_one_quoted_word() {
+    let r = run(Some("adv"), None, &[peer("adv", true)], &[]).0;
+    let hooks = hook_registration(r.as_ref(), Level::Auto, "/opt/my tools/ragon; touch /tmp/x", 210);
+    let command = hooks[0]["command"].as_str().unwrap();
+    assert!(command.starts_with("'/opt/my tools/ragon; touch /tmp/x' advise --hook "), "{command}");
+    assert_eq!(shell_word("a'b"), "'a'\\''b'");
+    assert_eq!(shell_word("/usr/bin/ragon"), "/usr/bin/ragon");
+}

@@ -307,3 +307,24 @@ def test_a_forgejo_client_is_kept_once_and_audited(tmp_path):
     moved = AccountsForgejoClient(record.client_id, record.secret_hash, ("http://b/cb",))
     assert store.put_forgejo_client(node, moved) is True
     assert store.forgejo_client(record.client_id).redirect_uris == ("http://b/cb",)
+
+
+def test_accounts_store_password_change_ends_only_the_internet_sessions(store):
+    """Row 74 security review (PW-31): a password change ends every internet session at once."""
+    from dreamference.accounts.accounts_store import PUBLIC_WEB_MACHINE
+
+    store.create_user("u", "old")
+    internet = store.issue_refresh_token("u", "ragon-web", PUBLIC_WEB_MACHINE)
+    lan = store.issue_refresh_token("u", "ragon-web", "Browser")
+    store.set_password("u", "new")
+    assert not store.refresh_token_valid(internet)
+    assert store.refresh_token_valid(lan)
+
+
+def test_the_internet_machine_name_is_the_one_the_node_sends():
+    from pathlib import Path
+
+    from dreamference.accounts.accounts_store import PUBLIC_WEB_MACHINE
+
+    rust = Path(__file__).resolve().parents[1] / "ragon-rs/web/src/public_front.rs"
+    assert f'pub const PUBLIC_MACHINE: &str = "{PUBLIC_WEB_MACHINE}";' in rust.read_text()

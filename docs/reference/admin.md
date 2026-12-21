@@ -1798,6 +1798,22 @@ The certificate, the setting, the timer.
 
 What the renewal timer runs: renew when due, send the expiry notice.
 
+#### `ragon-admin web public deny`
+
+Bar an account from the internet sign-in (PW-6); it stays valid on the LAN.
+
+| Option | Description |
+|---|---|
+| `user` |  |
+
+#### `ragon-admin web public allow`
+
+Lift an account's internet bar.
+
+| Option | Description |
+|---|---|
+| `user` |  |
+
 ### `ragon-admin cloud`
 
 Turn cloud tasks on or off on this node and manage task environments.

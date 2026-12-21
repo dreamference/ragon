@@ -422,9 +422,9 @@ pub async fn run_cli_with_browse_supervised(
             Some("pair") => {
                 telegram_pair(&dir, &secret_roots, dirs.accounts_mode_for(&environment), dirs.is_supervised())
             }
-            Some("users") => telegram_users(&dir, &secret_roots, dirs.is_supervised()),
+            Some("users") => telegram_users(&dir, &secret_roots, dirs.is_supervised(), dirs.accounts_mode_for(&environment)),
             Some("remove") => match args.get(2) {
-                Some(which) => telegram_remove(&dir, &secret_roots, which, dirs.is_supervised()),
+                Some(which) => telegram_remove(&dir, &secret_roots, which, dirs.is_supervised(), dirs.accounts_mode_for(&environment)),
                 None => {
                     eprintln!("{USAGE}");
                     2
@@ -455,9 +455,9 @@ pub async fn run_cli_with_browse_supervised(
         Some("discord") => match args.get(1).map(String::as_str) {
             Some("setup") => discord_setup(&dir, &dirs.user_config_for(&environment)).await,
             Some("pair") => discord_pair(&dir, dirs.accounts_mode_for(&environment)),
-            Some("users") => discord_users(&dir),
+            Some("users") => discord_users(&dir, dirs.accounts_mode_for(&environment)),
             Some("remove") => match args.get(2) {
-                Some(which) => discord_remove(&dir, which),
+                Some(which) => discord_remove(&dir, which, dirs.accounts_mode_for(&environment)),
                 None => {
                     eprintln!("{USAGE}");
                     2
@@ -806,6 +806,7 @@ fn stop(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
 
 fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
     let dir = dirs.dir_for(environment);
+    let accounts = dirs.accounts_mode_for(environment);
     let running = if dirs.is_supervised() {
         dirs.state_dir
             .as_deref()
@@ -819,11 +820,10 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
     };
     println!("Bridge: {}", if running { "running" } else { "not running (`ragon chat start`)" });
     match dirs.load_telegram_for(environment) {
-        Some(config) => println!(
-            "Telegram: on (less private), {} paired user(s){}",
-            config.users.len(),
-            if config.users.is_empty() { "; pair one with `ragon pair telegram`" } else { "" }
-        ),
+        Some(config) => {
+            let paired = paired_count(&dir, "telegram", accounts, config.users.len());
+            println!("Telegram: on (less private), {paired} paired user(s){}", if paired == 0 { "; pair one with `ragon pair telegram`" } else { "" });
+        }
         None => println!("Telegram: off"),
     }
     match MatrixConfig::load(&dir) {
@@ -831,13 +831,15 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         None => println!("Matrix: off (`ragon-admin matrix start`)"),
     }
     match DiscordConfig::load(&dir) {
-        Some(config) => println!(
-            "Discord: on (least private), gateway {}, {} paired user(s), {} connection(s) in the last 24 hours{}",
-            store::GatewayStatus::describe(store::GatewayStatus::load(&dir).as_ref(), running),
-            config.users.len(),
-            DiscordState::load(&dir).identifies_today(store::now_secs()),
-            if config.users.is_empty() { "; pair one with `ragon pair discord`" } else { "" }
-        ),
+        Some(config) => {
+            let paired = paired_count(&dir, "discord", accounts, config.users.len());
+            println!(
+                "Discord: on (least private), gateway {}, {paired} paired user(s), {} connection(s) in the last 24 hours{}",
+                store::GatewayStatus::describe(store::GatewayStatus::load(&dir).as_ref(), running),
+                DiscordState::load(&dir).identifies_today(store::now_secs()),
+                if paired == 0 { "; pair one with `ragon pair discord`" } else { "" }
+            );
+        }
         None => println!("Discord: off"),
     }
     match WechatConfig::load(&dir) {
@@ -1148,16 +1150,48 @@ fn telegram_pair(dir: &Path, secret_roots: &[PathBuf], accounts: bool, supervise
     1
 }
 
-fn telegram_users(dir: &Path, secret_roots: &[PathBuf], supervised: bool) -> i32 {
+/// The ids paired for one chat kind. With accounts a chat is paired only by its binding in
+/// `bindings.json` (`telegram.json`/`discord.json` keep no `users` then); without accounts it is the
+/// legacy list.
+fn paired_ids(dir: &Path, kind: &str, accounts: bool, legacy: Vec<String>) -> Result<Vec<String>, String> {
+    if !accounts {
+        return Ok(legacy);
+    }
+    crate::bindings::Bindings::try_load(dir).map(|bindings| bindings.identities(kind)).map_err(|err| format!("Could not read the {kind} pairings: {err}"))
+}
+
+/// Drops one identity's binding (and the key with it); false when it was not bound.
+fn unbind(dir: &Path, kind: &str, which: &str) -> Result<bool, String> {
+    let mut bindings = crate::bindings::Bindings::try_load(dir).map_err(|err| format!("Could not read the pairings: {err}"))?;
+    if !bindings.remove(kind, which) {
+        return Ok(false);
+    }
+    bindings.save(dir).map_err(|err| err.to_string())?;
+    Ok(true)
+}
+
+/// How many are paired for `status`: bindings with accounts, the legacy list without.
+fn paired_count(dir: &Path, kind: &str, accounts: bool, legacy: usize) -> usize {
+    if accounts { crate::bindings::Bindings::load(dir).identities(kind).len() } else { legacy }
+}
+
+fn telegram_users(dir: &Path, secret_roots: &[PathBuf], supervised: bool, accounts: bool) -> i32 {
     match load_telegram_for(dir, secret_roots, supervised) {
-        Some(config) if !config.users.is_empty() => {
-            for user in config.users {
+        Some(config) => {
+            let legacy = config.users.iter().map(|user| user.to_string()).collect();
+            let users = match paired_ids(dir, "telegram", accounts, legacy) {
+                Ok(users) => users,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 1;
+                }
+            };
+            if users.is_empty() {
+                println!("No paired users: `ragon pair telegram`.");
+            }
+            for user in users {
                 println!("{user}");
             }
-            0
-        }
-        Some(_) => {
-            println!("No paired users: `ragon pair telegram`.");
             0
         }
         None => {
@@ -1167,7 +1201,7 @@ fn telegram_users(dir: &Path, secret_roots: &[PathBuf], supervised: bool) -> i32
     }
 }
 
-fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str, supervised: bool) -> i32 {
+fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str, supervised: bool, accounts: bool) -> i32 {
     let Some(mut config) = load_telegram_for(dir, secret_roots, supervised) else {
         eprintln!("Telegram is off.");
         return 1;
@@ -1176,6 +1210,22 @@ fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str, supervised
         eprintln!("A Telegram user id is a number, as `ragon chat telegram users` lists it.");
         return 2;
     };
+    if accounts {
+        return match unbind(dir, "telegram", &user.to_string()) {
+            Ok(true) => {
+                println!("{user} can no longer use the bot: this bridge dropped its binding and the key with it. The account's session list still shows the binding until it is revoked where you are signed in.");
+                0
+            }
+            Ok(false) => {
+                eprintln!("{user} is not paired.");
+                1
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        };
+    }
     let before = config.users.len();
     config.users.retain(|u| *u != user);
     if config.users.len() == before {
@@ -1202,6 +1252,11 @@ fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str, supervised
 fn telegram_off(dir: &Path, secret_roots: &[PathBuf]) -> i32 {
     TelegramConfig::remove_all(dir, secret_roots);
     store::withdraw_pairing_codes(dir);
+    // A binding's key is held only in bindings.json: dropping it cuts every Telegram chat off at once.
+    if let Err(err) = crate::bindings::drop_kind(dir, "telegram") {
+        eprintln!("Could not drop the Telegram bindings; run off again: {err}");
+        return 1;
+    }
     println!(
         "Telegram is off: the token and the pairings are deleted. Revoke the token in @BotFather (/revoke) too.\n\
          A running bridge stops reading Telegram at once; restart it (`ragon chat start`) to drop the adapter entirely."
@@ -1535,16 +1590,22 @@ fn discord_pair(dir: &Path, accounts: bool) -> i32 {
     1
 }
 
-fn discord_users(dir: &Path) -> i32 {
+fn discord_users(dir: &Path, accounts: bool) -> i32 {
     match DiscordConfig::load(dir) {
-        Some(config) if !config.users.is_empty() => {
-            for user in config.users.keys() {
+        Some(config) => {
+            let users = match paired_ids(dir, "discord", accounts, config.users.keys().cloned().collect()) {
+                Ok(users) => users,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 1;
+                }
+            };
+            if users.is_empty() {
+                println!("No paired users: `ragon pair discord`.");
+            }
+            for user in users {
                 println!("{user}");
             }
-            0
-        }
-        Some(_) => {
-            println!("No paired users: `ragon pair discord`.");
             0
         }
         None => {
@@ -1554,7 +1615,7 @@ fn discord_users(dir: &Path) -> i32 {
     }
 }
 
-fn discord_remove(dir: &Path, which: &str) -> i32 {
+fn discord_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
     let Some(mut config) = DiscordConfig::load(dir) else {
         eprintln!("Discord is off.");
         return 1;
@@ -1562,6 +1623,22 @@ fn discord_remove(dir: &Path, which: &str) -> i32 {
     if !discord::is_snowflake(which) {
         eprintln!("A Discord user id is a number, as `ragon chat discord users` lists it.");
         return 2;
+    }
+    if accounts {
+        return match unbind(dir, "discord", which) {
+            Ok(true) => {
+                println!("{which} can no longer use the bot: this bridge dropped its binding and the key with it. The account's session list still shows the binding until it is revoked where you are signed in.");
+                0
+            }
+            Ok(false) => {
+                eprintln!("{which} is not paired.");
+                1
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        };
     }
     if config.users.remove(which).is_none() {
         eprintln!("{which} is not paired.");
@@ -1591,6 +1668,10 @@ async fn discord_off(dir: &Path) -> i32 {
     let _ = std::fs::remove_file(DiscordState::path(dir));
     let _ = std::fs::remove_file(store::GatewayStatus::path(dir));
     store::withdraw_discord_pairing_codes(dir);
+    if let Err(err) = crate::bindings::drop_kind(dir, "discord") {
+        eprintln!("Could not drop the Discord bindings; run off again: {err}");
+        return 1;
+    }
     println!(
         "Discord is off: the token and the pairings are deleted. Delete the application in Discord's Developer Portal too, so the token is gone there.\n\
          A running bridge answers no one on Discord from now on, and does not reconnect to it."
@@ -1789,6 +1870,48 @@ mod tests {
         assert!(bindings.get("kakao", "bob").is_none() && bindings.get("matrix", "@a:b").is_some());
         assert!(std::fs::read_dir(crate::kakao::pairing_dir(&dir)).map_or(0, Iterator::count) == 0, "no pending code survives");
         assert_eq!(kakao_pair(&dir, false), 1, "off again: no new code");
+    }
+
+    #[test]
+    fn telegram_and_discord_users_remove_and_off_follow_the_bindings_with_accounts() {
+        let dir = kakao_dir("tg-dc-accounts");
+        // The legacy files are emptied by `drop_old_pairings`; the pairings live in bindings.json.
+        TelegramConfig::new("1:tok".into()).save(&dir).unwrap();
+        std::fs::write(DiscordConfig::path(&dir), r#"{"token":"discord-token-0123456789","users":{}}"#).unwrap();
+        let bind = |bindings: &mut crate::bindings::Bindings, kind: &str, id: &str| {
+            bindings.bind(kind, id, crate::bindings::Binding { username: "ada".into(), key: format!("sk-{kind}-{id}"), chat: format!("{kind}:{id}") });
+        };
+        let mut bindings = crate::bindings::Bindings::default();
+        bind(&mut bindings, "telegram", "42");
+        bind(&mut bindings, "discord", "77");
+        bind(&mut bindings, "matrix", "@a:b");
+        bindings.save(&dir).unwrap();
+        let roots: Vec<PathBuf> = Vec::new();
+        assert_eq!(paired_ids(&dir, "telegram", true, Vec::new()).unwrap(), vec!["42".to_string()]);
+        assert_eq!(paired_ids(&dir, "discord", true, Vec::new()).unwrap(), vec!["77".to_string()]);
+        assert_eq!(paired_count(&dir, "telegram", true, 0), 1);
+        assert_eq!(telegram_users(&dir, &roots, false, true), 0);
+        assert_eq!(telegram_remove(&dir, &roots, "43", false, true), 1, "not paired");
+        assert_eq!(telegram_remove(&dir, &roots, "x", false, true), 2);
+        assert_eq!(telegram_remove(&dir, &roots, "42", false, true), 0);
+        assert!(crate::bindings::Bindings::load(&dir).get("telegram", "42").is_none());
+        assert_eq!(discord_remove(&dir, "78", true), 1);
+        assert_eq!(discord_remove(&dir, "77", true), 0);
+        assert!(crate::bindings::Bindings::load(&dir).get("discord", "77").is_none());
+        // Off drops every binding of its kind and leaves the other kinds.
+        let mut bindings = crate::bindings::Bindings::load(&dir);
+        bind(&mut bindings, "telegram", "50");
+        bind(&mut bindings, "discord", "80");
+        bindings.save(&dir).unwrap();
+        assert_eq!(telegram_off(&dir, &roots), 0);
+        let after = crate::bindings::Bindings::load(&dir);
+        assert!(after.get("telegram", "50").is_none() && after.get("discord", "80").is_some() && after.get("matrix", "@a:b").is_some());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(runtime.block_on(discord_off(&dir)), 0);
+        let after = crate::bindings::Bindings::load(&dir);
+        assert!(after.get("discord", "80").is_none() && after.get("matrix", "@a:b").is_some());
+        // Without accounts the legacy list is still what counts.
+        assert_eq!(paired_ids(&dir, "telegram", false, vec!["7".to_string()]).unwrap(), vec!["7".to_string()]);
     }
 
     #[test]

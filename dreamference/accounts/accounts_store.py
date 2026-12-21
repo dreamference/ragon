@@ -56,6 +56,10 @@ USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 MAX_PASSWORD_LENGTH: Final[int] = 256
 MAX_ADMIN_KEY_LIFE: Final[int] = 90 * 86400
 KEY_PREFIX: Final[str] = "sk-ragon-"
+# The machine name of the sessions the node's internet sign-in opens (`ragon-rs/web/src/public_front.rs`
+# PUBLIC_MACHINE): a password change revokes them, so every internet session of the account ends
+# (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md PW-31); the account's other sessions are kept.
+PUBLIC_WEB_MACHINE: Final[str] = "public-web"
 KEY_REFERENCE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 KEY_SECRET_IN_LABEL: Final[re.Pattern[str]] = re.compile(
     rf"{re.escape(KEY_PREFIX)}[A-Za-z0-9_-]{{43}}|[0-9a-fA-F]{{64}}"
@@ -462,7 +466,7 @@ class AccountsStore:
         return PASSWORD_OK
 
     def set_password(self, name: str, password: str) -> None:
-        """Sets a new password and clears the must-change flag.
+        """Sets a new password, clears the must-change flag and ends the internet sessions (PW-31).
 
         Raises:
             AccountsError: Also for an account with no password credential: only
@@ -476,6 +480,10 @@ class AccountsStore:
         self.db.execute(
             "UPDATE users SET password_hash = ?, must_change = 0 WHERE user_id = ?",
             (self._hasher.hash(password), row["user_id"]),
+        )
+        self.db.execute(
+            "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL AND machine = ?",
+            (time.time(), row["user_id"], PUBLIC_WEB_MACHINE),
         )
         self.db.commit()
         self.policy.after_new_password(row["user_id"])

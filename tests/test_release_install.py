@@ -531,6 +531,26 @@ def test_the_link_folder_is_named_when_it_is_not_on_the_path(tmp_path, release_s
     assert "is not on your PATH" not in result.stdout
 
 
+def test_the_path_hint_names_the_shell_profile_and_the_line_to_add(tmp_path, release_server):
+    result = run_install(
+        tmp_path,
+        release_server(binaries()),
+        "--role",
+        "client",
+        env_extra={"SHELL": "/bin/zsh"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = f'export PATH="{tmp_path / ".local/bin"}:$PATH"'
+    assert f"echo '{line}' >> ~/.zprofile" in result.stdout
+
+
+def test_a_client_done_message_names_the_mac_node_and_a_next_step(tmp_path, release_server):
+    result = run_install(tmp_path, release_server(binaries()), "--role", "client")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "a Mac" in result.stdout and "--role node" in result.stdout
+    assert "ragon node use <address>" in result.stdout
+
+
 def test_a_release_with_the_code_index_installs_it_too(tmp_path, release_server):
     names = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-code")
     result = run_install(tmp_path, release_server(binaries(names)), "--role", "client")
