@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.node import NodePairing
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -150,6 +151,31 @@ def test_the_first_account_is_made_by_the_first_run_form_path_at_either_address(
     assert ask(node, "GET", "/ragon/v1/setup")[1]["setup"] is False
     status, me = ask(node, "GET", "/ragon/v1/users/me", token=token)
     assert status == 200 and me["username"] == "t-alice"
+
+
+def test_terminal_password_grant_does_not_enrol_a_client(node):
+    existing = first_account(node)
+    path = "/ragon/v1/users/me"
+    assert not NodePairing.nodes_dir().exists()
+    assert not NodePairing.key_path().exists()
+    store = node["accounts"]["store"]
+    assert store.db.execute("SELECT COUNT(*) FROM bindings").fetchone()[0] == 0
+
+    grant = {"grant_type": "password", "username": "t-alice", "client_id": "ragon"}
+    status, refused = ask(node, "POST", "/oauth/token", {**grant, "password": "fixture-wrong"})
+    assert status == 400
+    assert refused.get("error") == "invalid_grant"
+    assert ask(node, "GET", path, token=existing)[0] == 200
+
+    status, answer = ask(node, "POST", "/oauth/token", {**grant, "password": PASSWORD})
+    assert status == 200
+    status, me = ask(node, "GET", path, token=answer["access_token"])
+    assert status == 200
+    assert me["username"] == "t-alice"
+    assert ask(node, "GET", path, token=existing)[0] == 200
+    assert not NodePairing.nodes_dir().exists()
+    assert not NodePairing.key_path().exists()
+    assert store.db.execute("SELECT COUNT(*) FROM bindings").fetchone()[0] == 0
 
 
 def test_the_first_account_cannot_be_forged_local_from_another_machine(node, monkeypatch):
