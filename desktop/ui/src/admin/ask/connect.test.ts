@@ -14,7 +14,8 @@ type Reply = { status: number; body: unknown; retryAfter?: number };
 async function connect(answer: (message: Message) => Reply) {
   const seen: Message[] = [];
   const send: AdminSend = async message => {
-    if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }] } };
+    // An acting node (`RAGON_ASK_ACTING=1`): only then do the card's messages go out.
+    if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: "acting" } };
     if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" } } } };
     seen.push(message);
     return answer(message);
@@ -25,6 +26,33 @@ async function connect(answer: (message: Message) => Reply) {
 
 describe("production Ask ports (connect.ts)", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  // Review ask-advisor-mode (P1): the page learns the node's mode at connect, again before a card sends, and from
+  // any `ask_advisor` refusal; anything but `acting` is an advisor.
+  it("reads Ask's mode from the nodes answer, fails closed to advisor, and turns advisor on a read or a refusal", async () => {
+    let mode: unknown = "acting";
+    const at = (askMode: unknown) => connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], ...(askMode !== undefined && { askMode }) } };
+      if (message.type === "admin/catalogue") return { status: 200, body: { actions: {} } };
+      return { status: 403, body: { refused: "ask_advisor" } };
+    }, true);
+    expect((await at("acting")).askMode!()).toBe("acting");
+    for (const other of [undefined, "advisor", "ACTING", true, null]) expect((await at(other)).askMode!(), String(other)).toBe("advisor");
+    const refusing = await at("acting");
+    const told = vi.fn();
+    refusing.watchAskMode!(told);
+    await refusing.askCancel!(TICKET).catch(() => {});
+    expect(refusing.askMode!()).toBe("advisor");
+    expect(told).toHaveBeenCalledTimes(1);
+    const restarting = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: mode } };
+      return { status: 200, body: { actions: {} } };
+    }, true);
+    expect(restarting.askMode!()).toBe("acting");
+    mode = undefined;
+    expect(await restarting.refreshAskMode!()).toBe("advisor");
+    expect(restarting.askMode!()).toBe("advisor");
+  });
 
   it("a question, its proposal and the page's confirmation go out as the official messages, the run with the review ticket", async () => {
     const reviewed = {

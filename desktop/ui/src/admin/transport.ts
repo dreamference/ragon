@@ -41,6 +41,12 @@ import {
   type MockKeysState,
 } from "./pages/keys/keys";
 
+/**
+ * Ask's mode on the node (`askMode` on the nodes answer, the node's `RAGON_ASK_ACTING`). Only `acting` holds
+ * review cards; anything else, or no answer, is `advisor` (fail closed).
+ */
+export type AskMode = "acting" | "advisor";
+
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
 export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
@@ -226,6 +232,11 @@ export interface AdminTransport {
   jobStatus?(id: string): Promise<BundleJobStatus | null>;
   operationStatus?(node: string, id: string): Promise<AdminOperationStatus | null>;
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
+  /** Ask's mode on the node, as last read (at connect, before a card sends, or from an `ask_advisor` refusal). */
+  askMode?(): AskMode;
+  watchAskMode?(listener: () => void): () => void;
+  /** Reads the node's Ask mode again; a failed read answers `advisor` (nothing is sent on it). */
+  refreshAskMode?(): Promise<AskMode>;
   /** The Ask Ragon box: the primary resolves a proposal into a single-use review (ADMIN_UI §18.2). */
   askReview?(proposal: AskReviewRequest): Promise<AskReview | AskRefusal>;
   /** The administrator dismissed a review: returns the server's acknowledgement and ticket state. */
@@ -358,6 +369,8 @@ export function mockPrimary(options: {
   host?: Record<string, MockHostNode>;
   sidecars?: Record<string, MockSidecarNode>;
   keys?: MockKeysState;
+  /** The preview's Ask proposes and confirms (its mock answers hold cards): acting unless set. */
+  askMode?: AskMode;
 } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
@@ -795,6 +808,8 @@ export function mockPrimary(options: {
   };
   return {
     nodes, primary: nodes[0].id, preview: true,
+    askMode: () => options.askMode ?? "acting",
+    refreshAskMode: async () => options.askMode ?? "acting",
     sourceCapability: node => nodes.some(item => item.id === node) ? resolveMockSource(node) : null,
     catalogue: node => {
       const cap = resolveMockSource(node);
