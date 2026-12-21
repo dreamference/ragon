@@ -29,7 +29,7 @@ fn a_key_with_no_public_half_or_an_empty_one_is_an_error_not_an_empty_line() {
         RunOutput::default()
     };
     let error = public_key(&dirs, Path::new("ssh-keygen"), &mut no_pub).unwrap_err();
-    assert!(error.contains("Could not read"), "{error}");
+    assert!(error.contains("is missing"), "{error}");
     // The private key exists already and its .pub is blank: no new key is made, the blank is refused.
     fs::write(format!("{}.pub", dirs.tunnel_key().display()), "  \n").unwrap();
     let mut never = |_: &[String]| -> RunOutput { panic!("the key exists, ssh-keygen must not run") };
