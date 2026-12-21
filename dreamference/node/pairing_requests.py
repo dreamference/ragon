@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
 import sqlite3
@@ -10,14 +11,16 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_public_key
 
-from dreamference.node.join_transport import comparison_code
-from dreamference.node.node_pairing import NODE_ID
+from dreamference.node.join_transport import PAIRING_APPROVED, PAIRING_COMPLETED, comparison_code
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NODE_ID, PAIRING_REQUEST, NodePairing
 from dreamference.node.node_settings import NODE_PAIRING_V2, ROLE_PRIMARY, NodeSettings
+from dreamference.node.pairing_proof import PairingProof
 
 if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
@@ -31,6 +34,12 @@ ED25519_TYPE: Final[str] = "ssh-ed25519"
 ED25519_BLOB: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9+/]{68}")
 MAX_KEY_LENGTH: Final[int] = 512
 KEY_FIELDS: Final[int] = 2
+PAIRING_HOST_KEY: Final[str] = "pairing_host_key"
+SSH_USER: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
+DNS_NAME: Final[re.Pattern[str]] = re.compile(
+    r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+)
 
 
 class PairingRequests:
@@ -106,7 +115,7 @@ class PairingRequests:
     @classmethod
     def _status_view(cls, row: sqlite3.Row) -> dict[str, object]:
         if row["approved_at"] is not None:
-            return {"status": "approved", "id": row["id"], "expires": row["expires"]}
+            return {"status": PAIRING_APPROVED, "id": row["id"], "expires": row["expires"]}
         return {"status": "pending", **cls._pending_view(row)}
 
     def _pending_count(self) -> int:
@@ -264,3 +273,139 @@ class PairingRequests:
                 (current, receipt_hash, node_id, canonical, current),
             )
             return bool(result.rowcount)
+
+    def _approved(self, fields: Mapping[str, object], current: float) -> sqlite3.Row | None:
+        receipt_hash = self._receipt_hash(fields.get("receipt"))
+        canonical = self._canonical_key(fields.get("public_key"))
+        request_id = fields.get("id")
+        node_id = fields.get("node_id")
+        primary = NodeIdentity.read()
+        if (
+            not self.enabled()
+            or primary is None
+            or fields.get("primary_id") != primary
+            or receipt_hash is None
+            or canonical is None
+            or not isinstance(request_id, str)
+            or not isinstance(node_id, str)
+            or node_id == primary
+        ):
+            return None
+        return self.store.db.execute(
+            "SELECT * FROM pairing_requests WHERE id = ? AND receipt_hash = ?"
+            " AND node_id = ? AND public_key = ? AND expires > ? AND approved_at IS NOT NULL",
+            (request_id, receipt_hash, node_id, canonical, current),
+        ).fetchone()
+
+    @staticmethod
+    def _existing(row: sqlite3.Row, host_key: str | None = None) -> HTTPStatus | None:
+        # The atomic membership record also marks a write that survived an interrupted DB commit.
+        try:
+            record = json.loads(NodePairing.record_path(row["node_id"]).read_text())
+        except FileNotFoundError:
+            return HTTPStatus.NOT_FOUND if row["used_at"] is not None else None
+        except ValueError:
+            return HTTPStatus.CONFLICT
+        if (
+            isinstance(record, dict)
+            and record.get(PAIRING_REQUEST) == row["id"]
+            and (host_key is None or record.get(PAIRING_HOST_KEY) == host_key)
+        ):
+            return HTTPStatus.OK
+        return HTTPStatus.CONFLICT
+
+    def prepare_completion(
+        self, fields: Mapping[str, object]
+    ) -> tuple[HTTPStatus, dict[str, object]]:
+        """Returns the primary's restricted-key payload to the exact approved requester."""
+        row = self._approved(fields, self.now())
+        if row is None:
+            return HTTPStatus.NOT_FOUND, {}
+        existing = self._existing(row)
+        if existing is not None and existing != HTTPStatus.OK:
+            return existing, {}
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        primary_key = NodePairing.ensure_key()
+        if primary_key is None:
+            return HTTPStatus.SERVICE_UNAVAILABLE, {}
+        return HTTPStatus.OK, {
+            "status": PAIRING_COMPLETED if row["used_at"] is not None else PAIRING_APPROVED,
+            "id": row["id"],
+            "key": NodeAdminRuntime.pairing_key(primary_key, row["node_id"]),
+        }
+
+    def complete(self, fields: Mapping[str, object]) -> tuple[HTTPStatus, dict[str, object]]:
+        """Verifies the approved SSH peer and commits its membership once."""
+        row = self._approved(fields, self.now())
+        if row is None:
+            return HTTPStatus.NOT_FOUND, {}
+        host_key = self._canonical_key(fields.get("host_key"))
+        record = self._completion_record(fields, row)
+        if host_key is None or record is None:
+            return HTTPStatus.BAD_REQUEST, {}
+        if not PairingProof.verify(fields, row["public_key"]):
+            return HTTPStatus.NOT_FOUND, {}
+        record[PAIRING_HOST_KEY] = host_key
+
+        status = self._complete_verified_request(fields, row, record, host_key)
+        return status, {
+            "status": PAIRING_COMPLETED,
+            "id": row["id"],
+        } if status == HTTPStatus.OK else {}
+
+    def _complete_verified_request(
+        self, fields: Mapping[str, object], row: sqlite3.Row, record: dict[str, Any], host_key: str
+    ) -> HTTPStatus:
+        existing = self._existing(row, host_key)
+        if existing is not None and existing != HTTPStatus.OK:
+            return existing
+        verified = existing is None
+        if verified and not NodePairing.verify_approved_peer(record, host_key):
+            return HTTPStatus.CONFLICT
+        return self._commit_completion(fields, record if verified else None, host_key)
+
+    @staticmethod
+    def _completion_record(fields: Mapping[str, object], row: sqlite3.Row) -> dict[str, Any] | None:
+        user = fields.get("ssh_user")
+        if not isinstance(user, str) or not SSH_USER.fullmatch(user):
+            return None
+        record = {
+            "node": row["node_id"],
+            "name": row["node_id"],
+            "user": user,
+            "ssh_port": 22,
+            PAIRING_REQUEST: row["id"],
+        }
+        overlay = fields.get("overlay_name")
+        if overlay is not None:
+            if (
+                not isinstance(overlay, str)
+                or not DNS_NAME.fullmatch(overlay)
+                or not NodePairing.is_overlay_name(overlay)
+            ):
+                return None
+            record["overlay_name"] = overlay
+        return record
+
+    def _commit_completion(
+        self, fields: Mapping[str, object], verified_record: dict[str, Any] | None, host_key: str
+    ) -> HTTPStatus:
+        with self._transaction() as current:
+            row = self._approved(fields, current)
+            if row is None:
+                return HTTPStatus.NOT_FOUND
+            existing = self._existing(row, host_key)
+            if existing is not None and existing != HTTPStatus.OK:
+                return existing
+            if existing is None:
+                if verified_record is None:
+                    return HTTPStatus.CONFLICT
+                if not NodePairing.pin_host_keys(row["node_id"], [host_key], exact=True):
+                    return HTTPStatus.CONFLICT
+                NodePairing.save_approved_peer(verified_record)
+            self.store.db.execute(
+                "UPDATE pairing_requests SET used_at = ? WHERE id = ? AND used_at IS NULL",
+                (current, row["id"]),
+            )
+        return HTTPStatus.OK

@@ -109,8 +109,22 @@ class NodeAdminRuntime:
             return cleared
 
     @classmethod
-    def pairing_refusal(cls, key: str, member: str | None) -> str | None:
-        """Pins the key from authenticated node authorization, or explains the refusal."""
+    def follow_authorized_primary(cls, primary: str) -> bool:
+        """Follows the approved, locally pinned primary without replacing another role."""
+        with cls.pin_lock() as path:
+            if not (NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == primary):
+                return False
+            if not path.is_file() or cls.read_pin(path)[0] != primary:
+                return False
+            if NodeSettings.pinned_primary() != primary:
+                NodeSettings.set_pinned_primary(primary)
+        return True
+
+    @classmethod
+    def pairing_refusal(
+        cls, key: str, member: str | None, *, persist_pin: bool = True
+    ) -> str | None:
+        """Validates the Admin signing key, pinning it only for full authorization."""
         comment = key.strip().split()[-1]
         if not comment.startswith(f"{PIN_COMMENT}:"):
             return None
@@ -129,6 +143,8 @@ class NodeAdminRuntime:
                 conflict = cls.pairing_conflict(primary, path)
                 if conflict is not None:
                     return conflict
+                if not persist_pin:
+                    return invalid if path.exists() and cls.read_pin(path)[1] != pem else None
                 return None if cls.keep_pin(path, primary, pem) else invalid
         except (OSError, ValueError):
             return invalid

@@ -1,0 +1,185 @@
+"""Secondary installer adapter for completing an approved pairing request."""
+
+import json
+import os
+import tempfile
+from collections.abc import Callable, Mapping
+from http import HTTPStatus
+from pathlib import Path
+from typing import Final
+
+from dreamference.config.file_lock import FileLock
+from dreamference.node.join_transport import (
+    PAIRING_APPROVED,
+    PAIRING_COMPLETE_PATH,
+    PAIRING_COMPLETED,
+    PAIRING_PREPARE_PATH,
+)
+from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import MIN_KEY_FIELDS, NODE_ID, PAIRING_PROBE_PREFIX
+from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+from dreamference.node.pairing_proof import PairingProof
+
+# Bound to the same authenticated primary HTTPS connection used for submission and status.
+Post = Callable[[str, Mapping[str, str]], tuple[int, Mapping[str, object]]]
+REQUEST_FIELDS: Final = ("id", "receipt", "node_id", "public_key", "primary_id")
+COMPLETION_FIELDS: Final = (*REQUEST_FIELDS, "host_key", "ssh_user")
+PROBE_TAG: Final = "probe_tag"
+TERMINAL_REFUSALS: Final = (HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND)
+
+
+class PairingCompletion:
+    """Installs the primary's locked key and finishes membership through the installer transport."""
+
+    def __init__(self, primary_id: str, post: Post) -> None:
+        """Binds the verified primary identity and the installer's authenticated POST adapter."""
+        self.primary_id = primary_id
+        self.post = post
+
+    def complete(
+        self,
+        *,
+        request_id: str,
+        receipt: str,
+        public_key: str,
+        host_key: str,
+        ssh_user: str,
+        overlay_name: str | None = None,
+    ) -> bool:
+        """Completes membership after approval, reusing the original request's receipt.
+
+        Args:
+            request_id: The id returned by the primary at request submission.
+            receipt: The private receipt generated for the original request.
+            public_key: The public key originally submitted by this secondary's request.
+            host_key: The Ed25519 host public key from this secondary's SSH listener.
+            ssh_user: The local node account whose SSH authorization file is being installed.
+            overlay_name: The secondary's overlay DNS name when LAN discovery cannot reach it.
+
+        Returns:
+            Whether the primary verified the restricted connection and the secondary follows it.
+            A transport failure may be retried with the same arguments.
+        """
+        attempt = {
+            "id": request_id,
+            "receipt": receipt,
+            "public_key": public_key,
+            "host_key": host_key,
+            "ssh_user": ssh_user,
+        }
+        if overlay_name is not None:
+            attempt["overlay_name"] = overlay_name
+        return self._run_attempt(attempt)
+
+    def resume(self) -> bool:
+        """Resumes an approved attempt over a reconnected, authenticated primary transport."""
+        return self._run_attempt(None)
+
+    def _run_attempt(self, attempt: dict[str, str] | None) -> bool:
+        node_id = NodeIdentity.read()
+        if (
+            not NodeSettings.features()[NODE_PAIRING_V2]
+            or node_id is None
+            or node_id == self.primary_id
+            or not NODE_ID.fullmatch(self.primary_id)
+        ):
+            return False
+        path = NodeSettings.path().with_name("pairing-completion.json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a+b") as lock:
+            FileLock.lock(lock)
+            if not (
+                NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == self.primary_id
+            ):
+                return False
+            if attempt is None:
+                attempt = self._read_attempt(path)
+                if (
+                    attempt is None
+                    or attempt["primary_id"] != self.primary_id
+                    or attempt["node_id"] != node_id
+                ):
+                    return False
+                attempt.pop(PROBE_TAG, None)
+            else:
+                attempt.update(node_id=node_id, primary_id=self.primary_id)
+            proof = PairingProof.sign(attempt)
+            if proof is None or not self._complete(attempt, proof, path):
+                return False
+            self._clear_attempt(path, attempt)
+            return True
+
+    @staticmethod
+    def _read_attempt(path: Path) -> dict[str, str] | None:
+        try:
+            attempt = json.loads(path.read_text())
+        except (FileNotFoundError, ValueError):
+            return None
+        if (
+            not isinstance(attempt, dict)
+            or not all(isinstance(value, str) for value in attempt.values())
+            or not all(name in attempt for name in COMPLETION_FIELDS)
+        ):
+            return None
+        return attempt
+
+    @staticmethod
+    def _save_attempt(path: Path, attempt: dict[str, str]) -> None:
+        descriptor, staged = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(descriptor, "w") as file:
+                json.dump(attempt, file)
+                file.flush()
+                os.fsync(file.fileno())
+            Path(staged).replace(path)
+        finally:
+            Path(staged).unlink(missing_ok=True)
+
+    @classmethod
+    def _clear_attempt(
+        cls, path: Path, attempt: dict[str, str], *, revoke_probe: bool = False
+    ) -> None:
+        saved = cls._read_attempt(path)
+        if saved is None:
+            return
+        probe_tag = saved.pop(PROBE_TAG, "")
+        if saved != attempt:
+            return
+        if revoke_probe and probe_tag.startswith(PAIRING_PROBE_PREFIX):
+            NodeServe.unauthorize(probe_tag)
+        path.unlink()
+
+    def _complete(self, attempt: dict[str, str], proof: str, path: Path) -> bool:
+        fields = {name: attempt[name] for name in REQUEST_FIELDS}
+        request_id = fields["id"]
+        node_id = fields["node_id"]
+        status, answer = self.post(PAIRING_PREPARE_PATH, fields)
+        if status in TERMINAL_REFUSALS:
+            self._clear_attempt(path, attempt, revoke_probe=True)
+        if status != HTTPStatus.OK or answer.get("id") != request_id:
+            return False
+        key = answer.get("key")
+        if not isinstance(key, str):
+            return False
+        parts = key.split()
+        if len(parts) <= MIN_KEY_FIELDS or not parts[-1].startswith(
+            f"{PIN_COMMENT}:{self.primary_id}:{node_id}:"
+        ):
+            return False
+        if answer.get("status") == PAIRING_APPROVED:
+            probe_tag = PAIRING_PROBE_PREFIX + NodeServe.key_tag(key)
+            self._save_attempt(path, {**attempt, PROBE_TAG: probe_tag})
+            if not NodeServe.authorize(key, issue_wipe=False, probe_only=True):
+                return False
+            status, answer = self.post(PAIRING_COMPLETE_PATH, {**attempt, "proof": proof})
+            if status in TERMINAL_REFUSALS:
+                self._clear_attempt(path, attempt, revoke_probe=True)
+        return (
+            status == HTTPStatus.OK
+            and answer.get("status") == PAIRING_COMPLETED
+            and answer.get("id") == request_id
+            and NodeServe.finish_pairing(key)
+            and NodeAdminRuntime.follow_authorized_primary(self.primary_id)
+        )

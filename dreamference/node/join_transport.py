@@ -7,6 +7,11 @@ PAIRING_PATH: Final[str] = "/ragon/v1/nodes/pairing"
 PAIRING_REQUESTS_PATH: Final[str] = PAIRING_PATH + "/requests"
 PAIRING_STATUS_PATH: Final[str] = PAIRING_PATH + "/status"
 PAIRING_APPROVE_PATH: Final[str] = PAIRING_PATH + "/approve"
+PAIRING_PREPARE_PATH: Final[str] = PAIRING_PATH + "/prepare"
+PAIRING_COMPLETE_PATH: Final[str] = PAIRING_PATH + "/complete"
+
+PAIRING_APPROVED: Final[str] = "approved"
+PAIRING_COMPLETED: Final[str] = "completed"
 
 CODE_GROUPS: Final[int] = 4
 GROUP_LEN: Final[int] = 4

@@ -2,26 +2,42 @@ import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Barrier
+from typing import NamedTuple
 from unittest.mock import Mock
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
 
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import ROLE_ADMIN, ROLE_USER, AccountsStore
+from dreamference.config import config_path_resolver
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
+    PAIRING_COMPLETE_PATH,
+    PAIRING_PREPARE_PATH,
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
+from dreamference.node.node_admin_hop import NodeAdminHop
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import KEY_RESTRICTIONS, PAIRING_PROBE_PREFIX, NodePairing
+from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import ROLE_SINGLE, NodeSettings
-from dreamference.node.pairing_requests import PairingRequests
+from dreamference.node.pairing_completion import PairingCompletion
+from dreamference.node.pairing_proof import PairingProof
+from dreamference.node.pairing_requests import GRANT_TTL_S, PairingRequests
 
 
 def test_pairing_requests_imports_without_accounts() -> None:
@@ -347,3 +363,302 @@ def test_racing_admin_decisions_commit_one_approval(
     with ThreadPoolExecutor(max_workers=len(actors)) as executor:
         assert sorted(executor.map(decide, actors)) == [200, 404]
     assert sum("event=node_pairing_approved " in line for line in audit) == 1
+
+
+@contextmanager
+def _node_home(monkeypatch: pytest.MonkeyPatch, home: Path):
+    with monkeypatch.context() as env:
+        env.setenv("HOME", str(home))
+        env.setenv("USERPROFILE", str(home))
+        env.setattr(
+            config_path_resolver,
+            "GLOBAL_DREAMFERENCE_CONFIG_PATH",
+            home / ".config" / "dreamference" / "config.toml",
+        )
+        yield
+
+
+class CompletionFixture(NamedTuple):
+    primary_home: Path
+    secondary_home: Path
+    primary_id: str
+    secondary_id: str
+    service: AccountsOauth
+    admin: str
+    primary_ssh_key: str
+    fields: dict[str, str]
+    code: str
+
+
+@pytest.fixture
+def completion_pair(tmp_path, monkeypatch, clock, audit):
+    primary_home = tmp_path / "primary"
+    secondary_home = tmp_path / "secondary"
+    with _node_home(monkeypatch, secondary_home):
+        _switch(True)
+        secondary_id = NodeIdentity.ensure()
+        identity = Ed25519PrivateKey.generate()
+        identity_public = identity.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
+        identity_path = NodePairing.key_path()
+        identity_path.parent.mkdir()
+        identity_path.write_bytes(
+            identity.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption())
+        )
+    with _node_home(monkeypatch, primary_home):
+        _switch(True)
+        primary_id = NodeIdentity.ensure()
+        NodeSettings.set_self_primary()
+        primary_ssh_key = _key()
+        key_path = NodePairing.key_path()
+        key_path.parent.mkdir()
+        key_path.touch()  # The recording subprocess is the sole consumer of this placeholder.
+        key_path.with_suffix(".pub").write_text(primary_ssh_key)
+        store = AccountsStore(
+            AccountsStore.default_path(),
+            primary_name="fixture",
+            audit_sink=audit.append,
+        )
+        with closing(store.db):
+            service = AccountsService.build(store)
+            service.pairing = PairingRequests(store, now=lambda: clock[0])
+            admin = _signin(service, "fixture-owner")
+            fields = _fields(1, identity_public.decode("ascii"))
+            fields["node_id"] = secondary_id
+            status, pending = _request(service, PAIRING_REQUESTS_PATH, fields)
+            assert status == 201
+            fields.update(
+                id=pending["id"],
+                primary_id=primary_id,
+                ssh_user="fixture-account",
+                host_key=_key(),
+            )
+            with _node_home(monkeypatch, secondary_home):
+                proof = PairingProof.sign(fields)
+                assert proof is not None
+            fields["proof"] = proof
+            yield CompletionFixture(
+                primary_home,
+                secondary_home,
+                primary_id,
+                secondary_id,
+                service,
+                admin,
+                primary_ssh_key,
+                fields,
+                pending["code"],
+            )
+
+
+def _approve(pair: CompletionFixture) -> None:
+    assert (
+        _request(pair.service, PAIRING_APPROVE_PATH, {"id": pair.fields["id"]}, pair.admin)[0]
+        == 200
+    )
+
+
+def _used_at(pair: CompletionFixture) -> float | None:
+    return pair.service.store.db.execute(
+        "SELECT used_at FROM pairing_requests WHERE id = ?",
+        (pair.fields["id"],),
+    ).fetchone()[0]
+
+
+def test_completion_requires_approved_request(completion_pair, monkeypatch):
+    pair = completion_pair
+
+    def unexpected_probe(_record, _public_key):
+        pytest.fail("A refused request reached SSH.")
+
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", unexpected_probe)
+    for endpoint in (PAIRING_PREPARE_PATH, PAIRING_COMPLETE_PATH):
+        assert _request(pair.service, endpoint, pair.fields)[0] == 404
+    _approve(pair)
+    for invalid in (
+        {"receipt": pair.code},
+        {"receipt": "f" * 64},
+        {"public_key": _key()},
+        {"node_id": "node-other"},
+        {"primary_id": "node-other"},
+        {"id": "0" * 32},
+    ):
+        for endpoint in (PAIRING_PREPARE_PATH, PAIRING_COMPLETE_PATH):
+            assert _request(pair.service, endpoint, {**pair.fields, **invalid})[0] == 404
+    assert _used_at(pair) is None
+    assert not NodePairing.record_path(pair.secondary_id).exists()
+
+
+def test_completion_proof_binds_listener_and_login(completion_pair, monkeypatch):
+    pair = completion_pair
+    _approve(pair)
+
+    def unexpected_probe(_record, _public_key):
+        pytest.fail("A completion with an invalid proof reached SSH.")
+
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", unexpected_probe)
+    for change in (
+        {"host_key": _key()},
+        {"ssh_user": "another-account"},
+        {"proof": "0" * 128},
+    ):
+        status, _ = _request(pair.service, PAIRING_COMPLETE_PATH, {**pair.fields, **change})
+        assert status == 404
+    assert _used_at(pair) is None
+    assert not NodePairing.record_path(pair.secondary_id).exists()
+
+
+def test_completion_rechecks_expiry_after_verification(completion_pair, monkeypatch, clock):
+    pair = completion_pair
+    _approve(pair)
+
+    def verify_at_expiry(_record, _public_key):
+        clock[0] += GRANT_TTL_S
+        return True
+
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", verify_at_expiry)
+    assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 404
+    assert _request(pair.service, PAIRING_PREPARE_PATH, pair.fields)[0] == 404
+    assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 404
+    assert _used_at(pair) is None
+    assert not NodePairing.record_path(pair.secondary_id).exists()
+
+
+def test_completion_switch_is_checked_on_both_nodes(completion_pair, monkeypatch):
+    pair = completion_pair
+    _approve(pair)
+    _switch(False)
+    for endpoint in (PAIRING_PREPARE_PATH, PAIRING_COMPLETE_PATH):
+        assert _request(pair.service, endpoint, pair.fields)[0] == 404
+    assert _used_at(pair) is None
+    assert not NodePairing.record_path(pair.secondary_id).exists()
+
+    def unexpected_post(_path, _fields):
+        pytest.fail("The disabled installer adapter contacted the primary.")
+
+    with _node_home(monkeypatch, pair.secondary_home):
+        ConfigPathResolver.user_path().unlink()  # The default is off.
+        assert not PairingCompletion(pair.primary_id, unexpected_post).complete(
+            request_id=pair.fields["id"],
+            receipt=pair.fields["receipt"],
+            public_key=pair.fields["public_key"],
+            host_key=pair.fields["host_key"],
+            ssh_user=pair.fields["ssh_user"],
+        )
+        assert not NodeServe.authorized_keys().exists()
+
+
+def _record_locked_probe(argv, kwargs, pair, monkeypatch):
+    known_hosts = next(
+        arg.split("=", 1)[1] for arg in argv if arg.startswith("UserKnownHostsFile=")
+    )
+    alias = NodePairing.host_alias(pair.secondary_id)
+    assert Path(known_hosts).read_text() == f"{alias} {pair.fields['host_key']}\n"
+    assert "StrictHostKeyChecking=yes" in argv
+    assert "GlobalKnownHostsFile=none" in argv
+    assert "PreferredAuthentications=publickey" in argv
+    assert argv[-1] == "info"
+    assert kwargs["timeout"] > 0
+    with _node_home(monkeypatch, pair.secondary_home):
+        [line] = NodeServe.authorized_keys().read_text().splitlines()
+        tag = PAIRING_PROBE_PREFIX + NodeServe.key_tag(pair.primary_ssh_key)
+        assert line.startswith(f'command="/opt/ragon/bin/ragon-admin node serve-job --key {tag}"')
+        assert f",{KEY_RESTRICTIONS} {pair.primary_ssh_key} " in line
+        assert NodeServe.serve("info", key_tag=tag) == 0
+        assert NodeServe.serve("stop", key_tag=tag) == 2
+
+
+def _assert_primary_membership(pair, clock, audit):
+    [record] = NodePairing.paired()
+    assert record["node"] == pair.secondary_id
+    assert record["user"] == pair.fields["ssh_user"]
+    assert (
+        NodePairing.known_hosts().read_text()
+        == f"{NodePairing.host_alias(pair.secondary_id)} {pair.fields['host_key']}\n"
+    )
+    assert _used_at(pair) == clock[0]
+    assert sum("event=node_pairing_approved " in line for line in audit) == 1
+    NodePairing.record_path(pair.secondary_id).unlink()
+    assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 404
+    assert NodePairing.paired() == []
+
+
+def _assert_secondary_membership(pair, adapter, options):
+    [line] = NodeServe.authorized_keys().read_text().splitlines()
+    tag = NodeServe.key_tag(pair.primary_ssh_key)
+    assert f'--key {tag}",{KEY_RESTRICTIONS}' in line
+    assert NodeServe.unauthorize(tag)
+    assert not adapter.complete(**options)
+    assert not NodeServe.authorized_keys().read_text()
+
+
+@pytest.mark.parametrize("interruption", ["probe", "record", "reply"])
+def test_completion_retries_with_one_locked_pairing(
+    completion_pair,
+    monkeypatch,
+    clock,
+    audit,
+    interruption,
+):
+    pair = completion_pair
+    _approve(pair)
+    probes = []
+    writes = []
+    save_peer = NodePairing.save_approved_peer
+
+    def save_then_interrupt(record):
+        save_peer(record)
+        writes.append(record)
+        if interruption == "record":
+            raise OSError("interrupted after publishing the atomic record")
+
+    def record_ssh(argv, **kwargs):
+        _record_locked_probe(argv, kwargs, pair, monkeypatch)
+        probes.append(argv)
+        answer = "node-other" if interruption == "probe" and len(probes) == 1 else pair.secondary_id
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"node": answer}), "")
+
+    replies = []
+
+    def post(path, fields):
+        with _node_home(monkeypatch, pair.primary_home):
+            result = _request(pair.service, path, dict(fields))
+        if path == PAIRING_COMPLETE_PATH:
+            replies.append(result[0])
+            if interruption == "reply" and len(replies) == 1:
+                raise OSError("interrupted before the installer received the reply")
+        return result
+
+    monkeypatch.setattr(NodePairing, "save_approved_peer", save_then_interrupt)
+    monkeypatch.setattr(NodePairing, "_advertised", lambda _node: {"address": "fixture.invalid"})
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
+    monkeypatch.setattr(subprocess, "run", record_ssh)
+    monkeypatch.setattr(NodeServe, "run_admin", lambda _operation: pytest.fail("unexpected action"))
+    with _node_home(monkeypatch, pair.secondary_home):
+        adapter = PairingCompletion(pair.primary_id, post)
+        options = {
+            "request_id": pair.fields["id"],
+            "receipt": pair.fields["receipt"],
+            "public_key": pair.fields["public_key"],
+            "host_key": pair.fields["host_key"],
+            "ssh_user": pair.fields["ssh_user"],
+        }
+        if interruption == "probe":
+            assert not adapter.complete(**options)
+        else:
+            with pytest.raises(OSError, match="interrupted"):
+                adapter.complete(**options)
+        assert not NodeSettings.pinned_primary()
+        assert _used_at(pair) == (clock[0] if interruption == "reply" else None)
+        pending = NodeSettings.path().with_name("pairing-completion.json")
+        assert pending.is_file()
+        assert pending.stat().st_mode & 0o077 == 0
+        assert PairingCompletion(pair.primary_id, post).resume()
+        assert not pending.exists()
+        assert adapter.complete(**options)
+        assert NodeSettings.pinned_primary() == pair.primary_id
+        assert NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())[0] == pair.primary_id
+        _assert_secondary_membership(pair, adapter, options)
+
+    assert len(probes) == (2 if interruption == "probe" else 1)
+    assert replies == {"probe": [409, 200], "record": [200], "reply": [200]}[interruption]
+    assert len(writes) == 1
+    _assert_primary_membership(pair, clock, audit)

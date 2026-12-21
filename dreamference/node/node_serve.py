@@ -25,10 +25,13 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
     KEY_COMMENT,
+    MIN_KEY_FIELDS,
+    PAIRING_PROBE_PREFIX,
     WINDOWS_EXECUTABLE_SUFFIX,
     WIPE_TOKEN_PREFIX,
     NodePairing,
 )
+from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 
 WINDOWS: Final[str] = "win32"
 
@@ -195,13 +198,17 @@ class NodeServe:
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
     @classmethod
-    def authorize(cls, public_key: str) -> bool:
+    def authorize(
+        cls, public_key: str, *, issue_wipe: bool = True, probe_only: bool = False
+    ) -> bool:
         """Authorises a sender's key for `serve-job` only.
 
         Run on the node, by an ordinary SSH login, during `ragon-admin node add`.
 
         Args:
             public_key: The sender's public key.
+            issue_wipe: Whether the provisioning caller can receive a separate wipe capability.
+            probe_only: Installs a node-id probe until approved membership is confirmed.
 
         Returns:
             bool: True if the line is in place (it is not added twice).
@@ -212,7 +219,8 @@ class NodeServe:
             _say("❌ That is not a public key.")
             return False
         executable = cls.admin_executable()
-        arguments = f"node serve-job --key {tag}"
+        probe_tag = f"{PAIRING_PROBE_PREFIX}{tag}"
+        arguments = f"node serve-job --key {probe_tag if probe_only else tag}"
         try:
             if sys.platform == WINDOWS:
                 line = NodePairing.authorized_line(
@@ -227,21 +235,58 @@ class NodeServe:
             return False
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
-        if reason := NodeAdminRuntime.pairing_refusal(public_key, NodeIdentity.ensure()):
+        if reason := NodeAdminRuntime.pairing_refusal(
+            public_key, NodeIdentity.ensure(), persist_pin=not probe_only
+        ):
             _say(f"❌ {reason}")
             return False
         path = cls.authorized_keys()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        kept = [entry for entry in existing if f"--key {tag}" not in entry]
+        if probe_only and any(
+            entry.startswith('command="')
+            and f'--key {tag}",' in entry
+            and entry.endswith(f" {' '.join(public_key.split()[:2])} {KEY_COMMENT}")
+            for entry in existing
+        ):
+            return True
+        kept = [
+            entry
+            for entry in existing
+            if not any(
+                f'--key {candidate}",' in entry and entry.endswith(f" {KEY_COMMENT}")
+                for candidate in (tag, probe_tag)
+            )
+        ]
         kept.append(line)
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
         Path(staging).chmod(0o600)
         Path(staging).replace(path)
         _say(f"✅ Authorised for Ragon node operations only ({path}).")
-        _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
+        if issue_wipe and not probe_only:
+            _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
         return True
+
+    @classmethod
+    def finish_pairing(cls, public_key: str) -> bool:
+        """Promotes a staged key after the primary has accepted membership."""
+        parts = public_key.split()
+        path = cls.authorized_keys()
+        if len(parts) < MIN_KEY_FIELDS or not path.is_file():
+            return False
+        key = " ".join(parts[:2])
+        tag = cls.key_tag(public_key)
+        matching = [
+            entry
+            for entry in path.read_text(encoding="utf-8").splitlines()
+            if entry.startswith('command="') and entry.endswith(f" {key} {KEY_COMMENT}")
+        ]
+        if any(f'--key {tag}",' in entry for entry in matching):
+            return True
+        return any(f'--key {PAIRING_PROBE_PREFIX}{tag}",' in entry for entry in matching) and (
+            cls.authorize(public_key, issue_wipe=False)
+        )
 
     @classmethod
     def wipe_tokens(cls) -> Path:
@@ -333,7 +378,9 @@ class NodeServe:
             bool: True if a line was removed.
         """
         path = cls.authorized_keys()
-        if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
+        if not path.is_file() or not re.fullmatch(
+            rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""
+        ):
             return False
         lines = path.read_text(encoding="utf-8").splitlines()
         kept = [
@@ -360,6 +407,14 @@ class NodeServe:
         Returns:
             int: The exit code sent back over SSH.
         """
+        if key_tag and key_tag.startswith(PAIRING_PROBE_PREFIX):
+            if request == INFO_OPERATION and NodeSettings.features()[NODE_PAIRING_V2]:
+                _say(json.dumps({"node": NodeIdentity.read()}))
+                return 0
+            if request == UNPAIR_OPERATION:
+                return 0 if cls.unauthorize(key_tag) else 1
+            _say(REFUSAL, stream=sys.stderr)
+            return 2
         try:
             words = shlex.split(request or "")
         except ValueError:

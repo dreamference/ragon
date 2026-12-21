@@ -260,6 +260,8 @@
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
 /dreamference/node/pairing_requests.py           @dreamference/nodes
 /tests/test_node_serve_admin.py                  @dreamference/nodes
+/dreamference/node/pairing_completion.py        @dreamference/nodes
+/dreamference/node/pairing_proof.py             @dreamference/nodes
 /tests/test_pairing_requests.py                 @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
 /dreamference/admin/__init__.py                  @dreamference/nodes
