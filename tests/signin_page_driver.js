@@ -43,6 +43,50 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
     }
     await page.waitForFunction(() => document.getElementById("message").textContent.trim() !== "", null, { timeout: 8000 });
     out.message = (await text(page, "#message")).trim();
+  } else if (action === "company" || action === "link") {
+    // The browser goes straight to the provider (a real HTTP server of the test, set as the
+    // authorization endpoint) and is sent back to the web callback by it; nothing is intercepted.
+    out.idp = "";
+    page.on("request", (r) => { if (r.url().startsWith(env.IDP_STUB)) out.idp = new URL(r.url()).pathname + new URL(r.url()).search; });
+    await page.goto(env.BASE + "/signin");
+    if (action === "link") {
+      // A signed-in client (its bearer) asks the page's own origin to start linking, then the browser
+      // goes to the provider and back; the web callback page tells how it ended.
+      const started = await page.evaluate(async ([bearer, password]) => {
+        const r = await fetch("/auth/enterprise/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + bearer },
+          body: JSON.stringify({ purpose: "link", password }),
+        });
+        return { status: r.status, body: await r.json() };
+      }, [env.BEARER, env.PASSWORD]);
+      out.started = started.status;
+      out.error = started.body.error || "";
+      if (started.body.authorization_url) {
+        await page.goto(started.body.authorization_url);
+        out.title = (await text(page, "h1")).trim();
+        out.page = (await text(page, "body")).trim().slice(0, 300);
+      }
+    } else {
+      await page.waitForFunction(() => { const b = document.getElementById("company-box"); return b && !b.hidden; }, null, { timeout: 10000 });
+      await page.click("#do-company");
+      await page.waitForFunction(
+        () => ["first", "done"].some((n) => document.getElementById(n) && !document.getElementById(n).hidden) || document.getElementById("message").textContent.trim() !== "",
+        null,
+        { timeout: 15000 },
+      );
+      out.afterCompany = await visible(page);
+      if (out.afterCompany.includes("first")) {
+        out.intro = (await text(page, "#first-intro")).trim();
+        await page.fill("#first-name", env.FIRST_NAME);
+        await page.click("#do-first");
+        await page.waitForFunction(
+          () => (document.getElementById("done") && !document.getElementById("done").hidden) || document.getElementById("message").textContent.trim() !== "",
+          null,
+          { timeout: 15000 },
+        );
+      }
+    }
   } else if (action === "authorize") {
     await page.route(env.REDIRECT_PREFIX + "**", (route) => route.fulfill({ status: 200, body: "callback" }));
     await page.goto(env.AUTH_URL);
