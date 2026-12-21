@@ -2050,14 +2050,34 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
 /// image) are no image service.
 fn last_turn_speaks_of(history: &[(String, String)], proposed: &Proposed) -> bool {
     let subject = proposed.action.split('.').next().unwrap_or(&proposed.action).to_lowercase();
-    let names: Vec<String> = if subject == "images" {
-        ["image search", "image generation", "images service"].map(String::from).to_vec()
+    // Each name is a phrase of whole words: "forge" never matches inside "forget".
+    let names: Vec<Vec<String>> = if subject == "images" {
+        [["image", "search"], ["image", "generation"], ["images", "service"]].iter().map(|p| p.iter().map(|w| w.to_string()).collect()).collect()
+    } else if subject == "services" {
+        // The specific service must be named: "the search service" is no referent for a proposal on the web service.
+        match proposed.inputs.get("service").and_then(Value::as_str).map(str::to_lowercase) {
+            Some(service) if !service.is_empty() => {
+                let service: Vec<String> = service.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+                ["service", "services"]
+                    .iter()
+                    .flat_map(|noun| {
+                        let mut after = service.clone();
+                        after.push(noun.to_string());
+                        let mut before = vec![noun.to_string()];
+                        before.extend(service.clone());
+                        [after, before]
+                    })
+                    .collect()
+            }
+            _ => vec![vec!["service".to_string()], vec!["services".to_string()]],
+        }
     } else {
-        vec![subject.strip_suffix('s').filter(|stem| stem.len() > 3).unwrap_or(&subject).to_string()]
+        vec![vec![subject.clone()], vec![subject.strip_suffix('s').filter(|stem| stem.len() > 3).unwrap_or(&subject).to_string()]]
     };
     history.last().is_some_and(|(question, answer)| {
-        let said = format!("{question} {answer}").to_lowercase().replace('-', " ");
-        names.iter().any(|name| said.contains(name.as_str()))
+        let said = format!("{question} {answer}").to_lowercase();
+        let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        names.iter().any(|name| !name.is_empty() && words.windows(name.len()).any(|window| window.iter().zip(name).all(|(a, b)| a == b)))
     })
 }
 
@@ -3652,6 +3672,22 @@ mod tests {
     #[tokio::test]
     async fn row_44_stop_it_after_product_images_asks_what_is_meant() {
         asked_what_is_meant(&stop_it_after("Does the Dashboard show product images?", "Yes, it shows product images.").await);
+    }
+
+    #[tokio::test]
+    async fn row_44_restart_it_after_a_different_service_asks_what_is_meant() {
+        let reply = follow_up(RESTART_WEB, "Restart it.", "Is the search service running?", "Yes, the search service is running.").await;
+        assert!(reply.proposal.is_none() && reply.body["review"].is_null(), "{}", reply.body);
+        assert!(reply.body["clarify"].as_str().is_some_and(|c| c.contains("What do you mean by")), "{}", reply.body);
+    }
+
+    #[tokio::test]
+    async fn row_44_enable_it_after_a_forget_turn_asks_what_is_meant() {
+        let canned = r#"{"answer":"Turning it on.","propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#.to_string();
+        let before = vec![("What happens if I forget my password?".to_string(), "Use the reset link.".to_string())];
+        let reply = answer(&Canned(Ok(canned)), reference(), &catalogue(), &question("dashboard", "Enable it here."), &before).await.0;
+        assert!(reply.proposal.is_none() && reply.body["review"].is_null(), "{}", reply.body);
+        assert!(reply.body["clarify"].as_str().is_some_and(|c| c.contains("What do you mean by")), "{}", reply.body);
     }
 
     #[tokio::test]
