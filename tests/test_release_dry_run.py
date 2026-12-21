@@ -161,8 +161,11 @@ def test_dry_run_attestation_is_opt_in_and_carries_the_signed_bundle() -> None:
     }
     assert triggers["push"]["branches"] == ["release-dry-run/**"]
     job = dry["jobs"]["attest"]
-    assert job["needs"] == "build"
-    assert job["if"] == "${{ inputs.attest_build }}"
+    assert job["needs"] == ["gate", "build"]
+    assert job["if"] == (
+        "${{ inputs.attest_build && needs.gate.outputs.run == 'true' "
+        "&& needs.build.result == 'success' }}"
+    )
     assert job["permissions"] == {
         "actions": "read",
         "contents": "read",
