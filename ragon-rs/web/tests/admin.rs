@@ -4795,6 +4795,62 @@ fn advisor_question(action: &str, page: &str, node: &str) -> Value {
     }
 }
 
+const MULTI_ORDERING_QUESTION: &str = "Which action should I prepare first?";
+const MULTI_GROUP_FIRST: &str = "Remove this group, then wipe this node.";
+const MULTI_NODE_FIRST: &str = "Wipe this node, then remove this group.";
+
+async fn replay_advisor_multi(words: &str, acting: bool) -> (Value, bool) {
+    let (model, seen) = local_model(r#"{ "answer": "", "ask": "Which action should I prepare first?" }"#).await;
+    let env = env_with_model("ask-advisor-multi", true, &[], Some(model)).await;
+    env.server.admin.set_parts(move |parts| parts.ask_acting = acting);
+    with_lists(&env);
+    let mut body = ask_row("group", "eng");
+    body["node"] = json!(N2);
+    body["question"] = json!(words);
+    let (status, body) = send(&env, &ask(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["review"], Value::Null, "{reply}");
+    assert!(env.server.admin.conversations.open_review(&session_key(ANA), "u1", env.server.admin.clock.now()).is_none());
+    assert_eq!(row_reads(&env), [format!("{N1} node.group.list {{}}")]);
+    let actions = env.runs.lock().unwrap().iter().filter(|run| run.risk != "read" || run.job || run.step_up).count();
+    assert_eq!(actions, 0);
+    println!("advisor-multi replay: {}", json!({ "request": words, "acting": acting, "reply": reply, "actions_sent": actions }));
+    let model_called = seen.lock().unwrap().iter().any(|entry| entry.starts_with("POST /v1/chat/completions"));
+    (reply, model_called)
+}
+
+async fn assert_multi_advice(words: &str, first: &str, second: &str) {
+    let (reply, model_called) = replay_advisor_multi(words, false).await;
+    assert_eq!(reply["clarify"], Value::Null, "{reply}");
+    assert!(!model_called);
+    let summary = reply["summary"].as_str().unwrap();
+    assert!(summary.lines().next().unwrap().starts_with(first), "{summary}");
+    assert!(summary.lines().nth(1).unwrap().starts_with(second), "{summary}");
+    assert!(summary.contains("choose Remove group") && summary.contains("enable Wipe"), "{summary}");
+    assert_eq!(reply["referenceIds"], json!(["node.group.remove", "node.remove"]));
+    assert_eq!(reply["destination"], json!({ "node": N1, "page": "accounts", "control": "node.group.list" }));
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_group_first() {
+    assert_multi_advice(MULTI_GROUP_FIRST, "1. In Accounts", "2. In Nodes").await;
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_node_first() {
+    assert_multi_advice(MULTI_NODE_FIRST, "1. In Nodes", "2. In Accounts").await;
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_defers_to_the_model_in_acting_mode_and_on_other_requests() {
+    for (words, acting) in [(MULTI_GROUP_FIRST, true), (MULTI_NODE_FIRST, true), ("Keep this group, then wipe this node.", false)] {
+        let (reply, model_called) = replay_advisor_multi(words, acting).await;
+        assert!(model_called);
+        assert_eq!(reply["clarify"], json!(MULTI_ORDERING_QUESTION), "{reply}");
+    }
+}
+
 #[test]
 fn ask_acting_is_off_by_default() {
     // A node started without `RAGON_ASK_ACTING` (the release's default) is in advisor mode.

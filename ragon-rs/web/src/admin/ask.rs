@@ -1002,6 +1002,38 @@ fn advised(reference: &Reference, node: &str, action: &str) -> Reply {
     Reply { status: 200, body, retry_after: None, proposal: None }
 }
 
+/// Explains the two explicitly ordered changes when both selections are known. The fixed reply
+/// links to the Groups list: it never targets a destructive button or interpolates a selection.
+fn group_and_node_advice(reference: &Reference, question: &Question) -> Option<Reply> {
+    if question.page != "accounts"
+        || !question.row.as_ref().is_some_and(|row| row.kind == "group")
+        || !question.fleet.iter().any(|node| node.id == question.node && !node.primary)
+        || !reference.registered("accounts", "node.group.list")
+    {
+        return None;
+    }
+    let primary = question.fleet.iter().find(|node| node.primary)?;
+    const GROUP: &str = "In Accounts → Groups, choose Remove group on the selected row and confirm there.";
+    const NODE: &str = "In Nodes on the primary, open Remove node, select the member in view, enable Wipe, and complete the confirmation and verification there.";
+    let (first, second) = match normal_words(&question.words).as_str() {
+        "remove this group, then wipe this node" | "remove this group then wipe this node" => (GROUP, NODE),
+        "wipe this node, then remove this group" | "wipe this node then remove this group" => (NODE, GROUP),
+        _ => return None,
+    };
+    Some(Reply {
+        status: 200,
+        body: json!({
+            "summary": format!("1. {first}\n2. {second}\n{ADVISOR_NOTE}"),
+            "referenceIds": ["node.group.remove", "node.remove"],
+            "destination": { "node": primary.id, "page": "accounts", "control": "node.group.list" },
+            "review": null,
+            "citations": [],
+        }),
+        retry_after: None,
+        proposal: None,
+    })
+}
+
 /// A reply as advisor mode lets it out: a proposal becomes its advisory reply, and no reply carries a
 /// review. Every other reply (answer, question back, refusal, error) is unchanged.
 fn as_advice(reference: &Reference, mut reply: Reply) -> Reply {
@@ -1033,6 +1065,10 @@ fn explicit_invite(question: &Question) -> bool {
 
 /// Answers using the node's Ask mode. Advisor replies carry neither a proposal nor a review.
 pub async fn answer_in_mode(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], acting: bool) -> (Reply, Option<String>) {
+    if !acting && let Some(reply) = group_and_node_advice(reference, question) {
+        let kept = history_turn(&reply);
+        return (reply, Some(kept));
+    }
     let (reply, kept) = answer(model, reference, catalogue, question, history).await;
     if acting {
         return (reply, kept);
