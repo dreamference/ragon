@@ -207,3 +207,20 @@ fn a_box_name_the_clients_join_would_refuse_is_refused_before_anything_is_set_up
     assert!(inputs(&dirs, "ragon.example.org", None, None, Some(NODE), None).is_ok(), "only the prefix `ragon-` is a node's");
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[test]
+fn a_key_that_cannot_be_replaced_leaves_the_served_certificate_as_it_was() {
+    let (home, dirs) = scratch("serve-pair");
+    let leaf = (home.join("leaf.crt"), home.join("leaf.key"));
+    std::fs::write(&leaf.0, "NEW CERT\n").unwrap();
+    std::fs::write(&leaf.1, "NEW KEY\n").unwrap();
+    let served = crate::public_cert::served_files(&dirs);
+    std::fs::write(&served.0, "OLD CERT\n").unwrap();
+    // A folder where the key belongs: the key cannot be put in place.
+    std::fs::create_dir_all(&served.1).unwrap();
+    assert!(serve_certificate(&dirs, false, (&leaf.0, &leaf.1)).is_err());
+    assert_eq!(std::fs::read_to_string(&served.0).unwrap(), "OLD CERT\n", "a certificate beside a key that is not its own is never left");
+    let leftovers: Vec<_> = std::fs::read_dir(&dirs.server).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".new")).collect();
+    assert!(leftovers.is_empty(), "half-made files are dropped: {leftovers:?}");
+    let _ = std::fs::remove_dir_all(home);
+}
