@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ragon_supervisor::footprint::{Footprint, SIGKILL, signal_job};
+use ragon_supervisor::footprint::{Footprint, SIGKILL, signal_job, signal_job_with};
 use ragon_supervisor::job_cli;
 use ragon_supervisor::job_exec::Sandbox;
-use ragon_supervisor::job_runner::{InProcessSpawner, Runner};
+use ragon_supervisor::job_runner::{RunningJob, Runner, Spawner};
 use ragon_supervisor::job_socket::Wake;
-use ragon_supervisor::jobs::Store;
+use ragon_supervisor::jobs::{self, NodePolicy, Store};
 use ragon_supervisor::json::{self, Value};
 
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
@@ -86,6 +86,21 @@ fn list_entry_projects_the_listed_keys_and_prune_after() {
     assert!(job_cli::list_entry(&running).get("prune_after").is_some_and(Value::is_null));
 }
 
+/// The reserved ids (0: the caller's own group, 1: init, negatives) are never signalled; asserted on
+/// a recording backend, so a regression cannot reach a real process.
+#[test]
+fn signal_job_never_targets_the_reserved_ids() {
+    let record = |pgid: i32, pids: &[i32]| {
+        let mut sent = Vec::new();
+        signal_job_with(pgid, &pids.iter().copied().collect(), SIGKILL, |target, sig| sent.push((target, sig)));
+        sent
+    };
+    assert!(record(0, &[0, 1, -4]).is_empty(), "group 0 and pids 0, 1, -4 are skipped");
+    assert!(record(1, &[1]).is_empty());
+    assert!(record(-9, &[]).is_empty());
+    assert_eq!(record(1234, &[0, 1, 77]), vec![(-1234, SIGKILL), (77, SIGKILL)], "group first, then the listed pids");
+}
+
 #[test]
 fn signal_job_kills_the_group_and_the_listed_pids() {
     // A child leading its own group dies by the group signal.
@@ -138,28 +153,80 @@ fn wake_is_remembered_consumed_and_times_out() {
     h.join().unwrap();
 }
 
-/// Only the stop behaviour: the loop runs until `stop` is set (no notify) and then returns promptly.
-/// The wake itself is covered by `wake_is_remembered_consumed_and_times_out`; the loop re-checks
-/// `stop` on a short poll, so this test does not claim to tell wake handling from polling.
+/// A job that never ends by itself: reports its start, and records the kill.
+struct Hanging {
+    killed: Arc<AtomicBool>,
+}
+
+impl RunningJob for Hanging {
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        Ok(self.killed.load(Ordering::SeqCst).then_some(137))
+    }
+    fn memory_tripped(&mut self) -> bool {
+        false
+    }
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.killed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    fn peak_memory(&mut self) -> Option<u64> {
+        None
+    }
+}
+
+struct HangingSpawner {
+    started: std::sync::mpsc::Sender<()>,
+    killed: Arc<AtomicBool>,
+}
+
+impl Spawner for HangingSpawner {
+    fn spawn(&self, _argv: &[String], _memory: u64, _log: &std::path::Path) -> std::io::Result<Box<dyn RunningJob>> {
+        let _ = self.started.send(());
+        Ok(Box::new(Hanging { killed: Arc::clone(&self.killed) }))
+    }
+}
+
+/// Stop behaviour with a started job: the runner runs until `stop` is set, then kills the job and
+/// records it failed with the service-stopped note. Waits are bounded. (The wake itself is covered
+/// by `wake_is_remembered_consumed_and_times_out`.)
 #[test]
-fn run_with_wake_runs_until_stop_is_set() {
-    let root = std::env::temp_dir().join(format!("rsj-wake-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn run_with_wake_stop_kills_a_started_job_and_records_it() {
+    let root = temp("wake");
     let store = Store::new(&root);
-    let spawner = InProcessSpawner { store: store.clone(), sandbox: Sandbox::None };
-    let mut runner = Runner::new(store, spawner, Vec::new(), Sandbox::None);
+    let node = NodePolicy { airgap: "off".into(), can_airgap: true, xcode_select: None };
+    let request = json::parse(&format!(
+        r#"{{"id": "{JOB}", "repo": "demo", "commit": "{}", "command": ["sleep", "600"], "memory": "1G"}}"#,
+        "a".repeat(40)
+    ))
+    .unwrap();
+    store.submit(&request, &node, "2026-12-01T00:00:00Z").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let killed = Arc::new(AtomicBool::new(false));
+    let spawner = HangingSpawner { started: tx, killed: Arc::clone(&killed) };
+    let mut runner = Runner::new(store.clone(), spawner, Vec::new(), Sandbox::None);
     let stop = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(Wake::default());
-    let s = Arc::clone(&stop);
+    let (s, w) = (Arc::clone(&stop), Arc::clone(&wake));
     let h = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
+        // Synchronize on the job having started, then request the stop.
+        let started = rx.recv_timeout(Duration::from_secs(20)).is_ok();
         s.store(true, Ordering::SeqCst);
+        w.notify();
+        started
     });
     let t = Instant::now();
     runner.run_with_wake(&stop, &wake);
-    assert!(t.elapsed() >= Duration::from_millis(150), "the runner keeps running until stop is set");
-    assert!(t.elapsed() < Duration::from_secs(5), "the runner honours stop without a notify");
-    h.join().unwrap();
+    assert!(h.join().unwrap(), "the queued job was started by the runner");
+    assert!(t.elapsed() < Duration::from_secs(25), "the runner returned after stop");
+    assert!(killed.load(Ordering::SeqCst), "shutdown killed the running job");
+    assert!(runner.active_ids().is_empty());
+    let record = store.read(JOB).unwrap();
+    assert_eq!(jobs::status_of(&record), "failed");
+    assert!(
+        record.get("note").and_then(Value::as_str).is_some_and(|n| n.contains("the node's service stopped")),
+        "{}",
+        record.to_json()
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
