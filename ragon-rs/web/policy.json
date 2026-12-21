@@ -44,6 +44,7 @@
     "thread/goal/set",
     "thread/goal/clear",
     "thread/shellCommand",
+    "thread/backgroundTerminals/clean",
     "turn/start",
     "turn/steer",
     "turn/interrupt",

@@ -1,7 +1,8 @@
 // Threads read to be viewed, resumed once when a request needs them loaded (loader.ts).
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ThreadLoader } from "./loader";
+import { RpcClient, type Transport } from "./rpc";
 
 describe("the thread loader", () => {
   it("resumes a thread once, before the first request that needs it, and never for one it started", async () => {
@@ -27,6 +28,19 @@ describe("the thread loader", () => {
     expect(resumed).toEqual(["t1", "t2"]);
   });
 
+  it("loads a thread before cleaning its background terminals and coalesces concurrent loads", async () => {
+    const resume = vi.fn(async (_threadId: string) => {});
+    const loader = new ThreadLoader(resume);
+    const params = { threadId: "t1" };
+    const cleanup = loader.before("thread/backgroundTerminals/clean", params);
+
+    expect(cleanup).toBeInstanceOf(Promise);
+    expect(loader.before("thread/backgroundTerminals/clean", params)).toBe(cleanup);
+    await cleanup;
+    expect(resume).toHaveBeenCalledExactlyOnceWith("t1");
+    expect(loader.before("thread/backgroundTerminals/clean", params)).toBeUndefined();
+  });
+
   it("lets a failed resume fail the request, and tries again next time", async () => {
     let fail = true;
     const loader = new ThreadLoader(async () => {
@@ -36,5 +50,36 @@ describe("the thread loader", () => {
     fail = false;
     await loader.before("turn/start", { threadId: "t1" });
     expect(loader.isLoaded("t1")).toBe(true);
+  });
+});
+
+describe("interrupting a turn", () => {
+  it("waits for the interrupt response before cleaning up the same thread", async () => {
+    const send = vi.fn<Transport["send"]>().mockResolvedValue(undefined);
+    const client = new RpcClient({ send });
+    const stopping = client.interruptTurn("t1", "u1");
+
+    expect(send.mock.calls).toEqual([
+      [{ id: 1, method: "turn/interrupt", params: { threadId: "t1", turnId: "u1" } }],
+    ]);
+    client.receive({ id: 1, result: {} });
+
+    await vi.waitFor(() => expect(send).toHaveBeenNthCalledWith(2, {
+      id: 2, method: "thread/backgroundTerminals/clean", params: { threadId: "t1" },
+    }));
+    client.receive({ id: 2, result: {} });
+    await stopping;
+  });
+
+  it("reports an interrupt rejection without sending cleanup", async () => {
+    const send = vi.fn<Transport["send"]>().mockResolvedValue(undefined);
+    const client = new RpcClient({ send });
+    const stopping = client.interruptTurn("t1", "u1");
+    client.receive({ id: 1, error: { code: -1, message: "no active turn" } });
+
+    await expect(stopping).rejects.toThrow("no active turn");
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      id: 1, method: "turn/interrupt", params: { threadId: "t1", turnId: "u1" },
+    });
   });
 });
