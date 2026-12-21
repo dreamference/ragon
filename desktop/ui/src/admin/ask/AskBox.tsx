@@ -34,6 +34,12 @@ export interface AskBoxOptions {
   visible?: readonly Area[];
 }
 
+// The node's Ask mode, from the shell (review ask-advisor-mode): review cards and the first-open notice follow
+// it. Declared here as well as beside the Preview badge (owner ruling 29), so either change stands alone.
+export interface AskBoxOptions {
+  acting?: boolean;
+}
+
 export interface AskBox {
   open: boolean;
   /** The header button and the announcement region; null when no answering path is wired. */
@@ -111,6 +117,15 @@ export function reveal(element: HTMLElement): void {
 
 export function useAskBox(options: AskBoxOptions): AskBox {
   const { ports, transport, area, node, phone } = options;
+  // Ask's mode on the node: the shell passes it as `acting`; without it, the transport's last reading. Only an
+  // acting node shows review cards: when the node says advisor (at connect, or read again before a card sends),
+  // every card the box still holds is dropped, and a dropped card sends nothing.
+  const nodeMode = useSyncExternalStore(
+    useCallback((listener: () => void) => transport.watchAskMode?.(listener) ?? (() => {}), [transport]),
+    () => transport.askMode?.() ?? "advisor",
+    () => transport.askMode?.() ?? "advisor",
+  );
+  const acting = options.acting ?? nodeMode === "acting";
   const store = useMemo(() => ports ? new AskSession(ports.answer) : null, [ports]);
   useEffect(() => () => {
     store?.dispose();
@@ -287,8 +302,8 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   if (!open) return { open, button, panel: null, show };
 
   const body = <AskPanelBody {...{ store, text, phone, area, node, model, field, row, close, go, input, transport, entries }} visible={options.visible}
-    firstUseNotice={firstUseFor === firstUseKey}
-    session={options.session} actions={ports?.actions} openJob={options.openJob}
+    firstUseNotice={firstUseFor === firstUseKey} acting={acting}
+    session={options.session} actions={acting ? ports?.actions : undefined} openJob={options.openJob}
     openArea={(next, id) => options.openArea(next as Area, id)} />;
   const panel = phone
     ? <Dialog title={title} close={close}>{body}</Dialog>
@@ -311,8 +326,8 @@ function noticeText(t: AskT, notice: Notice): string {
   }
 }
 
-function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries, firstUseNotice }: {
-  firstUseNotice: boolean;
+function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries, firstUseNotice, acting }: {
+  firstUseNotice: boolean; acting: boolean;
   visible?: readonly Area[]; entries?: readonly AskReferenceEntry[]; store: AskSession; text: ReturnType<typeof askText>; phone: boolean; area: Area; node: NodeInfo; model: ModelState;
   field?: string; row?: AskRow; close(): void; go(target: ResolvedTarget & { label?: string }): void;
   input: RefObject<HTMLTextAreaElement | null>; transport: AdminTransport; session: Session;
@@ -368,7 +383,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
           data-kind={replyCase(turn, resolve, transport)} data-reply={turn.reply.kind}
           {...turn.reply.kind === "proposal" && { "data-review": turn.id, "data-review-state": turn.proposal ?? "discarded" }}>
           <span className="ask-who">{t("admin.ask.answer")}</span>
-          <Reply {...{ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node }} />
+          <Reply {...{ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node, acting }} />
         </div>}
       </li>)}
     </ol>
@@ -426,11 +441,11 @@ export function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, t
   }
 }
 
-function Reply({ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node }: {
+function Reply({ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node, acting }: {
   turn: Turn; t: AskT; resolve(target: AskTarget): (ResolvedTarget & { label?: string }) | null;
   go(target: ResolvedTarget & { label?: string }): void; send(words: string): void; transport: AdminTransport;
   session: Session; actions: AskPorts["actions"]; openJob(id: string): void; openArea(area: string, node: string): void;
-  store: AskSession; node: NodeInfo;
+  store: AskSession; node: NodeInfo; acting: boolean;
 }) {
   const reply = turn.reply as AskReply | { kind: "failed" };
   const said = "text" in reply && reply.text ? <p className="ask-text" dir="auto">{reply.text}</p> : null;
@@ -473,6 +488,8 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
         </div>}{evidenceList(reply.evidence)}</>;
     }
     case "proposal":
+      // A card kept from an acting node is dropped once the node is an advisor: never rendered, so it sends nothing.
+      if (!acting) return <>{said}{notes}<p className="ask-note" data-testid="ask-review-dropped">{t("admin.ask.cardDropped")}</p></>;
       return <>{said}{notes}
         <AskReview proposal={reply.proposal} state={turn.proposal ?? "discarded"} outcome={turn.outcome} words={turn.words}
           {...{ transport, session, actions, t, openJob, openArea }}
