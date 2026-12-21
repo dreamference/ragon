@@ -140,7 +140,6 @@ def test_secondary_joins_only_over_the_overlay_peer_address(tmp_path, monkeypatc
         assert out[0] == 403
 
 
-
 def test_rs9_client_sentences_are_the_nodes_sentences():
     """The Rust client (ragon-rs/src/remote_wait.rs) says what the node side says."""
     from dreamference.accounts.accounts_attach_route import WAITING, AttachRoute
