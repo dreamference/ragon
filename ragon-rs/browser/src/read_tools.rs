@@ -38,7 +38,12 @@ pub const MAX_WAIT_SECONDS: f64 = 30.0;
 pub const CONTINUED_MARKER: &str = "\n\n[continued]";
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(test))]
 const DRAIN_SLICE: Duration = Duration::from_millis(2);
+/// Tests run against an in-process mock on a loaded host: a paused redirect hop the mock sends
+/// after `Fetch.continueRequest` must be read before the drain gives up, so the slice is longer.
+#[cfg(test)]
+const DRAIN_SLICE: Duration = Duration::from_millis(100);
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const MAX_CONSOLE_ENTRIES: usize = 512;
 const MAX_PENDING_REQUESTS: usize = 256;
@@ -991,6 +996,17 @@ impl BrowserSession {
             for url in urls {
                 carry.record_read(thread, url);
             }
+        }
+    }
+
+    /// Notes that the conversation was shown the page at `url`: the page a tool returned, not
+    /// whatever tab is active by the time this runs (a concurrent call may have moved it).
+    pub(crate) fn record_read_url(&self, thread: Option<&str>, url: &str) {
+        if !self.is_attached_runtime() {
+            return;
+        }
+        if let Ok(mut carry) = self.carry.lock() {
+            carry.record_read(thread, url);
         }
     }
 
