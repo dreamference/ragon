@@ -108,7 +108,30 @@ fn the_client_starts_in_the_password_form_and_stays_there_after_refusal() {
     assert!(!text(&screen).contains("Password: •"));
 
     assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
-    assert!(matches!(&screen.view, View::Form(form) if form.kind == Kind::SignIn));
+    assert!(matches!(&screen.view, View::Form(form) if form.kind == Kind::SignIn && form.fields[0] == "t-client"));
+}
+
+#[test]
+fn an_offline_client_can_edit_and_retry_without_losing_its_username() {
+    let mut client = node("prime", false);
+    client.client_password_only = true;
+    let mut screen = Screen::new(&client);
+    typed(&mut screen, "t-client");
+    assert_eq!(press(&mut screen, KeyCode::Enter), Step::Redraw);
+    typed(&mut screen, "fixture-secret");
+    let Step::Send(grant) = press(&mut screen, KeyCode::Enter) else { panic!("no password grant") };
+    screen.apply(&grant, Outcome::Unreachable);
+
+    let help = text(&screen);
+    assert!(help.contains("Press r to try again, Esc to edit your credentials"));
+    assert!(!help.contains("fixture-secret"));
+    assert_eq!(press(&mut screen, KeyCode::Char('r')), Step::Send(grant.clone()));
+    screen.apply(&grant, Outcome::Unreachable);
+
+    assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
+    assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
+    assert!(!text(&screen).contains("Esc to go back"));
+    assert_eq!(press(&mut screen, KeyCode::Enter), Step::Send(grant));
 }
 
 #[test]

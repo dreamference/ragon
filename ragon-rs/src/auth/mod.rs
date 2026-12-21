@@ -272,7 +272,7 @@ pub async fn gate_accounts_lenient(gate: &str) -> Option<bool> {
 /// Whether a gate runs in account mode: its info says it has an accounts service. A 404, a refused
 /// connection or an info without the field mean no (a 0.9.8 gate or a plain model server).
 pub async fn gate_has_accounts(gate: &str) -> bool {
-    plain_accounts(gate).await == PlainAnswer::Accounts
+    plain_accounts(gate).await.0 == PlainAnswer::Accounts
 }
 
 /// What a gate reached over plain HTTP says of accounts.
@@ -288,25 +288,29 @@ pub enum PlainAnswer {
 
 /// Reads a plain gate's answer to `GET /ragon/v1/info`; see [`PlainAnswer`].
 pub fn plain_answer(status: u16, body: &str) -> PlainAnswer {
+    plain_info(status, body).0
+}
+
+fn plain_info(status: u16, body: &str) -> (PlainAnswer, Option<Info>) {
     if https_required(status, body) {
-        PlainAnswer::HttpsRequired
-    } else if (200..300).contains(&status) && parse_info(body).is_some_and(|info| info.accounts) {
-        PlainAnswer::Accounts
+        (PlainAnswer::HttpsRequired, None)
+    } else if let Some(info) = (200..300).contains(&status).then(|| parse_info(body)).flatten().filter(|info| info.accounts) {
+        (PlainAnswer::Accounts, Some(info))
     } else {
-        PlainAnswer::NoAccounts
+        (PlainAnswer::NoAccounts, None)
     }
 }
 
-async fn plain_accounts(gate: &str) -> PlainAnswer {
+async fn plain_accounts(gate: &str) -> (PlainAnswer, Option<Info>) {
     let gate = gate.trim_end_matches('/');
     let Ok(client) = gate_client(gate) else {
-        return PlainAnswer::NoAccounts;
+        return (PlainAnswer::NoAccounts, None);
     };
     let Ok(response) = client.get(format!("{gate}/ragon/v1/info")).send().await else {
-        return PlainAnswer::NoAccounts;
+        return (PlainAnswer::NoAccounts, None);
     };
     let status = response.status().as_u16();
-    plain_answer(status, &response.text().await.unwrap_or_default())
+    plain_info(status, &response.text().await.unwrap_or_default())
 }
 
 /// The gate's refusal of a request over plain HTTP from another machine (spec §6): `403` with
@@ -824,16 +828,17 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path) -> bool {
     fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info).is_some()
 }
 
-// Client onboarding reads explicit or user configuration, independent of the working tree.
+// This feature uses the user configuration tier shared with node settings.
 fn node_pairing_v2() -> bool {
-    let path = std::env::var_os("DREAMFERENCE_CONFIG_PATH")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(ragon_airgapped::user_config_file);
-    path.and_then(|path| std::fs::read_to_string(path).ok())
+    ragon_airgapped::user_config_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| text.parse::<toml::Value>().ok())
         .and_then(|config| config.get("features")?.get("node_pairing_v2")?.as_bool())
         .unwrap_or(false)
+}
+
+fn client_password_only() -> bool {
+    !ragon_node_locator::is_node() && node_pairing_v2()
 }
 
 /// Does everything the launcher owes the account system at a start. See the module comment.
@@ -904,8 +909,16 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
         }
         accounts
     } else {
-        match plain_answer_counted(gate, plain_accounts(gate).await) {
-            PlainAnswer::Accounts => true,
+        let (answer, info) = plain_accounts(gate).await;
+        match plain_answer_counted(gate, answer) {
+            PlainAnswer::Accounts => {
+                // Codex saves into the active entry. Select the local primary before opening
+                // the form so an existing entry for another primary cannot be overwritten.
+                if let Some(info) = info {
+                    switcher::set_active(codex_home, &info.primary_id)?;
+                }
+                true
+            }
             PlainAnswer::HttpsRequired => {
                 eprintln!("{}", https_required_line(gate));
                 false
@@ -939,7 +952,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
         codex_home: codex_home.to_path_buf(),
         upgrade: screen::used_before(codex_home),
         first,
-        client_password_only: accounts && interactive && !ragon_node_locator::is_node() && node_pairing_v2(),
+        client_password_only: accounts && interactive && client_password_only(),
     });
     let ragon_key = std::env::var("RAGON_API_KEY").ok();
     let openai_key = std::env::var("OPENAI_API_KEY").ok();
@@ -988,11 +1001,27 @@ mod tests {
     fn client_onboarding_switch_requires_an_explicit_true() {
         let config = ragon_airgapped::user_config_file().unwrap();
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-        assert!(!node_pairing_v2());
+        let previous_dir = std::env::current_dir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(workspace.path()).unwrap();
+        let write_setting = |path: &Path, setting| {
+            std::fs::write(path, format!("[features]\nnode_pairing_v2 = {setting}\n")).unwrap();
+        };
+        write_setting(Path::new("dreamference.toml"), "true");
+        assert!(!node_pairing_v2(), "workspace configuration cannot opt in");
+
+        let custom = workspace.path().join("custom.toml");
+        write_setting(&custom, "true");
+        // The launcher test macro runs this case in a private process.
+        unsafe { std::env::set_var("DREAMFERENCE_CONFIG_PATH", &custom) };
+        assert!(!node_pairing_v2(), "custom configuration cannot opt in");
+
+        write_setting(&custom, "false");
         for (setting, enabled) in [("false", false), ("true", true), (r#""true""#, false)] {
-            std::fs::write(&config, format!("[features]\nnode_pairing_v2 = {setting}\n")).unwrap();
+            write_setting(&config, setting);
             assert_eq!(node_pairing_v2(), enabled, "{setting}");
         }
+        std::env::set_current_dir(previous_dir).unwrap();
     }
 
     /// R-1: an overlay session reaches [`secure_gate`]'s refusals, and a user who dropped the pin

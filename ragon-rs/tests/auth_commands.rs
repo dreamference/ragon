@@ -14,7 +14,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ragon_launcher::auth;
 use ragon_launcher::auth::commands::{self, Cmd, Io};
+use ragon_launcher::auth::screen;
+use ratatui::{buffer::Buffer, layout::Rect};
 use ragon_launcher::auth::strings::{self, Key, Lang};
 use ragon_launcher::auth::switcher;
 use serde_json::{Value, json};
@@ -38,13 +42,15 @@ struct Stub {
 }
 
 fn stub(taken: &'static [&'static str]) -> Stub {
+    stub_with_setup(taken, true, true)
+}
+
+fn stub_with_setup(taken: &'static [&'static str], mut first_open: bool, local: bool) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let gate = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     std::thread::spawn(move || {
-        // The node needs its first account until one is made; the stub's caller is always local.
-        let mut first_open = true;
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -91,7 +97,7 @@ fn stub(taken: &'static [&'static str]) -> Stub {
                     first_open = false;
                     (200, json!({"id_token": jwt(user, "admin"), "access_token": "at", "refresh_token": "rt"}))
                 }
-                ("GET", "/ragon/v1/setup") => (200, json!({"setup": first_open, "local": true, "node": "main-box"})),
+                ("GET", "/ragon/v1/setup") => (200, json!({"setup": first_open, "local": local, "node": "main-box"})),
                 ("GET", "/ragon/v1/users/me") if auth.ends_with("down") => (401, json!({"error": {"message": "authentication server unreachable", "type": "invalid_request_error", "param": null, "code": "accounts_unavailable"}})),
                 ("GET", me) if me.starts_with("/ragon/v1/users/me") && auth.ends_with("dead") => (401, json!({"error": "invalid_token"})),
                 ("GET", "/ragon/v1/users/me") if auth.ends_with("at") => (200, json!({"username": "ann", "role": "user"})),
@@ -266,6 +272,175 @@ async fn the_screen_reads_the_choice_then_the_form() {
         outcome.forward,
         Some(["login", "--device-auth", "--experimental_issuer", stub.gate.as_str()].map(String::from).to_vec())
     );
+}
+
+fn write_pairing_switch(enabled: bool) {
+    let path = ragon_airgapped::user_config_file().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("[features]\nnode_pairing_v2 = {enabled}\n")).unwrap();
+}
+
+fn assert_no_client_enrolment(stub: &Stub) {
+    let config = ragon_airgapped::user_config_file().unwrap();
+    let user_home = ragon_airgapped::home_dir().unwrap();
+    assert!(!config.with_file_name("nodes").exists());
+    assert!(!user_home.join(".ssh/ragon-node_ed25519").exists());
+    assert!(!ragon_node_locator::node_id_file().unwrap().exists());
+    assert!(stub.seen.lock().unwrap().iter().all(|request| {
+        ["GET /ragon/v1/info ", "GET /ragon/v1/setup ", "POST /oauth/token ", "GET /ragon/v1/users/me "]
+            .iter()
+            .any(|route| request.starts_with(*route))
+    }), "only the account routes should have been used");
+}
+
+#[test]
+async fn login_prompts_for_credentials_on_a_client_with_pairing_v2_enabled() {
+    let (stub, home) = (stub_with_setup(&[], false, false), tempdir("client-login"));
+    write_pairing_switch(false);
+    let (outcome, out) = run("login", &[], &stub, &home, "1\nann\nright\n").await;
+    assert_eq!(outcome.code, 0, "{out}");
+    assert!(out.contains("Choose 1-4: "), "{out}");
+
+    let state_before = switcher::read_state(&home).unwrap();
+    write_pairing_switch(true);
+    let (status, line) = run("login", &["status"], &stub, &home, "").await;
+    assert_eq!(status.code, 0, "{line}");
+    assert!(line.contains("Signed in as ann (user) at box"), "{line}");
+    assert_eq!(switcher::read_state(&home).unwrap(), state_before);
+
+    let clean = tempdir("client-clean");
+    let (outcome, out) = run("login", &[], &stub, &clean, "ann\nfixture-wrong\n").await;
+    assert_eq!(outcome.code, 1, "{out}");
+    assert!(out.contains("Username: Password: "), "{out}");
+    assert!(out.contains("Wrong username or password."), "{out}");
+    assert!(!out.contains("Choose 1-4: ") && !out.contains("fixture-wrong"));
+    assert!(!clean.join("auth.json").exists());
+
+    let (outcome, out) = run("login", &[], &stub, &clean, "ann\nright\n").await;
+    assert_eq!(outcome.code, 0, "{out}");
+    assert!(out.contains("Signed in as ann (user) at box"), "{out}");
+    assert!(!out.contains("Choose 1-4: "));
+    let entry = switcher::read_state(&clean).unwrap().entries["p1"].clone();
+    assert_eq!(entry["tokens"]["access_token"], "at");
+
+    switcher::save_entry(&home, "other-primary", entry.clone()).unwrap();
+    let (outcome, line) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    assert_eq!(outcome.code, 0, "{line}");
+    assert!(!line.contains("Username: ") && !line.contains("Password: "));
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.entries["other-primary"], entry);
+    assert_eq!(state.active.as_deref(), Some("p1"));
+    assert!(stub.seen.lock().unwrap().iter().any(|request| {
+        request.starts_with("GET /ragon/v1/users/me ") && request.ends_with("Bearer at")
+    }), "the signed-in client must authorize a request with its bearer");
+    assert_no_client_enrolment(&stub);
+}
+
+fn onboarding_text() -> String {
+    let area = Rect::new(0, 0, 100, 20);
+    let mut buffer = Buffer::empty(area);
+    assert!(screen::render(true, false, area, &mut buffer));
+    buffer.content.iter().map(|cell| cell.symbol()).collect()
+}
+
+#[test]
+async fn an_upgraded_client_uses_the_legacy_note_when_pairing_v2_is_off() {
+    let (stub, home) = (stub_with_setup(&[], false, false), tempdir("client-upgrade-off"));
+    write_pairing_switch(false);
+    std::fs::write(home.join("history.jsonl"), "").unwrap();
+    assert!(auth::start(&stub.gate, &home, true).await.unwrap());
+    assert!(onboarding_text().contains("Ragon now has accounts"));
+    assert!(!screen::typing());
+}
+
+#[test]
+async fn a_clean_client_uses_the_legacy_picker_when_pairing_v2_is_off() {
+    let (stub, home) = (stub_with_setup(&[], false, false), tempdir("client-clean-off"));
+    write_pairing_switch(false);
+    assert!(auth::start(&stub.gate, &home, true).await.unwrap());
+    assert!(onboarding_text().contains("Create an account"));
+    assert!(!screen::typing());
+}
+
+#[test]
+async fn a_node_keeps_the_legacy_picker_when_pairing_v2_is_on() {
+    let (stub, home) = (stub_with_setup(&[], false, true), tempdir("node-on"));
+    write_pairing_switch(true);
+    let node_id = ragon_node_locator::node_id_file().unwrap();
+    std::fs::create_dir_all(node_id.parent().unwrap()).unwrap();
+    std::fs::write(node_id, "fixture-node").unwrap();
+    assert!(auth::start(&stub.gate, &home, true).await.unwrap());
+    assert!(onboarding_text().contains("Create an account"));
+    assert!(!screen::typing());
+    let (outcome, out) = run("login", &[], &stub, &home, "1\nann\nright\n").await;
+    assert_eq!(outcome.code, 0, "{out}");
+    assert!(out.contains("Choose 1-4: "), "{out}");
+}
+
+#[test]
+async fn a_client_waits_for_the_first_account_on_the_node() {
+    let (stub, home) = (stub_with_setup(&[], true, false), tempdir("first-elsewhere"));
+    write_pairing_switch(true);
+    assert!(!auth::start(&stub.gate, &home, true).await.unwrap());
+    assert!(!screen::typing());
+    assert!(switcher::read_state(&home).unwrap().entries.is_empty());
+    assert_no_client_enrolment(&stub);
+}
+
+#[test]
+async fn the_upgraded_client_onboards_with_credentials_without_replacing_its_other_session() {
+    let (stub, home) = (stub_with_setup(&[], false, false), tempdir("client-upgrade-on"));
+    write_pairing_switch(true);
+    std::fs::write(home.join("history.jsonl"), "").unwrap();
+    let other = json!({
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "id_token": jwt("other", "user"),
+            "access_token": "fixture-other-access",
+            "refresh_token": "fixture-other-refresh",
+            "account_id": "uid-other",
+        },
+    });
+    switcher::save_entry(&home, "other-primary", other.clone()).unwrap();
+
+    assert!(auth::start(&stub.gate, &home, true).await.unwrap());
+    assert!(screen::typing());
+    assert!(onboarding_text().contains("Username:"));
+    assert!(screen::paste("ann"));
+    assert_eq!(
+        screen::key(true, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), || {}),
+        screen::HANDLED,
+    );
+
+    for (password, expected) in [("fixture-wrong", "Wrong username or password."), ("right", "Signed in")] {
+        assert!(screen::paste(password));
+        let rendered = onboarding_text();
+        assert!(rendered.contains("Password: •"));
+        assert!(!rendered.contains(password));
+        let (ready, frame) = std::sync::mpsc::channel();
+        assert_eq!(
+            screen::key(true, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), move || { let _ = ready.send(()); }),
+            screen::HANDLED,
+        );
+        frame.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(onboarding_text().contains(expected));
+        let state = switcher::read_state(&home).unwrap();
+        assert_eq!(state.entries["other-primary"], other);
+        if password == "fixture-wrong" {
+            assert!(!state.entries.contains_key("p1"));
+        }
+    }
+
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.active.as_deref(), Some("p1"));
+    assert_eq!(state.entries["p1"]["tokens"]["access_token"], "at");
+    let (status, line) = run("login", &["status"], &stub, &home, "").await;
+    assert_eq!(status.code, 0, "{line}");
+    assert!(line.contains("Signed in as ann (user) at box"), "{line}");
+    assert!(stub.seen.lock().unwrap().iter().any(|request| {
+        request.starts_with("GET /ragon/v1/users/me ") && request.ends_with("Bearer at")
+    }));
+    assert_no_client_enrolment(&stub);
 }
 
 #[test]
