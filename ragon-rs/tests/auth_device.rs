@@ -83,6 +83,13 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                 }
                 ("POST", "/oauth/token") if parsed["grant_type"] == "password" && parsed["password"] == " pw " && name == " ann " => (200, tokens(" ann ", "admin")),
                 ("POST", "/oauth/token") if parsed["grant_type"] == "password" && parsed["password"] == "" && name == "empty" => (200, tokens("empty", "user")),
+                ("POST", "/oauth/token") if name == "reset" && parsed["password"] == "fixture-temporary" => {
+                    if parsed["new_password"] == " fixture-new " {
+                        (200, tokens("reset", "user"))
+                    } else {
+                        (400, json!({"error": "password_change_required", "error_description": "Choose a new password to sign in."}))
+                    }
+                }
                 ("POST", "/oauth/token") if parsed["grant_type"] == "authorization_code" => (200, tokens("dev", "user")),
                 ("POST", "/oauth/token") => (401, json!({"error": "invalid_grant"})),
                 ("POST", "/ragon/v1/users") if name == "taken" => (409, json!({"error": "taken"})),
@@ -150,6 +157,23 @@ async fn the_signin_rpc_keeps_the_text_as_typed_and_writes_the_active_entry() {
     assert_eq!(signin_rpc::sign_in(&home, true, "taken", "x").await.unwrap_err().code, NAME_TAKEN);
     assert_eq!(signin_rpc::sign_in(&home, true, "bad name", "x").await.unwrap_err().code, NAME_TAKEN);
     assert_eq!(signin_rpc::sign_in(&home, true, "newbie", "x").await.unwrap().username, "newbie");
+}
+
+#[test]
+async fn the_signin_rpc_requires_replacement_before_storing_the_account() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (gate, _) = start_stub(0);
+    unsafe { std::env::set_var("CODEX_APP_SERVER_LOGIN_ISSUER", &gate) };
+    let home = tempdir("replace-password");
+
+    let challenge = signin_rpc::sign_in(&home, false, "reset", "fixture-temporary").await.unwrap_err();
+    assert_eq!(challenge.code, signin_rpc::PASSWORD_CHANGE_REQUIRED);
+    assert!(!home.join("auth.json").exists());
+
+    let signed_in = signin_rpc::sign_in_with_replacement(&home, false, "reset", "fixture-temporary", Some(" fixture-new ")).await.unwrap();
+    assert_eq!(signed_in.username, "reset");
+    assert!(!signed_in.must_change_password);
+    assert_eq!(switcher::read_state(&home).unwrap().entries["p1"]["tokens"]["access_token"], "at");
 }
 
 #[test]
