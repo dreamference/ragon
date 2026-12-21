@@ -48,6 +48,7 @@ pub mod public_cert;
 mod public_restart;
 pub mod public_wiring;
 pub mod public_names;
+pub mod project_folders;
 pub mod prompts;
 pub mod public_limits;
 pub mod public_session;

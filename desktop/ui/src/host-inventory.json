@@ -289,6 +289,18 @@
   "preview/reload": {
    "ide": "none"
   },
+  "project/file-write": {
+   "ide": "none"
+  },
+  "project/folder-create": {
+   "ide": "none"
+  },
+  "project/folder-own": {
+   "ide": "none"
+  },
+  "project/folder-remove": {
+   "ide": "none"
+  },
   "project/knowledge-add": {
    "ide": "none"
   },
@@ -649,6 +661,13 @@
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "projectFolders",
+   "text": "inDesktop: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: the desktop main process makes the folder on this computer; ide and web take ragon web's routes on the node"
   },
   {
    "file": "bridge.ts",
