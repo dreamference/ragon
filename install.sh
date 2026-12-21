@@ -1431,6 +1431,16 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         step off "advertising: --no-advertise (\`ragon-admin node enable\` offers this node later)"
     fi
 
+    # The request prompt is optional, uses the terminal, and keeps the code out of the install log.
+    if [ -t 1 ] && have_terminal \
+        && admin node features 2>/dev/null | grep -q '"node_pairing_v2": true'; then
+        if [ -t 0 ]; then
+            "$VENV_DIR/bin/ragon-admin" node request --installer || true
+        else
+            "$VENV_DIR/bin/ragon-admin" node request --installer < /dev/tty || true
+        fi
+    fi
+
     # The model: downloaded, then served. Docker is reached through `sg docker` when this login
     # predates the group (`node provision` does the same, FleetSession.with_docker_group).
     with_docker() {
