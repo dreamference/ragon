@@ -58,7 +58,7 @@ def unit_file():
 def test_server_start_writes_enables_and_starts_the_accounts_unit(calls, monkeypatch):
     monkeypatch.setenv(ACCOUNTS_ENABLED_VARIABLE, "1")
     assert ModelGate.start(8000, "image")
-    text = unit_file().read_text()
+    text = unit_file().read_text(encoding="utf-8")
     assert f"ExecStart={sys.executable} -m dreamference.accounts.accounts_service" in text
     assert "--secondary" not in text
     assert "MemoryMax=" in text  # bounded beside the resident model server
@@ -81,7 +81,9 @@ def test_a_secondary_runs_the_service_as_a_forwarder(calls, monkeypatch):
     monkeypatch.setenv(ACCOUNTS_ENABLED_VARIABLE, "1")
     NodeSettings.set_pinned_primary("6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f")
     assert ModelGate.start(8000, "image")
-    assert "-m dreamference.accounts.accounts_service --secondary" in unit_file().read_text()
+    assert "-m dreamference.accounts.accounts_service --secondary" in unit_file().read_text(
+        encoding="utf-8"
+    )
 
 
 def test_with_accounts_off_server_start_leaves_the_unit_alone(calls, monkeypatch):
@@ -194,10 +196,12 @@ def test_pinning_after_server_start_turns_the_running_service_into_a_forwarder(c
     """The pair's cause: the unit kept its primary mode and answered from an empty store."""
     monkeypatch.setenv(ACCOUNTS_ENABLED_VARIABLE, "1")
     assert ModelGate.start(8000, "image")
-    assert "--secondary" not in unit_file().read_text()
+    assert "--secondary" not in unit_file().read_text(encoding="utf-8")
     calls.clear()
     _pin(monkeypatch)
-    assert "-m dreamference.accounts.accounts_service --secondary" in unit_file().read_text()
+    assert "-m dreamference.accounts.accounts_service --secondary" in unit_file().read_text(
+        encoding="utf-8"
+    )
     verbs = [c[0] for c in systemctl(calls)]
     assert verbs == ["try-restart"], verbs  # a stopped service stays stopped
     assert ["systemctl", "--user", "daemon-reload"] in calls

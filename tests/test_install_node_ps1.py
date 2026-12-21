@@ -159,7 +159,9 @@ def test_the_default_engine_args_name_the_folders_a_model_copy_makes() -> None:
     """
     import json
 
-    vector = json.loads((ROOT / "ragon-rs" / "vectors" / "model-sync-folders.json").read_text())
+    vector = json.loads(
+        (ROOT / "ragon-rs" / "vectors" / "model-sync-folders.json").read_text(encoding="utf-8")
+    )
     repos = [f["repo"] for f in vector["folders"]]
     table = INSTALL[INSTALL.index("$DefaultModelFolders = @{") :]
     table = table[: table.index("}")]

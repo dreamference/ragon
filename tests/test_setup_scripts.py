@@ -37,7 +37,9 @@ def run_script(tmp_path, name, *args, host_setup_fails=False):
             if tool == "ragon-admin" and host_setup_fails
             else ""
         )
-        (fake_bin / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n{failing}')
+        (fake_bin / tool).write_text(
+            f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n{failing}', encoding="utf-8"
+        )
         (fake_bin / tool).chmod(0o755)
     result = subprocess.run(
         ["bash", str(tmp_path / "scripts" / name), *args],
@@ -48,7 +50,7 @@ def run_script(tmp_path, name, *args, host_setup_fails=False):
         timeout=30,
         check=False,
     )
-    return result, log.read_text().splitlines() if log.exists() else []
+    return result, log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
 @pytest.mark.parametrize(

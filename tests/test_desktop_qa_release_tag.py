@@ -18,7 +18,9 @@ def tag(url: str) -> str:
     if sys.platform == "win32":
         pytest.skip("scripts/qa/desktop_linux_qa.sh is a Linux bash QA script")
     # The script is piped to the desktop on standard input, so the function is cut out of it.
-    func = re.search(r"^release_tag\(\) \{.*?^\}", SCRIPT.read_text(), re.S | re.M).group(0)
+    func = re.search(
+        r"^release_tag\(\) \{.*?^\}", SCRIPT.read_text(encoding="utf-8"), re.S | re.M
+    ).group(0)
     out = subprocess.run(
         ["bash", "-c", func + '\nrelease_tag "$1"', "_", url],
         capture_output=True,
@@ -38,7 +40,7 @@ def test_no_release_gives_empty_tag():
 
 
 def test_install_leg_skips_without_release():
-    text = SCRIPT.read_text()
+    text = SCRIPT.read_text(encoding="utf-8")
     assert 'skip "no published release' in text
     assert 'release_tag "$(curl' in text
 
@@ -48,7 +50,7 @@ def _run_exec_leg(tmp_path: Path, ragon_body: str) -> tuple[dict, str]:
         pytest.skip("scripts/qa/desktop_linux_qa.sh is a Linux bash QA script")
     import json
 
-    text = SCRIPT.read_text()
+    text = SCRIPT.read_text(encoding="utf-8")
     helpers = "\n".join(
         re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.S | re.M).group(0)
         for name in ("result", "started", "since", "exec_leg")
@@ -56,10 +58,10 @@ def _run_exec_leg(tmp_path: Path, ragon_body: str) -> tuple[dict, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     curl = bin_dir / "curl"
-    curl.write_text('#!/usr/bin/env bash\nprintf "200 0.01\\n"\n')
+    curl.write_text('#!/usr/bin/env bash\nprintf "200 0.01\\n"\n', encoding="utf-8")
     curl.chmod(0o755)
     ragon = tmp_path / "fake-ragon"
-    ragon.write_text("#!/usr/bin/env bash\n" + ragon_body)
+    ragon.write_text("#!/usr/bin/env bash\n" + ragon_body, encoding="utf-8")
     ragon.chmod(0o755)
     work = tmp_path / "work"
     scratch = work / "home"
@@ -91,7 +93,7 @@ def test_exec_leg_retries_transient_mdns_browse_miss_then_passes(tmp_path: Path)
         'printf "pong\\n" > "$out"\n',
     )
     assert record["status"] == "pass"
-    assert count_file.read_text().strip() == "2"
+    assert count_file.read_text(encoding="utf-8").strip() == "2"
     assert stderr == ""
 
 
@@ -106,6 +108,6 @@ def test_exec_leg_preserves_error_line_when_other_nodes_follow(tmp_path: Path) -
         "exit 1\n",
     )
     assert record["status"] == "fail"
-    assert count_file.read_text().strip() == "4"
+    assert count_file.read_text(encoding="utf-8").strip() == "4"
     assert "Error: RAGON_NODE=box: no such node on this network." in record["detail"]
     assert stderr == ""

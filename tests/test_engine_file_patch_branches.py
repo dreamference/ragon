@@ -34,7 +34,7 @@ def docker(monkeypatch, tmp_path):
 
 def test_a_patched_file_already_written_is_not_copied_out_again(docker, tmp_path):
     seen, _codes = docker
-    (tmp_path / SGLangRuntimePatcher.file_name(PATCH)).write_text("patched")
+    (tmp_path / SGLangRuntimePatcher.file_name(PATCH)).write_text("patched", encoding="utf-8")
 
     assert SGLangRuntimePatcher.prepare(IMAGE, [PATCH]) is None
     assert seen == []

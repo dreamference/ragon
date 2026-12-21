@@ -125,7 +125,11 @@ def slash_commands() -> dict[str, str]:
     """
     if not SLASH_SOURCE.is_file():
         return {}
-    body = SLASH_SOURCE.read_text().split("pub enum SlashCommand {", 1)[1].split("\n}", 1)[0]
+    body = (
+        SLASH_SOURCE.read_text(encoding="utf-8")
+        .split("pub enum SlashCommand {", 1)[1]
+        .split("\n}", 1)[0]
+    )
     commands: dict[str, str] = {}
     pending: str | None = None
     for line in body.splitlines():
@@ -310,7 +314,7 @@ def patched_slash_commands() -> dict[str, str]:
     added: dict[str, str] = {}
     for patch in CodexBrandedBuilder.patches():
         in_enum_file = False
-        for line in Path(patch).read_text().splitlines():
+        for line in Path(patch).read_text(encoding="utf-8").splitlines():
             if line.startswith("diff --git"):
                 in_enum_file = line.endswith("tui/src/slash_command.rs")
             variant = re.match(r"\+    ([A-Z]\w*),$", line)
@@ -431,13 +435,13 @@ def workspace(tmp_path: Path) -> Path:
     """A git repository with one uncommitted change, so /diff and /review have something to show."""
     repo = tmp_path / "ws"
     (repo / "sub").mkdir(parents=True)
-    (repo / "a.txt").write_text("a\n")
-    (repo / "sub" / "b.txt").write_text("b\n")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    (repo / "sub" / "b.txt").write_text("b\n", encoding="utf-8")
     git = ["git", "-c", "user.name=ragon-test", "-c", "user.email=ragon@test"]
     subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
     subprocess.run([*git, "add", "."], cwd=repo, check=True)
     subprocess.run([*git, "commit", "-qm", "init"], cwd=repo, check=True)
-    (repo / "a.txt").write_text("a\nchanged\n")
+    (repo / "a.txt").write_text("a\nchanged\n", encoding="utf-8")
     return repo
 
 
@@ -463,7 +467,8 @@ def codex_home(tmp_path: Path, workspace: Path) -> Path:
     )
     (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": key}) + "\n")
     (home / "config.toml").write_text(
-        f'model_provider = "openai-custom"\n\n[projects."{workspace}"]\ntrust_level = "trusted"\n'
+        f'model_provider = "openai-custom"\n\n[projects."{workspace}"]\ntrust_level = "trusted"\n',
+        encoding="utf-8",
     )
     return home
 
@@ -551,7 +556,9 @@ def test_a_fresh_home_opens_on_the_composer(tmp_path: Path, workspace: Path):
     # sign-in screen, which is what a new user of `ragon` would otherwise land on.
     home = tmp_path / "fresh-home"
     home.mkdir()
-    (home / "config.toml").write_text(f'[projects."{workspace}"]\ntrust_level = "trusted"\n')
+    (home / "config.toml").write_text(
+        f'[projects."{workspace}"]\ntrust_level = "trusted"\n', encoding="utf-8"
+    )
     session = Session(workspace, home, [])
     try:
         reached = session.wait_for(

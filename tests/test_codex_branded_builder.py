@@ -1003,9 +1003,9 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
 
     # A real file of that name belongs to someone else and is left alone.
     Path(builder.ADMIN_PATH_LINK).unlink()
-    Path(builder.ADMIN_PATH_LINK).open("w").write("mine")  # noqa: SIM115
+    Path(builder.ADMIN_PATH_LINK).open("w", encoding="utf-8").write("mine")  # noqa: SIM115
     builder.CodexBrandedBuilder.link_onto_path()
-    assert Path(builder.ADMIN_PATH_LINK).open().read() == "mine"  # noqa: SIM115
+    assert Path(builder.ADMIN_PATH_LINK).open(encoding="utf-8").read() == "mine"  # noqa: SIM115
 
 
 def test_ragon_is_not_linked_onto_path_before_it_is_built(tmp_path, monkeypatch):
@@ -1590,7 +1590,7 @@ def test_a_held_build_lock_is_waited_for_and_said_so(tmp_path, monkeypatch, caps
             raise BlockingIOError
 
     monkeypatch.setattr(fcntl, "flock", flock)
-    with Path(tmp_path / ".build.lock").open("w") as lock:
+    with Path(tmp_path / ".build.lock").open("w", encoding="utf-8") as lock:
         CodexBrandedBuilder._lock_exclusive(lock)
     assert calls == [fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_EX]
     assert "Another ragon build is running" in capsys.readouterr().out

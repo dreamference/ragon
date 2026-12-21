@@ -17,7 +17,7 @@ def test_the_installed_binaries_are_recognised_by_path_link_and_name(tmp_path, m
     )
     # A stand-in under the test's folder is not the install, nor is a program elsewhere on PATH.
     stand_in = tmp_path / "ragon"
-    stand_in.write_text("#!/bin/sh\n")
+    stand_in.write_text("#!/bin/sh\n", encoding="utf-8")
     assert (
         _installed_binary(str(stand_in)) == ""
         and _installed_binary("/opt/ragon") == ""

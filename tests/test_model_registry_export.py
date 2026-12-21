@@ -10,7 +10,7 @@ from dreamference.hardware.registry_export import SCHEMA_VERSION, RegistryExport
 
 
 def test_the_fixture_is_the_export():
-    assert RegistryExport.fixture_path().read_text() == RegistryExport.export_json()
+    assert RegistryExport.fixture_path().read_text(encoding="utf-8") == RegistryExport.export_json()
 
 
 def test_the_export_is_deterministic_and_round_trips():
@@ -48,7 +48,7 @@ def test_the_windows_nodes_model_folders_are_what_sync_model_sends():
     vector_path = (
         Path(__file__).resolve().parents[1] / "ragon-rs" / "vectors" / "model-sync-folders.json"
     )
-    vector = json.loads(vector_path.read_text())
+    vector = json.loads(vector_path.read_text(encoding="utf-8"))
     folders = {f["repo"]: f["revision"] for f in vector["folders"]}
     assert set(folders) == set(NodeModelSync.repos(vector["model"]))
     for repo, revision in folders.items():

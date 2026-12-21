@@ -27,7 +27,7 @@ def test_logs_mcp_without_a_database(monkeypatch, tmp_path, capsys):
 
 def test_logs_mcp_unreadable_database(monkeypatch, tmp_path, capsys):
     _home(monkeypatch, tmp_path)
-    (tmp_path / "logs_2.sqlite").write_text("not a database")
+    (tmp_path / "logs_2.sqlite").write_text("not a database", encoding="utf-8")
     assert _go(tmp_path, "logs", "mcp") == 1
     assert "Could not read" in capsys.readouterr().out
 
@@ -106,7 +106,7 @@ def _wheel_only(monkeypatch, tmp_path, *, source: bool, binary: bool):
     if binary:
         (tmp_path / "install" / "bin").mkdir(parents=True)
         exe = tmp_path / "install" / "bin" / ("ragon" + builder.EXE_SUFFIX)
-        exe.write_text("#!/bin/sh\n")
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
         exe.chmod(0o755)
 
 

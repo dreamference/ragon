@@ -34,7 +34,7 @@ def commit(
     for rel, text in files.items():
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
     git(repo, "add", "-A", when=when, author=author)
     git(repo, "commit", "-q", "-m", message, when=when, author=author)
 

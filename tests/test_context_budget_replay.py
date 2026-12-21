@@ -23,7 +23,7 @@ def a_run(tmp_path, compactions, verdicts):
     (run / "instances").mkdir(parents=True)
     for instance_id, count in compactions.items():
         (run / "instances" / f"{instance_id}.json").write_text(
-            json.dumps({"instance_id": instance_id, "status": "done"})
+            json.dumps({"instance_id": instance_id, "status": "done"}), encoding="utf-8"
         )
         rollout = (
             run
@@ -42,14 +42,14 @@ def a_run(tmp_path, compactions, verdicts):
         lines.append(
             '{"type": "event_msg", "payload": {"type": "task_complete", "compacted": "not a record"}}'
         )
-        rollout.write_text("".join(line + "\n" for line in lines))
+        rollout.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
     (run / "eval" / "1").mkdir(parents=True)
     (run / "eval" / "1" / "grading.json").write_text(
-        json.dumps({"results": {"stale": {"resolved": True}}})
+        json.dumps({"results": {"stale": {"resolved": True}}}), encoding="utf-8"
     )
     (run / "eval" / "2").mkdir(parents=True)
     (run / "eval" / "2" / "grading.json").write_text(
-        json.dumps({"results": {i: {"resolved": v} for i, v in verdicts.items()}})
+        json.dumps({"results": {i: {"resolved": v} for i, v in verdicts.items()}}), encoding="utf-8"
     )
     return str(run)
 

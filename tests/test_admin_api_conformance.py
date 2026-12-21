@@ -32,7 +32,9 @@ traces = _module("trace_check")
 def _rows() -> dict:
     return {
         row["action"]: row
-        for row in json.loads((HERE / "vectors" / "policy.json").read_text())["actions"]
+        for row in json.loads((HERE / "vectors" / "policy.json").read_text(encoding="utf-8"))[
+            "actions"
+        ]
     }
 
 
@@ -45,7 +47,9 @@ def test_scopes_match_the_route_registry_once_it_is_in_the_tree():
     registry = ROOT / "ragon-rs" / "web" / "admin-rest.json"
     if not registry.is_file():
         pytest.skip("the route registry has not landed")
-    published = {op["id"]: op.get("scope") for op in json.loads(registry.read_text())}
+    published = {
+        op["id"]: op.get("scope") for op in json.loads(registry.read_text(encoding="utf-8"))
+    }
     assert {name: row["scope"] for name, row in _rows().items()} == {
         name: published[name] for name in _rows()
     }
@@ -145,13 +149,13 @@ def test_anything_else_is_a_violation(request_):
 
 
 def test_an_empty_trace_proves_nothing(tmp_path):
-    (tmp_path / "trace").write_text("")
-    (tmp_path / "openapi.json").write_text(json.dumps(DESCRIPTION))
+    (tmp_path / "trace").write_text("", encoding="utf-8")
+    (tmp_path / "openapi.json").write_text(json.dumps(DESCRIPTION), encoding="utf-8")
     assert traces.main([str(tmp_path / "trace"), "--openapi", str(tmp_path / "openapi.json")]) == 1
 
 
 def test_the_screen_trace_names_only_catalogue_actions():
-    rows = json.loads((HERE / "vectors" / "screens.json").read_text())["rows"]
+    rows = json.loads((HERE / "vectors" / "screens.json").read_text(encoding="utf-8"))["rows"]
     assert {row["class"] for row in rows} == {"H", "P", "N"}
     named = {name for row in rows for name in re.findall(r"R\(([a-z0-9.-]+)", row["current"])}
     assert named and named <= set(load_catalogue()["actions"])

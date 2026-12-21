@@ -168,7 +168,7 @@ def test_app_ini_is_lan_only_private_and_never_push_mirrors(tmp_path):
     assert len(secrets) == 4
     ForgeAppIni.write(tmp_path, "node-b", "mirror")
     assert ForgeAppIni.read_secrets(tmp_path) == secrets, "secrets survive every rewrite"
-    mirror = ForgeAppIni.path(tmp_path).read_text()
+    mirror = ForgeAppIni.path(tmp_path).read_text(encoding="utf-8")
     assert "ALLOW_LOCALNETWORKS = true" in mirror and "ALLOWED_DOMAINS = forge-record" in mirror
     assert "[actions]\nENABLED = false" in mirror
 
@@ -176,7 +176,7 @@ def test_app_ini_is_lan_only_private_and_never_push_mirrors(tmp_path):
 def app_ini(path):
     parser = configparser.ConfigParser(interpolation=None)
     parser.optionxform = str
-    parser.read_string("[DEFAULT]\n" + path.read_text())
+    parser.read_string("[DEFAULT]\n" + path.read_text(encoding="utf-8"))
     return parser
 
 
@@ -217,9 +217,9 @@ def test_a_secret_left_blank_in_app_ini_is_made_again(tmp_path):
     secrets = ForgeAppIni.read_secrets(tmp_path)
     lines = [
         "SECRET_KEY =" if line.startswith("SECRET_KEY =") else line
-        for line in path.read_text().splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
     ]
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert ForgeAppIni.read_secrets(tmp_path) == {
         key: value for key, value in secrets.items() if key != "security.SECRET_KEY"
     }
@@ -231,12 +231,15 @@ def test_the_switch_defaults_on_and_is_kept_in_the_nodes_config(monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_FORGE", raising=False)
     assert ForgeSettings.enabled()
     ForgeSettings.config_path().parent.mkdir(parents=True, exist_ok=True)
-    ForgeSettings.config_path().write_text('[night]\nwindow = "22-06"\n')
+    ForgeSettings.config_path().write_text('[night]\nwindow = "22-06"\n', encoding="utf-8")
     ForgeSettings.set_enabled(False)
     assert not ForgeSettings.enabled()
-    assert '[night]\nwindow = "22-06"' in ForgeSettings.config_path().read_text()
+    assert '[night]\nwindow = "22-06"' in ForgeSettings.config_path().read_text(encoding="utf-8")
     ForgeSettings.set_enabled(True)
-    assert ForgeSettings.enabled() and ForgeSettings.config_path().read_text().count("[forge]") == 1
+    assert (
+        ForgeSettings.enabled()
+        and ForgeSettings.config_path().read_text(encoding="utf-8").count("[forge]") == 1
+    )
     monkeypatch.setenv("DREAMFERENCE_FORGE", "0")
     assert not ForgeSettings.enabled()
 
@@ -245,17 +248,20 @@ def test_the_switch_finds_a_forge_table_written_with_spaces_or_a_comment(monkeyp
     monkeypatch.delenv("DREAMFERENCE_FORGE", raising=False)
     ForgeSettings.config_path().parent.mkdir(parents=True, exist_ok=True)
     for header in ("[forge]  # the switch", "[ forge ]"):
-        ForgeSettings.config_path().write_text(f"{header}\nenabled = true\n")
+        ForgeSettings.config_path().write_text(f"{header}\nenabled = true\n", encoding="utf-8")
         ForgeSettings.set_enabled(False)
         assert not ForgeSettings.enabled(), header
-        assert ForgeSettings.config_path().read_text().count("forge") == 1, header
+        assert ForgeSettings.config_path().read_text(encoding="utf-8").count("forge") == 1, header
 
 
 def test_a_stray_line_in_app_ini_does_not_cost_the_secrets(tmp_path):
     # New secrets would leave every sealed field (tokens, 2FA, mirror credentials) unreadable.
     path = ForgeAppIni.write(tmp_path, "gx10-1a2b", "record")
     secrets = ForgeAppIni.read_secrets(tmp_path)
-    path.write_text(path.read_text() + "a line a hand edit left without an equals sign\n")
+    path.write_text(
+        path.read_text(encoding="utf-8") + "a line a hand edit left without an equals sign\n",
+        encoding="utf-8",
+    )
     ForgeAppIni.write(tmp_path, "gx10-1a2b", "record")
     assert ForgeAppIni.read_secrets(tmp_path) == secrets
 
@@ -279,7 +285,7 @@ def test_every_off_word_in_any_case_turns_the_forge_off(monkeypatch, word):
 def test_only_a_written_false_turns_the_forge_off(monkeypatch, config, enabled):
     monkeypatch.delenv("DREAMFERENCE_FORGE", raising=False)
     ForgeSettings.config_path().parent.mkdir(parents=True, exist_ok=True)
-    ForgeSettings.config_path().write_text(config)
+    ForgeSettings.config_path().write_text(config, encoding="utf-8")
     assert ForgeSettings.enabled() is enabled
 
 
@@ -297,10 +303,10 @@ def test_the_switch_is_written_once_into_the_forge_table_the_config_has(monkeypa
     monkeypatch.delenv("DREAMFERENCE_FORGE", raising=False)
     path = ForgeSettings.config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(config)
+    path.write_text(config, encoding="utf-8")
     path.chmod(0o600)
     ForgeSettings.set_enabled(False)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert tomllib.loads(text)["forge"]["enabled"] is False, text
     assert text.count("[forge]") == 1 and text.count("enabled") == 1, text
     if os.name == "nt":
@@ -403,11 +409,16 @@ def test_the_forge_is_a_second_service_in_the_nodes_file(tmp_path, monkeypatch):
     records = NodeServiceFile.parse(text)
     assert records["port"] == "8000" and "role" not in records and records["node"] == "n-1"
     assert NodeServiceFile.parse_forge(text) == ("record", 3200)
-    NodeServiceFile.service_path.write_text(text)
+    NodeServiceFile.service_path.write_text(text, encoding="utf-8")
     assert NodeServiceFile.update(state="stopped")
-    assert NodeServiceFile.parse_forge(NodeServiceFile.service_path.read_text()) == ("record", 3200)
+    assert NodeServiceFile.parse_forge(
+        NodeServiceFile.service_path.read_text(encoding="utf-8")
+    ) == ("record", 3200)
     assert NodeServiceFile.update(forge=None)
-    assert NodeServiceFile.parse_forge(NodeServiceFile.service_path.read_text()) is None
+    assert (
+        NodeServiceFile.parse_forge(NodeServiceFile.service_path.read_text(encoding="utf-8"))
+        is None
+    )
     assert NodeServiceFile.read()["state"] == "stopped"
     with pytest.raises(ValueError):
         NodeServiceFile.render(port=8000, node_id="n", version="1", forge=("writer", 3200))
@@ -667,7 +678,7 @@ def test_the_mirror_scans_a_path_the_hook_cannot_exempt():
 @pytest.fixture
 def hooked_repository(tmp_path):
     """A bare repository with the forge's hook as its pre-receive, the patterns beside it."""
-    (tmp_path / "probe").write_text("x\n")
+    (tmp_path / "probe").write_text("x\n", encoding="utf-8")
     if (
         GIT is None
         or subprocess.run(
@@ -704,7 +715,7 @@ def hooked_repository(tmp_path):
 def commit(work, name, text, message="m"):
     path = work / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     subprocess.run(["git", "-C", str(work), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(work), "commit", "-qm", message], check=True)
 
@@ -737,7 +748,7 @@ def test_the_hook_refuses_identifiers_and_foreign_histories(hooked_repository):
     commit(work, "e.txt", "old history\n")
     refused = push(work, bare, "old")
     assert refused.returncode != 0 and "root commit" in refused.stderr
-    (patterns / "frozen").write_text("1")
+    (patterns / "frozen").write_text("1", encoding="utf-8")
     subprocess.run(["git", "-C", str(work), "checkout", "-q", "main"], check=True)
     commit(work, "f.txt", "later\n")
     assert "frozen" in push(work, bare).stderr
@@ -776,7 +787,7 @@ def test_lines_a_merge_adds_itself_are_checked(hooked_repository, parents):
     subprocess.run(
         ["git", "-C", str(work), "merge", "-q", "--no-ff", "--no-commit", *sides], check=True
     )
-    (work / "a.txt").write_text(f"one\n+ reach {LAN}.7.105\n")
+    (work / "a.txt").write_text(f"one\n+ reach {LAN}.7.105\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(work), "commit", "-qam", "merge"], check=True)
     added = ForgeAnonymity.added_text(work, ["HEAD"], [known], ["tests/test_anonymity.py"])
     assert f"a.txt: {'+' * (parents - 1)}+ reach {LAN}.7.105" in added
@@ -895,7 +906,7 @@ def test_the_prune_takes_each_kind_oldest_first_and_files_only():
     ]
     for path in oldest_first:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("x")
+        path.write_text("x", encoding="utf-8")
     for age, path in enumerate(oldest_first[:5]):
         os.utime(path, (1_000_000 + age, 1_000_000 + age))
     assert ForgeStorage.candidates() == oldest_first
@@ -981,8 +992,8 @@ def make_set(folder: Path, repositories: Path) -> dict:
         archive.addfile(info, io.BytesIO(ini))
     (folder / "dump.tar.gz").write_bytes(dump.getvalue())
     manifest = {"set": folder.name, "refs": ForgeBackup.repository_refs(repositories)}
-    (folder / "manifest.json").write_text(json.dumps(manifest))
-    (folder / "secrets.json").write_text(json.dumps({"owner-password": "p" * 24}))
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (folder / "secrets.json").write_text(json.dumps({"owner-password": "p" * 24}), encoding="utf-8")
     return manifest
 
 
@@ -1027,10 +1038,12 @@ def test_a_set_restores_with_every_ref_and_its_database(tmp_path, repositories):
     assert sqlite3.connect(target / "data" / "forgejo.db").execute(
         "select name from user"
     ).fetchone() == ("owner",)
-    assert "SECRET_KEY = kept" in (target / "custom" / "conf" / "app.ini").read_text()
+    assert "SECRET_KEY = kept" in (target / "custom" / "conf" / "app.ini").read_text(
+        encoding="utf-8"
+    )
     assert ForgeBackup.check(folder) == 0
     manifest["refs"]["owner/demo"]["refs/heads/main"] = "0" * 40
-    (folder / "manifest.json").write_text(json.dumps(manifest))
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     assert ForgeBackup.check(folder) == 1
 
 
@@ -1145,7 +1158,8 @@ def test_one_refused_branch_holds_back_no_other_and_the_cause_names_file_and_lin
         '  if [ "$ref" = refs/heads/bad ]; then\n'
         '    echo "remote: Refused by the forge\'s anonymity check: replace it" >&2\n'
         '    echo "remote: added:7:bench/w6.steps: HUB=/home/user/.cache" >&2\n'
-        "    exit 1\n  fi\ndone\n"
+        "    exit 1\n  fi\ndone\n",
+        encoding="utf-8",
     )
     hook.chmod(0o755)
     work = tmp_path / "work.git"
@@ -1477,7 +1491,7 @@ def test_the_airgapped_default_set_by_the_command_stops_the_mirror(monkeypatch, 
     else:
         user = Path("~/.config/dreamference/config.toml").expanduser()
         user.parent.mkdir(parents=True, exist_ok=True)
-        user.write_text('ragon_airgapped = "on"\n')
+        user.write_text('ragon_airgapped = "on"\n', encoding="utf-8")
     assert ForgeGithubMirror.airgapped()
 
 
@@ -1491,7 +1505,7 @@ def test_the_phone_account_gets_a_token_for_ragon_web_write_access_and_a_protect
     ForgeSettings.write_secret("admin-token", "a" * 40)
     ForgeSettings.config_path().parent.mkdir(parents=True, exist_ok=True)
     ForgeSettings.config_path().write_text(
-        '[chat_repos]\nallow_main = ["dreamference/ragon-engine"]\n'
+        '[chat_repos]\nallow_main = ["dreamference/ragon-engine"]\n', encoding="utf-8"
     )
     created = []
     monkeypatch.setattr(
@@ -1574,7 +1588,7 @@ def test_the_phone_account_gets_a_token_for_ragon_web_write_access_and_a_protect
     rules["dreamference/ragon-engine"] = [changed[1] | {"rule_name": "main"}]
     assert ForgePhone.ensure() == []
     assert not [call for call in calls if call[0] in ("POST", "PATCH")]
-    assert token.read_text() == "p" * 40 + "\n"
+    assert token.read_text(encoding="utf-8") == "p" * 40 + "\n"
 
 
 def test_the_ten_minute_tick_keeps_the_phone_account_in_line_and_reports_a_failure(
@@ -1642,7 +1656,7 @@ def phone_forge(monkeypatch, answers):
 )
 def test_an_allow_main_that_is_not_a_list_in_a_table_allows_nothing(config):
     ForgeSettings.config_path().parent.mkdir(parents=True, exist_ok=True)
-    ForgeSettings.config_path().write_text(config)
+    ForgeSettings.config_path().write_text(config, encoding="utf-8")
     assert ForgePhone.allow_main() == set()
 
 
@@ -2063,7 +2077,9 @@ def test_the_role_moves_only_through_its_own_operations(monkeypatch):
 def test_a_moved_forge_keeps_the_denylist(tmp_path, repositories):
     folder = tmp_path / "forge-20151027-063000"
     make_set(folder, repositories)
-    (folder / "secrets.json").write_text(json.dumps({"anonymity-denylist": "node-q\n"}))
+    (folder / "secrets.json").write_text(
+        json.dumps({"anonymity-denylist": "node-q\n"}), encoding="utf-8"
+    )
     ForgeBackup.restore_secrets(folder)
     assert ForgeAnonymity.read_denylist() == "node-q\n"
 
@@ -2072,10 +2088,12 @@ def test_a_moved_forge_keeps_the_denylist(tmp_path, repositories):
 
 
 def test_the_record_runs_actions_and_mails_nothing_and_a_mirror_pulls_every_ten_minutes(tmp_path):
-    record = ForgeAppIni.write(tmp_path / "record", "gx10-1a2b", "record").read_text()
+    record = ForgeAppIni.write(tmp_path / "record", "gx10-1a2b", "record").read_text(
+        encoding="utf-8"
+    )
     assert "[actions]\nENABLED = true" in record
     assert "ARTIFACT_RETENTION_DAYS = 7" in record and "LOG_RETENTION_DAYS = 7" in record
-    mirror = ForgeAppIni.write(tmp_path / "mirror", "node-b", "mirror").read_text()
+    mirror = ForgeAppIni.write(tmp_path / "mirror", "node-b", "mirror").read_text(encoding="utf-8")
     assert "ARTIFACT_RETENTION_DAYS = 14" in mirror and "LOG_RETENTION_DAYS = 14" in mirror
     assert "DEFAULT_INTERVAL = 10m" in mirror and "MIN_INTERVAL = 10m" in mirror
     for text in (record, mirror):
@@ -2134,7 +2152,7 @@ def test_key_add_gives_the_owner_the_public_key(tmp_path, monkeypatch):
         ),
     )
     key = tmp_path / "laptop.pub"
-    key.write_text("ssh-ed25519 AAAAC3Nza laptop\n")
+    key.write_text("ssh-ed25519 AAAAC3Nza laptop\n", encoding="utf-8")
     import argparse
 
     args = argparse.Namespace(forge_command="key", key_command="add", file=str(key))
@@ -2320,7 +2338,7 @@ def test_a_repository_git_cannot_read_does_not_match_the_manifest(tmp_path, monk
 def test_a_switch_written_halfway_leaves_the_nodes_config_as_it_was(monkeypatch):
     path = ForgeSettings.config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('[night]\nwindow = "22-06"\n')
+    path.write_text('[night]\nwindow = "22-06"\n', encoding="utf-8")
 
     def cut_short(self, target):
         raise OSError("power cut")
@@ -2328,15 +2346,17 @@ def test_a_switch_written_halfway_leaves_the_nodes_config_as_it_was(monkeypatch)
     monkeypatch.setattr(Path, "replace", cut_short)
     with pytest.raises(OSError):
         ForgeSettings.set_enabled(False)
-    assert path.read_text() == '[night]\nwindow = "22-06"\n', "the node's config was truncated"
+    assert path.read_text(encoding="utf-8") == '[night]\nwindow = "22-06"\n', (
+        "the node's config was truncated"
+    )
 
 
 def test_a_file_removed_while_the_prune_lists_them_is_skipped(monkeypatch):
     folder = ForgeSettings.data_dir() / "log"
     folder.mkdir(parents=True, exist_ok=True)
     kept, gone = folder / "kept.log", folder / "gone.log"
-    kept.write_text("x")
-    gone.write_text("x")
+    kept.write_text("x", encoding="utf-8")
+    gone.write_text("x", encoding="utf-8")
     real = Path.is_file
 
     def listed_then_removed(self):
@@ -2353,16 +2373,16 @@ def test_a_forge_switched_off_stays_off_when_the_rest_of_the_config_does_not_par
     monkeypatch.delenv("DREAMFERENCE_FORGE", raising=False)
     path = ForgeSettings.config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("[forge]\nenabled = false  # off\n\n[night\nwindow = 22-06\n")
+    path.write_text("[forge]\nenabled = false  # off\n\n[night\nwindow = 22-06\n", encoding="utf-8")
     assert ForgeSettings.enabled() is False
-    path.write_text("[forge]\nenabled = true\n[night\n")
+    path.write_text("[forge]\nenabled = true\n[night\n", encoding="utf-8")
     assert ForgeSettings.enabled() is True
 
 
 def test_a_config_that_cannot_be_read_is_not_replaced_by_the_switch(monkeypatch):
     path = ForgeSettings.config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('[night]\nwindow = "22-06"\n')
+    path.write_text('[night]\nwindow = "22-06"\n', encoding="utf-8")
     real = Path.read_text
 
     def unreadable(self, *args, **kwargs):
@@ -2374,7 +2394,9 @@ def test_a_config_that_cannot_be_read_is_not_replaced_by_the_switch(monkeypatch)
     with pytest.raises(OSError):
         ForgeSettings.set_enabled(False)
     monkeypatch.undo()
-    assert path.read_text() == '[night]\nwindow = "22-06"\n', "the node's config was replaced"
+    assert path.read_text(encoding="utf-8") == '[night]\nwindow = "22-06"\n', (
+        "the node's config was replaced"
+    )
 
 
 def test_the_app_ini_is_on_disk_before_it_replaces_the_old_one(tmp_path, monkeypatch):
@@ -2412,7 +2434,7 @@ def test_a_phone_token_the_forge_does_not_know_is_replaced(
     )
     assert ForgePhone.ensure_account("t")
     # A new account (a forge built afresh) or a refused token: the old file opens nothing.
-    assert ForgePhone.token_path().read_text() == ("o" if kept else "n") * 40 + "\n"
+    assert ForgePhone.token_path().read_text(encoding="utf-8") == ("o" if kept else "n") * 40 + "\n"
 
 
 def test_a_secret_is_on_disk_before_it_replaces_the_old_one(monkeypatch):

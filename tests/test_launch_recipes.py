@@ -35,7 +35,7 @@ def docker_runs(monkeypatch):
 
 def _stale_cache(home, signature):
     (home / "torch_compile_cache").mkdir(parents=True)
-    (home / ".compile_signature").write_text(signature)
+    (home / ".compile_signature").write_text(signature, encoding="utf-8")
 
 
 def test_an_unchanged_signature_keeps_the_cache(vllm_recipes, cache_home, docker_runs):
@@ -51,9 +51,9 @@ def test_a_first_launch_records_the_signature_without_clearing(
     (cache_home / "torch_compile_cache").mkdir(parents=True)
     assert VLLMServerManager._reset_stale_compile_cache("test-vllm-dflash") is False
     assert docker_runs[0] == []
-    assert (
-        cache_home / ".compile_signature"
-    ).read_text() == VLLMServerManager._compile_cache_signature("test-vllm-dflash")
+    assert (cache_home / ".compile_signature").read_text(
+        encoding="utf-8"
+    ) == VLLMServerManager._compile_cache_signature("test-vllm-dflash")
 
 
 def test_a_changed_depth_clears_the_cache_inside_the_image(vllm_recipes, cache_home, docker_runs):
@@ -68,7 +68,7 @@ def test_a_changed_depth_clears_the_cache_inside_the_image(vllm_recipes, cache_h
     assert cmd[:3] == ["docker", "run", "--rm"]
     assert cmd[cmd.index("--entrypoint") + 1 : cmd.index("--entrypoint") + 3] == ["rm", "img:1"]
     assert cmd[-1].endswith("/torch_compile_cache")
-    assert (cache_home / ".compile_signature").read_text().endswith("|12")
+    assert (cache_home / ".compile_signature").read_text(encoding="utf-8").endswith("|12")
 
 
 def test_a_failed_clear_is_tried_again_on_the_next_launch(
@@ -81,7 +81,7 @@ def test_a_failed_clear_is_tried_again_on_the_next_launch(
     docker_runs[1]["fail"] = True
     assert VLLMServerManager._reset_stale_compile_cache("test-vllm-dflash") is False
     assert "Could not clear the compile cache" in capsys.readouterr().out
-    assert (cache_home / ".compile_signature").read_text() == old
+    assert (cache_home / ".compile_signature").read_text(encoding="utf-8") == old
     docker_runs[1]["fail"] = False
     assert VLLMServerManager._reset_stale_compile_cache("test-vllm-dflash") is True
     assert len(docker_runs[0]) == 2
@@ -93,13 +93,13 @@ def test_a_changed_signature_without_a_cache_has_nothing_to_clear(
     # No graph was ever compiled here, so there is no container to start; the signature moves on.
     cache_home.mkdir(parents=True)
     (cache_home / ".compile_signature").write_text(
-        "example/vllm-dflash-int4-AutoRound|dflash|example/vllm-dflash-drafter|8"
+        "example/vllm-dflash-int4-AutoRound|dflash|example/vllm-dflash-drafter|8", encoding="utf-8"
     )
     assert VLLMServerManager._reset_stale_compile_cache("test-vllm-dflash") is False
     assert docker_runs[0] == []
-    assert (
-        cache_home / ".compile_signature"
-    ).read_text() == VLLMServerManager._compile_cache_signature("test-vllm-dflash")
+    assert (cache_home / ".compile_signature").read_text(
+        encoding="utf-8"
+    ) == VLLMServerManager._compile_cache_signature("test-vllm-dflash")
 
 
 def test_an_rm_that_exits_nonzero_is_a_failed_clear(vllm_recipes, cache_home, monkeypatch):
@@ -115,7 +115,7 @@ def test_an_rm_that_exits_nonzero_is_a_failed_clear(vllm_recipes, cache_home, mo
 
     monkeypatch.setattr(vllm_server_manager.subprocess, "run", run)
     assert VLLMServerManager._reset_stale_compile_cache("test-vllm-dflash") is False
-    assert (cache_home / ".compile_signature").read_text() == old
+    assert (cache_home / ".compile_signature").read_text(encoding="utf-8") == old
 
 
 def test_an_unreadable_signature_counts_as_none(vllm_recipes, cache_home, docker_runs):
