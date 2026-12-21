@@ -9,7 +9,6 @@
 .ask-body { display: flex; flex-direction: column; gap: .5rem; flex: 1; min-block-size: 0; min-inline-size: 0; padding: 1rem; box-sizing: border-box; }
 .ask-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .ask-head h2 { margin: 0; font-size: 1rem; }
-.ask-preview-tag { display: inline-block; padding: .1em .45em; border: 1px solid var(--line-strong); border-radius: 999px; font-size: .75rem; font-weight: 600; }
 .ask-close { min-inline-size: 44px; min-block-size: 44px; font-size: 1.25rem; line-height: 1; }
 .ask-back { align-self: start; min-block-size: 44px; }
 .ask-context, .ask-note, .ask-bytes, .ask-intro { color: var(--muted); margin: 0; }

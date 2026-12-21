@@ -112,9 +112,9 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   }, [store, ports]);
   const text = useMemo(() => askText(options.locale), [options.locale]);
   const [open, setOpen] = useState(false);
-  const [previewNoticeFor, setPreviewNoticeFor] = useState<string>();
-  const previewSeen = useRef(new Set<string>());
-  const previewKey = `ragon.admin.ask.previewSeen.${JSON.stringify([options.session.accounts, options.session.user])}`;
+  const [firstUseFor, setFirstUseFor] = useState<string>();
+  const firstUseSeen = useRef(new Set<string>());
+  const firstUseKey = `ragon.admin.ask.firstUseSeen.${JSON.stringify([options.session.accounts, options.session.user])}`;
   const [field, setField] = useState<string>();
   const [focusTick, setFocusTick] = useState(0);
   const [model, setModel] = useState<ModelState>("ready");
@@ -153,22 +153,22 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     const active = document.activeElement;
     if (!wasOpen.current) {
       returnTo.current = active instanceof HTMLElement && !active.closest("[data-ask-root]") && active !== document.body ? active : null;
-      if (!previewSeen.current.has(previewKey)) {
+      if (!firstUseSeen.current.has(firstUseKey)) {
         let first = true;
-        previewSeen.current.add(previewKey);
+        firstUseSeen.current.add(firstUseKey);
         try {
-          first = localStorage.getItem(previewKey) !== "yes";
-          if (first) localStorage.setItem(previewKey, "yes");
+          first = localStorage.getItem(firstUseKey) !== "yes";
+          if (first) localStorage.setItem(firstUseKey, "yes");
         } catch {
           // With storage blocked, remember the flag while this Admin shell is mounted.
         }
-        setPreviewNoticeFor(first ? previewKey : undefined);
+        setFirstUseFor(first ? firstUseKey : undefined);
       }
     }
     if (selected !== undefined) setField(selected);
     setOpen(true);
     setFocusTick(tick => tick + 1);
-  }, [store, previewKey]);
+  }, [store, firstUseKey]);
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -188,7 +188,7 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     }
     keepFocus.current = false;
     wasOpen.current = open;
-    if (!open) setPreviewNoticeFor(undefined);
+    if (!open) setFirstUseFor(undefined);
   }, [open]);
 
   useEffect(() => {
@@ -271,25 +271,23 @@ export function useAskBox(options: AskBoxOptions): AskBox {
 
   const keys = shortcutKeys();
   const title = text.t("admin.ask.title");
-  const previewLabel = text.t("admin.ask.preview");
-  const titleBadge = <span id="ask-title-preview" className="ask-preview-tag">{previewLabel}</span>;
   const button = <>
     <button ref={opener} type="button" className="ask-open" data-testid="ask-open" aria-expanded={open}
       aria-haspopup={phone ? "dialog" : undefined} aria-keyshortcuts="Alt+Shift+A"
-      aria-label={title} aria-describedby="ask-open-preview"
+      aria-label={title}
       title={text.t("admin.ask.shortcut", { keys })} onClick={() => open ? close() : show()}>
-      {title} <span id="ask-open-preview" className="ask-preview-tag">{previewLabel}</span></button>
+      {title}</button>
     <p role="status" className="ask-sr" data-testid="ask-announce">{announce}</p>
   </>;
   if (!open) return { open, button, panel: null, show };
 
   const body = <AskPanelBody {...{ store, text, phone, area, node, model, field, row, close, go, input, transport, entries }} visible={options.visible}
-    titleBadge={titleBadge} previewNotice={previewNoticeFor === previewKey}
+    firstUseNotice={firstUseFor === firstUseKey}
     session={options.session} actions={ports?.actions} openJob={options.openJob}
     openArea={(next, id) => options.openArea(next as Area, id)} />;
   const panel = phone
-    ? <Dialog title={title} titleSuffix={titleBadge} describedBy="ask-title-preview" close={close}>{body}</Dialog>
-    : <aside className="ask-panel" aria-labelledby="ask-title" aria-describedby="ask-title-preview" onKeyDown={event => {
+    ? <Dialog title={title} close={close}>{body}</Dialog>
+    : <aside className="ask-panel" aria-labelledby="ask-title" onKeyDown={event => {
         if (event.key === "Escape" && !(event.target as HTMLElement).closest("dialog")) {
           event.preventDefault();
           close();
@@ -308,8 +306,8 @@ function noticeText(t: AskT, notice: Notice): string {
   }
 }
 
-function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries, titleBadge, previewNotice }: {
-  titleBadge: ReactNode; previewNotice: boolean;
+function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries, firstUseNotice }: {
+  firstUseNotice: boolean;
   visible?: readonly Area[]; entries?: readonly AskReferenceEntry[]; store: AskSession; text: ReturnType<typeof askText>; phone: boolean; area: Area; node: NodeInfo; model: ModelState;
   field?: string; row?: AskRow; close(): void; go(target: ResolvedTarget & { label?: string }): void;
   input: RefObject<HTMLTextAreaElement | null>; transport: AdminTransport; session: Session;
@@ -348,11 +346,11 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
     {phone
       ? <button type="button" className="ask-back" data-testid="ask-close" onClick={close}>{t("admin.ask.back")}</button>
       : <header className="ask-head">
-          <h2><span id="ask-title">{t("admin.ask.title")}</span> {titleBadge}</h2>
+          <h2 id="ask-title">{t("admin.ask.title")}</h2>
           <button type="button" className="ask-close" data-testid="ask-close" aria-label={t("admin.ask.close")}
             title={t("admin.ask.close")} onClick={close}>×</button>
         </header>}
-    {previewNotice && <p className="ask-state ask-preview-notice">{t("admin.ask.previewNotice")} {t("admin.ask.testedEnglish")}</p>}
+    {firstUseNotice && <p className="ask-state ask-first-use">{t("admin.ask.firstUse")} {t("admin.ask.testedEnglish")}</p>}
     <p className="ask-context">{isolate(t("admin.ask.context", { area: areas[area], node: mark }), node.name)}</p>
     {fieldLabel && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), fieldLabel)}</p>}
     {modelState !== "ready" && <p role="status" className="ask-state" data-testid={modelState === "busy" ? "ask-busy" : "ask-down"}>
