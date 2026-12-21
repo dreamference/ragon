@@ -3147,7 +3147,7 @@ def test_every_node_command_reaches_its_handler(monkeypatch, capsys):
         NodeRemove,
         "remove",
         classmethod(
-            lambda cls, name, store, wipe=False: (
+            lambda cls, name, store, wipe=False, *, local_only=False: (
                 reached.append("remove") or {"removed": True, "message": "x"}
             )
         ),
