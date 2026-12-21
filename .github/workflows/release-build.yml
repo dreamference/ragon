@@ -547,6 +547,19 @@ jobs:
           test -x "$RAGON_SANDBOX_TEST"
           RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
             ~/.cargo/bin/cargo test --release --manifest-path "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
+      # Workspace-write sandbox enforcement on Linux (#288): writes outside the workspace and reads
+      # of protected paths are refused by the built ragon, and danger-full-access fails the check.
+      - name: Workspace-write sandbox against the built ragon
+        run: |
+          command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export RAGON_SANDBOX_TEST="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_SANDBOX_TEST"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_RELEASE_GATE=1 \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
       # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
       # package settings, so they build only as members of it. The build and the steps above are
       # done, so this step lists them as members of the export's workspace (the lockfile may gain
