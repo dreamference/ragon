@@ -50,6 +50,10 @@
 | W-D M | Independent sender and plain status page. Disable web, accounts and every bridge. Receive one test alert and load read-only status. Revoke a recipient, expire credentials, turn air-gap on during retry and test Host, origin, methods, cache headers and non-loopback access. | W-A, parallel with W-B | fixtures then three platforms |
 | W-E M | Integrated fault injection on disposable primaries, including service manager exhaustion, full ledger, one software reboot, repeated hardware resets, streak exhaustion and persistent fault after reboot. Verify last action survives, sender egress and resource ceilings. Two-family review and platform sign-off. | W-B, W-C, W-D | Spark, Mac, Windows with reboot authorization |
 
+The W-A core uses `[features] primary_watchdog`, off by default. Its named policy
+parameters implement W9's limits and waits, with a separate 15-second observation
+wait after the single guarded model-start attempt.
+
 ## 4. Open design details
 
 - W-B2 is unblocked for design and qualification. Freeze the finite hardware streak and timer windows after validating the native driver and early-boot cutoff on Spark, Mac and Windows. Record unsupported controls and bring any platform that cannot meet universal hardware coverage back for an owner decision. The action log and alert path must survive repeated resets in the platform proof.
