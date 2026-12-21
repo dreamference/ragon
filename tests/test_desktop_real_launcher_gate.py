@@ -5,6 +5,7 @@ fail (instead of skipping) only under RAGON_RELEASE_GATE=1. A job that runs `npm
 variables skips them silently.
 """
 
+import re
 from pathlib import Path
 
 import yaml
@@ -23,6 +24,14 @@ STEPS = [
 ]
 
 
+def _test_line(script: str) -> int | None:
+    """Index of the line that runs `npm test` itself (not typecheck, ci or package), else None."""
+    for i, line in enumerate(script.splitlines()):
+        if re.match(r"^\s*npm test(\s|$)", line):
+            return i
+    return None
+
+
 def _step(workflow: str, job: str | None, name: str) -> dict:
     jobs = yaml.safe_load((WORKFLOWS / workflow).read_text())["jobs"]
     found = [
@@ -30,7 +39,7 @@ def _step(workflow: str, job: str | None, name: str) -> dict:
         for key, body in jobs.items()
         if job is None or key == job
         for step in body.get("steps", [])
-        if step.get("name") == name and "npm" in step.get("run", "")
+        if step.get("name") == name and _test_line(step.get("run", "")) is not None
     ]
     assert found, (workflow, name)
     return found[0]
@@ -40,8 +49,11 @@ def test_every_desktop_npm_test_step_sets_the_launcher_and_the_gate():
     for workflow, job, name, in_script in STEPS:
         step = _step(workflow, job, name)
         if in_script:
-            assert "RAGON_RELEASE_GATE=1" in step["run"], (workflow, name)
-            assert "RAGON_BIN=" in step["run"], (workflow, name)
+            lines = step["run"].splitlines()
+            at = _test_line(step["run"])
+            before = "\n".join(lines[:at])
+            assert "RAGON_RELEASE_GATE=1" in before, (workflow, name)
+            assert "RAGON_BIN=" in before, (workflow, name)
         else:
             env = step.get("env", {})
             assert str(env.get("RAGON_RELEASE_GATE")) == "1", (workflow, name)
