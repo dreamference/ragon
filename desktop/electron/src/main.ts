@@ -655,7 +655,7 @@ export async function main(options: MainOptions): Promise<void> {
       case "node/list": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
-        return nodes.list(ragon);
+        return nodes.list(ragon, whichOnPath("ragon-admin"));
       }
       case "status/text": {
         const ragon = findRagon(resourcesPath());

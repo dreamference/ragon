@@ -25,6 +25,7 @@ export interface NodeEntry {
 }
 
 export interface NodeList {
+  features: { node_join_code: boolean };
   /** `client` chooses among the nodes; a `node` uses its own model server; `configured` names one. */
   thisMachine: "client" | "node" | "configured";
   nodes: NodeEntry[];
@@ -58,6 +59,7 @@ export function parseList(stdout: string): NodeList {
   const machine = parsed.thisMachine === "node" || parsed.thisMachine === "configured" ? parsed.thisMachine : "client";
   const nodes = Array.isArray(parsed.nodes) ? parsed.nodes.filter((node): node is NodeEntry => typeof node === "object" && node !== null) : [];
   return {
+    features: { node_join_code: false },
     thisMachine: machine,
     nodes: nodes.map((node) => ({
       name: String(node.name ?? ""),
@@ -110,8 +112,17 @@ export async function statusText(ragon: string, kind: unknown): Promise<string> 
 export class Nodes {
   private choices = new Set<string>();
 
-  async list(ragon: string): Promise<NodeList> {
-    const list = parseList(await run(ragon, ["node", "list", "--json"]));
+  async list(ragon: string, admin?: string | null): Promise<NodeList> {
+    const [stdout, joinCode] = await Promise.all([
+      run(ragon, ["node", "list", "--json"]),
+      admin
+        ? run(admin, ["node", "features"]).then(
+          output => (JSON.parse(output) as NodeList["features"]).node_join_code === true,
+        ).catch(() => false)
+        : false,
+    ]);
+    const list = parseList(stdout);
+    list.features.node_join_code = joinCode;
     this.choices = new Set(list.thisMachine === "client" ? list.nodes.flatMap((node) => (node.choice ? [node.choice] : [])) : []);
     return list;
   }

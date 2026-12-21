@@ -539,6 +539,7 @@ export interface NodeEntry {
 }
 
 export interface NodeList {
+  features?: { node_join_code: boolean };
   thisMachine: "client" | "node" | "configured";
   nodes: NodeEntry[];
   rememberedAway: { name: string; id: string } | null;
