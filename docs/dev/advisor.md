@@ -46,11 +46,11 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 ## In a session
 
-The coding session finds the advisor node on its own, first match wins: `advisor.node` in the config, the node used last time, a paired node that advertises `advisor=1`, then one browse of the network. With none the session runs as before and prints nothing.
+The coding session finds the advisor node on its own, first match wins: `advisor.node` in the config, the node used last time, a paired node that advertises `advisor=1`, then one browse of the network. With no node, the default is to continue silently.
 
 - `advisor.level` is `auto` (default: consult when the same command still fails after two fix attempts, and before the session stops), `verdict` (before it stops only) or `off`. Any other value means `auto`.
 - `ragon advise --status` shows the node found and the level; `ragon advise "<question>"` asks once about the current directory.
-- Ragon registers `ragon advise --hook PostToolUse` and `Stop` as session hooks. The hooks always exit 0, so a failing advisor never shows up in a session. Interactive waits are limited to 3 minutes, background tasks to 20.
+- The `ragon advise --hook PostToolUse` and `Stop` session hooks exit 0 when a consult fails. By default they continue silently and wait up to 3 minutes for an interactive completion or 20 minutes for a background completion. Set `advisor_time_limit = true` under `[features]` in the Dreamference config to give either kind of consult 90 seconds in total, including the probe and any retry. If the pair is unavailable, refuses, or misses the deadline, the session shows “The advisor did not answer. Continuing without advice.”
 - `ragon node use <node>` warns before a coding session starts on the advisor node: it slows every consult, but the session still runs.
 
 ## Limits
