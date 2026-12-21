@@ -943,9 +943,12 @@ def refresh_pins(
     """Refresh the repository's pinned plugin manifest for a Ragon release (never run on a timer)."""
     if not _REPO_RE.fullmatch(repo):
         raise MirrorError(f"invalid upstream repository {repo!r}")
+    if commit is not None and not _COMMIT_RE.fullmatch(commit.lower()):
+        raise MirrorError("commit must be a 40-character lowercase hex SHA-1")
     if commit is None or pinned_date is None:
+        # The date is the pinned commit's own, not the head of main's when --commit names another.
         head_raw = checked_fetch(
-            f"https://api.github.com/repos/{repo}/commits/main",
+            f"https://api.github.com/repos/{repo}/commits/{commit.lower() if commit else 'main'}",
             transport,
             frozenset({"api.github.com"}),
             limits.catalogue_bytes,

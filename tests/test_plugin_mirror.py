@@ -667,3 +667,23 @@ def test_verify_bounds_manifest_entries_and_noncanonical_members(tmp_path):
         bad.write_bytes(subprocess.check_output(["zstd", "-qc"], input=raw.getvalue()))
         with pytest.raises(mirror.MirrorError, match="unsafe member"):
             mirror.read_archive(bad)
+
+
+def test_refresh_dates_a_given_commit_by_that_commit_not_by_the_head_of_main(tmp_path):
+    commit = "b" * 40
+    tarball_url = f"https://codeload.github.com/openai/plugins/tar.gz/{commit}"
+
+    def commit_doc(sha: str, date: str) -> bytes:
+        return json.dumps({"sha": sha, "commit": {"committer": {"date": date}}}).encode()
+
+    api = "https://api.github.com/repos/openai/plugins/commits/"
+    transport = Transport(
+        {
+            tarball_url: _upstream_tarball(commit),
+            api + "main": commit_doc("c" * 40, "2026-12-18T10:00:00Z"),
+            api + commit: commit_doc(commit, "2026-10-02T10:00:00Z"),
+        }
+    )
+    doc = mirror.refresh_pins(tmp_path / "pins.json", commit=commit, transport=transport)
+    assert doc["upstream_commit"] == commit
+    assert doc["pinned_date"] == "2026-10-02"
