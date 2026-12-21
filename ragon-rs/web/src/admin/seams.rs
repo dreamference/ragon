@@ -266,3 +266,31 @@ impl Directory for NoDirectory {
         None
     }
 }
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+
+    fn node(id: &str, name: &str) -> NodeInfo {
+        NodeInfo { id: id.into(), name: name.into() }
+    }
+
+    #[test]
+    fn a_sole_node_fleet_knows_only_itself() {
+        let fleet = SoleNode(node("n1", "one"));
+        assert_eq!(fleet.nodes().len(), 1);
+        assert_eq!(fleet.nodes()[0].id, "n1");
+        assert_eq!(fleet.primary().as_deref(), Some("n1"));
+        assert!(fleet.tagged_nodes("any").is_none());
+    }
+
+    #[test]
+    fn node_revision_follows_id_and_name_only() {
+        let fleet = SoleNode(node("n1", "one"));
+        let a = fleet.node_revision(&node("n1", "one"));
+        assert_eq!(a, fleet.node_revision(&node("n1", "one")));
+        assert_ne!(a, fleet.node_revision(&node("n1", "two")));
+        assert_ne!(a, fleet.node_revision(&node("n2", "one")));
+        assert_eq!(a.len(), 64);
+    }
+}

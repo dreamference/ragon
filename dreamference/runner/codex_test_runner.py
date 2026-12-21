@@ -321,9 +321,8 @@ class CodexTestRunner:
             for name in files:
                 if name.endswith(".snap"):
                     snap_path = pathlib.Path(root, name)
-                    hashes[os.path.relpath(str(snap_path), workspace_dir)] = cls._hash_snapshot(
-                        snap_path
-                    )
+                    relative = pathlib.PurePath(os.path.relpath(str(snap_path), workspace_dir))
+                    hashes[relative.as_posix()] = cls._hash_snapshot(snap_path)
         return hashes
 
     @classmethod

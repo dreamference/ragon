@@ -50,7 +50,7 @@ import {
   parseJobRecord,
 } from "./pages/jobs/jobs";
 import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
-import { AdminAnswerError, InsecureOriginError } from "./transport";
+import { accountToken, AdminAnswerError, InsecureOriginError } from "./transport";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -148,7 +148,7 @@ async function v1Fetch(built: ReturnType<typeof restRequest>, token: string | nu
 // A same-origin POST carries the browser's own Origin. Reviewed Ask operations and assistant
 // review/step-up endpoints call only the generated v1 routes.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
-  const token = localStorage.getItem("ragon.account.token");
+  const token = await accountToken();
 
   const askOperation = ASK_MESSAGES.get(type);
   if (askOperation) {
@@ -339,7 +339,7 @@ function decodeBase64Bytes(encoded: string): Uint8Array {
 
 async function webDownloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
   if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
-  const token = localStorage.getItem("ragon.account.token");
+  const token = await accountToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "application/gzip, application/octet-stream",

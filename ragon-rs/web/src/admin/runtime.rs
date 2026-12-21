@@ -143,7 +143,7 @@ pub(super) fn resolve_admin_executable_for(
     home.join(".local/bin").join(names[0])
 }
 
-pub(super) fn resolve_admin_executable(home: &Path, launcher: &Path) -> PathBuf {
+pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> PathBuf {
     let is_windows = cfg!(windows);
     let use_ambient = process_home(is_windows).as_deref() == Some(home);
     let env_override = use_ambient

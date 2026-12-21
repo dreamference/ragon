@@ -61,6 +61,9 @@ COMMANDS: Final[tuple[str, ...]] = (
 )
 
 
+_KEY_REPLACED_NOTE = "the key was replaced"
+
+
 class AccountsAdmin:
     """Parser and dispatch of `ragon-admin node user`."""
 
@@ -294,7 +297,7 @@ class AccountsAdmin:
             # password, and that sign-in must set their own.
             password = secrets.token_urlsafe(32)
         else:
-            password = getpass.getpass("Password (may be empty): ")
+            password = getpass.getpass("Password: ")
             if password != getpass.getpass("Again: "):
                 raise AccountsError("The two passwords differ.")
         first = store.first_account_open()
@@ -389,8 +392,14 @@ class AccountsAdmin:
         lines = AccountsRekey(store).rekey_all(dry_run=bool(args.dry_run))
         for line in lines or ["No binding holds a key from 0.9.9.2."]:
             cls._say(line)
-        if any(line.startswith("❌") for line in lines):
+        failed = [line for line in lines if line.startswith("❌")]
+        if any(_KEY_REPLACED_NOTE not in line for line in failed):
             raise AccountsError("Some bridges kept their old key.")
+        if failed:
+            # Restart-only: the new key is in place, so a rerun has nothing to do.
+            raise AccountsError(
+                "Every bridge holds its new key, but a unit is stopped: start it as the line says."
+            )
 
     @classmethod
     def _do_unbind(cls, args: argparse.Namespace, store: AccountsStore) -> None:

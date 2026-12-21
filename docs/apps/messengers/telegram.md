@@ -29,7 +29,7 @@ telegram_mini_app_url = "https://<your machine>.<your tailnet>.ts.net:8443/"
 ```
 
 `ragon web start` and `ragon chat start` restart both with it.
-The page asks you to pair it like any other device (`ragon web pair` on the machine), and it starts
+The page asks for your Ragon username and password like any other browser, and it starts
 only when Telegram vouches that it was opened from your bot by a paired account. Remove the line to
 take the button away. It works in Telegram's phone and desktop apps, not in web.telegram.org, which
 would have to frame the page.
@@ -41,10 +41,9 @@ With the app above, a Telegram chat can do real work on a repository from your n
 server (Forgejo; private repositories included), as the desktop app's Work view does. Nothing
 outside that server is reachable: no other Git host and no folder on the machine.
 
-- **Pairing.** The first time the app opens on a new phone, it shows a six-digit code and the bot
-  asks you, in the chat, to Approve or Decline "a Mini App on a new device". Approve and the phone
-  is paired (as a `telegram-app` device; `ragon web revoke` removes it). Typing `ragon web pair` on
-  the machine still works.
+- **Signing in.** The first time the app opens on a new phone, it shows the sign-in page: enter
+  your Ragon username and password. The phone is then listed under your account's devices on the
+  **Account** page, where you can remove it.
 - **Pick a repository** in the app's Repos view, then talk to the agent there. It works in a
   checkout of its own on a branch named `phone/<thread>`; your own working folder is never touched.
   The git bar shows the diff and offers Commit, Push, Update, Merge and a pull request; every

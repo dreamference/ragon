@@ -186,9 +186,11 @@ pub fn resource_route<'a>(
                 if value.is_empty()
                     || value.len() > 256
                     || matches!(value, "." | "..")
-                    || !value
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+                    // `~1` and `~2` stand for the key names `.` and `..`, which a browser folds out of a path.
+                    || !((field == "id" && matches!(value, "~1" | "~2"))
+                        || value
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')))
                 {
                     return None;
                 }
@@ -372,6 +374,11 @@ mod tests {
         ] {
             assert!(resource_route("GET", &path).is_none(), "{path}");
         }
+        // A key of only one or two dots travels as `~1` / `~2` on an id; no other field takes the escape.
+        assert_eq!(resource_route("DELETE", "/account/keys/~1").unwrap().1.id, Some("~1"));
+        assert_eq!(resource_route("DELETE", "/account/keys/~2").unwrap().1.id, Some("~2"));
+        assert!(resource_route("DELETE", "/account/keys/~3").is_none());
+        assert!(resource_route("GET", &format!("/nodes/{NODE}/choices/~1")).is_none());
         let longest = format!("/nodes/{NODE}/choices/{}", "x".repeat(256));
         assert!(resource_route("GET", &longest).is_some());
     }

@@ -95,6 +95,24 @@ def test_chat_telegram_setup_users_remove_and_off(
     assert "token" not in saved_meta
     assert saved_meta["users"] == [101, 202]
 
+    # The readers outside the sidecar find the token where setup put it (audit row 25).
+    from dreamference.audit.egress_audit import EgressAudit
+
+    assert EgressAudit.telegram_configured() is True
+    # What the dashboard's bridge lights and the egress audit's declared exceptions say once the
+    # unit runs: Telegram is on, though telegram.json holds no token.
+    import shutil
+    import sys
+
+    from dreamference.audit.egress_audit import CHAT_UNIT
+
+    # This is the systemd branch of the readers: pin it whatever platform the suite runs on.
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/" + name)
+    monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
+    monkeypatch.setattr(EgressAudit, "_signal_instances", list)
+    assert AdminRunner._read_bridges()["telegram"] is True
+    assert any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
     assert AdminLocalReads.choices("chat.telegram.users") == ["101", "202"]
     users_res = _run("chat.telegram.users", {})
     assert users_res["ok"] is True
@@ -109,6 +127,9 @@ def test_chat_telegram_setup_users_remove_and_off(
     assert not (cdir / "secrets" / "telegram-bot-token").exists()
     assert not (cdir / "telegram.json").exists()
     assert not (cdir / "pairing").exists()
+    assert EgressAudit.telegram_configured() is False
+    assert AdminRunner._read_bridges()["telegram"] is False
+    assert not any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
 
 
 def test_chat_discord_setup_refuses_bad_portal_settings_and_turns_off(
@@ -212,3 +233,74 @@ def test_chat_repos_full_access_preserves_other_settings(
     off_res = _run("chat.repos.full-access", {"on": False})
     assert off_res["ok"] is True
     assert off_res["fields"] == {"previous": True, "on": False, "changed": True}
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_supervised_telegram_bridge_is_seen_without_systemd(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    """Audit row 25: with no systemd, a configured, running supervised bridge still shows."""
+    import shutil
+    import sys
+
+    from dreamference.audit.egress_audit import EgressAudit
+
+    node = tmp_path / "Ragon"
+    (node / "bridge-telegram").mkdir(parents=True)
+    (node / "node").mkdir()
+    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    monkeypatch.setattr(
+        AdminChatActions, "TELEGRAM_GET_ME", lambda root, tok: {"id": 9, "username": "bot"}
+    )
+    monkeypatch.setattr(shutil, "which", lambda *a, **k: None)
+    if windows:
+        monkeypatch.setattr(sys, "platform", "win32")
+    assert AdminRunner._read_bridges()["telegram"] is False
+    assert EgressAudit.declared_exceptions() == []
+
+    assert _run("chat.telegram.setup", {"botToken": "123456:ABCDEF-test-token"})["ok"] is True
+    assert (node / "secrets" / "telegram-bot-token").is_file()
+    # Configured but the supervisor does not run it: still off.
+    assert AdminRunner._read_bridges()["telegram"] is False
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
+    )
+    assert AdminRunner._read_bridges()["telegram"] is True
+    lines = EgressAudit.declared_exceptions()
+    assert any("Telegram bridge enabled" in line for line in lines)
+    # The traffic is the supervisor's sidecar, not the systemd chat unit.
+    assert all("bridge-telegram" in line for line in lines)
+    assert not any("ragon-chat.service" in line or "ragon chat serve" in line for line in lines)
+
+
+def test_shared_chat_unit_does_not_take_the_supervised_telegram_line(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit row 25: Telegram set up only in the supervised node is the sidecar's egress.
+
+    This holds even with the chat unit enabled: the audit does not name `ragon-chat.service`.
+    """
+    import shutil
+    import sys
+
+    from dreamference.audit.egress_audit import CHAT_UNIT, EgressAudit
+
+    node = tmp_path / "Ragon"
+    (node / "bridge-telegram").mkdir(parents=True)
+    (node / "node").mkdir()
+    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    monkeypatch.setattr(
+        AdminChatActions, "TELEGRAM_GET_ME", lambda root, tok: {"id": 9, "username": "bot"}
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/" + name)
+    monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
+    monkeypatch.setattr(EgressAudit, "_signal_instances", list)
+    assert _run("chat.telegram.setup", {"botToken": "123456:ABCDEF-test-token"})["ok"] is True
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
+    )
+    lines = [line for line in EgressAudit.declared_exceptions() if "Telegram bridge" in line]
+    assert len(lines) == 1
+    assert "bridge-telegram" in lines[0]
+    assert CHAT_UNIT not in lines[0]

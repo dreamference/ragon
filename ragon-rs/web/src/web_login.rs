@@ -373,6 +373,26 @@ impl Login {
         self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&tab);
     }
 
+    /// A new token set of the session held for the browser (the page of this machine's own sign-in
+    /// has none): a refresh at the primary with the session's refresh token, kept and handed to the
+    /// app-servers like a page's own. None when no one is signed in or the primary refuses.
+    pub async fn browser_session(&self) -> Option<Value> {
+        let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
+        let fields = [("grant_type", "refresh_token"), ("refresh_token", held.refresh_token.as_str()), ("client_id", CLIENT_ID)];
+        let set = match self.token(&fields).await {
+            Ok((200, set)) => set,
+            Ok(_) => {
+                self.clear_session();
+                return None;
+            }
+            Err(_) => return None,
+        };
+        let access = set.get("access_token").and_then(Value::as_str)?.to_string();
+        let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&held.refresh_token).to_string();
+        self.set_session(&access, &refresh, held.identity);
+        Some(json!({ "access_token": access, "refresh_token": refresh }))
+    }
+
     /// The answer to the app-server's `account/chatgptAuthTokens/refresh` request `id`: a refresh
     /// at the primary with the session's refresh token, keeping the new set.
     pub async fn refresh_answer(&self, id: Value) -> Value {
