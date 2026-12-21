@@ -1,6 +1,5 @@
 """The public page's settings file: read refusals, the restart permission and the atomic write."""
 
-import fcntl
 import os
 from pathlib import Path
 
@@ -10,6 +9,8 @@ from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_settings import MAX_BYTES, PublicWebSettings
 
 NAME = "node.example.org"
+
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="needs POSIX file modes, links or flock")
 
 
 def _settings(tmp_path: Path) -> PublicWebSettings:
@@ -60,7 +61,10 @@ def test_a_spent_grant_means_off_until_the_next_enable(tmp_path):
     assert settings.read() == (NAME, False)
 
 
+@POSIX_ONLY
 def test_a_running_service_that_holds_its_lock_keeps_the_page_on(tmp_path):
+    import fcntl
+
     settings = _settings(tmp_path)
     settings.write(NAME, staging=False)
     resume = settings.path.with_suffix(".resume")
@@ -70,7 +74,10 @@ def test_a_running_service_that_holds_its_lock_keeps_the_page_on(tmp_path):
         assert settings.read() == (NAME, False)
 
 
+@POSIX_ONLY
 def test_enable_against_a_busy_permission_needs_a_verified_live_responder(tmp_path):
+    import fcntl
+
     settings = _settings(tmp_path)
     settings.write(NAME, staging=False)
     resume = settings.path.with_suffix(".resume")
@@ -109,6 +116,7 @@ def test_a_file_that_is_not_enabled_is_off_even_with_a_bad_name(tmp_path):
     assert settings.read() is None
 
 
+@POSIX_ONLY
 def test_an_oversized_or_group_writable_or_linked_file_is_refused(tmp_path):
     settings = _settings(tmp_path)
     _plain(settings.path, "# " + "x" * MAX_BYTES + "\n")
@@ -125,6 +133,7 @@ def test_an_oversized_or_group_writable_or_linked_file_is_refused(tmp_path):
         settings.read()
 
 
+@POSIX_ONLY
 @pytest.mark.parametrize("kind", ["wrong-mode", "symlink", "hardlink"])
 def test_a_restart_permission_that_is_not_private_refuses_enable_and_read(tmp_path, kind):
     settings = _settings(tmp_path)
