@@ -505,6 +505,31 @@ fn on_state_due(changed: bool, recheck: Option<Duration>, since_told: Duration) 
     changed || recheck.is_some_and(|every| since_told >= every)
 }
 
+/// The native Windows engine uses a four-wide batch when the operator selects four sessions.
+fn engine_launch_args(engine: &[String], windows: bool) -> Vec<String> {
+    let mut args = engine[1..].to_vec();
+    let name = engine[0].rsplit(['/', '\\']).next().unwrap_or_default();
+    if !windows || !(name.eq_ignore_ascii_case("ragon-serve.exe") || name.eq_ignore_ascii_case("ragon-serve")) {
+        return args;
+    }
+
+    let mut sessions = None;
+    for (i, arg) in args.iter().enumerate() {
+        if arg == "--batch" || arg.starts_with("--batch=") {
+            return args;
+        }
+        if arg == "--sessions" {
+            sessions = args.get(i + 1).map(String::as_str);
+        } else if let Some(value) = arg.strip_prefix("--sessions=") {
+            sessions = Some(value);
+        }
+    }
+    if sessions.and_then(|s| s.parse::<u32>().ok()) == Some(4) {
+        args.extend(["--batch".into(), "4".into()]);
+    }
+    args
+}
+
 fn supervise_engine(
     opts: &Options,
     stop: &AtomicBool,
@@ -518,7 +543,8 @@ fn supervise_engine(
     let stop_file = opts.state_dir.join(STOP_FILE);
     let _ = std::fs::remove_file(&stop_file);
     let program = PathBuf::from(&opts.engine[0]);
-    let engine = match ChildEngine::new(program, opts.engine[1..].to_vec(), Some(opts.state_dir.join(ENGINE_LOG))) {
+    let args = engine_launch_args(&opts.engine, cfg!(windows));
+    let engine = match ChildEngine::new(program, args, Some(opts.state_dir.join(ENGINE_LOG))) {
         Ok(engine) => engine,
         Err(e) => {
             eprintln!("server run: {e}");
@@ -1545,6 +1571,28 @@ mod tests {
         let args: Vec<String> =
             ["run", "--jobs-dir", "/j", "--", "/e"].iter().map(|a| a.to_string()).collect();
         assert_eq!(parse(&args).unwrap().jobs_dir, Some(PathBuf::from("/j")));
+    }
+
+    #[test]
+    fn four_windows_sessions_default_to_batch_four() {
+        let engine = r"C:\Ragon\engine\RAGON-SERVE.EXE";
+        let selected = args(&[engine, "--max-context", "131072", "--sessions", "4", "--kv-pool-mb", "8192"]);
+        let mut expected = selected[1..].to_vec();
+        expected.extend(args(&["--batch", "4"]));
+        assert_eq!(engine_launch_args(&selected, true), expected);
+        assert_eq!(engine_launch_args(&selected, false), selected[1..]);
+
+        for words in [
+            vec![engine, "--sessions", "4", "--batch", "1"],
+            vec![engine, "--batch=2", "--sessions=4"],
+            vec![engine, "--sessions", "2"],
+            vec![engine, "--sessions", "8"],
+            vec![engine],
+            vec!["other.exe", "--sessions", "4"],
+        ] {
+            let input = args(&words);
+            assert_eq!(engine_launch_args(&input, true), input[1..]);
+        }
     }
 
     #[test]
