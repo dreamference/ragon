@@ -623,7 +623,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
-        let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "job" | "pick");
+        let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "job" | "pick" | "pairingRequests");
         if !unlocking && !passive_read && (method != Method::GET || rest == "catalogue") {
             state.active(&caller.user_id, now);
         }
@@ -633,6 +633,30 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         return not_found();
     }
     match (&method, rest.as_str()) {
+        (&Method::GET, "pairingRequests") if head.uri.query().is_none() => {
+            pairing(&server, &caller, &headers, None).await
+        }
+        (&Method::POST, "pairingRequests" | "pairingApprove") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            let Ok(fields) = serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes) else {
+                return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body");
+            };
+            if rest == "pairingRequests" && fields.is_empty() {
+                pairing(&server, &caller, &headers, None).await
+            } else if rest == "pairingApprove" && fields.len() == 1
+                && let Some(id) = fields.get("id").and_then(Value::as_str)
+                && id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                pairing(&server, &caller, &headers, Some(id)).await
+            } else {
+                refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body")
+            }
+        }
         (&Method::GET, "catalogue") => catalogue(&server),
         (&Method::GET, "nodes") => nodes(&server),
         (&Method::GET, "pick") => {
@@ -747,6 +771,21 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             }
         }
         _ => not_found(),
+    }
+}
+
+/// The primary account service owns the feature gate, live admin check and approval audit.
+async fn pairing(server: &Server, caller: &Caller, headers: &HeaderMap, id: Option<&str>) -> Response {
+    let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)).filter(|_| !caller.owner) else {
+        return not_found();
+    };
+    let (method, path, body) = match id {
+        Some(id) => ("POST", "/ragon/v1/nodes/pairing/approve", Some(json!({ "id": id }))),
+        None => ("GET", "/ragon/v1/nodes/pairing/requests", None),
+    };
+    match server.login.as_user(method, path, token, body.as_ref()).await {
+        Ok((status, body)) => answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
+        Err(_) => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
     }
 }
 
