@@ -646,7 +646,7 @@ mod tests {
         }
         assert_eq!(parse(&args(&["--offset", "x"])).unwrap_err(), "--offset needs a number");
         assert_eq!(parse(&args(&["--job-uid", "-1"])).unwrap_err(), "--job-uid needs a number");
-        assert!(parse(&args(&["--help"])).unwrap_err().contains("job"));
+        assert_eq!(parse(&args(&["--help"])).unwrap_err(), USAGE);
         let none = parse(&args(&["--sandbox", "none"])).unwrap();
         assert!(matches!(sandbox_of(&none), Ok(Sandbox::None)));
         let seatbelt = parse(&args(&["--sandbox", "seatbelt"])).unwrap();

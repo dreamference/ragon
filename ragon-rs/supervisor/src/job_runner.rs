@@ -691,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_turns_a_done_record_into_failed_and_keeps_the_jobs_note() {
+    fn a_limit_turns_a_done_record_into_failed_and_replaces_the_jobs_note() {
         let store = temp_store("limitdone");
         let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
         let spawner = FakeSpawner::default();
@@ -701,12 +701,20 @@ mod tests {
         r.tick(); // killed at once (grace 0)
         assert!(fake_of(&spawner, 0).lock().unwrap().killed);
         // The job's own process managed to record "done" before it died.
-        store.update(&id, |r| r.set("status", Value::str("done"))).unwrap();
+        store
+            .update(&id, |r| {
+                r.set("status", Value::str("done"));
+                r.set("note", Value::str("the job's own note"));
+            })
+            .unwrap();
         r.tick();
         let rec = store.read(&id).unwrap();
         assert_eq!(jobs::status_of(&rec), "failed", "a limit overrides a late done");
         assert_eq!(rec.get("stopped"), Some(&Value::Bool(true)));
         assert_eq!(rec.get("stop_reason").and_then(Value::as_str), Some("memory cap"));
+        let note = rec.get("note").and_then(Value::as_str).unwrap();
+        assert!(note.contains("the job passed its memory cap"), "the limit's note replaces the job's: {note}");
+        assert!(!note.contains("the job's own note"), "{note}");
         let _ = std::fs::remove_dir_all(&store.root);
     }
 
