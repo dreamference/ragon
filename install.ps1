@@ -39,6 +39,11 @@ Written for Windows PowerShell 5.1, which every Windows 11 machine has, as well 
 and kept to ASCII so 5.1 reads it the same whatever the code page
 (specs/DREAMFERENCE_RAGON_WINDOWS_ARM.md section 16.4).
 
+With [features] node_pairing_v2 = true in the user's .config\dreamference\config.toml,
+an interactive node install offers to configure and start an already installed, initialized
+Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
+that choice. -NoSshd skips the offer.
+
 RAGON_RELEASE_REPO names another repository (a fork), RAGON_RELEASE_API another API root (a
 test's stand-in server), RAGON_INSTALL_DIR another install folder. GH_TOKEN or GITHUB_TOKEN, when
 set, raises GitHub's rate limit and reads a private fork.
@@ -54,7 +59,8 @@ param(
     [switch]$NoSshd,
     [int]$Port = 8000,
     [string[]]$EngineArgs = @(),
-    [switch]$NoModel
+    [switch]$NoModel,
+    [switch]$UndoSsh
 )
 
 $ErrorActionPreference = "Stop"
@@ -91,6 +97,7 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
     $State = Join-Path $ProgramData "Ragon"
     return @{
         Root = $Root; Current = (Join-Path $Root "current"); Previous = (Join-Path $Root "previous")
+        SshConsent = (Join-Path $Root "node-ssh-consent")
         Staging = (Join-Path $Root "staging"); Bin = (Join-Path $Root "current\bin")
         Engine = (Join-Path $Root "current\engine"); Record = (Join-Path $Root "node-install")
         State = $State; NodeState = (Join-Path $State "node"); Models = (Join-Path $State "models")
@@ -150,7 +157,7 @@ function Get-NodeAclCommands($Paths, [string[]]$Sandbox, [string]$Service, [stri
                 "SYSTEM" { @("*S-1-5-18") }
                 "ADMINS" { @("*S-1-5-32-544") }
                 "SERVICE" { @($Service) }
-                "JOB" { @($Job) }
+                "JOB" { if ($Job) { $Job } }
                 "SANDBOX" { $Sandbox }
             }
             foreach ($Name in $Names) { $Cmd += "/grant:r"; $Cmd += "${Name}:${Inherit}($($Row[2]))" }
@@ -271,6 +278,123 @@ function Remove-NodeSshdBlock([string]$Config) {
     if (-not (Test-Path $Config)) { return }
     $Text = [IO.File]::ReadAllText($Config)
     if ($Text.Contains($NodeSshdBegin)) { [IO.File]::WriteAllText($Config, (Remove-NodeSshdText $Text)) }
+}
+
+# The standalone installer has no TOML runtime. Recognize the literal boolean in the
+# user-level [features] table only. Strip strings and comments before looking for the table,
+# so a multiline prompt or a commented example cannot opt the installer in.
+function Test-NodeSshConsentEnabled([string]$Config) {
+    if (-not (Test-Path -LiteralPath $Config -PathType Leaf)) { return $false }
+    try { $Text = [IO.File]::ReadAllText($Config) } catch { return $false }
+    $StringsAndComments = '(?s)""".*?(?<!\\)"""|\x27{3}.*?\x27{3}|"(?:\\.|[^"\\])*"|\x27[^\x27\r\n]*\x27|\#[^\r\n]*'
+    $Text = [regex]::Replace($Text, $StringsAndComments, {
+        param($Match)
+        if ($Match.Value.StartsWith("#")) { return "" }
+        return '""'
+    })
+    $InFeatures = $false
+    $Found = $false
+    $Seen = $false
+    foreach ($Line in ($Text -split "\r?\n")) {
+        if ($Line -match '^\s*\[') {
+            $InFeatures = $Line -cmatch '^\s*\[\s*features\s*\]\s*$'
+            if ($InFeatures) {
+                if ($Seen) { return $false }
+                $Seen = $true
+            }
+        } elseif ($InFeatures -and $Line -cmatch '^\s*node_pairing_v2\s*=') {
+            if ($Found -or $Line -cnotmatch '^\s*node_pairing_v2\s*=\s*true\s*$') { return $false }
+            $Found = $true
+        }
+    }
+    return $Found
+}
+
+# The consent record is separate from the update record, in the administrator-owned install
+# directory. It records only the dimensions of SSH state that this installer may change.
+function New-NodeSshConsentRecord([string]$Path, $State) {
+    $Temp = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllText($Temp, ($State | ConvertTo-Json -Compress))
+        # Move on the same volume publishes a complete receipt and fails if one already exists.
+        [IO.File]::Move($Temp, $Path)
+    } finally {
+        if (Test-Path -LiteralPath $Temp) { Remove-Item -LiteralPath $Temp }
+    }
+}
+
+function Remove-NodeSshConsent([string]$Record, $Control) {
+    if (-not (Test-Path -LiteralPath $Record)) { return }
+    & $Control.RequireConsole
+    $Prior = Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json
+    if ($Prior.CreatedUserSid) { & $Control.DisableAccount $NodeJobAccount $Prior.CreatedUserSid }
+    $Current = & $Control.Read
+    if ($Current -and $Prior.Started -and $Current.Status -ne "Stopped") { & $Control.Stop }
+    if ($Current -and $Prior.Startup -in @("Manual", "Disabled") -and $Current.Startup -eq "Automatic") {
+        & $Control.Startup $Prior.Startup
+    }
+    if ($Prior.AddedBlock -and (Test-Path -LiteralPath $Prior.Config) -and
+        [IO.File]::ReadAllText($Prior.Config).Contains($NodeSshdBegin)) {
+        $Before = [IO.File]::ReadAllBytes($Prior.Config)
+        Remove-NodeSshdBlock $Prior.Config
+        if ($Current -and -not $Prior.Started -and $Current.Status -eq "Running") {
+            try { & $Control.Restart }
+            catch {
+                # Keep the marked block and receipt so a failed reload can be retried.
+                [IO.File]::WriteAllBytes($Prior.Config, $Before)
+                throw
+            }
+        }
+    }
+    Remove-Item -LiteralPath $Record
+}
+
+function Get-NodeSshConsent([bool]$Enabled, [string]$Config, [string]$Sshd, $Control) {
+    if (-not $Enabled -or -not $Config -or -not (& $Control.CanAsk)) { return }
+    $Prior = & $Control.Read
+    if (-not $Prior -or -not (Test-Path -LiteralPath $Config -PathType Leaf) -or -not $Sshd -or -not (Test-Path -LiteralPath $Sshd -PathType Leaf)) {
+        & $Control.Tell "SSH setup needs an installed, initialized Windows OpenSSH Server (sshd). You can configure OpenSSH separately before pairing."
+        return
+    }
+    if ($Prior.Status -notin @("Stopped", "Running")) {
+        & $Control.Tell "OpenSSH Server (sshd) is changing state. Retry from a local console after it settles."
+        return
+    }
+    & $Control.Tell "This configures Windows OpenSSH Server (sshd) for the Ragon job account and starts or reloads it. If a Ragon job account is created, it will be enabled for SSH. SSH logins may reach this PC wherever the existing SSH configuration and firewall allow them (normally TCP port 22). A reload can disconnect SSH sessions."
+    if ($Prior.Startup -in @("Manual", "Disabled")) {
+        & $Control.Tell "The service startup type will change from $($Prior.Startup) to Automatic, so SSH starts when Windows starts."
+    }
+    & $Control.Tell "To undo from an elevated local console, run install.ps1 -Role node -UndoSsh."
+    try { $Answer = & $Control.Ask "Allow this SSH change? Type yes to allow [default: no]" }
+    catch { return }
+    if ($Answer -ne "yes") { return }
+    return $Prior
+}
+
+function Invoke-NodeSshConsent($Prior, [string]$Config, [string]$Sshd, [string]$Record,
+                               $Control, [bool]$CreatedUser) {
+    $Current = & $Control.Read
+    if (-not $Current -or $Current.Status -ne $Prior.Status -or $Current.Startup -ne $Prior.Startup) {
+        throw "OpenSSH Server (sshd) changed while waiting for consent. Run the installer again."
+    }
+    $AddedBlock = -not [IO.File]::ReadAllText($Config).Contains($NodeSshdBegin)
+    $CreatedUserSid = if ($CreatedUser) { & $Control.AccountSid $NodeJobAccount } else { "" }
+    if ($CreatedUser -and -not $CreatedUserSid) { throw "The new Ragon job account could not be identified." }
+    $State = @{
+        Config = $Config
+        Started = ($Prior.Status -eq "Stopped")
+        Startup = $Prior.Startup
+        AddedBlock = $AddedBlock
+        CreatedUserSid = $CreatedUserSid
+    }
+    New-NodeSshConsentRecord $Record $State
+    if ($AddedBlock -and -not (Set-NodeSshdBlock $Config $NodeJobAccount $Sshd)) {
+        throw "OpenSSH Server (sshd) configuration disappeared during install."
+    }
+    if ($State.Startup -in @("Manual", "Disabled")) { & $Control.Startup "Automatic" }
+    if ($State.Started) { & $Control.Start }
+    elseif ($AddedBlock) { & $Control.Restart }
+    if ($CreatedUser) { & $Control.EnableAccount $NodeJobAccount }
 }
 
 # The machine PATH, edited as the registry value itself, unexpanded and of the kind it was (the .NET
@@ -546,12 +670,13 @@ function Remove-NodeChoice([string]$Path) {
     }
 }
 
-function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [string]$Sshd = "", [string]$Jobs = "", [string]$Choice = "") {
+function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [string]$Sshd = "", [string]$Jobs = "", [string]$Choice = "", [bool]$SshConsent = $false) {
     $Lines = @("tag=$Tag", "service=$NodeServiceName", "created=$($Created -join ',')", "port=$Port", "state=$($Paths.NodeState)")
     if ($Paths.LinkBin) { $Lines += "link=$($Paths.LinkBin)" }
     if ($Sshd) { $Lines += "sshd=$Sshd" }
     if ($Jobs) { $Lines += "jobs=$Jobs" }
     if ($Choice) { $Lines += "choice=$Choice" }
+    if ($SshConsent) { $Lines += "ssh-consent=yes" }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Paths.Record) | Out-Null
     Set-Content -Path $Paths.Record -Encoding ASCII -Value $Lines
 }
@@ -581,13 +706,17 @@ function Get-DefaultEngineArgs([string]$Models, [int]$Port) {
 
 function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [string]$EngineZip, $Tools, $Hooks,
                            [string[]]$ServerArgs, [string[]]$EngineArgs, [string]$SshdConfig, [int]$Port, [int]$WaitSeconds,
-                           $Expect, [string[]]$TrustedAlso = @()) {
+                           $Expect, [string[]]$TrustedAlso = @(), [bool]$PairingV2 = $false) {
     $Problems = @(Test-NodePreflight $Paths $Hooks $TrustedAlso)
     if ($Problems.Count -gt 0) { throw (($Problems -join " ") + " Nothing was changed.") }
     # The link folder and the state folder are made now, before anything is downloaded, copied or
     # unpacked, closed to users from the moment they exist, and checked again (B3/N1: on a fresh
     # machine they did not exist at the preflight, and any user may make C:\Ragon until then).
     # A clean-up after a failure removes the state folder only when this install made it.
+    if ($Paths.SshConsent -and (Test-Path -LiteralPath $Paths.SshConsent)) {
+        throw "Undo the previous SSH consent from an elevated local console with -Role node -UndoSsh before reinstalling."
+    }
+    $SshPrior = Get-NodeSshConsent $PairingV2 $SshdConfig $Tools.Sshd $Hooks.SshControl
     $NewState = -not (Test-Path $Paths.State)
     $NewLink = [bool]$Paths.LinkRoot -and -not (Test-Path $Paths.LinkRoot)
     $Taken = @()
@@ -601,10 +730,11 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         throw ("these appeared after the check and are not plain folders of an administrator: " + (@($Taken | Select-Object -First 5) -join "; ") + ". Nothing was installed; find out who made them before you try again.")
     }
     $Created = @()
+    $CreatedJobUser = $false
     $SshdRecorded = ""
     $JobsDir = ""
     $ChoiceRecorded = ""
-    $Save = { Save-NodeRecord $Paths $Tag $Created $Port $SshdRecorded $JobsDir $ChoiceRecorded }
+    $Save = { Save-NodeRecord $Paths $Tag $Created $Port $SshdRecorded $JobsDir $ChoiceRecorded $PairingV2 }
     try {
         New-Item -ItemType Directory -Force -Path $Paths.Bin | Out-Null
         # Taken over before anything is written in it; closed to users until the table opens it.
@@ -635,9 +765,12 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             }
             Expand-NodeZip $Zip $Paths.Engine
         } finally { Remove-Item -Force -LiteralPath $Zip -ErrorAction SilentlyContinue }
-        if (-not (& $Hooks.UserExists $NodeJobAccount)) {
-            & $Hooks.NewUser $NodeJobAccount
+        $HasJobUser = & $Hooks.UserExists $NodeJobAccount
+        if (-not $HasJobUser -and (-not $PairingV2 -or $SshPrior)) {
+            & $Hooks.NewUser $NodeJobAccount $PairingV2
             $Created += "user:$NodeJobAccount"
+            $CreatedJobUser = $true
+            $HasJobUser = $true
             & $Save
         }
         $Engine = Join-Path $Paths.Engine "ragon-serve.exe"
@@ -664,7 +797,8 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         }
         # The service's virtual account exists once the service does, so the table is applied now.
         $Sandbox = @($NodeSandboxAccounts | Where-Object { & $Hooks.UserExists $_ })
-        foreach ($Command in (Get-NodeAclCommands $Paths $Sandbox $NodeServiceAccount $NodeJobAccount)) {
+        $Job = if ($HasJobUser) { $NodeJobAccount } else { "" }
+        foreach ($Command in (Get-NodeAclCommands $Paths $Sandbox $NodeServiceAccount $Job)) {
             # The id file is made by `ragon node id` later and inherits the root's entries; the
             # table's rows for it are applied only when it already exists.
             if (-not (Test-Path $Command[0])) { continue }
@@ -674,7 +808,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
-        if ($SshdConfig -and (Set-NodeSshdBlock $SshdConfig $NodeJobAccount $Tools.Sshd)) {
+        if (-not $PairingV2 -and $SshdConfig -and (Set-NodeSshdBlock $SshdConfig $NodeJobAccount $Tools.Sshd)) {
             $SshdRecorded = $SshdConfig
             & $Save
             & $Hooks.RestartSshd
@@ -686,6 +820,9 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             $Code = Invoke-NodeNative $Tools.Ragon @("server", "status", "--name", $NodeServiceName, "--state-dir", $Paths.NodeState, "--port", "$Port")
             if ($Code -eq 0) { $Healthy = $true; break }
             Start-Sleep -Seconds 1
+        }
+        if ($SshPrior) {
+            Invoke-NodeSshConsent $SshPrior $SshdConfig $Tools.Sshd $Paths.SshConsent $Hooks.SshControl $CreatedJobUser
         }
         return $Healthy
     } catch {
@@ -701,11 +838,18 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
 function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData) {
     $Created = ""
     $Choice = ""
+    $UsedConsent = $false
     if (Test-Path $Paths.Record) {
-        $ChoiceLine = Get-Content -Path $Paths.Record | Where-Object { $_ -like "choice=*" } | Select-Object -First 1
+        $RecordLines = Get-Content -LiteralPath $Paths.Record
+        $UsedConsent = $RecordLines -contains "ssh-consent=yes"
+        $ChoiceLine = $RecordLines | Where-Object { $_ -like "choice=*" } | Select-Object -First 1
         if ($ChoiceLine) { $Choice = $ChoiceLine.Substring(7) }
-        $Line = Get-Content -Path $Paths.Record | Where-Object { $_ -like "created=*" } | Select-Object -First 1
+        $Line = $RecordLines | Where-Object { $_ -like "created=*" } | Select-Object -First 1
         if ($Line) { $Created = $Line.Substring(8) }
+    }
+    if ($Paths.SshConsent -and (Test-Path -LiteralPath $Paths.SshConsent)) {
+        Remove-NodeSshConsent $Paths.SshConsent $Hooks.SshControl
+        $UsedConsent = $true
     }
     $Removed = @()
     # The supervisor's own uninstall stops the service and removes it and its firewall rules;
@@ -725,7 +869,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     }
     $Removed += "service"
     Remove-NodeChoice $Choice
-    if ($SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
+    if (-not $UsedConsent -and $SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
         Remove-NodeSshdBlock $SshdConfig
         & $Hooks.RestartSshd
     }
@@ -848,9 +992,10 @@ function Show-FitUnavailable([string]$Reason) {
     }
 }
 
-if ($Role -ne "node" -and ($Uninstall -or $RemoveData)) {
-    Fail "-Uninstall and -RemoveData belong to -Role node."
+if ($Role -ne "node" -and ($Uninstall -or $RemoveData -or $UndoSsh)) {
+    Fail "-Uninstall, -RemoveData and -UndoSsh belong to -Role node."
 }
+if ($UndoSsh -and ($Uninstall -or $RemoveData)) { Fail "Use -UndoSsh on its own with -Role node." }
 
 # -- the signature ---------------------------------------------------------------------------
 
@@ -940,7 +1085,7 @@ function Expand-Gzip([string]$From, [string]$To) {
 }
 
 try {
-    if (-not $Uninstall) {
+    if (-not ($Uninstall -or $UndoSsh)) {
         # -- which release ---------------------------------------------------------------------------
 
         $Headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "ragon-install" }
@@ -1057,13 +1202,13 @@ try {
             # primary's key, which is then forced to serve-job; it is shown once at the end of the
             # install, never written to a file or the log.
             NewUser = {
-                param($Name)
+                param($Name, [bool]$Disabled)
                 $Bytes = New-Object byte[] 18
                 (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($Bytes)
                 $script:NodeJobPassword = "aA1-" + ([Convert]::ToBase64String($Bytes) -replace '\+', '-' -replace '/', '_')
                 $Secret = ConvertTo-SecureString $script:NodeJobPassword -AsPlainText -Force
                 New-LocalUser -Name $Name -Password $Secret -PasswordNeverExpires -UserMayNotChangePassword `
-                    -AccountNeverExpires -Description "Ragon node jobs" | Out-Null
+                    -AccountNeverExpires -Description "Ragon node jobs" -Disabled:$Disabled | Out-Null
             }
             RemoveUser = { param($Name) Remove-LocalUser -Name $Name -ErrorAction SilentlyContinue }
             RemoveFirewall = {
@@ -1087,9 +1232,34 @@ try {
             # so over ssh the script says so instead.
             OwnerSid = { param($Path) (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value }
             RevokeCounters = { param($Service) Remove-NodeCounterGrant $Service }
+            SshControl = @{
+                CanAsk = { [Environment]::UserInteractive -and -not $env:SSH_CONNECTION -and -not [Console]::IsInputRedirected }
+                RequireConsole = {
+                    if ($env:SSH_CONNECTION) { throw "Undoing SSH consent can disconnect this session. Run it from an elevated local console." }
+                }
+                Read = {
+                    $Service = Get-Service -Name sshd -ErrorAction SilentlyContinue
+                    if ($Service) { @{ Status = [string]$Service.Status; Startup = [string]$Service.StartType } }
+                }
+                Ask = { param($Question) Read-Host $Question }
+                Tell = { param($Text) Say $Text }
+                Start = { Start-Service -Name sshd }
+                Stop = { Stop-Service -Name sshd }
+                Restart = { Restart-Service -Name sshd }
+                Startup = { param($Mode) Set-Service -Name sshd -StartupType $Mode }
+                AccountSid = { param($Name) (Get-LocalUser -Name $Name).SID.Value }
+                EnableAccount = { param($Name) Enable-LocalUser -Name $Name }
+                DisableAccount = {
+                    param($Name, $ExpectedSid)
+                    $User = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
+                    if ($User -and $User.SID.Value -eq $ExpectedSid -and $User.Enabled) {
+                        Disable-LocalUser -InputObject $User
+                    }
+                }
+            }
             RestartSshd = {
                 if ($env:SSH_CONNECTION) { Say "  sshd: restart it (Restart-Service sshd) from a console for the new block to apply; this session is an ssh login." }
-                elseif (Get-Service sshd -ErrorAction SilentlyContinue) { Restart-Service sshd }
+                elseif ((Get-Service sshd -ErrorAction SilentlyContinue).Status -eq "Running") { Restart-Service sshd }
             }
         }
         # -NoPath leaves the machine PATH alone too. A client pairs by logging in as the job account
@@ -1099,6 +1269,11 @@ try {
         }
         $Elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         if (-not $Elevated) { Fail "the node role needs an elevated PowerShell (Run as administrator); over SSH there is no UAC, so start the shell elevated. Nothing was changed." }
+        if ($UndoSsh) {
+            Remove-NodeSshConsent $NodePaths.SshConsent $NodeHooks.SshControl
+            Say "No installer-owned SSH changes remain."
+            return
+        }
         if ($Uninstall) {
             $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData)
             Say "Removed the node: $($Gone -join ', ')."
@@ -1240,7 +1415,7 @@ try {
         }
     }
 } finally {
-    if (-not $Uninstall) { Remove-Item -Recurse -Force -LiteralPath $Work -ErrorAction SilentlyContinue }
+    if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work -ErrorAction SilentlyContinue }
 }
 
 # -- PATH ------------------------------------------------------------------------------------
@@ -1455,7 +1630,8 @@ if ($Role -eq "node") {
     try {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
-        $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso
+        $PairingV2 = Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml")
+        $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $PairingV2
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
     }
@@ -1471,7 +1647,7 @@ if ($Role -eq "node") {
         Say "  $script:NodeJobPassword"
         Say "  It is shown only now and stored nowhere. A new one: net user $NodeJobAccount * (elevated)."
         $script:NodeJobPassword = ""
-    } else {
+    } elseif (& $NodeHooks.UserExists $NodeJobAccount) {
         Say "Pairing: the account $NodeJobAccount was kept with its password; set a new one with net user $NodeJobAccount * (elevated) if you do not know it."
     }
     # C:\Ragon\bin stays on the machine PATH: the job account has no profile and its first pairing
