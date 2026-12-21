@@ -386,6 +386,15 @@ jobs:
       - name: Test the local file index
         working-directory: ragon-docs-rs
         run: ~/.cargo/bin/cargo test --release --locked
+      # The file index never sends file contents off the machine: the built ragon-docs indexes and
+      # searches a fixture under real strace, and the audit fails on any connect or send to a
+      # network address or any DNS query. `docs setup` (which does fetch, pinned) runs before the trace.
+      - name: Egress audit of the local file index
+        run: |
+          sudo apt-get install -y strace
+          ragon-admin docs setup
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          ragon-admin audit egress --docs --ragon-docs-bin "$bin/ragon-docs"
       # The messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
       # (ragon-rs/loop-guard), in the

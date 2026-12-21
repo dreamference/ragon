@@ -4,6 +4,10 @@ No test here runs strace or `ragon-docs`: a stand-in on PATH plays strace and wr
 """
 
 import json
+import shutil
+import sys
+
+import pytest
 
 from dreamference.audit import DocsEgressAudit
 
@@ -72,3 +76,55 @@ def test_a_ragon_docs_run_that_connects_out_fails_and_names_where_it_went(
     assert f"Network destinations: {GITHUB}" in out
     # A failed audit is not a failed trace: the steps' output is not repeated.
     assert "   index: " not in out
+
+
+# The real strace, not a stand-in: only ragon-docs is a fake (a shell script), so what is proved is
+# that the audit's trace sees a socket a ragon-docs really opens, and passes one that opens none.
+_REAL_STRACE = pytest.mark.skipif(shutil.which("strace") is None, reason="strace is not installed")
+
+
+def _fake_ragon_docs(tmp_path, monkeypatch, connect: bool):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    out = ""
+    if connect:
+        out = (
+            f'{sys.executable} -c "import socket; s = socket.socket(); s.setblocking(False); '
+            f"s.connect_ex(('192.0.2.1', 443))\"\n"
+        )
+    script = tmp_path / "ragon-docs"
+    script.write_text(
+        "#!/bin/sh\n" + out + 'case "$1" in\n  index) echo "documents: ok";;\n'
+        '  search) echo "Petrels nest in burrows.";;\nesac\n'
+    )
+    script.chmod(0o755)
+    return str(script)
+
+
+@_REAL_STRACE
+def test_a_ragon_docs_that_opens_no_socket_passes_under_real_strace(tmp_path, monkeypatch, capsys):
+    ragon_docs = _fake_ragon_docs(tmp_path, monkeypatch, connect=False)
+    assert DocsEgressAudit.run(ragon_docs=ragon_docs) == 0
+    assert "Docs egress audit: pass" in capsys.readouterr().out
+
+
+@_REAL_STRACE
+def test_a_ragon_docs_that_opens_an_external_socket_fails_under_real_strace(
+    tmp_path, monkeypatch, capsys
+):
+    ragon_docs = _fake_ragon_docs(tmp_path, monkeypatch, connect=True)
+    assert DocsEgressAudit.run(ragon_docs=ragon_docs) == 1
+    out = capsys.readouterr().out
+    assert "Docs egress audit: fail" in out and "192.0.2.1:443" in out
+
+
+def test_the_release_build_runs_the_docs_egress_audit_on_the_built_ragon_docs():
+    import pathlib
+
+    import yaml
+
+    path = pathlib.Path(__file__).parent.parent / ".github" / "workflows" / "release-build.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["ragon"]["steps"]
+    [step] = [s for s in steps if s.get("name") == "Egress audit of the local file index"]
+    assert "audit egress --docs --ragon-docs-bin" in step["run"] and "strace" in step["run"]
+    names = [s.get("name") for s in steps]
+    assert names.index(step["name"]) < names.index("Package")
