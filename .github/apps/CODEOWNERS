@@ -125,6 +125,7 @@
 /codex                                          @dreamference/agent
 /codex-patches/                                 @dreamference/agent
 /codex-patches/0050-advisor-stream.patch         @dreamference/agent
+/codex-patches/0051-advisor-ui-progress.patch     @dreamference/agent
 /codex-tests/                                   @dreamference/agent
 /claude-plugin/                                 @dreamference/agent
 /.claude-plugin/                                @dreamference/agent

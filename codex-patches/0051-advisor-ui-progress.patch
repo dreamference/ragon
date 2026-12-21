@@ -1,0 +1,82 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-server-protocol/src/protocol/common.rs
+--- a/codex-rs/app-server-protocol/src/protocol/common.rs
++++ b/codex-rs/app-server-protocol/src/protocol/common.rs
+@@ -1944,4 +1944,5 @@
+     TurnStarted => "turn/started" (v2::TurnStartedNotification),
+     HookStarted => "hook/started" (v2::HookStartedNotification),
++    AdvisorProgress => "advisor/progress" (v2::AdvisorProgressNotification),
+     TurnCompleted => "turn/completed" (v2::TurnCompletedNotification),
+     HookCompleted => "hook/completed" (v2::HookCompletedNotification),
+diff --git a/codex-rs/app-server-protocol/src/protocol/v2/hook.rs b/codex-rs/app-server-protocol/src/protocol/v2/hook.rs
+--- a/codex-rs/app-server-protocol/src/protocol/v2/hook.rs
++++ b/codex-rs/app-server-protocol/src/protocol/v2/hook.rs
+@@ -152,4 +152,14 @@
+ #[serde(rename_all = "camelCase")]
+ #[ts(export_to = "v2/")]
++pub struct AdvisorProgressNotification {
++    pub thread_id: String,
++    pub turn_id: String,
++    pub run_id: String,
++    pub text: String,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
+ pub struct HookCompletedNotification {
+     pub thread_id: String,
+diff --git a/codex-rs/app-server/src/notification_media.rs b/codex-rs/app-server/src/notification_media.rs
+--- a/codex-rs/app-server/src/notification_media.rs
++++ b/codex-rs/app-server/src/notification_media.rs
+@@ -77,4 +77,5 @@
+         | ServerNotification::TurnStarted(_)
+         | ServerNotification::HookStarted(_)
++        | ServerNotification::AdvisorProgress(_)
+         | ServerNotification::TurnCompleted(_)
+         | ServerNotification::HookCompleted(_)
+diff --git a/codex-rs/tui/src/app/app_server_event_targets.rs b/codex-rs/tui/src/app/app_server_event_targets.rs
+--- a/codex-rs/tui/src/app/app_server_event_targets.rs
++++ b/codex-rs/tui/src/app/app_server_event_targets.rs
+@@ -83,4 +83,5 @@
+         ServerNotification::TurnStarted(notification) => Some(notification.thread_id.as_str()),
+         ServerNotification::HookStarted(notification) => Some(notification.thread_id.as_str()),
++        ServerNotification::AdvisorProgress(notification) => Some(notification.thread_id.as_str()),
+         ServerNotification::TurnCompleted(notification) => Some(notification.thread_id.as_str()),
+         ServerNotification::HookCompleted(notification) => Some(notification.thread_id.as_str()),
+diff --git a/codex-rs/app-server/src/request_processors/thread_lifecycle.rs b/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
+--- a/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
++++ b/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
+@@ -276,4 +276,7 @@
+     let outgoing_for_task = Arc::clone(&outgoing);
+     tokio::spawn(async move {
++        let mut advisor = None;
++        let mut advisor_tick = tokio::time::interval(std::time::Duration::from_millis(100));
++        advisor_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+         loop {
+             tokio::select! {
+@@ -318,4 +321,5 @@
+                     }
+ 
++                    ragon_launcher::advise::track_hook_preview(&mut advisor, &event.msg);
+                     // Track the event before emitting any typed translations
+                     // so thread-local state such as raw event opt-in stays
+@@ -359,4 +363,19 @@
+                     {
+                         let _ = completion_tx.send(());
++                    }
++                }
++                _ = advisor_tick.tick(), if advisor.is_some() => {
++                    if let Some((turn_id, run_id, text)) = advisor.as_mut().and_then(|preview| preview.next(conversation_id)) {
++                        let connections = thread_state_manager.subscribed_connection_ids(conversation_id).await;
++                        ThreadScopedOutgoingMessageSender::new(outgoing_for_task.clone(), connections, conversation_id)
++                            .send_server_notification(codex_app_server_protocol::ServerNotification::AdvisorProgress(
++                                codex_app_server_protocol::AdvisorProgressNotification {
++                                    thread_id: conversation_id.to_string(),
++                                    turn_id,
++                                    run_id,
++                                    text,
++                                },
++                            ))
++                            .await;
+                     }
+                 }

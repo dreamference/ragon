@@ -100,6 +100,47 @@ pub fn hook_preview<T: std::fmt::Display>(thread: Option<T>) -> Option<String> {
     ragon_advise::store::Store::new(&home).current_preview(&session)
 }
 
+/// The app-server listener owns one preview for its subscribed thread. A terminal
+/// turn event clears it even when the interrupted hook never sends a completion.
+pub struct HookPreview {
+    turn: String,
+    run: String,
+    previous: String,
+}
+
+impl HookPreview {
+    pub fn next(&mut self, thread: impl std::fmt::Display) -> Option<(String, String, String)> {
+        let text = hook_preview(Some(thread))?;
+        if self.previous == text {
+            return None;
+        }
+        self.previous.clone_from(&text);
+        Some((self.turn.clone(), self.run.clone(), text))
+    }
+}
+
+pub fn track_hook_preview(preview: &mut Option<HookPreview>, event: &codex_protocol::protocol::EventMsg) {
+    use codex_protocol::protocol::EventMsg;
+
+    match event {
+        EventMsg::HookStarted(event)
+            if event.run.status_message.as_deref().is_some_and(|text| text.starts_with("Advisor on "))
+                && session_stream_enabled() =>
+        {
+            *preview = event.turn_id.as_ref().map(|turn| HookPreview {
+                turn: turn.clone(),
+                run: event.run.id.clone(),
+                previous: String::new(),
+            });
+        }
+        EventMsg::HookCompleted(event) if preview.as_ref().is_some_and(|active| active.run == event.run.id) => {
+            *preview = None;
+        }
+        EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) => *preview = None,
+        _ => {}
+    }
+}
+
 /// Whether air-gap is on for this process, from the canonical reader of a command's level.
 pub fn air_gap_on() -> bool {
     ragon_airgapped::resolve_for_command().level == ragon_airgapped::Level::On
