@@ -1,13 +1,18 @@
 """PublicWebSettings: reading refusals, the restart permission and the atomic write."""
 
-import fcntl
-import os
 from pathlib import Path
 
 import pytest
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_settings import MAX_BYTES, PublicWebSettings
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl: the restart permission is POSIX only
+    fcntl = None  # type: ignore[assignment]
+
+pytestmark = pytest.mark.skipif(fcntl is None, reason="POSIX restart permissions and file modes")
 
 
 def _settings(tmp_path: Path) -> PublicWebSettings:
@@ -35,6 +40,7 @@ def test_disabled_write_grants_no_start(tmp_path: Path) -> None:
     s = _settings(tmp_path)
     s.write("node.example.org", staging=False, enabled=False)
     assert s.read() is None
+    assert s.path.with_suffix(".resume").read_bytes() == b""  # no fresh grant was issued
     s.write("node.example.org", staging=False, enabled=True)
     assert s.read() == ("node.example.org", False)
 
@@ -89,7 +95,7 @@ def test_read_refuses_group_writable_oversized_and_linked_files(tmp_path: Path) 
     "text",
     [
         "not toml [",
-        'enabled = true\nname = 7\n',
+        "enabled = true\nname = 7\n",
         'enabled = true\nname = "a.example.org"\nstaging = "yes"\n',
         'enabled = true\nname = "bad name"\n',
     ],
@@ -111,6 +117,6 @@ def test_permission_file_that_is_not_private_is_refused(tmp_path: Path) -> None:
     s = _settings(tmp_path)
     s.write("node.example.org", staging=False)
     resume = s.path.with_suffix(".resume")
-    os.chmod(resume, 0o666)
+    resume.chmod(0o666)
     with pytest.raises(PublicRouteError, match="not a private restart permission"):
         s.read()
