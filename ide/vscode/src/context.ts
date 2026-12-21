@@ -10,6 +10,7 @@
  * tests need no editor.
  */
 
+import * as fs from "node:fs";
 import * as nodePath from "node:path";
 
 export const MAX_SELECTION_CHARS = 40_000;
@@ -197,11 +198,36 @@ function tabUri(input: unknown): UriLike | null {
   return uri && typeof uri.fsPath === "string" ? uri : null;
 }
 
-/** True when `file` is `root` or lies under it, compared as resolved paths. */
+const nativeRealpath: (p: string) => string =
+  typeof fs.realpathSync.native === "function" ? fs.realpathSync.native : fs.realpathSync;
+
+/**
+ * Resolves symlinks (such as macOS `/tmp` -> `/private/tmp`) and on-disk filesystem casing
+ * (case-insensitive APFS) across the deepest existing prefix of `p`, falling back to lexical
+ * resolution for synthetic or not-yet-created path tails.
+ */
+export function canonicalPath(p: string): string {
+  const resolved = nodePath.resolve(p);
+  let current = resolved;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const base = nativeRealpath(current);
+      return tail.length === 0 ? base : nodePath.join(base, ...tail.reverse());
+    } catch {
+      const parent = nodePath.dirname(current);
+      if (parent === current) return resolved;
+      tail.push(nodePath.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** True when `file` is `root` or lies under it, compared as canonical paths. */
 export function pathInside(file: unknown, root: string): boolean {
   if (typeof file !== "string" || file === "" || root === "") return false;
-  const base = nodePath.resolve(root);
-  const target = nodePath.resolve(file);
+  const base = canonicalPath(root);
+  const target = canonicalPath(file);
   return target === base || target.startsWith(base.endsWith(nodePath.sep) ? base : base + nodePath.sep);
 }
 
@@ -213,8 +239,8 @@ export function collectContext(api: EditorApi, root?: string, includeDiagnostics
   let folderId: string | undefined;
   if (root !== undefined) {
     // The TUI supplies a filesystem path. It cannot disambiguate URI schemes or authorities.
-    const wanted = nodePath.resolve(root);
-    const matches = api.workspace.workspaceFolders?.filter(f => nodePath.resolve(f.uri.fsPath) === wanted);
+    const wanted = canonicalPath(root);
+    const matches = api.workspace.workspaceFolders?.filter(f => f.uri.fsPath !== "" && canonicalPath(f.uri.fsPath) === wanted);
     if (matches?.length !== 1) return null;
     folderId = matches[0].uri.toString();
   }
