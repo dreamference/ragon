@@ -111,6 +111,7 @@
 /scripts/qa/                                     @dreamference/quality
 /scripts/qa/hooks_rehearsal.py                   @dreamference/quality @dreamference/messengers
 /scripts/qa/post_build_airgapped_sandbox_network.sh @dreamference/quality
+/scripts/qa/post_build_sandbox_host_sockets.sh   @dreamference/quality
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
