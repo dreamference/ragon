@@ -575,6 +575,7 @@
 /ragon-rs/model-transfer/src/tests.rs            @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_errors.rs     @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_commit.rs     @dreamference/nodes
+/ragon-rs/model-transfer/src/tests_hub_edge.rs   @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_stream.rs     @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_hub_install.rs @dreamference/nodes
 /dreamference/vllm_server/model_gate*.py        @dreamference/nodes @dreamference/models
