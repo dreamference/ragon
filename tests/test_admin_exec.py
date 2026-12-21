@@ -392,6 +392,37 @@ def test_dashboard_summary_reads_the_node(monkeypatch):
     assert {"nodeId", "version", "platform", "airgapped", "disk", "problems"} <= set(out["fields"])
 
 
+@pytest.mark.parametrize(
+    ("text", "enabled"),
+    [
+        pytest.param(None, False, id="absent"),
+        pytest.param("[features]\nnode_join_code = false\n", False, id="off"),
+        pytest.param("[features]\nnode_join_code = true\n", True, id="on"),
+        pytest.param('[features]\nnode_join_code = "true"\n', False, id="string"),
+    ],
+)
+def test_node_join_code_feature_discovery(capsys, text, enabled):
+    config = Path.home() / ".config" / "dreamference" / "config.toml"
+    if text is not None:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(text, encoding="utf-8")
+
+    DreamferenceCLIController.run_cli(["node", "features"])
+    features = json.loads(capsys.readouterr().out)
+    assert features["node_join_code"] is enabled
+
+    summary = AdminRunner.run(
+        {"action": "dashboard.summary", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert summary["fields"]["features"] == features
+
+    join = AdminRunner.run(
+        {"action": "node.join-code", "inputs": {"ttl": "5m"}}, platform="linux", airgapped=False
+    )
+    assert join["greyed"] is True
+    assert (join.get("refused") == "feature_disabled") is (not enabled)
+
+
 def test_main_reads_one_request_and_writes_one_answer():
     sink = io.StringIO()
     code = AdminRunner.main(
