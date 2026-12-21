@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import math
+import re
 from pathlib import Path
 
 
@@ -133,29 +134,64 @@ def test_null_previous_is_unmeasured(tmp_path, capsys):
     assert capsys.readouterr().out.count("UNMEASURED") == 3
 
 
-def _rec313(machine, ttft, steady, conc):
-    return json.dumps(
+def _rec313(machine, ttft, steady, conc, rows=("4096", "32768"), sessions=("1", "4")):
+    """A raw #313 arm: bars as maps; `ttft`/`conc` fill the 32768 and 4 rows, others are 10 and 50."""
+    text = json.dumps(
         {
             "machine_id": machine,
             "prompts_sha256": "abc",
             "date": "d",
             "bars": {
-                "ttft_long_s": {"4096": 10.0, "32768": ttft},
+                "ttft_long_s": {r: (ttft if r == "32768" else 10.0) for r in rows},
                 "steady_tok_s": {"all": steady},
-                "concurrent_tok_s": {"1": 50.0, "4": conc},
+                "concurrent_tok_s": {s: (conc if s == "4" else 50.0) for s in sessions},
             },
         }
     )
+    # a decimal given as text is written into the JSON as the number it spells, digit for digit
+    return re.sub(r'"(\d+\.\d+)"', r"\1", text)
 
 
 def test_313_records_handoff(tmp_path, capsys):
     prev = _write(tmp_path, "p.json", _rec313("m1", 20.0, 100.0, 200.0))
-    cur = _write(tmp_path, "c.json", _rec313("m1", 21.5, 94.0, 199.0))
+    cur = _write(tmp_path, "c.json", _rec313("m1", 22.0, 94.0, 195.0))
     assert WINDOWS.main([prev, cur, "--check"]) == 1
     out = capsys.readouterr().out
     assert "UNMEASURED" not in out
     assert "[row 32768]" in out and "[row 4]" in out
-    assert out.count("FLAG") == 2
+    assert out.count("FLAG") == 2  # 20 -> 22 and 100 -> 94; 200 -> 195 passes
+
+
+def test_313_exact_decimals_on_raw_arm(tmp_path, capsys):
+    prev = _write(tmp_path, "p.json", _rec313("m1", "1.234567890123456", 100, 100))
+    cur = _write(tmp_path, "c.json", _rec313("m1", "1.29629628462962880", 100, 100))
+    assert WINDOWS.main([prev, cur, "--check"]) == 0
+    prev = _write(tmp_path, "p2.json", _rec313("m1", 10, 100, 100))
+    cur = _write(tmp_path, "c2.json", _rec313("m1", 10, "94.999999999999999", 100))
+    assert WINDOWS.main([prev, cur, "--check"]) == 1
+
+
+def test_313_selected_row_missing_is_unmeasured_never_another_row(tmp_path, capsys):
+    prev = _write(tmp_path, "p.json", _rec313("m1", 20.0, 100.0, 200.0))
+    cur = _write(
+        tmp_path, "c.json", _rec313("m1", 20.0, 100.0, 200.0, rows=("4096",), sessions=("1",))
+    )
+    assert WINDOWS.main([prev, cur, "--check"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("UNMEASURED") == 2 and "row 32768 missing in the current" in out
+    assert "row 4 missing in the current" in out and "writing" in out
+
+
+def test_313_selectors_are_applied_to_both_nights(tmp_path, capsys):
+    prev = _write(tmp_path, "p.json", _rec313("m1", 20.0, 100.0, 200.0))
+    cur = _write(tmp_path, "c.json", _rec313("m1", 20.0, 100.0, 200.0))
+    args = [prev, cur, "--prompt-tokens", "4096", "--sessions", "1"]
+    assert WINDOWS.main(args) == 0
+    out = capsys.readouterr().out
+    assert "[row 4096]" in out and "[row 1]" in out and "UNMEASURED" not in out
+    # a row absent on both nights is unmeasured, not swapped for another
+    assert WINDOWS.main([prev, cur, "--prompt-tokens", "8192"]) == 0
+    assert "row 8192 missing in the previous and current" in capsys.readouterr().out
 
 
 def test_313_unmatched_machine_is_unmeasured(tmp_path, capsys):
