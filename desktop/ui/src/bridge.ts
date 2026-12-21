@@ -717,6 +717,8 @@ export const account = {
   available: () => host() !== "web",
   state: () => send<AccountState>({ type: "account/state" }),
   signIn: (mode: FormMode, username: string, password: string) => send<SignInAnswer>({ type: "account/signIn", mode, username, password }),
+  replacePassword: (username: string, password: string, newPassword: string) =>
+    send<SignInAnswer>({ type: "account/replacePassword", username, password, newPassword }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
 };
 

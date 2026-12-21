@@ -787,6 +787,8 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "account/signIn":
         return adminSession.signIn(server, message.mode, message.username, message.password);
+      case "account/replacePassword":
+        return adminSession.signIn(server, "signIn", message.username, message.password, message.newPassword);
       case "account/signOut":
         adminSession.clear();
         return signOut(server, findRagon(resourcesPath()));

@@ -71,6 +71,7 @@ export const ENGLISH: Record<string, string> = {
   EmptyPasswordAsk: "Continue without a password?",
   FieldConfirmPassword: "Confirm password",
   FieldPassword: "Password",
+  FieldNewPassword: "New password",
   FieldUsername: "Username",
   FirstAccountElsewhere: "{0} has no accounts yet. Its first account is made on {0} itself: run ragon in a terminal there, or ragon-admin node user add <name>. Running without sign-in until then.",
   NameTaken: "That username is taken.",
@@ -128,6 +129,7 @@ export function checkForm(mode: FormMode, fields: FormFields): FormCheck {
 export const WRONG_CREDENTIALS = -32001;
 export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
+export const PASSWORD_CHANGE_REQUIRED = -32005;
 
 /** What `account/signIn` resolves with (login.ts `SignInResult`). */
 export type SignInAnswer =

@@ -38,6 +38,7 @@ export type FromView =
    */
   | { type: "account/state" }
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
+  | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
   | { type: "work/target" }
   | { type: "work/airgapped"; thread: string | null }
