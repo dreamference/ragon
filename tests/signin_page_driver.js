@@ -15,6 +15,10 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
   const page = await ctx.newPage();
   const out = { net: [] };
   page.on("response", async (r) => { if (r.url().includes("/api/")) out.net.push(r.request().method() + " " + r.url().replace(env.BASE, "") + " " + r.status() + " " + (await r.text().catch(() => "")).replace(/"(id_token|access_token|refresh_token)":"[^"]*"/g, "\"$1\":\"...\"").slice(0, 300)); });
+  // The session hand-over the page makes once signed in: its status, and whether it carried the very refresh
+  // token the page stored (no token value is printed).
+  page.on("request", (q) => { if (q.method() === "POST" && new URL(q.url()).pathname === "/api/admin/v1/access/session") { try { out.attachSent = q.postDataJSON().refresh_token || ""; } catch (e) { out.attachSent = ""; } } });
+  page.on("response", (r) => { if (r.request().method() === "POST" && new URL(r.url()).pathname === "/api/admin/v1/access/session") out.attachStatus = r.status(); });
   const form = async (create) => {
     await page.fill("#username", env.USER);
     await page.fill("#password", env.PASSWORD);
@@ -98,6 +102,9 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
   out.visible = await visible(page);
   out.message = out.message || (await text(page, "#message")).trim();
   out.storage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)])));
+  const stored = out.storage["ragon.session"] ? JSON.parse(out.storage["ragon.session"]).refresh_token : null;
+  out.attach = { posted: out.attachStatus !== undefined, status: out.attachStatus || 0, carriesStoredRefresh: Boolean(stored) && out.attachSent === stored };
+  delete out.attachSent;
   await browser.close();
   console.log(JSON.stringify(out));
 })().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
