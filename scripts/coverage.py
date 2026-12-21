@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tomllib
+from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final
 
@@ -17,6 +18,7 @@ MUTATION_TOOLS: Final = {"py": MUTMUT, "rust": CARGO_MUTANTS, "ts": "stryker"}
 MUTMUT_EXIT_CODES: Final = "exit_code_by_key"
 CARGO_BASELINE: Final = "Baseline"
 CARGO_MUTANT: Final = "Mutant"
+ISO_DATE_TIME_SEPARATOR: Final = "T"
 STRYKER_SCHEMA_MAJORS: Final = {"1", "2"}
 REGIONS: Final = "regions"
 EQUIVALENT: Final = "equivalent"
@@ -213,16 +215,30 @@ def validate_survivors(mutation: dict, survived: int) -> None:
         raise ValueError("survivors exceeds survived count")
 
 
+def mutmut_cicd_counts(report: dict) -> dict:
+    """Read a complete mutmut CI stats export for the configured source scope."""
+    counts = {
+        "killed": count(report, "killed"),
+        "survived": count(report, "survived") + count(report, "no_tests"),
+        "timeout": count(report, "timeout"),
+    }
+    unscored = {
+        key: count(report, key)
+        for key in ("check_was_interrupted_by_user", "suspicious", "segfault", "skipped")
+    }
+    total = count(report, "total")
+    if sum(counts.values()) + sum(unscored.values()) != total:
+        raise ValueError("mutmut CI stats counts do not match total")
+    incomplete = [key for key, value in unscored.items() if value]
+    if incomplete:
+        raise ValueError(f"incomplete mutmut CI stats: {', '.join(incomplete)}")
+    return {**counts, "mutants": total}
+
+
 def mutation_counts(report: dict, tool: str) -> dict:
     """Read counts from a pre-scoped mutmut 3, cargo-mutants or StrykerJS report."""
     if tool == MUTMUT and MUTMUT_EXIT_CODES not in report:
-        # mutmut export-cicd-stats writes aggregate counts for the selected source.
-        return {
-            "killed": count(report, "killed"),
-            "survived": count(report, "survived") + count(report, "no_tests"),
-            "timeout": count(report, "timeout"),
-            "mutants": count(report, "total"),
-        }
+        return mutmut_cicd_counts(report)
 
     if tool == MUTMUT:
         codes = report[MUTMUT_EXIT_CODES]
@@ -248,6 +264,8 @@ def mutation_counts(report: dict, tool: str) -> dict:
         ]
         if len(outcomes) != sum(code is not None for code in codes.values()):
             raise ValueError("invalid mutmut exit code")
+        if codes and not outcomes:
+            raise ValueError("mutmut report has no recorded outcomes")
     elif tool == CARGO_MUTANTS:
         outcomes = cargo_mutation_outcomes(report)
     else:
@@ -262,6 +280,13 @@ def mutation_counts(report: dict, tool: str) -> dict:
 
 def cargo_mutation_outcomes(report: dict) -> list[str | None]:
     """Read cargo-mutants outcomes.json and require a successful baseline."""
+    end_time = report.get("end_time")
+    if (
+        not isinstance(end_time, str)
+        or ISO_DATE_TIME_SEPARATOR not in end_time
+        or datetime.fromisoformat(end_time).tzinfo is None
+    ):
+        raise ValueError("expected a completed cargo-mutants run with an end_time timestamp")
     records = report["outcomes"]
     if not isinstance(records, list):
         raise ValueError("expected a cargo-mutants outcomes array")
@@ -282,6 +307,14 @@ def cargo_mutation_outcomes(report: dict) -> list[str | None]:
             raise ValueError("invalid cargo-mutants scenario")
     if baseline != ["Success"] or len(outcomes) != count(report, "total_mutants"):
         raise ValueError("expected a completed cargo-mutants run with a successful baseline")
+    for key, outcome in (
+        ("caught", "killed"),
+        ("missed", "survived"),
+        ("timeout", "timeout"),
+        ("unviable", None),
+    ):
+        if key in report and count(report, key) != outcomes.count(outcome):
+            raise ValueError(f"cargo-mutants {key} count does not match outcomes")
     return outcomes
 
 

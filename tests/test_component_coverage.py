@@ -14,6 +14,18 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 FIXTURE: Final = ROOT / "tests/coverage/python_branch.json"
 COMMAND: Final = [sys.executable, str(ROOT / "scripts/coverage.py"), "table", "--python-json"]
 MUTATION_REPORT: Final = ROOT / "tests/coverage/mutation_sample.json"
+CARGO_END_TIME: Final = "2026-01-01T00:00:00.123Z"
+MUTMUT_CICD_REPORT: Final = {
+    "killed": 2,
+    "survived": 1,
+    "no_tests": 2,
+    "timeout": 1,
+    "total": 6,
+    "skipped": 0,
+    "suspicious": 0,
+    "check_was_interrupted_by_user": 0,
+    "segfault": 0,
+}
 
 
 def normalized_run(tmp_path: Path, reports: dict[str, dict]) -> subprocess.CompletedProcess:
@@ -348,6 +360,11 @@ def test_mutation_report_validates_optional_counts_and_duplicate_keys(tmp_path, 
 
 def test_native_reports_normalize_all_three_tools(tmp_path):
     cargo = {
+        "end_time": CARGO_END_TIME,
+        "caught": 1,
+        "missed": 1,
+        "timeout": 1,
+        "unviable": 1,
         "outcomes": [{"scenario": "Baseline", "summary": "Success"}]
         + [
             {"scenario": {"Mutant": {}}, "summary": status}
@@ -390,9 +407,16 @@ def test_native_reports_normalize_all_three_tools(tmp_path):
     [
         ("py:sandbox", {"exit_code_by_key": {"mutant": True}}),
         ("py:sandbox", {"exit_code_by_key": {"mutant": 2}}),
+        ("py:sandbox", {"exit_code_by_key": {"mutant": 35}}),
+        ("py:sandbox", {"exit_code_by_key": {"mutant": -11}}),
+        ("py:sandbox", {"exit_code_by_key": {"mutant": None}}),
         (
             "rust:ragon-airgapped",
-            {"outcomes": [{"scenario": "Baseline", "summary": "Failure"}], "total_mutants": 0},
+            {
+                "end_time": CARGO_END_TIME,
+                "outcomes": [{"scenario": "Baseline", "summary": "Failure"}],
+                "total_mutants": 0,
+            },
         ),
         (
             "ts:desktop-ui:signin",
@@ -409,5 +433,67 @@ def test_native_reports_normalize_all_three_tools(tmp_path):
 )
 def test_native_reports_reject_invalid_or_incomplete_runs(tmp_path, component, native):
     result = normalized_run(tmp_path, {component: native})
+    assert result.returncode == 2
+    assert not result.stdout
+
+
+def test_mutmut_cicd_stats_count_no_tests_as_survivors(tmp_path):
+    normalized = normalized_run(tmp_path, {"py:sandbox": MUTMUT_CICD_REPORT})
+    assert normalized.returncode == 0, normalized.stderr
+    report = tmp_path / "mutation.json"
+    report.write_text(normalized.stdout)
+    output = subprocess.check_output([*COMMAND[:-1], "--mutation-json", report], text=True)
+    assert "py:sandbox\t0\tunknown\tunknown\t3/6 (50.0%)" in output.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "total"),
+    [
+        ("check_was_interrupted_by_user", 1, 7),
+        ("suspicious", 1, 7),
+        ("segfault", 1, 7),
+        ("skipped", 1, 7),
+        ("check_was_interrupted_by_user", True, 6),
+        ("suspicious", "bad", 6),
+        ("segfault", -1, 6),
+        ("skipped", -1, 6),
+        ("total", 7, 7),
+        ("total", 5, 5),
+    ],
+)
+def test_mutmut_cicd_stats_reject_incomplete_or_inconsistent_counts(tmp_path, field, value, total):
+    native = {**MUTMUT_CICD_REPORT, "total": total, field: value}
+    result = normalized_run(tmp_path, {"py:sandbox": native})
+    assert result.returncode == 2
+    assert not result.stdout
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"end_time": None},
+        {"end_time": True},
+        {"end_time": "2026-01-01"},
+        {"end_time": "2026-01-01T00:00:00"},
+        {"end_time": "2026-02-31T00:00:00Z"},
+        {"end_time": CARGO_END_TIME, "caught": 0},
+        {"end_time": CARGO_END_TIME, "missed": 99},
+        {"end_time": CARGO_END_TIME, "timeout": 1},
+        {"end_time": CARGO_END_TIME, "unviable": 1},
+        {"end_time": CARGO_END_TIME, "caught": True},
+        {"end_time": CARGO_END_TIME, "unviable": -1},
+    ],
+)
+def test_cargo_mutants_reject_incomplete_or_inconsistent_runs(tmp_path, fields):
+    native = {
+        "outcomes": [
+            {"scenario": "Baseline", "summary": "Success"},
+            {"scenario": {"Mutant": {}}, "summary": "CaughtMutant"},
+        ],
+        "total_mutants": 1,
+        **fields,
+    }
+    result = normalized_run(tmp_path, {"rust:ragon-airgapped": native})
     assert result.returncode == 2
     assert not result.stdout
