@@ -233,3 +233,89 @@ mod tests {
         let _ = std::fs::remove_file(&outside);
     }
 }
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+
+    fn dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ragon-models-gap-{}-{}", std::process::id(), crate::unique_suffix()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn nothing_staged_nothing_pending_and_rollback_or_commit_do_nothing() {
+        let s = dir();
+        assert!(staged(&s).unwrap().is_empty());
+        assert!(!pending(&s));
+        assert_eq!(rollback(&s).unwrap(), 0, "no journal: nothing to undo");
+        commit(&s).unwrap();
+        commit(&s).unwrap(); // a second commit is not an error
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn rollback_without_a_journal_still_clears_what_was_staged() {
+        let s = dir();
+        std::fs::create_dir_all(s.join(INCOMING).join("clip")).unwrap();
+        std::fs::write(s.join(INCOMING).join("clip/vit.onnx"), b"x").unwrap();
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert!(!s.join(INCOMING).exists());
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn a_journal_that_is_not_json_is_an_error_and_keeps_the_rollback_copies() {
+        let s = dir();
+        std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
+        std::fs::write(s.join(ROLLBACK).join(JOURNAL), b"{not json").unwrap();
+        std::fs::write(s.join(ROLLBACK).join("keep.bin"), b"old").unwrap();
+        assert!(pending(&s));
+        let err = rollback(&s).unwrap_err();
+        assert!(err.contains("not JSON"), "{err}");
+        assert!(s.join(ROLLBACK).join("keep.bin").exists(), "the saved models are not thrown away");
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn rollback_ignores_journal_paths_outside_the_store_and_never_deletes_them() {
+        let s = dir();
+        let outside = s.join("outside.txt");
+        std::fs::write(&outside, b"precious").unwrap();
+        std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
+        let journal_text = r#"{"added":["../outside.txt","/etc/passwd"],"replaced":["../outside.txt"]}"#;
+        std::fs::write(s.join(ROLLBACK).join(JOURNAL), journal_text).unwrap();
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"precious");
+        assert!(!pending(&s), "the journal is cleared once handled");
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn a_journal_missing_its_lists_rolls_back_as_empty() {
+        let s = dir();
+        std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
+        std::fs::write(s.join(ROLLBACK).join(JOURNAL), "{}").unwrap();
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert!(!s.join(ROLLBACK).exists());
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn commit_after_apply_makes_a_second_apply_possible() {
+        let s = dir();
+        std::fs::create_dir_all(s.join(INCOMING).join("whisper")).unwrap();
+        std::fs::write(s.join(INCOMING).join("whisper/small.bin"), b"v1").unwrap();
+        apply(&s, &["whisper/small.bin".to_string()]).unwrap();
+        assert!(apply(&s, &["whisper/small.bin".to_string()]).is_err(), "pending journal blocks it");
+        commit(&s).unwrap();
+        std::fs::create_dir_all(s.join(INCOMING).join("whisper")).unwrap();
+        std::fs::write(s.join(INCOMING).join("whisper/small.bin"), b"v2").unwrap();
+        apply(&s, &["whisper/small.bin".to_string()]).unwrap();
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"v2");
+        assert_eq!(rollback(&s).unwrap(), 1);
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"v1");
+        std::fs::remove_dir_all(s).unwrap();
+    }
+}
