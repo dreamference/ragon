@@ -16,7 +16,7 @@ fn failing(n: usize) -> Vec<Item> {
 
 fn with_round(rounds: u32, at: usize, told: bool) -> State {
     let mut state = State::default();
-    state.commands.insert("make t".into(), CommandState { rounds, at, advice: "use -j1".into(), told });
+    state.commands.insert(ragon_advise::store::slot("make t"), CommandState { rounds, at, advice: "use -j1".into(), told });
     state
 }
 
