@@ -760,6 +760,97 @@ mod tests {
         assert!(String::from_utf8(out).unwrap().contains("-32700"));
     }
 
+    #[test]
+    fn tool_output_json_puts_the_image_first_and_denials_pick_their_message() {
+        let plain = ToolOutput::ok("done").to_json();
+        assert_eq!(plain["isError"], false);
+        assert_eq!(plain["content"].as_array().unwrap().len(), 1);
+        assert_eq!(plain["content"][0]["type"], "text");
+
+        let shot = ToolOutput::image_png("QUJD", "caption").to_json();
+        assert_eq!(shot["isError"], false);
+        assert_eq!(shot["content"][0]["type"], "image");
+        assert_eq!(shot["content"][0]["data"], "QUJD");
+        assert_eq!(shot["content"][0]["mimeType"], "image/png");
+        assert_eq!(shot["content"][1]["text"], "caption");
+
+        let err = ToolOutput::error("boom");
+        assert!(err.is_error && err.image_png.is_none());
+        assert_eq!(err.to_json()["isError"], true);
+
+        let user = ToolOutput::denied(Outcome::Denied(crate::elicit::DenyReason::UserDenied));
+        assert!(user.is_error);
+        assert_eq!(user.text, crate::elicit::DENIED_BY_USER_MESSAGE);
+        let other = ToolOutput::denied(Outcome::Denied(crate::elicit::DenyReason::TimedOut));
+        assert_eq!(other.text, NEEDS_APPROVAL_MESSAGE);
+    }
+
+    #[test]
+    fn handle_edges_default_protocol_version_unknown_method_and_disabled_list() {
+        let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"})).unwrap();
+        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
+        let init = handle(&json!({"id": 2, "method": "initialize", "params": {"protocolVersion": 7}}))
+            .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
+
+        let unknown = handle(&json!({"id": 3, "method": "resources/list"})).unwrap();
+        assert_eq!(unknown["error"]["code"], -32601);
+        assert!(unknown["error"]["message"].as_str().unwrap().contains("resources/list"));
+        let missing = handle(&json!({"id": 4})).unwrap();
+        assert_eq!(missing["error"]["code"], -32601);
+        assert!(handle(&json!({"method": "ping"})).is_none());
+
+        let off = handle_with(
+            &json!({"id": 5, "method": "tools/list"}),
+            &|| Ok(false),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(off["result"]["tools"].as_array().unwrap().len(), 0);
+        let call = handle_with(
+            &json!({"id": 6, "method": "tools/call", "params": {"name": "anything"}}),
+            &|| Ok(false),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(call["error"]["code"], -32602);
+        let ping_ignores_flag = handle_with(
+            &json!({"id": 7, "method": "ping"}),
+            &|| Err(io::Error::other("unreadable")),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(ping_ignores_flag["result"], json!({}));
+    }
+
+    #[test]
+    fn a_shared_writer_keeps_the_first_write_error_and_reports_it_once() {
+        struct Broken(io::ErrorKind);
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(self.0, "pipe gone"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let writer = SharedWriter::new(Broken(io::ErrorKind::BrokenPipe));
+        assert!(writer.take_error().is_ok());
+        assert_eq!(
+            writer.write_message(&json!({"a": 1})).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert!(writer.write_message(&json!({"a": 2})).is_err());
+        assert_eq!(writer.take_error().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert!(writer.take_error().is_ok());
+
+        let fine = SharedWriter::new(Vec::new());
+        fine.write_message(&json!({"x": 1})).unwrap();
+        assert_eq!(fine.output.lock().unwrap().as_slice(), b"{\"x\":1}\n");
+        assert!(fine.take_error().is_ok());
+    }
+
+
     #[cfg(unix)]
     mod unix_elicitation_tests {
         use super::*;
