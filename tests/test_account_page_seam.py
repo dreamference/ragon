@@ -33,7 +33,11 @@ NODE = shutil.which("node")
 
 
 def run_page(
-    answers: dict, kind: str, click: str | None = None, remove_row: int | None = None
+    answers: dict,
+    kind: str,
+    click: str | None = None,
+    remove_row: int | None = None,
+    click_rows: list | None = None,
 ) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
@@ -41,6 +45,7 @@ def run_page(
         "kind": kind,
         "click": click,
         "removeRow": remove_row,
+        "clickRows": click_rows,
     }
     out = subprocess.run(
         [NODE, str(Path(__file__).parent / "account_page_harness.js")],
@@ -100,3 +105,39 @@ def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, s
 def test_a_name_that_cannot_be_revoked_from_the_page_is_not_minted():
     assert not KEY_NAME.match(".") and not KEY_NAME.match("..")
     assert KEY_NAME.match("a.b") and KEY_NAME.match(".hidden") and KEY_NAME.match("ci-1_x")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_legacy_dot_only_key_names_are_revoked_one_by_one_from_the_page():
+    """Audit row 21: each legacy dot-only key is revoked from its own Account button."""
+    names = [".", "..", "...", "a.b"]
+    path = {".": "~1", "..": "~2", "...": "...", "a.b": "a.b"}
+    answers = {"GET " + V1: {"username": "t-alice", "role": "user"}}
+    for i, name in enumerate(names):
+        live = names[i:]
+        answers["GET " + V1 + "/keys"] = {
+            "keys": [{"name": n, "created": 1, "last_use": 0} for n in live]
+        }
+        answers["DELETE " + V1 + "/keys/" + path[name]] = {"changed": True}
+        page = run_page(answers, "signal", click_rows=[["keys", 0]])
+        assert [r[0] for r in page["keys"]] == live
+        assert page["disabled"] == [False] * len(live)
+        deletes = [
+            (s["path"], s["headers"]["Admin-Confirm-Target"])
+            for s in page["sent"]
+            if s["method"] == "DELETE"
+        ]
+        assert deletes == [(V1 + "/keys/" + path[name], name)]
+
+
+def test_the_service_revokes_legacy_dot_only_names_the_page_names(oauth, store, users):  # noqa: F811
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    for name in (".", "..", "..."):
+        store.mint_key("t-alice", name)
+    for name in (".", "..", "..."):
+        assert call(oauth, "DELETE", "/ragon/v1/users/me/keys/" + name, token) == (
+            200,
+            {},
+            {"revoked": 1},
+        )
+    assert call(oauth, "GET", "/ragon/v1/users/me/keys", token)[2] == {"keys": []}

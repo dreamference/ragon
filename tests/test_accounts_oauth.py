@@ -1312,3 +1312,15 @@ def test_remembered_browser_uses_the_listed_revocable_password_session(oauth, st
     )
     assert oauth.handle("POST", "/oauth/browser/session", headers, b"")[0] == 401
     assert store.sessions(user["user_id"]) == []
+
+
+def test_dot_only_key_names_are_refused_at_mint_and_dotted_names_revoke(oauth, users):
+    """Audit row 21: a name of only dots cannot be revoked from the page (dot segments), so it is never minted."""
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    for bad in (".", "..", "..."):
+        status, _, body = call(oauth, "POST", KEYS, token, {"name": bad})
+        assert (status, body["error"]["code"]) == (400, "invalid_request")
+    assert call(oauth, "GET", KEYS, token)[2] == {"keys": []}
+    for good in ("a.b", ".hidden", "v1.."):
+        assert call(oauth, "POST", KEYS, token, {"name": good})[0] == 200
+        assert call(oauth, "DELETE", KEYS + "/" + good, token) == (200, {}, {"revoked": 1})
