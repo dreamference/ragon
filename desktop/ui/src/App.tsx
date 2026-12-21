@@ -3712,7 +3712,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
             onOpen={(id) => void openThread(id)} onStop={(id) => {
               const active = state.threads[id]?.activeTurnId;
-              if (active) client.request("turn/interrupt", { threadId: id, turnId: active }).catch(notice);
+              if (active) interruptTurn(client, dispatch, id, active).catch(notice);
               else notice("Open the subagent to stop it: this window has not seen its turn start.");
             }} onClose={() => setAgentsHidden(true)} />
         ) : null}

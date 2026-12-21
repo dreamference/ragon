@@ -539,6 +539,7 @@ export function reduce(state: WorkState, action: Action): WorkState {
       return onNotification(state, action.notification);
     case "advisorProgress": {
       const { threadId, turnId, runId, text } = action.progress;
+      if (!text.trim()) return state;
       return withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
         if (turn.advisorInterrupted || turn.advisor?.some((entry) => entry.id === runId && entry.complete)) return turn;
         const advisor = turn.advisor?.filter((entry) => entry.id !== runId) ?? [];
