@@ -965,3 +965,16 @@ def test_advisor_mode_says_a_rows_earlier_words_without_waiting_for_a_review_car
     assert acting["prior"] is True
     assert "prior" not in advisor
     assert advisor["before"] == acting["before"] and advisor["before"]
+
+
+def test_advisor_mode_keeps_every_step_of_a_row_but_the_wait_for_a_review_card():
+    # Row 69's box asks which node first; the driver answers with the name in both modes
+    # (askq 1221-112322 lost that answer and the row failed 0/10 on both surfaces).
+    acting = {(c["id"], c["variant"]): c for c in commands(load_cases(), seed_values(), "acting")}
+    advisor = commands(load_cases(), seed_values(), "advisor")
+    assert any(c["id"] == "69" and c.get("answer") for c in advisor)
+    for command in advisor:
+        same = next(c for (row, _), c in acting.items() if row == command["id"])
+        assert {k: v for k, v in command.items() if k not in ("variant",)} == {
+            k: v for k, v in same.items() if k not in ("variant", "prior")
+        }, command["id"]
