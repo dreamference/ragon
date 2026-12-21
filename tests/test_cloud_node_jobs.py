@@ -819,3 +819,21 @@ def test_the_node_runner_refuses_an_id_or_branch_with_a_trailing_newline(tmp_pat
     for over in ({"task_id": "task_b\n"}, {"branch": "main\n"}):
         assert jobs.run(job(**over), lambda doc: True).status == "failed"
     assert runner.calls == [] and spaces.made == []
+
+
+def test_remove_owned_folder_uses_onerror_before_python_312(tmp_path, monkeypatch):
+    import shutil
+    import sys
+
+    import pytest
+
+    seen = {}
+    monkeypatch.setattr(sys, "version_info", (3, 11, 9, "final", 0))
+    monkeypatch.setattr(shutil, "rmtree", lambda folder, **kw: seen.update(kw))
+    folder = tmp_path / "t"
+    folder.mkdir()
+    Isolation.remove_owned_folder(folder, folder.lstat())
+    assert "onerror" in seen and "onexc" not in seen
+    error = PermissionError("denied")
+    with pytest.raises(PermissionError):
+        seen["onerror"](print, str(folder), (PermissionError, error, None))

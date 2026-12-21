@@ -92,7 +92,15 @@ class Isolation:
         """Remove a task directory only while its filesystem identity still matches."""
         with contextlib.suppress(FileNotFoundError):
             if os.path.samestat(folder.lstat(), identity):
-                shutil.rmtree(folder, onexc=cls._clear_readonly)
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(folder, onexc=cls._clear_readonly)
+                else:
+                    shutil.rmtree(
+                        folder,
+                        onerror=lambda func, target, info: cls._clear_readonly(
+                            func, target, info[1]
+                        ),
+                    )
 
     def release(self, space: Space) -> None:
         """Remove the space's folders and its namespace."""
