@@ -1,0 +1,61 @@
+// The real `ragon` launcher for tests that must not use a stand-in: `RAGON_REAL_BIN`, else the
+// `ragon` on PATH. Where neither exists the test is skipped, except where `RAGON_REQUIRE_REAL=1`
+// is set: there a missing launcher FAILS the run. The Linux desktop job of release-build.yml sets it
+// for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
+// elsewhere (windows, mac, windows-qa) these tests can still skip. Not a test itself.
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/** Whether this run must have the real launcher (opt-in; the Linux desktop job of release-build.yml sets it for the air-gap test only). */
+export const requireReal = (): boolean => process.env.RAGON_REQUIRE_REAL === "1";
+
+/** The real launcher's path, or null when there is none and the run does not require one. */
+export function realRagon(): string | null {
+  const named = process.env.RAGON_REAL_BIN?.trim();
+  let found: string | null = null;
+  if (named && fs.existsSync(named)) found = named;
+  else if (!named) {
+    const names = process.platform === "win32" ? ["ragon.exe", "ragon.cmd"] : ["ragon"];
+    for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+      const hit = names.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
+      if (hit) {
+        found = hit;
+        break;
+      }
+    }
+  }
+  if (!found && requireReal()) throw new Error("RAGON_REQUIRE_REAL=1 but no real ragon was found (RAGON_REAL_BIN or PATH)");
+  return found;
+}
+
+/** The real launcher's version line; shows in a failing run which build was tested. */
+export function realVersion(ragon: string): string {
+  return execFileSync(ragon, ["--version"], { encoding: "utf8", timeout: 10_000, shell: process.platform === "win32" }).trim();
+}
+
+/**
+ * Runs `body` with the process's environment isolated from this machine's own Ragon settings (a
+ * scratch HOME and CODEX_HOME, no level or config path set), as the launcher would see a fresh user.
+ */
+export async function withCleanHome<T>(body: (home: string) => Promise<T>): Promise<T> {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-real-")));
+  const names = ["HOME", "USERPROFILE", "CODEX_HOME", "DREAMFERENCE_RAGON_AIRGAPPED", "DREAMFERENCE_CONFIG_PATH", "DREAMFERENCE_RAGON_NODE"];
+  const saved = names.map((name) => [name, process.env[name]] as const);
+  try {
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    process.env.CODEX_HOME = path.join(home, ".ragon");
+    fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
+    for (const name of names.slice(3)) delete process.env[name];
+    return await body(home);
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}

@@ -173,7 +173,11 @@ mod tests {
     /// vectors, and a colour query ranks the image of that colour first.
     #[test]
     fn the_real_model_embeds_and_ranks_colours() {
-        let Ok(dir) = std::env::var("RAGON_SIGLIP_TEST_MODEL_DIR") else { return };
+        let Ok(dir) = std::env::var("RAGON_SIGLIP_TEST_MODEL_DIR") else {
+            // A release-gate run (RAGON_RELEASE_GATE=1) must have the model: fail, never report ok unrun.
+            assert!(std::env::var("RAGON_RELEASE_GATE").map_or(true, |v| v != "1"), "RAGON_RELEASE_GATE=1 but RAGON_SIGLIP_TEST_MODEL_DIR is unset");
+            return;
+        };
         let embedder = OnnxEmbedder::load(Path::new(&dir), false).unwrap();
         assert_eq!(embedder.device, Device::Cpu);
         let texts = embedder.embed_texts(&["a red square".into(), "a blue square".into()]).unwrap();

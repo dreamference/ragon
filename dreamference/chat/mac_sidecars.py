@@ -12,13 +12,16 @@ import os
 import plistlib
 import secrets
 import stat
+import subprocess
 import sys
 import tempfile
+import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 from xml.parsers.expat import ExpatError
 
-from dreamference.chat import searxng_macos, speech_native
+from dreamference.chat import image_search_service, searxng_macos, speech_native
 from dreamference.chat.mac_cap_error import CapError
 from dreamference.chat.mac_platform_caps import (
     DARWIN,
@@ -50,6 +53,10 @@ __all__ = [
 
 IMAGES_LABEL: Final[str] = "ai.dreamference.ragon.images"
 IMAGES_PORT: Final[int] = 9100
+SECRET_NAME: Final[str] = "secret"
+LOOPBACK_HOST: Final[str] = "127.0.0.1"
+HTTP_OK: Final[int] = 200
+HTTP_REDIRECT: Final[int] = 300
 LAUNCH_DAEMONS: Final[Path] = Path("/Library/LaunchDaemons")
 DATA_ROOT: Final[Path] = Path("/Library/Application Support/Ragon")
 LOG_DIR: Final[Path] = Path("/Library/Logs/Ragon")
@@ -58,6 +65,119 @@ UNINSTALL_COMMAND: Final[str] = "uninstall"
 COMMANDS: Final[tuple[str, ...]] = ("install", UNINSTALL_COMMAND, STATUS_COMMAND)
 ENTRY_OPTION: Final[str] = "--entry"
 RUNNING_MARKER: Final[str] = "running"
+
+
+def images_store(model_dir: str) -> Path:
+    """The image-search daemon's own folder, a sibling of its model folder."""
+    return Path(model_dir).parent / "images-data"
+
+
+def _client_secret() -> str:
+    """Provision the client copy under the invoking account before configuring launchd."""
+    from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+
+    sudo_uid = os.environ.get("SUDO_UID")
+    if os.geteuid() == 0 and sudo_uid is not None:
+        import pwd
+
+        try:
+            account = pwd.getpwuid(int(sudo_uid))
+        except KeyError as exc:
+            raise ValueError("the invoking account could not be resolved") from exc
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "from dreamference.chat.image_search_sidecar import ImageSearchSidecar; "
+                "import sys; sys.stdout.write(ImageSearchSidecar.secret() or '')",
+            ],
+            user=account.pw_uid,
+            group=account.pw_gid,
+            extra_groups=[],
+            env={"HOME": account.pw_dir},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        value = result.stdout if result.returncode == 0 else None
+    else:
+        value = ImageSearchSidecar.secret()
+    if not value:
+        raise ValueError("could not provision the image search client secret")
+    return value
+
+
+def _chown_role(fd: int) -> None:
+    """Hand the opened child to the role account when running as the installer."""
+    if os.geteuid() == 0:
+        import pwd
+
+        os.fchown(fd, pwd.getpwnam(speech_native.ROLE_ACCOUNT).pw_uid, -1)
+
+
+def _prepare_images(store: Path, client_secret: str | None, chown: Callable[[int], None]) -> None:
+    """Keep the provisioning directory installer-owned and only hand its children to the daemon."""
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    parent = os.open(store, directory)
+    try:
+        # Earlier installs handed this directory to the daemon. Reclaim it before accessing children.
+        if os.fstat(parent).st_uid != os.geteuid():
+            os.fchown(parent, os.geteuid(), -1)
+        os.fchmod(parent, 0o711)
+        (store / "data").mkdir(mode=0o700, exist_ok=True)
+        data = os.open("data", directory, dir_fd=parent)
+        try:
+            os.fchmod(data, 0o700)
+            chown(data)
+        finally:
+            os.close(data)
+        _install_image_secret(store, client_secret, chown)
+    finally:
+        os.close(parent)
+
+
+def _install_image_secret(
+    store: Path, client_secret: str | None, chown: Callable[[int], None]
+) -> None:
+    """Publish a complete role-owned file from the protected provisioning directory."""
+    path = store / SECRET_NAME
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("the image search secret must be a regular file with one link")
+        if not client_secret:
+            client_secret = _read_config(path).decode().strip()
+    with tempfile.NamedTemporaryFile(dir=store, delete=False) as staged:
+        temporary = Path(staged.name)
+        try:
+            staged.write((client_secret or secrets.token_urlsafe(32)).encode())
+            staged.flush()
+            chown(staged.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _answers(port: int) -> bool:
+    """True when the loopback `port` answers its health route with a 2xx status."""
+    url = f"http://127.0.0.1:{port}{image_search_service.HEALTH_PATH}"
+    try:
+        with urllib.request.urlopen(url, timeout=3) as reply:
+            return HTTP_OK <= reply.status < HTTP_REDIRECT
+    except OSError:  # an HTTPError (a 403 or 503 health) is an OSError too: not healthy
+        return False
+
+
+def _images_health(text: str, probe: Callable[[int], bool] | None) -> str:
+    """`text`, or `degraded` when either port of the one Image-search daemon is silent."""
+    check = probe or _answers
+    dead = [p for p in (IMAGES_PORT, image_search_service.SERVICE_PORT) if not check(p)]
+    return f"degraded (port {', '.join(map(str, dead))} not answering)" if dead else text
 
 
 def _label(name: str) -> str:
@@ -94,7 +214,17 @@ def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: 
                 "dreamference.chat.siglip_onnx_server",
                 "--model-dir",
                 model_dir,
+                "--image-search-port",
+                str(image_search_service.SERVICE_PORT),
             ],
+            "EnvironmentVariables": {
+                image_search_service.SIGLIP_URL_ENV: f"http://127.0.0.1:{IMAGES_PORT}",
+                image_search_service.SEARXNG_URL_ENV: f"http://127.0.0.1:{searxng_macos.PORT}",
+                image_search_service.DATA_DIR_ENV: str(images_store(model_dir) / "data"),
+                # The secret stays in a file the role account owns, out of the plist.
+                image_search_service.SECRET_FILE_ENV: str(images_store(model_dir) / SECRET_NAME),
+                image_search_service.BIND_HOST_ENV: LOOPBACK_HOST,
+            },
             "RunAtLoad": True,
             "KeepAlive": True,
             "ThrottleInterval": searxng_macos.THROTTLE_SECONDS,
@@ -205,6 +335,8 @@ class MacSidecars:
         data_root: Path = DATA_ROOT,
         log_dir: Path = LOG_DIR,
         names: tuple[str, ...] = SIDECAR_NAMES,
+        client_secret: str | None = None,
+        chown: Callable[[int], None] = _chown_role,
     ) -> dict[str, bool]:
         """Writes and bootstraps the named daemons (needs root).
 
@@ -216,6 +348,8 @@ class MacSidecars:
         documents = cls.plists(layout, caps, data_root, log_dir)
         if SEARXNG in names:
             _prepare_search(data_root / "searxng")
+        if IMAGES in names:
+            _prepare_images(images_store(str(data_root / "images")), client_secret, chown)
         log_dir.mkdir(parents=True, exist_ok=True)
         launch_daemons.mkdir(parents=True, exist_ok=True)
         results: dict[str, bool] = {}
@@ -262,7 +396,11 @@ class MacSidecars:
 
     @classmethod
     def status_lines(
-        cls, run: Runner, caps: PlatformCaps | None = None, only: str | None = None
+        cls,
+        run: Runner,
+        caps: PlatformCaps | None = None,
+        only: str | None = None,
+        probe: Callable[[int], bool] | None = None,
     ) -> list[str]:
         """The `ragon node status` lines, one per daemon plus the cap total.
 
@@ -279,6 +417,7 @@ class MacSidecars:
                 text = "absent"
             elif state.running:
                 text = f"running (pid {state.pid})" if state.pid else "running"
+                text = _images_health(text, probe) if name == IMAGES else text
             else:
                 text = "stopped"
             if state.loaded and state.last_exit not in (None, 0):
@@ -313,7 +452,13 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
         return 2
     try:
         results = MacSidecars.install(
-            Layout(Path(bundle)), caps, run, LAUNCH_DAEMONS, DATA_ROOT, LOG_DIR
+            Layout(Path(bundle)),
+            caps,
+            run,
+            LAUNCH_DAEMONS,
+            DATA_ROOT,
+            LOG_DIR,
+            client_secret=_client_secret(),
         )
     except (searxng_macos.LayoutError, ValueError, OSError) as exc:
         _err(f"refused: {exc}")

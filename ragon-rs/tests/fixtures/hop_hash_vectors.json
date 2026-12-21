@@ -1,0 +1,36 @@
+{
+ "about": "ih = sha256(canonical) over the request a primary signs for a member hop; canonical text written by hand, not produced by either implementation",
+ "vectors": [
+  {
+   "action": "adapter.install",
+   "inputs": {
+    "node": "22222222-2222-4222-8222-222222222222"
+   },
+   "canonical": "{\"action\":\"adapter.install\",\"inputs\":{\"node\":\"22222222-2222-4222-8222-222222222222\"}}",
+   "ih": "bbfe956e0d593ace53804954060a5a11cedc06e13ded8a91c60dc86d6b0ba62d"
+  },
+  {
+   "action": "adapter.list",
+   "inputs": {
+    "b": 1,
+    "a": [
+     true,
+     null,
+     "é/ "
+    ],
+    "c": {
+     "z": 0,
+     "y": "\"q\"\n"
+    }
+   },
+   "canonical": "{\"action\":\"adapter.list\",\"inputs\":{\"a\":[true,null,\"é/ \"],\"b\":1,\"c\":{\"y\":\"\\\"q\\\"\\n\",\"z\":0}}}",
+   "ih": "e1a77ae0405fd5efb35a0849a00678b2d26a958c1626a9c9fe3b3407e1fafd96"
+  },
+  {
+   "action": "adapter.remove",
+   "inputs": {},
+   "canonical": "{\"action\":\"adapter.remove\",\"inputs\":{}}",
+   "ih": "d7073b05480871055b5855409fb24dd26b2a24521805ac5fb5e80d06004aa8cf"
+  }
+ ]
+}

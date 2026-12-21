@@ -8,7 +8,7 @@ workflow text, tested against stand-ins; the real run is a later box row (below)
 - **CI:** `.github/workflows/forge-mac.yml` (by hand and from a release, never on a pull request)
   builds twice and compares the sums (`reproduce.sh`), runs upstream's `make test-sqlite`
   (`test_upstream.sh`), lints the LaunchDaemon plists, then signs and notarises (`sign.sh`) when
-  the release asks and all six Apple secrets are set (`signing_gate.sh`, as `mac-preview.yml`).
+  the release asks and all six Apple secrets are set (`scripts/macos/signing_gate.sh`, as `mac-preview.yml`).
 - **Daemons:** `ai.dreamference.ragon-forge.plist` (role account `_ragon`, restart rule, 1 GiB
   resident-size limit, loopback only through the forge's own `app.ini`) and
   `ai.dreamference.ragon-forge-backup.plist` (06:30 nightly), rendered and loaded by
