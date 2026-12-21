@@ -606,6 +606,9 @@ enum Local {
     RepoConfirm { action: RefusedAction, thread: String, confirm: String, repo: RepoName, notified: bool },
 }
 
+/// A request to the primary's pairing route, authenticated with a messenger binding.
+pub type NodePairRequest = Box<dyn Fn(String, Value) -> futures::future::BoxFuture<'static, Result<Value, String>> + Send + Sync>;
+
 struct NodePairPrompt {
     request: String,
     chat: String,
@@ -643,6 +646,7 @@ pub struct Hub {
     /// Pending Mini App launch-pair request ids already prompted to Telegram.
     seen_pairs: HashSet<String>,
     node_pair_prompts: HashMap<String, NodePairPrompt>,
+    node_pair_request: Option<NodePairRequest>,
     /// 2-second cache of `/api/repos/current` per chat key, refreshed on Switched / RepoOff notices.
     current_repo_cache: HashMap<String, (Instant, Option<RepoName>)>,
     /// Threads this connection is subscribed to (started or resumed since it was made).
@@ -727,6 +731,7 @@ impl Hub {
             closed: std::collections::VecDeque::new(),
             seen_pairs: HashSet::new(),
             node_pair_prompts: HashMap::new(),
+            node_pair_request: None,
             current_repo_cache: HashMap::new(),
             subscribed: HashSet::new(),
             airgap,
@@ -760,6 +765,13 @@ impl Hub {
         crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).is_some_and(|binding| binding.username == owner)
     }
 
+    /// Enables account-bound pairing requests over the accounts proxy, independently of Ask.
+    #[must_use]
+    pub fn with_node_pairing(mut self, request: NodePairRequest) -> Self {
+        self.node_pair_request = Some(request);
+        self
+    }
+
     /// The link a chat's messages go through: its user's, when the chat is bound, else (without
     /// accounts) the node's. With accounts an unbound chat gets a link that is already closed: its
     /// requests fail, and it never rides on the owner's.
@@ -767,12 +779,8 @@ impl Hub {
         let Some(factory) = &self.factory else { return self.agent.clone() };
         let bindings = crate::bindings::Bindings::load(&self.config.dir);
         let Some(binding) = bindings.for_chat(base_of(chat)) else { return AgentHandle::channel().0 };
-        self.agent_for_key(factory, &binding.key)
-    }
-
-    fn agent_for_key(&self, factory: &dyn Fn(&str) -> AgentHandle, key: &str) -> AgentHandle {
         let mut agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        agents.entry(key.to_string()).or_insert_with(|| factory(key)).clone()
+        agents.entry(binding.key.clone()).or_insert_with(|| factory(&binding.key)).clone()
     }
 
     /// The link of the chat that owns `thread`.
@@ -2008,9 +2016,7 @@ impl Hub {
 
     /// Polls the primary as each live messenger binding and forwards its pending requests.
     pub async fn push_node_pairs(&mut self) {
-        use ragon_web_server::account::PAIRING_MESSENGER_PATH;
-
-        let Some(factory) = &self.factory else { return };
+        let Some(request) = &self.node_pair_request else { return };
         if (self.airgap)() {
             return;
         }
@@ -2033,8 +2039,7 @@ impl Hub {
                     continue;
                 }
                 let body = json!({ "kind": kind, "identity": identity });
-                let agent = self.agent_for_key(factory.as_ref(), &binding.key);
-                let result = agent.web(PAIRING_MESSENGER_PATH, Some(body)).await;
+                let result = request(binding.key.clone(), body).await;
                 let requests = result.as_ref().ok().and_then(|value| value.get("requests")).and_then(Value::as_array);
                 let Some(requests) = requests else { continue };
                 self.node_pair_prompts.retain(|nonce, prompt| {
@@ -2073,8 +2078,6 @@ impl Hub {
     }
 
     async fn answer_node_pair(&mut self, chat: &str, identity: &str, nonce: &str, choice: usize) {
-        use ragon_web_server::account::PAIRING_MESSENGER_PATH;
-
         if (self.airgap)() || choice != 0 {
             return;
         }
@@ -2087,11 +2090,11 @@ impl Hub {
         if !bindings.get(kind, identity).is_some_and(|binding| binding.chat == chat && binding.key == prompt.key) {
             return;
         }
-        let Some(factory) = &self.factory else { return };
+        let Some(request) = &self.node_pair_request else { return };
         let body = json!({ "kind": kind, "identity": identity, "id": prompt.request });
         let key = prompt.key.clone();
         prompt.answered = true;
-        let result = self.agent_for_key(factory.as_ref(), &key).web(PAIRING_MESSENGER_PATH, Some(body)).await;
+        let result = request(key, body).await;
         let outcome = if result.is_ok_and(|value| value["status"] == "approved") {
             "Node pairing approved."
         } else {

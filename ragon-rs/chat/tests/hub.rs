@@ -1613,7 +1613,6 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
 #[tokio::test]
 async fn node_pairing_routes_only_the_prompted_request_from_its_bound_sender() {
     use ragon_chat::bindings::{Binding, Bindings};
-    use ragon_web_server::account::PAIRING_MESSENGER_PATH;
 
     let dir = scratch("node-pair-message");
     let chat = "telegram:701";
@@ -1622,15 +1621,13 @@ async fn node_pairing_routes_only_the_prompted_request_from_its_bound_sender() {
         username: "fixture-admin".into(), key: "fixture-key".into(), chat: chat.into(),
     });
     bindings.save(&dir).unwrap();
-    let (agent, mut commands) = AgentHandle::channel();
     let enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let switch = enabled.clone();
     let decisions = Arc::new(Mutex::new(Vec::new()));
     let recorded = decisions.clone();
-    let server = tokio::spawn(async move {
-        while let Some(AgentCommand::Web { path, body, reply }) = commands.recv().await {
-            assert_eq!(path, PAIRING_MESSENGER_PATH);
-            let body = body.unwrap();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |key, body| {
+            assert_eq!(key, "fixture-key");
             assert_eq!(body["kind"], "telegram");
             assert_eq!(body["identity"], "701");
             let result = if !switch.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1644,13 +1641,7 @@ async fn node_pairing_routes_only_the_prompted_request_from_its_bound_sender() {
                     {"id": "request-b", "node_id": "node-b", "code": "654 321"}
                 ] }))
             };
-            let _ = reply.send(result);
-        }
-    });
-    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
-        .with_user_links(Box::new(move |key| {
-            assert_eq!(key, "fixture-key");
-            agent.clone()
+            Box::pin(async move { result })
         }));
     let (output, mut notices) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", output);
@@ -1689,6 +1680,5 @@ async fn node_pairing_routes_only_the_prompted_request_from_its_bound_sender() {
     );
     assert!(notices.try_recv().is_err());
     drop(hub);
-    server.await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
