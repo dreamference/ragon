@@ -105,6 +105,11 @@ impl Emergency for AdminCommand {
                 .args(["node", "emergency", verb, "--json"])
                 .current_dir(&home)
                 .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                // A passphrase or code with a non-ASCII letter must reach the Python side unchanged
+                // on a node whose console code page is not UTF-8.
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8")
                 .kill_on_drop(true)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -290,6 +295,36 @@ async fn change(server: Arc<Server>, request: Request, verb: &'static str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_command_runs_with_the_nodes_home_and_utf8_text_like_every_admin_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("ragon-emergency-env-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&home).unwrap();
+        let stub = home.join("stub.sh");
+        std::fs::write(
+            &stub,
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"utf8\":\"%s\",\"io\":\"%s\",\"profile\":\"%s\"}' \"$PYTHONUTF8\" \"$PYTHONIOENCODING\" \"$USERPROFILE\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = AdminCommand { home: home.clone(), executable: stub };
+        let mut seen = None;
+        // The stub was just written: a fork elsewhere may briefly hold it busy.
+        for _ in 0..50 {
+            seen = command.call("status", json!({})).await;
+            if seen.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(
+            seen,
+            Some(json!({ "utf8": "1", "io": "utf-8", "profile": home.to_string_lossy() }))
+        );
+    }
 
     #[test]
     fn a_body_holds_only_the_code_and_for_promote_the_passphrase() {

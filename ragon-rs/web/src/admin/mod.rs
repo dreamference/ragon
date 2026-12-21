@@ -1065,6 +1065,34 @@ impl Drop for AskRunning<'_> {
     }
 }
 
+/// The change locks one request holds: let go when the request ends or is dropped before it handed them to a job.
+struct HeldLocks<'a> {
+    admin: &'a Admin,
+    nodes: &'a [String],
+    held: std::sync::atomic::AtomicBool,
+}
+
+impl HeldLocks<'_> {
+    fn let_go(&self) {
+        if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let mut state = self.admin.state();
+            for each in self.nodes {
+                state.release(each, None);
+            }
+        }
+    }
+
+    fn keep(&self) {
+        self.held.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for HeldLocks<'_> {
+    fn drop(&mut self) {
+        self.let_go();
+    }
+}
+
 /// Gives back a v1 memory claim that never got its answer when the request ends (also when its
 /// connection drops mid-run); the durable phase then answers an identical retry.
 struct UnansweredNonce<'a> {
@@ -3555,12 +3583,9 @@ async fn run(
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
     }
-    let release = || {
-        let mut state = admin.state();
-        for each in &locked {
-            state.release(each, None);
-        }
-    };
+    // A request dropped mid-run (its caller gave up or the connection closed) must not keep the lock.
+    let held = HeldLocks { admin, nodes: &locked, held: std::sync::atomic::AtomicBool::new(true) };
+    let release = || held.let_go();
     // On disk before anything is handed to the runner: this key (and, for the box, this ticket) may have run.
     let ticket_key = ask.as_ref().map(|(id, _)| ticket_digest(&caller.user_id, id));
     let mut ticket_inserted = false;
@@ -3650,6 +3675,8 @@ async fn run(
                 release();
             } else {
                 admin.state().bind_group(&locked, &job);
+                // A job holds it now; the job's end lets it go.
+                held.keep();
             }
             if let Some((id, _)) = &ask {
                 admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Job { job: job.clone() });
