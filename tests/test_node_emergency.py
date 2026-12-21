@@ -504,6 +504,6 @@ def test_the_page_keeps_the_promote_result_and_disables_its_forms(tmp_path):
     assert page["requests"] == ["GET /api/emergency", "POST /api/emergency/promote"]
 
 
-@pytest.mark.parametrize("port", ["²", "٣", "８０８０"])
+@pytest.mark.parametrize("port", ["²", "٣", "\uff18\uff10\uff18\uff10"])
 def test_a_primary_url_with_a_non_ascii_port_is_refused_not_a_crash(port):
     assert parse_primary_url(f"https://primary.lan:{port}") is None

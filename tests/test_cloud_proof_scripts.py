@@ -149,7 +149,7 @@ def _fake_ssh(tmp_path, failing):
     ssh = bin_dir / "ssh"
     ssh.write_text(
         '#!/bin/bash\ncase "$*" in *"is-active"*) echo inactive; exit 3 ;; '
-        f'*{failing}*) exit 1 ;; esac\nexit 0\n'
+        f"*{failing}*) exit 1 ;; esac\nexit 0\n"
     )
     ssh.chmod(0o755)
     return bin_dir
@@ -160,7 +160,10 @@ def test_t16_cleanup_fails_when_the_environment_was_not_removed(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     (out / "state.env").write_text("T16_ENV=env_1\n")
-    env = {"PATH": f"{_fake_ssh(tmp_path, '*environments*remove')}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    env = {
+        "PATH": f"{_fake_ssh(tmp_path, '*environments*remove')}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+    }
     done = subprocess.run(
         ["bash", str(T16), "--primary", NODES[0], "--secondary", NODES[1], "--phase", "cleanup",
          "--out", str(out)],

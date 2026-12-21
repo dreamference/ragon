@@ -34,7 +34,9 @@ def test_a_setup_rerun_redeploys_the_box_with_the_hooks_name(monkeypatch):
 def test_a_setup_rerun_restarts_the_tunnel_with_the_hooks_forward(monkeypatch):
     seen = []
     monkeypatch.setattr(
-        RemoteTunnel, "install", classmethod(lambda cls, name, hooks=False: seen.append(hooks) or True)
+        RemoteTunnel,
+        "install",
+        classmethod(lambda cls, name, hooks=False: seen.append(hooks) or True),
     )
     assert RemoteAccess._stage_tunnel(RUN) is True
     assert seen == [True]
@@ -42,4 +44,9 @@ def test_a_setup_rerun_restarts_the_tunnel_with_the_hooks_forward(monkeypatch):
 
 def test_a_box_deployed_with_hooks_gets_the_rule_and_the_second_permitlisten():
     assert "use_backend hooks" in RemoteBox.haproxy_config("box.example", "hooks.example")
-    assert RemoteAccess._hooks_name({**RUN, "existing": {"dns_name": "other.example", "hooks_name": "h.x"}}) is None
+    assert (
+        RemoteAccess._hooks_name(
+            {**RUN, "existing": {"dns_name": "other.example", "hooks_name": "h.x"}}
+        )
+        is None
+    )

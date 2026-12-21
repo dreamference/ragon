@@ -1083,7 +1083,9 @@ def seams(monkeypatch):
         RemoteBox,
         "deploy",
         classmethod(
-            lambda cls, *a, ssh_to=None, hooks_name=None: log.append(("deploy", a[0], a[1], ssh_to)) or True
+            lambda cls, *a, ssh_to=None, hooks_name=None: (
+                log.append(("deploy", a[0], a[1], ssh_to)) or True
+            )
         ),
     )
     monkeypatch.setattr(
@@ -1115,7 +1117,9 @@ def seams(monkeypatch):
     )
     monkeypatch.setattr(RemoteTunnel, "public_key", classmethod(lambda cls: "ssh-ed25519 AAAA t"))
     monkeypatch.setattr(
-        RemoteTunnel, "install", classmethod(lambda cls, d, hooks=False: log.append(("tunnel", d)) or True)
+        RemoteTunnel,
+        "install",
+        classmethod(lambda cls, d, hooks=False: log.append(("tunnel", d)) or True),
     )
     monkeypatch.setattr(
         RemoteNodePeer,
