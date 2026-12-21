@@ -481,6 +481,7 @@ mod tests {
             value.as_object_mut().unwrap().insert("signalCliArgs".to_string(), bad);
             assert!(Config::from_json(&value).is_err());
         }
+    }
 
     #[test]
     fn signal_cli_args_must_be_a_list_of_strings() {
