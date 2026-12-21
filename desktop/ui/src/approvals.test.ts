@@ -27,9 +27,10 @@ describe("a command's approval", () => {
     expect(commandChoices(params, false)[3].decision).toEqual({ applyNetworkPolicyAmendment: { network_policy_amendment: { host: "pypi.org", action: "allow" } } });
   });
 
-  it("offers only what the server lists when it lists the decisions", () => {
+  it("offers only what the server lists when it lists the decisions, keeping Deny alongside cancel", () => {
     const params = { proposedExecpolicyAmendment: ["rm"], availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["npm", "run"] } }, "cancel"] };
-    expect(labels(params)).toEqual(["Allow once", "Always allow npm run …", "Stop the turn"]);
+    expect(labels(params)).toEqual(["Deny", "Allow once", "Always allow npm run …", "Stop the turn"]);
+    expect(labels({ availableDecisions: ["accept"] })).toEqual(["Allow once"]);
   });
 
   it("quotes a word with a space and shortens a long prefix", () => {
