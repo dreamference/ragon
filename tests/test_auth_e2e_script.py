@@ -812,7 +812,7 @@ def test_e15_fails_when_the_turn_is_refused_or_silent(
 
 
 def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> None:
-    """The packaged-app E7 reloads while a sign-in is pending and restores a stale login to catch the guard.
+    """The packaged-app E7 reloads while a sign-in is pending and watches the running app-server's account.
 
     The behaviour is proved by the gate's run (xvfb, packaged app); this keeps the steps from being dropped
     from the spec the gate runs, and the gate's E7 command from losing the spec.
@@ -821,18 +821,24 @@ def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> No
     # The sidebar's Account menu, not the retired header chip.
     assert "account-chip" not in spec
     assert 'name: "Account"' in spec and 'name: "Log out"' in spec and ".avatar-menu .account-line" in spec
-    # A reload in the same script task as the submit click: the request is pending when the page goes.
-    assert spec.count("click(); location.reload();") >= 3
-    # The stale login on disk is what only a (reverted, unconditional) app-server reload would pick up.
-    assert "auth.json" in spec and "fs.writeFileSync(authFile, stored" in spec
+    # The sign-in is sent and the page navigates in the same script task; nothing is resubmitted.
+    helper = spec[spec.index("const signInThenReload") : spec.index("// Reload guard (patch 0042)")]
+    assert "account/signIn" in helper and "location.reload()" in helper
+    assert spec.count("signInThenReload(") == 2  # a refused and an accepted sign-in
+    # The observation is the running app-server's account/read, not the gate (which reads auth.json).
+    assert "account/read" in spec and "const serverAccount" in spec
+    restore = spec.index("fs.writeFileSync(authFile, stored")
     order = [
-        spec.index("fs.writeFileSync(authFile, stored"),
-        spec.rindex("x-wrong"),
-        spec.index("A correct sign-in with a reload in flight"),
+        restore,
+        spec.index("signInThenReload(user, `${password}x-wrong`)", restore),
+        spec.index("toBeNull()", spec.index("while (Date.now() < until)")),
+        spec.index("fs.rmSync(authFile", restore),
+        spec.index("signInThenReload(user, password)", restore),
         spec.index("Sign out last"),
     ]
     assert order == sorted(order)
-    # After the stale login is restored the refused attempt is followed by a plain reload that must stay out.
-    tail = spec[spec.index("fs.writeFileSync(authFile, stored") : spec.index("A correct sign-in with a reload")]
-    assert tail.count("expectSignedOut()") >= 3 and "page.reload()" in tail
+    # Between the restored login and its removal the gate would read the file: the page is not reloaded
+    # except by the in-flight sign-in itself.
+    stale = spec[restore : spec.index("fs.rmSync(authFile", restore)]
+    assert "page.reload()" not in stale and "expectSignedOut()" not in stale
     assert "gate-signin" in SCRIPT.read_text()
