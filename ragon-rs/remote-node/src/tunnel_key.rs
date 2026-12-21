@@ -58,7 +58,8 @@ pub fn public_key(dirs: &RemoteDirs, ssh_keygen: &Path, run: &mut dyn FnMut(&[St
         // other, and a stop or a full disk between them leaves this): the key stays, as the box
         // may already trust it, and its public half is read back out of it.
         let derived = run(&[ssh_keygen.to_string_lossy().into_owned(), "-y".into(), "-f".into(), key.to_string_lossy().into_owned()]);
-        let line = derived.stdout.trim();
+        // Type and key only: newer ssh-keygen prints the comment stored in the private key too.
+        let line = derived.stdout.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
         if derived.code != 0 || line.is_empty() {
             return Err(format!("ssh-keygen could not read the public key out of {}: {}", key.display(), derived.stderr.trim()));
         }
@@ -191,7 +192,7 @@ mod tests {
         let mut keygen = |argv: &[String]| {
             calls.push(argv.to_vec());
             assert!(argv.iter().any(|a| a == "-y"), "only a read-back may run, never a new key: {argv:?}");
-            RunOutput { code: 0, stdout: "ssh-ed25519 AAAAexample\n".into(), stderr: String::new() }
+            RunOutput { code: 0, stdout: "ssh-ed25519 AAAAexample ragon-remote-tunnel\n".into(), stderr: String::new() }
         };
         let line = public_key(&dirs, Path::new("ssh-keygen"), &mut keygen).unwrap();
         assert_eq!(line, "ssh-ed25519 AAAAexample ragon-remote-tunnel");

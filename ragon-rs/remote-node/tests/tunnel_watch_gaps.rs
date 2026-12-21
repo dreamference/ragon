@@ -29,12 +29,16 @@ fn a_key_with_no_public_half_or_an_empty_one_is_an_error_not_an_empty_line() {
         RunOutput::default()
     };
     let error = public_key(&dirs, Path::new("ssh-keygen"), &mut no_pub).unwrap_err();
-    assert!(error.contains("is missing"), "{error}");
-    // The private key exists already and its .pub is blank: no new key is made, the blank is refused.
+    assert!(error.contains("could not read the public key"), "{error}");
+    // The private key exists already and its .pub is blank: only a read-back runs, and one that
+    // gives nothing is an error.
     fs::write(format!("{}.pub", dirs.tunnel_key().display()), "  \n").unwrap();
-    let mut never = |_: &[String]| -> RunOutput { panic!("the key exists, ssh-keygen must not run") };
-    let error = public_key(&dirs, Path::new("ssh-keygen"), &mut never).unwrap_err();
-    assert!(error.contains("is empty"), "{error}");
+    let mut silent = |argv: &[String]| -> RunOutput {
+        assert!(argv.iter().any(|a| a == "-y"), "the key exists, no new key is made: {argv:?}");
+        RunOutput::default()
+    };
+    let error = public_key(&dirs, Path::new("ssh-keygen"), &mut silent).unwrap_err();
+    assert!(error.contains("could not read the public key"), "{error}");
     let _ = fs::remove_dir_all(root);
 }
 
