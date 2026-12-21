@@ -11,9 +11,9 @@ const transport = mockPrimary();
 const ports: AskPorts = { answer: { ask: async () => ({ kind: "answer", text: "Sample answer" }) } };
 const session: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 
-function Harness({ phone, user }: { phone: boolean; user: string }) {
+function Harness({ phone, user, acting = true }: { phone: boolean; user: string; acting?: boolean }) {
   const box = useAskBox({
-    ports, transport, session: { ...session, user }, area: "dashboard", node: transport.nodes[0],
+    acting, ports, transport, session: { ...session, user }, area: "dashboard", node: transport.nodes[0],
     phone, locale: "fr", openArea() {}, openJob() {},
   });
   return <>{box.button}{box.panel}</>;
@@ -54,6 +54,34 @@ it("carries no Preview label on desktop and phone and shows the notice once per 
     act(() => root.unmount());
     host.remove();
     localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows no Preview badge in advisor mode, the default, and still says once what Ask does", async () => {
+  await loadAdminLocale("en");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const click = (id: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
+  const notice = () => host.querySelector(".ask-first-use")?.textContent;
+  try {
+    for (const phone of [false, true]) {
+      localStorage.clear();
+      act(() => root.render(<Harness key={String(phone)} phone={phone} user="advisor-account" acting={false} />));
+      expect(host.querySelector(".ask-preview-tag")).toBeNull();
+      expect(host.querySelector('[data-testid="ask-open"]')?.getAttribute("aria-describedby")).toBeNull();
+      click("ask-open");
+      expect(host.querySelector(".ask-preview-tag")).toBeNull();
+      expect(notice()).toContain("tested in English");
+      expect(notice()).toContain("it does not change settings itself");
+      expect(notice()).not.toMatch(/preview/i);
+      click("ask-close");
+    }
+  } finally {
+    act(() => root.unmount());
+    host.remove();
     vi.unstubAllGlobals();
   }
 });

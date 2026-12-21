@@ -16,6 +16,11 @@ import { askText, isolate, mark, shortcutKeys, type AskT } from "./text";
 import "./ask.css";
 
 export interface AskBoxOptions {
+  /**
+   * Ask's acting path is on (the node's `RAGON_ASK_ACTING`). Off, the 0.9.11 default, Ask is an advisor: it
+   * explains and links. Ask carries no Preview label in either mode.
+   */
+  acting?: boolean;
   ports?: AskPorts;
   transport: AdminTransport;
   session: Session;
