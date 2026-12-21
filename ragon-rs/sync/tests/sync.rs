@@ -175,10 +175,11 @@ async fn post(hub: &Hub, path: &str, cookie: &str) -> u16 {
         .as_u16()
 }
 
-/// A paired phone's cookie, with its scope.
+/// A phone's device cookie, with its scope. Since sign-in replaced pairing a paired browser opens
+/// nothing; the device cookies that still open the hub (and carry a scope) are the Signal bridges'.
 fn phone(hub: &Hub, scope: auth::Scope) -> String {
     let state = &hub.server.config.state_dir;
-    let (id, token) = auth::add_device(state, "phone").unwrap();
+    let (id, token) = auth::add_device(state, "signal-phone").unwrap();
     auth::set_scope(state, &id, scope).unwrap();
     format!("{}={token}", auth::DEVICE_COOKIE)
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -179,6 +180,16 @@ def test_phone_browser_driver_submits_real_pair_form_without_injected_fetch_bypa
     assert "real-form-submit(/pair.js)" in driver
     assert "same-origin-fetch-fallback" not in driver
     assert "page.evaluate" not in driver
+
+
+def test_phone_browser_driver_waits_for_the_request_the_sign_in_page_really_sends() -> None:
+    """The sign-in step waits on the endpoint login.js posts to, not on a path the page never uses."""
+    driver = (SCRIPTS_QA / "phone_browser_drive.mjs").read_text(encoding="utf-8")
+    login = (REPO_ROOT / "ragon-rs/web/static/login.js").read_text(encoding="utf-8")
+    base = re.search(r'var BASE = "([^"]+)"', login)
+    assert base and 'post(BASE + "/logins", request)' in login
+    assert f'endsWith("{base.group(1)}/logins")' in driver
+    assert "/api/auth/session" not in driver
 
 
 def test_a_windows_node_serves_on_the_port_asked_for() -> None:

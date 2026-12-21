@@ -9,6 +9,7 @@ import urllib.request
 
 import pytest
 
+from dreamference.chat import siglip_onnx_server
 from dreamference.chat.image_search_service import SiglipClient
 from dreamference.chat.siglip_onnx_server import (
     CPU_PROVIDER,
@@ -287,3 +288,129 @@ def test_text_budget_precedes_tokenization(monkeypatch):
     with pytest.raises(EmbedderError, match="text"):
         embeddings_response(backend, {"input": ["ok", "long"]})
     backend.embed_texts.assert_not_called()
+
+
+@pytest.mark.parametrize("model_dir", ["relative/model", ""])
+def test_main_refuses_non_absolute_model_directories(model_dir: str, capsys) -> None:
+    assert siglip_onnx_server.main(["--model-dir", model_dir]) == 2
+    assert capsys.readouterr().err == "--model-dir must be an absolute path\n"
+
+
+def test_main_accepts_the_shipped_model_file_names(tmp_path, monkeypatch) -> None:
+    """Row 30: ragon-rs/image-search/model.json ships text_model.onnx and vision_model.onnx."""
+    import json
+    from pathlib import Path
+
+    manifest = json.loads(
+        (Path(__file__).parent.parent / "ragon-rs/image-search/model.json").read_text()
+    )
+    for entry in manifest["files"]:
+        (tmp_path / entry["name"]).write_bytes(b"x")
+    loaded = []
+    monkeypatch.setattr(
+        siglip_onnx_server.OnnxSiglipBackend, "load", lambda *a: loaded.append(a) or object()
+    )
+
+    class _Stop:
+        def serve_forever(self):
+            return None
+
+        def server_close(self):
+            return None
+
+    monkeypatch.setattr(siglip_onnx_server, "serve", lambda *a: _Stop())
+    assert siglip_onnx_server.main(["--model-dir", str(tmp_path)]) == 0
+    assert [Path(p).name for p in loaded[0][:3]] == [
+        "text_model.onnx",
+        "vision_model.onnx",
+        "tokenizer.json",
+    ]
+
+
+class ComponentError(Exception):
+    """The selected server raised after its sibling started."""
+
+
+def _track_workers(monkeypatch, errors):
+    workers = []
+
+    class Worker(threading.Thread):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            workers.append(self)
+
+        def run(self):
+            try:
+                super().run()
+            except ComponentError:
+                errors.append("embedder")
+
+    monkeypatch.setattr(siglip_onnx_server.threading, "Thread", Worker)
+    return workers
+
+
+def _run_supervised(argv, release, workers, errors):
+    try:
+        siglip_onnx_server.main(argv)
+    except ComponentError:
+        errors.append("service")
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(5)
+            assert not worker.is_alive()
+    assert len(workers) == 1
+
+
+@pytest.mark.parametrize("selected", ["embedder", "service"])
+@pytest.mark.parametrize("raises", [False, True], ids=["returns", "raises"])
+def test_selected_server_exits_the_daemon(tmp_path, monkeypatch, selected, raises) -> None:
+    from dreamference.chat import image_search_service
+
+    for name in ("text_model.onnx", "vision_model.onnx", "tokenizer.json"):
+        (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(siglip_onnx_server.OnnxSiglipBackend, "load", lambda *a: object())
+    sibling_started = threading.Event()
+    release = threading.Event()
+    sibling_finished = threading.Event()
+    exits = []
+    errors = []
+    workers = _track_workers(monkeypatch, errors)
+
+    def serve_component(component):
+        if component == selected:
+            assert sibling_started.wait(5)
+            if raises:
+                raise ComponentError
+        else:
+            sibling_started.set()
+            try:
+                release.wait(5)
+            finally:
+                sibling_finished.set()
+
+    class Embedder:
+        def serve_forever(self):
+            serve_component("embedder")
+
+        def server_close(self):
+            pass
+
+    def serve_images(port):
+        assert port == 8768
+        serve_component("service")
+
+    main_thread = threading.current_thread()
+
+    def exit_daemon(code):
+        source = "service" if threading.current_thread() is main_thread else "embedder"
+        exits.append((source, code, sibling_finished.is_set()))
+        release.set()
+
+    monkeypatch.setattr(siglip_onnx_server, "serve", lambda *a: Embedder())
+    monkeypatch.setattr(siglip_onnx_server.os, "_exit", exit_daemon)
+    monkeypatch.setattr(image_search_service, "serve", serve_images)
+    argv = ["--model-dir", str(tmp_path), "--image-search-port", "8768"]
+    _run_supervised(argv, release, workers, errors)
+    assert exits[0] == (selected, 1, False)
+    assert errors == ([selected] if raises else [])

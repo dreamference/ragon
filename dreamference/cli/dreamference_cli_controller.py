@@ -232,6 +232,19 @@ def _matrix_start_words(argv: list[str]) -> list[str]:
     return []
 
 
+def _start_node_monitor() -> None:
+    """Start the node monitor after `node enable` and say so when it does not run."""
+    from dreamference.node.node_monitor_service import NodeMonitorService
+
+    if NodeMonitorService.setup():
+        return
+    print(
+        "⚠️ The node monitor is not running (ragon-node-monitor is not installed "
+        "or systemd refused it); run `ragon update` or `ragon-admin codex build`, "
+        "then `ragon-admin node enable` again."
+    )
+
+
 class DreamferenceCLIController:
     """Controller class for ragon-admin operations, Rich status panels, and subcommand routing."""
 
@@ -1208,9 +1221,12 @@ class DreamferenceCLIController:
 
         admin = PublicWebAdmin()
         command = getattr(args, "public_command", None)
+        bars = {"deny": admin.deny, "allow": admin.allow}
+        if command in bars:
+            return bars[command](args.user)
         actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
         if command not in actions:
-            print("usage: ragon-admin web public {status,renew,schedule-renewal}")
+            print("usage: ragon-admin web public {status,renew,schedule-renewal,deny,allow}")
             return 2
         return actions[command]()
 
@@ -3363,6 +3379,11 @@ class DreamferenceCLIController:
         web_public_subparsers.add_parser(
             "renew", help="What the renewal timer runs: renew when due, send the expiry notice"
         )
+        for bar, said in (
+            ("deny", "Bar an account from the internet sign-in (PW-6); it stays valid on the LAN"),
+            ("allow", "Lift an account's internet bar"),
+        ):
+            web_public_subparsers.add_parser(bar, help=said).add_argument("user")
         cloud_parser = cls._add_cloud_parser(subparsers)
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
@@ -5464,9 +5485,7 @@ class DreamferenceCLIController:
                     ForgeService.setup()
                 if enabled:
                     # On by default on every node (MONITORING O11); a failure does not fail the enable.
-                    from dreamference.node.node_monitor_service import NodeMonitorService
-
-                    NodeMonitorService.setup()
+                    _start_node_monitor()
                 sys.exit(0 if enabled else 1)
             if args.node_command == _ARG_DISABLE:
                 disabled = NodeAdvertiser.disable()

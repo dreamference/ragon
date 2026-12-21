@@ -51,6 +51,15 @@ def test_every_web_route_to_a_sidecar_is_covered_signed_out():
     assert {c["status"] for c in WEB["cases"]} == {401, 403}
 
 
+def test_the_rust_router_test_replays_the_same_cases():
+    """The real-router test (ragon-rs/web/tests/server.rs) reads this copy of the recorded cases."""
+    import json
+    from pathlib import Path
+
+    copy = Path(__file__).parent.parent / "ragon-rs/web/vectors/signed-out-web.json"
+    assert json.loads(copy.read_text()) == WEB
+
+
 def test_the_web_port_is_the_linux_one():
     assert WEB["port"] == 3100
 

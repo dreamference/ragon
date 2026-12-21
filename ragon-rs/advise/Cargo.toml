@@ -21,3 +21,8 @@ path = "src/bin/stub.rs"
 serde_json = { workspace = true }
 # https to a paired node, trusting only that node's pinned CA (AD1 F2); the same client the launcher uses.
 reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }
+
+# The real-channel test (tests/tls.rs): a TLS server whose certificate a generated CA signed.
+[dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

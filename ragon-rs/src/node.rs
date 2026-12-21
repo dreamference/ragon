@@ -420,12 +420,29 @@ fn listing(adverts: &[Advert], in_use: Option<&Node>) -> String {
     text
 }
 
-/// §6.4's message for a browse that found nothing.
+/// §6.4's message for a browse that found nothing, for the role installed here: a node-capable
+/// install is told how to start a node, a client install (no ragon-admin) only how to name one.
 pub fn none_found_message() -> String {
-    "No Ragon node found on this network.\n\
-     - On a GB10: ragon-admin server start, then ragon-admin node enable\n\
-     - Or name one by its address: ragon node use <address>"
-        .to_string()
+    none_found_text(runner_here())
+}
+
+/// Whether ragon-admin is installed on this machine (a node, or the node half of an install).
+fn runner_here() -> bool {
+    crate::night::runner_present()
+}
+
+fn none_found_text(has_admin: bool) -> String {
+    if has_admin {
+        "No Ragon node found on this network.\n\
+         - On a GB10: ragon-admin server start, then ragon-admin node enable\n\
+         - Or name one by its address: ragon node use <address>"
+            .to_string()
+    } else {
+        "No Ragon node found on this network.\n\
+         - Ask the node's owner for its address, then: ragon node use <address>\n\
+         - To run a node here, install with --role node."
+            .to_string()
+    }
 }
 
 /// What a node's advertised state and its model port's answer mean together (§6.4). `Ok` carries
@@ -2163,9 +2180,17 @@ mod tests {
     #[test]
     fn none_found_and_none_remembered_is_its_own_case() {
         assert_eq!(resolve(&Inputs::default(), &Fixed::new(Vec::new())), Resolution::NoneFound);
-        let message = none_found_message();
+        let message = none_found_text(true);
         assert!(message.starts_with("No Ragon node found on this network."));
         assert!(message.contains("ragon-admin node enable") && message.contains("ragon node use <address>"));
+    }
+
+    #[test]
+    fn a_client_install_is_not_told_to_run_ragon_admin() {
+        let message = none_found_text(false);
+        assert!(message.starts_with("No Ragon node found on this network."));
+        assert!(!message.contains("ragon-admin"), "{message}");
+        assert!(message.contains("ragon node use <address>") && message.contains("--role node"));
     }
 
     #[test]
@@ -2183,6 +2208,18 @@ mod tests {
         assert!(matches!(resolve(&Inputs::default(), &one_main), Resolution::Found { advert, remember: true, .. } if advert == spark1()));
         let none_main = Fixed::new(vec![speech.clone(), Advert { main: false, ..spark1() }]);
         assert!(matches!(resolve(&Inputs::default(), &none_main), Resolution::Choose { .. }));
+    }
+
+    // The refusals `ragon app-server` ends with where no question can be asked are the signal the desktop app's
+    // start-up node picker reads (desktop/ui/src/nodechoice.ts): the same vector file is read by its test.
+    #[test]
+    fn the_refusal_headings_are_the_ones_the_desktop_picker_reads() {
+        let vectors = include_str!("../vectors/node-choice-refusals.txt").lines().collect::<Vec<_>>();
+        assert_eq!(vectors.len(), 2);
+        let several = choose(&[spark1(), spark2()], None, false).unwrap_err().to_string();
+        assert_eq!(several.lines().next(), Some(vectors[0]));
+        let gone = choose(&[spark2()], Some("spark-1"), false).unwrap_err().to_string();
+        assert_eq!(gone.lines().next(), Some(vectors[1]));
     }
 
     #[test]
