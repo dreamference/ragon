@@ -9,13 +9,19 @@ DOCS = Path(__file__).resolve().parent.parent / "docs"
 
 def test_every_openapi_operation_is_in_the_admin_api_reference():
     spec = json.loads((DOCS / "reference" / "admin-rest-v1.openapi.json").read_text())
-    text = "".join((DOCS / "dev" / name).read_text() for name in ("admin-api.md", "admin-api-0.9.11.md"))
+    text = "".join(
+        (DOCS / "dev" / name).read_text() for name in ("admin-api.md", "admin-api-0.9.11.md")
+    )
     listed = set(re.findall(r"^\| `([^`\n]+)` \|", text, re.M))
     paths = set(re.findall(r"^\| `(?:GET|POST|PUT|PATCH|DELETE) (\S+)` \| `([^`]+)`", text, re.M))
     missing = []
     for path, item in spec["paths"].items():
         for method, op in item.items():
-            if isinstance(op, dict) and "operationId" in op and op["operationId"] not in listed | {i for _, i in paths}:
+            if (
+                isinstance(op, dict)
+                and "operationId" in op
+                and op["operationId"] not in listed | {i for _, i in paths}
+            ):
                 missing.append(f"{method.upper()} {path} ({op['operationId']})")
     assert not missing, f"no entry in docs/dev/admin-api.md: {missing}"
 
@@ -24,4 +30,6 @@ def test_every_documented_rest_path_is_in_the_openapi_description():
     spec = json.loads((DOCS / "reference" / "admin-rest-v1.openapi.json").read_text())
     text = (DOCS / "dev" / "admin-api.md").read_text()
     for method, path in re.findall(r"^\| `(GET|POST|PUT|PATCH|DELETE) (/\S+)` \|", text, re.M):
-        assert method.lower() in spec["paths"].get(path, {}), f"{method} {path} is not in the description"
+        assert method.lower() in spec["paths"].get(path, {}), (
+            f"{method} {path} is not in the description"
+        )
