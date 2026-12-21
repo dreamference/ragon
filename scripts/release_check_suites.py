@@ -12,8 +12,8 @@ from the environment of the real node it runs on), runs the suite, and fails whe
 
     release_check_suites.py [--only NAME ...] [--list]
 
-Candidate: RAGON_CANDIDATE_VERSION names the release under test; the binaries RAGON_CONFORM_RAGON and
-RAGON_T9_BINARY must print it from `--version` (the workflow unpacks them from the build's artifacts).
+Candidate: RAGON_CANDIDATE_VERSION names the release under test; the binaries RAGON_CONFORM_RAGON,
+RAGON_T9_BINARY and RAGON_E2E_RAGON must print it from `--version` (the workflow unpacks them from the build's artifacts).
 
 Arming (all on the node): RAGON_CONFORM_RAGON, RAGON_T9_BINARY and RAGON_TEST_MAKENSIS name built
 files; RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
@@ -72,6 +72,12 @@ SUITES: tuple[Suite, ...] = (
     ),
     Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
     Suite("desktop-parity", ("tests/test_desktop_parity.py",), needs=("RAGON_T9_BINARY",)),
+    Suite(
+        "launcher-accounts",
+        ("tests/test_accounts_cli_binary.py",),
+        needs=("RAGON_E2E_RAGON",),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite("windows-installer", ("tests/test_windows_installer.py",), needs=("RAGON_TEST_MAKENSIS",)),
 )
 
@@ -81,7 +87,7 @@ def unarmed(suite: Suite, environ: dict[str, str]) -> list[str]:
     missing = []
     for key in suite.needs:
         value = environ.get(key, "")
-        file_switch = key in ("RAGON_CONFORM_RAGON", "RAGON_T9_BINARY", "RAGON_TEST_MAKENSIS")
+        file_switch = key in ("RAGON_CONFORM_RAGON", "RAGON_T9_BINARY", "RAGON_TEST_MAKENSIS", "RAGON_E2E_RAGON")
         if not value or (file_switch and not Path(value).is_file()):
             missing.append(key)
     return missing
@@ -116,7 +122,7 @@ def verdict(suite: Suite, missing: list[str], counts: tuple[int, int, int] | Non
     return None
 
 
-CANDIDATE_BINARIES = ("RAGON_CONFORM_RAGON", "RAGON_T9_BINARY")
+CANDIDATE_BINARIES = ("RAGON_CONFORM_RAGON", "RAGON_T9_BINARY", "RAGON_E2E_RAGON")
 
 
 def _normal(version: str) -> str:
@@ -175,6 +181,10 @@ def main(argv: list[str]) -> int:
         for s in SUITES:
             print(f"{s.name}: needs {' '.join(s.needs) or '-'}; sets {' '.join(s.sets) or '-'}")
         return 0
+    unknown = [n for n in args.only if n not in {s.name for s in SUITES}]
+    if unknown:
+        print(f"unknown suite name(s): {' '.join(unknown)}; known: {' '.join(s.name for s in SUITES)}", file=sys.stderr)
+        return 2
     chosen = [s for s in SUITES if not args.only or s.name in args.only]
     failed = 0
     for suite in chosen:

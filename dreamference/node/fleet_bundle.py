@@ -38,6 +38,7 @@ OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-docs",
     "ragon-signal",
     "ragon-delegate",
+    "ragon-node-monitor",
     "ragon-automation-run-one",
     "ragon-automations",
 )
@@ -279,7 +280,7 @@ class FleetBundle:
         # This is a completeness check. The provisioner authenticates the manifest and assets.
         manifest = (bundle / "SHA256SUMS").read_bytes()
         target_sums = (bundle / f"ragon-{target}.sha256sums").read_bytes()
-        for sibling_name in ("ragon-automation-run-one", "ragon-automations"):
+        for sibling_name in ("ragon-automation-run-one", "ragon-automations", "ragon-node-monitor"):
             sibling_asset = f"{sibling_name}-{target}.gz"
             sibling_pattern = rb"^\S+[ \t]+\*?" + re.escape(sibling_asset.encode()) + rb"[ \t]*\r?$"
             if (

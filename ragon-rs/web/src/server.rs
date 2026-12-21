@@ -804,14 +804,28 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
     // the sync notices) open to a binding key only, never to a person's JWT.
     let bridge_call = bridge_only_path(path) || bridge_automations_route(request.method(), path);
+    // One Accounts lookup per request decides both: the served account's own credential opens the
+    // route, and a phone bridge's binding key of another account (AUTH §14.6) is told so at the
+    // socket: 403, not the sign-in page's 401, so the bridge stops retrying and tells its chat
+    // once. A failed lookup, an unknown or revoked key and a person's JWT of another account keep
+    // the 401.
     if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
-        && let Some(identity) = server.verify_served(token).await
-        && (!bridge_call || identity.is_binding())
+        && let Some(identity) = server.login.verify(token).await
     {
-        return secured(next.run(request).await);
+        match server.served_account() {
+            Some(served) if served == identity.user_id => {
+                if !bridge_call || identity.is_binding() {
+                    return secured(next.run(request).await);
+                }
+            }
+            Some(_) if path == "/ws" && identity.is_binding() => {
+                return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
+            }
+            _ => {}
+        }
     }
     // Admin routes take a Bearer only, never a cookie: they judge the credential themselves. So do
     // the emergency page's: at the node itself, on a secondary, with a code minted by sudo.

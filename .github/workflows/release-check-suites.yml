@@ -58,6 +58,7 @@ jobs:
           {
             echo "RAGON_CONFORM_RAGON=$RUNNER_TEMP/candidate/ragon"
             echo "RAGON_T9_BINARY=$RUNNER_TEMP/candidate/ragon"
+            echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"
             echo "RAGON_CANDIDATE_VERSION=$VERSION"
           } >> "$GITHUB_ENV"
       - name: Env-gated suites, switched on
