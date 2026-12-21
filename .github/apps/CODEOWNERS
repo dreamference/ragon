@@ -952,3 +952,9 @@
 /.github/workflows/google-service-container.yml @dreamference/web
 /tests/fixtures/google-service/                @dreamference/web
 /tests/test_release_desk_archive_sums.py          @dreamference/release
+
+# Queue proof for the release line
+/.github/rulesets/release-queue-proof.json       @dreamference/release
+/.github/workflows/release-queue.yml             @dreamference/release
+/scripts/release_queue.py                       @dreamference/release
+/tests/test_release_queue.py                    @dreamference/release
