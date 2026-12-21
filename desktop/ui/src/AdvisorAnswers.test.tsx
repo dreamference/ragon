@@ -56,6 +56,8 @@ async function start(surface: "web" | "desktop") {
       case "work/start": return { served_model: "fixture" };
       case "work/target": return { thread: threadId, cwd: thread.cwd };
       case "work/airgapped": return { level: "off", source: "fixture" };
+      case "env/list": return { found: [], problems: [] };
+      case "terminal/list": return [];
       case "work/send": {
         const message = frame.message!;
         if (message.id === undefined) return null;
@@ -183,8 +185,9 @@ describe.each(["web", "desktop"] as const)("%s advisor", (surface) => {
     expect(fixture.received).toHaveBeenCalledWith("turn/interrupt", { threadId: childId, turnId });
     act(() => fixture.partial("queued subagent preview", childId));
     const open = agent!.querySelector<HTMLButtonElement>("button:not(.danger)")!;
+    fixture.received.mockClear();
     await act(async () => open.click());
-    expect(fixture.received).toHaveBeenCalledWith("thread/read", { threadId: childId, includeTurns: true });
+    expect(fixture.received).toHaveBeenCalledWith("thread/resume", expect.objectContaining({ threadId: childId }));
     expect(fixture.answer()).toBeUndefined();
   });
 
