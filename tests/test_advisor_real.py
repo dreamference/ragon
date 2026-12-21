@@ -448,12 +448,17 @@ def _dispatcher_run(monkeypatch, tmp_path, key_text: str | None):
 
     def run(argv, **kw):
         out = io.BytesIO()
-        monkeypatch.setattr("sys.stdout", types.SimpleNamespace(buffer=out, write=lambda s: len(s), flush=lambda: None))
+        monkeypatch.setattr(
+            "sys.stdout",
+            types.SimpleNamespace(buffer=out, write=lambda s: len(s), flush=lambda: None),
+        )
         answers.append(NodeServe.serve(argv[-1]))
         if answers[-1] != 0:
             raise subprocess.CalledProcessError(answers[-1], argv)
         data = out.getvalue()
-        return subprocess.CompletedProcess(argv, 0, data if kw.get("text") is None else data.decode(), b"")
+        return subprocess.CompletedProcess(
+            argv, 0, data if kw.get("text") is None else data.decode(), b""
+        )
 
     return run, answers
 
@@ -501,3 +506,120 @@ def test_the_pinned_digest_is_the_digest_of_the_recorded_release_manifest() -> N
     entries = [ManifestEntry(name, sha, half) for name, sha, half in rows]
     assert len(entries) == 44
     assert ModelStore.manifest_digest(entries) == RELEASE_MANIFEST_DIGEST
+
+
+@pytest.fixture
+def streaming_pair(tmp_path):
+    """The real HTTP front and token decoder over a stage controlled by the test socket."""
+    from http.client import HTTPConnection
+    from threading import Thread
+
+    from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+    from dreamference.advisor.stage_generator import StageGenerator
+
+    stage = tmp_path / "stage.py"
+    stage.write_text(
+        """import json, os, socket, sys
+from pathlib import Path
+if "--out" not in sys.argv and "legacy" in Path(sys.argv[sys.argv.index("--prompts") + 1]).read_text():
+    print(json.dumps({"ids": [1, 2]}))
+elif os.environ.get("RAGON_ADVISOR_STREAM_IDS") == "1":
+    with socket.create_connection(("localhost", int(sys.argv[1])), timeout=5) as control:
+        print(1, flush=True)
+        if control.recv(1) != b"g":
+            sys.exit(3)
+        print(2, flush=True)
+        print(json.dumps({"ids": [1, 2]}), flush=True)
+else:
+    Path(sys.argv[sys.argv.index("--out") + 1]).write_text(json.dumps({"ids": [1, 2]}))
+""",
+        encoding="utf-8",
+    )
+    _tokenizer_json(tmp_path / "tokenizer.json")
+    with socket.socket() as control:
+        control.bind(("localhost", 0))
+        control.listen(1)
+        control.settimeout(5)
+        argv = [sys.executable, str(stage), str(control.getsockname()[1])]
+        server = AdvisorHttpServer(StageGenerator(argv, tmp_path), 0)
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        connection = HTTPConnection("localhost", server.port, timeout=5)
+
+        def ask(stream, content="hi"):
+            connection.request(
+                "POST",
+                "/v1/chat/completions",
+                json.dumps({"messages": [{"role": "user", "content": content}], "stream": stream}),
+                {"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            assert response.status == 200
+            return response
+
+        try:
+            yield ask, control, server.httpd.busy
+        finally:
+            connection.close()
+            server.httpd.shutdown()
+            server.httpd.server_close()
+            thread.join(5)
+
+
+def _first_word(response):
+    assert response.getheader("Content-Type") == "text/event-stream"
+    data = response.readline()
+    assert data.startswith(b"data: ")
+    assert json.loads(data[6:])["choices"][0]["delta"]["content"] == "advice"
+    assert response.readline() == b"\n"
+
+
+def test_advisor_words_arrive_while_the_pair_is_still_decoding(streaming_pair):
+    ask, control, _ = streaming_pair
+    with ask(True) as response, control.accept()[0] as peer:
+        _first_word(response)
+        peer.sendall(b"g")
+        event, done = response.read().decode().strip().split("\n\n")
+        assert (
+            json.loads(event.removeprefix("data: "))["choices"][0]["delta"]["content"] == " given"
+        )
+        assert done == "data: [DONE]"
+
+
+def test_advisor_cancel_stops_the_silent_pair(streaming_pair):
+    ask, control, busy = streaming_pair
+    with ask(True) as response, control.accept()[0] as peer:
+        peer.settimeout(2)
+        _first_word(response)
+        response.close()
+        assert peer.recv(1) == b""  # The blocked stage has exited without a release.
+    assert busy.acquire(timeout=2)  # The request handler has also released its slot.
+    busy.release()
+    with ask(False) as following:
+        assert json.load(following)["choices"][0]["message"]["content"] == "advice given"
+
+
+def test_advisor_broken_stage_never_announces_completion(streaming_pair):
+    ask, control, _ = streaming_pair
+    with ask(True) as response, control.accept()[0] as peer:
+        _first_word(response)
+        peer.sendall(b"x")
+        assert response.read() == b""
+
+
+def test_advisor_stream_off_keeps_whole_answer(streaming_pair):
+    ask, _, _ = streaming_pair
+    with ask(False) as response:
+        assert response.getheader("Content-Type") == "application/json"
+        assert json.load(response)["choices"][0]["message"]["content"] == "advice given"
+
+
+def test_advisor_stream_accepts_the_existing_stage_final_record(streaming_pair):
+    ask, _, _ = streaming_pair
+    with ask(True, "legacy") as response:
+        events = response.read().decode().strip().split("\n\n")
+    assert events.pop() == "data: [DONE]"
+    pieces = [
+        json.loads(e.removeprefix("data: "))["choices"][0]["delta"]["content"] for e in events
+    ]
+    assert "".join(pieces) == "advice given"
