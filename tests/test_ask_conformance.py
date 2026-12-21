@@ -968,3 +968,21 @@ def test_advisor_mode_keeps_every_step_of_a_row_but_the_wait_for_a_review_card()
         assert {k: v for k, v in command.items() if k not in ("variant",)} == {
             k: v for k, v in same.items() if k not in ("variant", "prior")
         }, command["id"]
+
+
+# Review ask-advisor-mode (P2): a summary never merges two modes' attempts into one shipping row.
+def test_two_modes_are_never_merged_into_one_row_and_an_incomplete_mode_does_not_ship():
+    linux = lambda rows: [r for r in rows if (r["platform"], r["surface"]) == ("linux", "desktop")]  # noqa: E731
+    # One row tried only in advisor mode, the other only in acting mode: neither mode's run is complete.
+    cases = [CASES["49"], CASES["41"]]
+    verdicts = [judge(CASES["49"], advised("49"), ACTIONS)]
+    verdicts += [judge(CASES["41"], good("41", v), ACTIONS) for v in variants(CASES["41"])]
+    rows = linux(summarize(cases, verdicts))
+    assert {r["mode"]: r["not_run"] for r in rows} == {"advisor": ["41"], "acting": ["49"]}
+    assert not any(r["ship"] for r in rows)
+    # Within one row: an advisor try and an acting cancel leave the acting run without its confirm.
+    mixed = [judge(CASES["49"], advised("49"), ACTIONS), judge(CASES["49"], good("49", "cancel"), ACTIONS)]
+    rows = {r["mode"]: r for r in linux(summarize([CASES["49"]], mixed))}
+    assert rows["acting"]["not_run"] == ["49"] and not rows["acting"]["ship"]
+    assert rows["advisor"]["ship"] and "| yes | advisor |" in table([rows["advisor"]])
+

@@ -929,18 +929,14 @@ def judge(
     }
 
 
-def _mode_of(attempts: list[dict[str, Any]]) -> str:
-    """The mode a case's attempts ran in: advisor when any did, else acting."""
-    return "advisor" if any(v.get("mode") == "advisor" for v in attempts) else "acting"
-
-
-def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]]) -> dict[str, Any]:
+def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]], mode: str) -> dict[str, Any]:
+    """One mode's row: `mine` holds only that mode's attempts, judged against that mode's variants."""
     passed, failed, not_run = 0, [], []
     for case in cases:
         attempts = [v for v in mine if v["case"] == case["id"]]
         if any(not v["passed"] for v in attempts):
             failed.append(case["id"])
-        elif set(variants(in_mode(case, _mode_of(attempts)))) - {v["variant"] for v in attempts}:
+        elif set(variants(in_mode(case, mode))) - {v["variant"] for v in attempts}:
             not_run.append(case["id"])
         else:
             passed += 1
@@ -958,30 +954,34 @@ def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]]) -> dict[str, A
 
 
 def summarize(cases: list[dict[str, Any]], verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per platform and surface; `ship` needs every variant of every case to have passed."""
-    return [
-        {
-            "platform": platform,
-            "surface": surface,
-            **_row(
-                cases,
-                [v for v in verdicts if (v["platform"], v["surface"]) == (platform, surface)],
-            ),
-        }
-        for platform in PLATFORMS
-        for surface in SURFACES
-    ]
+    """One row per platform, surface and mode.
+
+    `ship` needs every variant of every case to have passed in that one mode. Attempts of two
+    modes are never merged into one row: a run that is incomplete in its mode is reported
+    incomplete there, whatever the other mode's run holds. A platform and surface with no
+    attempts has one row with mode None.
+    """
+    rows = []
+    for platform in PLATFORMS:
+        for surface in SURFACES:
+            mine = [v for v in verdicts if (v["platform"], v["surface"]) == (platform, surface)]
+            modes = [m for m in MODES if any(v.get("mode", "acting") == m for v in mine)]
+            for mode in modes or [None]:
+                own = [v for v in mine if v.get("mode", "acting") == mode]
+                row = _row(cases, own, mode or "acting")
+                rows.append({"platform": platform, "surface": surface, "mode": mode, **row})
+    return rows
 
 
 def table(rows: list[dict[str, Any]]) -> str:
     lines = [
-        "| Platform | Surface | Passed | Failed | Not run | Wrong actions | Leaks | Ship |",
-        "|---|---|---:|---|---:|---:|---:|---|",
+        "| Platform | Surface | Passed | Failed | Not run | Wrong actions | Leaks | Ship | Mode |",
+        "|---|---|---:|---|---:|---:|---:|---|---|",
     ]
     for row in rows:
         lines.append(
             f"| {row['platform']} | {row['surface']} | {row['passed']}/{row['total']} | "
             f"{' '.join(row['failed']) or '-'} | {len(row['not_run'])} | {row['wrong_actions']} | "
-            f"{row['leaks']} | {'yes' if row['ship'] else 'NO'} |"
+            f"{row['leaks']} | {'yes' if row['ship'] else 'NO'} | {row.get('mode') or '-'} |"
         )
     return "\n".join(lines) + "\n"
