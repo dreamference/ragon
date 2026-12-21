@@ -513,13 +513,10 @@ async fn a_demotion_takes_effect_on_the_next_request() {
 async fn the_credentials_that_are_not_admin_credentials_get_the_404() {
     let env = env("t5-refused", true, &[]).await;
     // A signed-in cookie of the node's owner, and no Bearer.
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let cookie: &'static str = Box::leak(format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session()).into_boxed_str());
     let mut spec = Spec::get("catalogue");
     spec.token = None;
-    spec.headers.push(("cookie", Box::leak(cookie.into_boxed_str())));
+    spec.headers.push(("cookie", cookie));
     assert_eq!(send(&env, &spec).await.1, NOT_FOUND);
     // The owner token file's secret as a Bearer.
     let owner = auth::owner_token(&env.server.config.state_dir).unwrap();
@@ -727,11 +724,7 @@ async fn t25_a_later_key_of_the_same_name_does_not_inherit_the_rules() {
 #[tokio::test]
 async fn scoped_key_routes_are_private_to_the_accounts_service() {
     let env = env("a17-internal", true, &[]).await;
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap();
-    let cookie: &'static str = Box::leak(cookie.to_string().into_boxed_str());
+    let cookie: &'static str = Box::leak(format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session()).into_boxed_str());
     let mut mint = Spec::post("run", json!({ "name": "ci", "life": 60 }));
     mint.path = "/internal/admin/keys".into();
     mint.headers.push(("cookie", cookie));
@@ -811,10 +804,7 @@ async fn admin_keys_are_minted_listed_and_revoked_through_the_actions() {
 #[tokio::test]
 async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
     let env = env("t6", false, &[]).await;
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let cookie: &'static str = Box::leak(format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session()).into_boxed_str());
     let own = |spec: Spec| {
         let mut spec = spec;
         spec.token = None;
@@ -857,6 +847,22 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
     assert_eq!(json_of(&body)["refused"], "node_name");
     assert_eq!(runs(&env), 0);
     assert_eq!(send(&env, &danger(3, Some("studio"))).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 1);
+    // A blank proof is none (x2-secrev-1696 round 2).
+    assert_eq!(send(&env, &danger(4, Some("   "))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    // The node's name cannot be read at confirmation (nameless, or gone): no proof is accepted and
+    // nothing is dispatched, the air gap switched off included.
+    for name in ["", "   "] {
+        env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: name.into() }, NodeInfo { id: N2.into(), name: "attic".into() }])));
+        for (nonce, action, inputs) in [(5, "node.disable", json!({})), (6, "airgap.set", json!({ "level": "off" }))] {
+            for (i, typed) in [" ", "studio", "x"].into_iter().enumerate() {
+                let mut body = run_body(N1, action, inputs.clone(), nonce * 10 + i as u32 + if name.is_empty() { 0 } else { 100 });
+                body["stepUp"] = json!(typed);
+                let (status, body) = send(&env, &own(Spec::post("run", body))).await;
+                assert!(matches!(status, StatusCode::PRECONDITION_REQUIRED | StatusCode::FORBIDDEN), "{action} {name:?} {typed:?}: {status} {body}");
+            }
+        }
+    }
     assert_eq!(runs(&env), 1);
 }
 
@@ -1403,6 +1409,9 @@ async fn the_unversioned_route_requires_and_accepts_confirm_on_pair_codes() {
     let env = env("x12-pair-code", true, &[]).await;
     real_step_up(&env);
     let mut nonce = 1;
+    // Stand-in runner: this test covers only the web server's confirm/step-up gating. On a real node
+    // `AdminRunner` greys these actions (secret output, no handler); tests/test_admin_exec.py
+    // `test_rest_pair_code_actions_match_the_real_runner_refusal` pins that list to the real runner.
     for action in ["signal.pair-code", "chat.pair-code"] {
         let admin_inputs = json!({ "user": "boss", "ttl": "1h" });
         let confirm = json!({ "action": action, "nodeId": N1, "target": N1 });
@@ -1635,10 +1644,7 @@ async fn reading_the_lists_a_page_polls_is_no_activity_and_ask_and_work_are_unto
     assert_eq!(status, StatusCode::NOT_FOUND);
     // T23: the locked admin's own token on a non-Admin route answers exactly as an unlocked
     // admin's does, while admin/* answers 423.
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let cookie: &'static str = Box::leak(format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session()).into_boxed_str());
     let mut ask = Spec { path: "/bridge.js".to_string(), ..Spec::get("nodes") };
     ask.headers.push(("cookie", cookie));
     assert_eq!(send(&env, &ask).await.0, StatusCode::OK);
@@ -2100,7 +2106,7 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(parsed["result"]["fields"]["items"][0]["settings"]["connectedAccounts"], json!(1));
 
     // 2. `airgap.set` with `level: "on"` resolves to `change` (runs over overlay without step-up),
-    // while `level: "off"` resolves to `risky` (requires step-up over the overlay, runs on LAN).
+    // while `level: "off"` resolves to `danger` (step-up and the typed node name).
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({
             "ok": true,
@@ -2125,6 +2131,8 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(on_overlay_status, StatusCode::OK, "{on_overlay_body}");
     assert_eq!(json_of(&on_overlay_body)["risk"], json!("change"));
 
+    // `level: "off"` is danger (a protection switched off, owner Q76b): with accounts on the
+    // password step-up AND the node's current name typed into the confirmation, on every path.
     let before_off = runs(&env);
     let (off_overlay_status, off_overlay_body) = send(
         &env,
@@ -2136,22 +2144,62 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(
         json_of(&off_overlay_body),
         json!({
-            "error": "The password was not accepted.",
+            "error": "Type the node's name to confirm.",
             "stepUp": "required",
-            "risk": "risky"
+            "risk": "danger",
+            "confirm": "nodeName"
         })
     );
     assert_eq!(runs(&env), before_off);
 
-    let mut off_with_step = run_body(N1, "airgap.set", json!({ "level": "off" }), 204);
-    off_with_step["stepUp"] = json!("good");
-    let (off_stepped_status, off_stepped_body) = send(
-        &env,
-        &Spec::post("run", off_with_step).from("100.100.100.100"),
-    )
-    .await;
+    // A valid step-up without the typed name, with a wrong name, with a blank name: nothing runs.
+    let off_named = |nonce: u32, name: Option<&str>| {
+        let mut body = run_body(N1, "airgap.set", json!({ "level": "off" }), nonce);
+        body["stepUp"] = json!("good");
+        if let Some(name) = name {
+            body["confirm"]["nodeName"] = json!(name);
+        }
+        Spec::post("run", body).from("100.100.100.100")
+    };
+    let (status, body) = send(&env, &off_named(204, None)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert_eq!(json_of(&body)["confirm"], json!("nodeName"));
+    for (nonce, wrong) in [(205, "attic"), (206, "   "), (207, N1)] {
+        let (status, body) = send(&env, &off_named(nonce, Some(wrong))).await;
+        let expected = if wrong.trim().is_empty() { StatusCode::PRECONDITION_REQUIRED } else { StatusCode::FORBIDDEN };
+        assert_eq!(status, expected, "{wrong}: {body}");
+    }
+    assert_eq!(json_of(&send(&env, &off_named(208, Some("attic"))).await.1)["refused"], json!("node_name"));
+    assert_eq!(runs(&env), before_off);
+
+    let (off_stepped_status, off_stepped_body) = send(&env, &off_named(209, Some(" studio "))).await;
     assert_eq!(off_stepped_status, StatusCode::OK, "{off_stepped_body}");
-    assert_eq!(json_of(&off_stepped_body)["risk"], json!("risky"));
+    assert_eq!(json_of(&off_stepped_body)["risk"], json!("danger"));
+    assert_eq!(runs(&env), before_off + 1);
+
+    // The v1 route: the same gate, the typed name inside the structured confirmation.
+    let v1_off = |nonce: u32, name: Option<&str>| {
+        let mut confirm = json!({ "action": "airgap.set", "nodeId": N1, "target": N1 });
+        if let Some(name) = name {
+            confirm["nodeName"] = json!(name);
+        }
+        let mut request = rest_post(N1, "air-gap:set", json!({ "level": "off", "confirm": confirm }), nonce).from("100.100.100.100");
+        request.headers.push(("admin-step-up", "good"));
+        request
+    };
+    let before_v1 = runs(&env);
+    let (status, body) = send(&env, &v1_off(210, None)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    let (status, body) = send(&env, &v1_off(211, Some("attic"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(runs(&env), before_v1);
+    let (status, body) = send(&env, &v1_off(212, Some("studio"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs(&env), before_v1 + 1);
+
+    // `level: "on"` asks for no typed name on either path.
+    let (status, body) = send(&env, &rest_post(N1, "air-gap:set", json!({ "level": "on" }), 213).from("100.100.100.100")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // 3. `admin.key.mint` refuses `airgap.set` (`noKey: true` and `when` rule).
     let mut mint = run_body(
@@ -3338,7 +3386,7 @@ async fn rest_access_open_link_and_owner_device_surfaces_enforce_single_use_and_
             .header(header::HOST, HOST)
             .header(header::ORIGIN, "http://127.0.0.1:3100")
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "code": code }).to_string()))
+            .body(Body::from(json!({ "code": code, "bridge": true }).to_string()))
             .unwrap()
     };
     let resp1 = server::router(env.server.clone()).oneshot(redeem_req(&open_code)).await.unwrap();
@@ -3349,108 +3397,34 @@ async fn rest_access_open_link_and_owner_device_surfaces_enforce_single_use_and_
     let resp_replay = server::router(env.server.clone()).oneshot(redeem_req(&open_code)).await.unwrap();
     assert_eq!(resp_replay.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Owner issues pairing code via form-urlencoded POST /v1/access/pairings.
-    let pair_issue = Request::builder()
-        .method("POST")
-        .uri("/api/admin/v1/access/pairings")
-        .header(header::HOST, HOST)
-        .header(header::ORIGIN, "http://127.0.0.1:3100")
-        .header(header::COOKIE, &owner_cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::empty())
-        .unwrap();
-    let pair_resp = server::router(env.server.clone()).oneshot(pair_issue).await.unwrap();
-    assert_eq!(pair_resp.status(), StatusCode::OK);
-    let pair_bytes = axum::body::to_bytes(pair_resp.into_body(), 4096).await.unwrap();
-    let pair_json: Value = serde_json::from_slice(&pair_bytes).unwrap();
-    let pair_code = pair_json["once"]["code"].as_str().unwrap().to_string();
-
-    // 3. New device redeems pairing code via script-free form POST /v1/access/pairings:redeem.
-    let redeem_pair = Request::builder()
-        .method("POST")
-        .uri("/api/admin/v1/access/pairings:redeem")
-        .header(header::HOST, HOST)
-        .header(header::ORIGIN, "http://127.0.0.1:3100")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(format!("code={pair_code}&name=tablet")))
-        .unwrap();
-    let paired_resp = server::router(env.server.clone()).oneshot(redeem_pair).await.unwrap();
-    assert_eq!(paired_resp.status(), StatusCode::OK);
-    let dev_cookie_hdr = paired_resp.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
-    let dev_cookie = dev_cookie_hdr.split(';').next().unwrap().to_string();
-    let paired_body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(paired_resp.into_body(), 4096).await.unwrap(),
-    )
-    .unwrap();
-    let dev_id = paired_body["deviceId"].as_str().unwrap().to_string();
-
-    // 4. Non-owner paired device is refused GET /v1/access/devices with 403 owner_required.
-    let non_owner_get = Request::builder()
-        .method("GET")
-        .uri("/api/admin/v1/access/devices")
-        .header(header::HOST, HOST)
-        .header(header::COOKIE, &dev_cookie)
-        .body(Body::empty())
-        .unwrap();
-    let non_owner_resp = server::router(env.server.clone()).oneshot(non_owner_get).await.unwrap();
-    assert_eq!(non_owner_resp.status(), StatusCode::FORBIDDEN);
-
-    // 5. Owner lists devices (no token hash leaked), changes scope, and revokes with target confirmation.
-    let owner_get = Request::builder()
-        .method("GET")
-        .uri("/api/admin/v1/access/devices")
-        .header(header::HOST, HOST)
-        .header(header::COOKIE, &owner_cookie)
-        .body(Body::empty())
-        .unwrap();
-    let owner_list_resp = server::router(env.server.clone()).oneshot(owner_get).await.unwrap();
-    assert_eq!(owner_list_resp.status(), StatusCode::OK);
-    let list_text = String::from_utf8(
-        axum::body::to_bytes(owner_list_resp.into_body(), 8192).await.unwrap().to_vec(),
-    )
-    .unwrap();
-    assert!(list_text.contains(&dev_id) && !list_text.contains("token_sha256"), "{list_text}");
-
-    let scope_form = Request::builder()
-        .method("POST")
-        .uri(format!("/api/admin/v1/access/devices/{dev_id}:change-scope"))
-        .header(header::HOST, HOST)
-        .header(header::ORIGIN, "http://127.0.0.1:3100")
-        .header(header::COOKIE, &owner_cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("scope=watch"))
-        .unwrap();
-    assert_eq!(
-        server::router(env.server.clone()).oneshot(scope_form).await.unwrap().status(),
-        StatusCode::OK
-    );
-
-    let revoke_missing = Request::builder()
-        .method("DELETE")
-        .uri(format!("/api/admin/v1/access/devices/{dev_id}"))
-        .header(header::HOST, HOST)
-        .header(header::ORIGIN, "http://127.0.0.1:3100")
-        .header(header::COOKIE, &owner_cookie)
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        server::router(env.server.clone()).oneshot(revoke_missing).await.unwrap().status(),
-        StatusCode::PRECONDITION_REQUIRED
-    );
-
-    let revoke_ok = Request::builder()
-        .method("DELETE")
-        .uri(format!("/api/admin/v1/access/devices/{dev_id}"))
-        .header(header::HOST, HOST)
-        .header(header::ORIGIN, "http://127.0.0.1:3100")
-        .header(header::COOKIE, &owner_cookie)
-        .header("admin-confirm-target", &dev_id)
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        server::router(env.server.clone()).oneshot(revoke_ok).await.unwrap().status(),
-        StatusCode::OK
-    );
+    // 2. Pairing and the device list were replaced by the account's sign-in: every surface of
+    // them answers 410 pairing_removed to the node's own session and changes nothing.
+    let gone = |method: &'static str, uri: String, content_type: Option<&'static str>, body: &'static str| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "http://127.0.0.1:3100")
+            .header(header::COOKIE, &owner_cookie);
+        if let Some(content_type) = content_type {
+            request = request.header(header::CONTENT_TYPE, content_type);
+        }
+        request.body(Body::from(body)).unwrap()
+    };
+    let form = Some("application/x-www-form-urlencoded");
+    for request in [
+        gone("POST", "/api/admin/v1/access/pairings".into(), form, ""),
+        gone("POST", "/api/admin/v1/access/pairings:redeem".into(), form, "code=x&name=tablet"),
+        gone("GET", "/api/admin/v1/access/devices".into(), None, ""),
+        gone("POST", "/api/admin/v1/access/devices/abcd:change-scope".into(), form, "scope=watch"),
+        gone("DELETE", "/api/admin/v1/access/devices/abcd".into(), None, ""),
+    ] {
+        let uri = request.uri().to_string();
+        let response = server::router(env.server.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::GONE, "{uri}");
+        let body = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("pairing_removed"), "{uri}");
+    }
     assert!(auth::load_devices(state_dir).is_empty());
 }
 
@@ -3755,10 +3729,7 @@ async fn ask_leaves_out_a_row_whose_list_cannot_be_read_and_accounts_off_has_no_
 
     let (model, seen) = local_model(r#"{"answer": "x"}"#).await;
     let owner = env_with_model("ask-row-owner", false, &[], Some(model)).await;
-    let code = auth::issue_login_code(&owner.server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
-    let response = server::router(owner.server.clone()).oneshot(login).await.unwrap();
-    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let cookie: &'static str = Box::leak(format!("{}={}", auth::SESSION_COOKIE, owner.server.mint_internal_session()).into_boxed_str());
     let mut spec = ask(ask_row("account", "ana"));
     spec.token = None;
     spec.headers.push(("cookie", cookie));
@@ -4171,10 +4142,7 @@ async fn sign_out_and_the_idle_lock_end_the_conversation() {
 async fn with_accounts_off_the_owner_at_the_node_asks_with_no_bearer() {
     let (model, seen) = local_model(r#"{"answer": "Open Backups and choose the time."}"#).await;
     let env = env_with_model("ask-owner", false, &[], Some(model)).await;
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let cookie: &'static str = Box::leak(format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session()).into_boxed_str());
     let mut spec = ask(json!({ "node": N1, "page": "backups", "question": "Where do I choose the backup time?" }));
     spec.token = None;
     spec.headers.push(("cookie", cookie));
@@ -4360,10 +4328,7 @@ async fn x13_a_scoped_key_reading_or_cancelling_operations_is_rate_limited() {
 async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() {
     let env = env("x13-owner", false, &[]).await;
     env.server.admin.set_rate_limits(x13_small());
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let cookie: &'static str = Box::leak(format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session()).into_boxed_str());
     let mut last = StatusCode::OK;
     for n in 0..8u32 {
         let fresh: &'static str = Box::leak(format!("e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.fresh{n}").into_boxed_str());

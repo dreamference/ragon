@@ -625,4 +625,111 @@ mod tests {
         assert!(!spawner.0.lock().unwrap()[0].1.lock().unwrap().killed);
         let _ = std::fs::remove_dir_all(&store.root);
     }
+
+    struct FailSpawner;
+
+    impl Spawner for FailSpawner {
+        fn spawn(&self, _: &[String], _: u64, _: &Path) -> io::Result<Box<dyn RunningJob>> {
+            Err(io::Error::other("no such program"))
+        }
+    }
+
+    fn fake_of(spawner: &FakeSpawner, index: usize) -> Arc<Mutex<Fake>> {
+        spawner.0.lock().unwrap()[index].1.clone()
+    }
+
+    #[test]
+    fn a_job_the_node_cannot_start_is_failed_with_the_reason() {
+        let store = temp_store("nostart");
+        let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+        let mut r = Runner::new(Store::new(store.root.clone()), FailSpawner, vec!["ragon".into()], Sandbox::None);
+        r.tick();
+        assert!(r.active_ids().is_empty());
+        let rec = store.read(&id).unwrap();
+        assert_eq!(jobs::status_of(&rec), "failed");
+        let note = rec.get("note").and_then(Value::as_str).unwrap();
+        assert!(note.contains("the node could not start the job") && note.contains("no such program"), "{note}");
+        assert!(rec.get("finished").and_then(Value::as_str).is_some());
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    #[test]
+    fn a_record_that_no_longer_validates_is_refused_not_started() {
+        let store = temp_store("recheck");
+        let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+        store.update(&id, |r| r.set("commit", Value::str("main"))).unwrap();
+        let spawner = FakeSpawner::default();
+        let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+        r.tick();
+        assert!(spawner.0.lock().unwrap().is_empty(), "nothing is spawned for a refused record");
+        assert!(r.active_ids().is_empty());
+        let rec = store.read(&id).unwrap();
+        assert_eq!(jobs::status_of(&rec), "refused");
+        assert!(rec.get("note").and_then(Value::as_str).unwrap().contains("full hash"));
+        assert!(rec.get("finished").and_then(Value::as_str).is_some());
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    #[test]
+    fn a_process_that_ends_without_a_result_is_failed_with_its_exit_code() {
+        let store = temp_store("crash");
+        let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+        let spawner = FakeSpawner::default();
+        let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+        r.tick();
+        assert_eq!(jobs::status_of(&store.read(&id).unwrap()), "running");
+        fake_of(&spawner, 0).lock().unwrap().exit = Some(139);
+        r.tick();
+        assert!(r.active_ids().is_empty());
+        let rec = store.read(&id).unwrap();
+        assert_eq!(jobs::status_of(&rec), "failed");
+        assert_eq!(rec.get("note").and_then(Value::as_str), Some("the job's process ended without a result (exit 139)"));
+        assert!(rec.get("wall_s").is_some() && rec.get("finished").is_some());
+        assert_eq!(rec.get("peak_memory_bytes").and_then(Value::as_u64), Some(42));
+        assert!(rec.get("stop_reason").is_none(), "no limit tripped: {rec:?}");
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    #[test]
+    fn a_limit_turns_a_done_record_into_failed_and_keeps_the_jobs_note() {
+        let store = temp_store("limitdone");
+        let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+        let spawner = FakeSpawner::default();
+        let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+        r.tick();
+        fake_of(&spawner, 0).lock().unwrap().tripped = true;
+        r.tick(); // killed at once (grace 0)
+        assert!(fake_of(&spawner, 0).lock().unwrap().killed);
+        // The job's own process managed to record "done" before it died.
+        store.update(&id, |r| r.set("status", Value::str("done"))).unwrap();
+        r.tick();
+        let rec = store.read(&id).unwrap();
+        assert_eq!(jobs::status_of(&rec), "failed", "a limit overrides a late done");
+        assert_eq!(rec.get("stopped"), Some(&Value::Bool(true)));
+        assert_eq!(rec.get("stop_reason").and_then(Value::as_str), Some("memory cap"));
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    #[test]
+    fn shutdown_kills_what_runs_and_says_the_service_stopped() {
+        let store = temp_store("shutdown");
+        let a = submit(&store, "a", "2026-11-25T10:00:00Z", "1h");
+        let b = submit(&store, "b", "2026-11-25T10:00:01Z", "1h");
+        let spawner = FakeSpawner::default();
+        let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+        r.tick();
+        assert_eq!(r.active_ids().len(), 2);
+        r.shutdown();
+        assert!(r.active_ids().is_empty());
+        for index in 0..2 {
+            assert!(fake_of(&spawner, index).lock().unwrap().killed, "job {index} was killed");
+        }
+        for id in [a, b] {
+            let rec = store.read(&id).unwrap();
+            assert_eq!(jobs::status_of(&rec), "failed");
+            let note = rec.get("note").and_then(Value::as_str).unwrap();
+            assert!(note.contains("the node's service stopped"), "{note}");
+        }
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
 }

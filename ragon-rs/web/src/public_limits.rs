@@ -551,6 +551,14 @@ impl Limiter {
         Decision::Allow
     }
 
+    /// The refusal of an address the limiter already refuses, read without counting anything: the
+    /// sign-in handler asks it before it reads a request body (Codex review 5).
+    pub fn address_refused(&self, addr: IpAddr, now: u64) -> Option<Refused> {
+        let now = now.max(self.high);
+        let s = self.addrs.get(&addr_key(addr))?;
+        (s.refused_until > now).then(|| Refused { reason: Reason::AddressRefused, retry_after_secs: s.refused_until - now })
+    }
+
     /// Record a failed sign-in that `check_signin` allowed. Counts the address first (PW-43): a
     /// failure that makes the address refused is not counted against the account.
     pub fn record_failure(&mut self, addr: IpAddr, name: &str, now: u64) -> FailureOutcome {

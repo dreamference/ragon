@@ -40,6 +40,23 @@ function Throws([string]$Name, [scriptblock]$Body, [string]$Pattern) {
 }
 function Crlf([string[]]$Lines) { return (($Lines -join "`r`n") + "`r`n") }
 
+# -- release opt-in ------------------------------------------------------------------------------
+$SavedWslOptIn = $env:RAGON_ENABLE_WSL
+try {
+    Remove-Item Env:RAGON_ENABLE_WSL -ErrorAction SilentlyContinue
+    Check "0.9.11 is native by default" (Get-WslReleaseEnabled "0.9.11") $false
+    Check "preview without a version is native by default" (Get-WslReleaseEnabled "") $false
+    $env:RAGON_ENABLE_WSL = "0"
+    Check "0 is not an opt-in" (Get-WslReleaseEnabled "0.9.11") $false
+    $env:RAGON_ENABLE_WSL = "1"
+    Check "0.9.11 supports explicit WSL opt-in" (Get-WslReleaseEnabled "0.9.11") $true
+    Check "a prerelease supports explicit WSL opt-in" (Get-WslReleaseEnabled "v0.9.11-beta.1") $true
+    Check "preview without a version shows opted-in WSL" (Get-WslReleaseEnabled "") $true
+    Check "a release before the WSL assets is still native" (Get-WslReleaseEnabled "0.9.10") $false
+} finally {
+    $env:RAGON_ENABLE_WSL = $SavedWslOptIn
+}
+
 # -- memory (W2) ---------------------------------------------------------------------------------
 Check "caps plus the distribution's own need, rounded up" (Get-WslMemoryGb 6144 64 0) 8
 Check "a bigger cap sum" (Get-WslMemoryGb 10000 64 0) 12

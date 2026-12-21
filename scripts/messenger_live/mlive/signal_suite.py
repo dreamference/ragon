@@ -552,7 +552,9 @@ class SignalSuite:
         began = time.monotonic()
         if self.rpc.find_bridge() is None:
             # The run needs the owner (exit 3, the release marker stays): never a quiet pass.
-            self.run.blocked["signal"] = "owner re-link needed: no linked device named Ragon on the account"
+            self.run.blocked["signal"] = (
+                "owner re-link needed: no linked device named Ragon on the account"
+            )
             self.run.add(
                 Result(
                     MESSENGER,

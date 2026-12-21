@@ -29,6 +29,10 @@ pub(super) struct Confirmation {
     action: String,
     node_id: String,
     target: String,
+    /// The node's name as the administrator typed it, for a protection switched off
+    /// (`typed_node_name`); never part of the target comparison.
+    #[serde(default)]
+    node_name: Option<String>,
 }
 
 pub(super) struct Submission {
@@ -92,6 +96,11 @@ impl Submission {
 
     pub fn confirmation_supplied(&self) -> bool {
         self.confirmation.is_some()
+    }
+
+    /// The node name typed into the confirmation, if any.
+    pub fn typed_node_name(&self) -> Option<&str> {
+        self.confirmation.as_ref().and_then(|c| c.node_name.as_deref())
     }
 
     pub fn confirmation_tuple(&self) -> Option<(&str, &str, &str)> {

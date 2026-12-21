@@ -423,6 +423,36 @@ mod tests {
             assert_eq!(text(server.handle(&format!("{verb} 20260101-0000-abc"))), "error no%20such%20job\n", "{verb}");
         }
         assert_eq!(text(server.handle("list")), "ok\n");
+    }
+
+    fn temp_server(name: &str) -> (SocketServer, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rsj-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        (SocketServer::new(Store::new(dir.join("jobs"))), dir)
+    }
+
+    fn record(id: &str, status: &str) -> Value {
+        Value::Object(vec![
+            ("id".into(), Value::str(id)),
+            ("status".into(), Value::str(status)),
+            ("submitted".into(), Value::str("2026-12-01T00:00:00Z")),
+        ])
+    }
+
+    #[test]
+    fn bad_requests_get_a_one_line_error() {
+        let (server, dir) = temp_server("bad");
+        let err = |line: &str| parse_unit_answer(&server.handle(line)).unwrap_err();
+        assert_eq!(err(""), "empty request");
+        assert!(err("frobnicate").contains("takes submit, status, logs, list, cancel and fetched"));
+        // A verb with a malformed or missing id is "no such job", never a panic or a path lookup.
+        for line in ["status", "status ../etc", "cancel x", "fetched", "logs 1 2 3"] {
+            assert_eq!(err(line), "no such job", "{line}");
+        }
+        assert_eq!(err("status 20261201-0000-0000"), "no such job");
+        assert_eq!(err("logs 20261201-0000-001 abc"), "offset must be a number");
+        assert!(!err("submit on !!not-base64!!").is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -473,6 +503,26 @@ mod tests {
             text(server.handle("logs 20260101-0000-abc nope")),
             "error offset%20must%20be%20a%20number\n"
         );
+    }
+
+    #[test]
+    fn fetched_and_cancel_refuse_the_wrong_state() {
+        let (server, dir) = temp_server("state");
+        let id = "20261201-0000-001";
+        assert_eq!(parse_unit_answer(&server.handle(&format!("cancel {id}"))).unwrap_err(), "no such job");
+        server.store.write(&record(id, "running")).unwrap();
+        assert_eq!(
+            parse_unit_answer(&server.handle(&format!("fetched {id}"))).unwrap_err(),
+            "the job has not finished"
+        );
+        server.store.write(&record(id, "done")).unwrap();
+        assert_eq!(
+            parse_unit_answer(&server.handle(&format!("cancel {id}"))).unwrap_err(),
+            "the job is not running"
+        );
+        parse_unit_answer(&server.handle(&format!("fetched {id}"))).unwrap();
+        let read = server.store.read(id).unwrap();
+        assert!(read.get("fetched").and_then(Value::as_str).is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -495,5 +545,48 @@ mod tests {
         assert_eq!(encode("100%"), "100%25");
         assert!(!encode("a b\n").contains(' '));
         assert!(!encode("a b\n").contains('\n'));
+    }
+
+    #[test]
+    fn logs_answer_from_an_offset_and_cap_at_the_file() {
+        let (server, dir) = temp_server("logs");
+        let id = "20261201-0000-002";
+        server.store.write(&record(id, "running")).unwrap();
+        // No output file yet: an empty, successful answer.
+        assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id}"))).unwrap(), b"");
+        fs::write(server.store.job_dir(id).unwrap().join(OUTPUT_LOG), b"hello world").unwrap();
+        assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id}"))).unwrap(), b"hello world");
+        assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id} 6"))).unwrap(), b"world");
+        assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id} 999"))).unwrap(), b"");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn answer_parsers_reject_malformed_answers() {
+        assert_eq!(parse_unit_answer(b"error two%20words\n").unwrap_err(), "two words");
+        assert!(parse_unit_answer(b"nope\n").unwrap_err().contains("unexpected answer"));
+        assert!(parse_unit_answer(&[0xff, b'\n']).unwrap_err().contains("non-UTF-8"));
+        assert!(parse_json_answer(b"ok\n{not json}\n").unwrap_err().contains("bad JSON answer"));
+        assert!(parse_json_answer(b"ok 5\n{}\n").unwrap_err().contains("unexpected answer"));
+        assert_eq!(parse_lines_answer(b"ok\na\n\n  \nb\n").unwrap(), ["a", "b"]);
+        assert!(parse_lines_answer(b"ok 3\nabc").is_err());
+        assert!(parse_logs_answer(b"ok\n").unwrap_err().contains("unexpected logs answer"));
+        assert!(parse_logs_answer(b"ok x\n").unwrap_err().contains("bad logs size"));
+        // A declared size larger than the payload is cut to the payload; a smaller one truncates.
+        assert_eq!(parse_logs_answer(b"ok 99\nabc").unwrap(), b"abc");
+        assert_eq!(parse_logs_answer(b"ok 2\nabc").unwrap(), b"ab");
+    }
+
+    #[test]
+    fn list_answers_oldest_submission_first() {
+        let (server, dir) = temp_server("list");
+        let mut late = record("20261201-0000-00b", "queued");
+        late.set("submitted", Value::str("2026-12-02T00:00:00Z"));
+        server.store.write(&late).unwrap();
+        server.store.write(&record("20261201-0000-00a", "queued")).unwrap();
+        let lines = parse_lines_answer(&server.handle("list")).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("20261201-0000-00a") && lines[1].contains("20261201-0000-00b"), "{lines:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

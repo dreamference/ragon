@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as knowledge from "./knowledge";
+import * as projectFolders from "./projectfolders";
 import * as userFs from "./userfs";
 import { BrowserWindow, app, dialog, globalShortcut, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
 
@@ -22,17 +23,18 @@ import { CHANNEL_CHUNK_ACK, CHANNEL_FOR_VIEW, CHANNEL_FROM_VIEW, FAILED, Reassem
 import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
 import { auditPreview, type WorkTarget } from "./args";
+import { auditVerdict } from "./audit";
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
-import { codexHome, findRagon } from "./bridge";
+import { codexHome, findAdminTool, findRagon } from "./bridge";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
 import { environments, writeEnvironment } from "./environments";
 import * as git from "./git";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
-import { automationsRequest } from "./automations";
+import { automationsRequest, localWebSession } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { AppServer } from "./server";
@@ -40,9 +42,8 @@ import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
 import { applyTask, taskNote } from "./night";
-import { accountState, signOut } from "./account";
+import { accountMessage, type AccountMessage, type AccountIpc } from "./ipc-account";
 import { CompanyLogin } from "./company-login";
-import { POLICY, vetDesktopAccount } from "../../shared/policy";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
@@ -206,6 +207,8 @@ export async function main(options: MainOptions): Promise<void> {
     })
     : null;
 
+  /** What went wrong with a window's page in the audit's session (audit.ts). */
+  const auditPageProblems: string[] = [];
   /** Opens a window of the app: a full one, or a thread popped out. */
   function openWindow(opening: Opening): BrowserWindow {
     const win = openWork({
@@ -222,6 +225,12 @@ export async function main(options: MainOptions): Promise<void> {
       session.add(key, { view: opening.view ?? "ask", ...(opening.bounds ? { bounds: opening.bounds } : {}), ...(opening.maximized ? { maximized: true } : {}) },
         () => ({ bounds: win.getNormalBounds(), maximized: win.isMaximized() }));
       follow(win, (state) => session.update(key, state));
+    }
+    if (options.audit !== null) {
+      win.webContents.on("render-process-gone", (_event, details) => auditPageProblems.push(`the renderer is gone: ${details.reason}`));
+      win.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+        if (isMainFrame) auditPageProblems.push(`the page ${url} failed to load: ${description} (${code})`);
+      });
     }
     win.on("focus", () => {
       hub.focus(key);
@@ -593,11 +602,12 @@ export async function main(options: MainOptions): Promise<void> {
 
   const adminSession = new AdminSession(codexHome, app.getPath("home"));
   const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
+  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin };
   async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
-    // The account messages carry a password: the shared policy names their every field (desktopAccount).
-    if (POLICY.desktopAccount.has(message.type)) vetDesktopAccount(message);
+    // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
+    if (typeof message.type === "string" && message.type.startsWith("account/")) return accountMessage(message as AccountMessage, accountIpc);
     switch (message.type) {
       case "work/start": {
         const started = server.start();
@@ -696,7 +706,7 @@ export async function main(options: MainOptions): Promise<void> {
         return addTask(ragon, message.repo, message.task, message.test, message.on ?? null, message.bestOf ?? null);
       }
       case "night/status":
-        return nightStatus(app.getPath("home"));
+        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined);
       case "night/drop": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
@@ -706,7 +716,7 @@ export async function main(options: MainOptions): Promise<void> {
       case "night/every-list":
       case "night/every-drop": {
         // RAGON_ADMIN names another ragon-admin (the e2e's stand-in), as RAGON_GH does for gh.
-        const admin = process.env.RAGON_ADMIN || whichOnPath("ragon-admin");
+        const admin = findAdmin();
         if (!admin) throw new Error("ragon-admin is not on PATH: repeating tasks live where Night Shift runs, on the node");
         if (message.type === "night/every-list") return listRepeating(admin);
         if (message.type === "night/every-drop") return dropRepeating(admin, message.id);
@@ -734,7 +744,7 @@ export async function main(options: MainOptions): Promise<void> {
         return home ? searchArchive(path.join(home, "night"), message.query) : { tasks: [], reports: [] };
       }
       case "night/run": {
-        const admin = whichOnPath("ragon-admin");
+        const admin = findAdmin();
         if (!admin) throw new Error("ragon-admin is not on PATH: Night Shift runs on the node");
         runNow(admin);
         return null;
@@ -789,25 +799,12 @@ export async function main(options: MainOptions): Promise<void> {
         return home ? pruneRecall(home, message.keep) : 0;
       }
       case "monitor/status":
-        return monitorChip(fetch);
+        return monitorChip(fetch, async (fresh) => {
+          const home = codexHome();
+          return home ? localWebSession(home, fresh) : null;
+        });
       case "voice/transcribe":
         return transcribe(message, fetch, prefs.read().dictationWords);
-      case "account/state": {
-        const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
-        return accountState(ragon, app.getLocale());
-      }
-      case "account/signIn":
-        return adminSession.signIn(server, message.mode, message.username, message.password);
-      case "account/companyStart":
-        return companyLogin.start(server);
-      case "account/companyCancel":
-        await companyLogin.cancel(server);
-        return { ok: true };
-      case "account/signOut":
-        adminSession.clear();
-        await companyLogin.cancel(server);
-        return signOut(server, findRagon(resourcesPath()));
       case "work/stop":
         server.stop();
         return null;
@@ -1154,6 +1151,26 @@ export async function main(options: MainOptions): Promise<void> {
         if (chosen.canceled || chosen.filePaths.length === 0) return knowledge.listKnowledge(home, projectId);
         return searchable(await knowledge.addKnowledge(home, projectId, chosen.filePaths));
       }
+      case "project/folder-create":
+      case "project/folder-remove":
+      case "project/folder-own":
+      case "project/file-write": {
+        // A project's own folder on this computer (projectfolders.ts); a refusal goes back as an answer the page shows.
+        const home = codexHome();
+        if (!home) throw new Error("Ragon's home folder is not known");
+        const account = await projectFolders.accountSegment(home);
+        try {
+          if (message.type === "project/folder-create") return await projectFolders.createFolder(home, account, String(message.name ?? ""));
+          if (message.type === "project/folder-remove") return await projectFolders.removeEmptyFolder(home, account, String(message.folder));
+          if (message.type === "project/folder-own") return (await projectFolders.ownFolder(home, account, String(message.folder))) !== null;
+          const data = String(message.data ?? "");
+          if (data.length > Math.ceil(projectFolders.FILE_LIMIT / 3) * 4) throw new projectFolders.Refusal("too-large", `${String(message.path)} is larger than ${projectFolders.FILE_LIMIT >> 20} MB.`);
+          return await projectFolders.writeProjectFile(home, account, String(message.folder), String(message.path), Buffer.from(data, "base64"));
+        } catch (error) {
+          if (error instanceof projectFolders.Refusal) return { refused: error.message, code: error.code };
+          throw error;
+        }
+      }
       case "dialog/save-text": {
         // Only a file name is suggested (no folder from the page); the user picks where it goes.
         const name = path.basename(String(message.name)) || "thread.md";
@@ -1256,9 +1273,11 @@ export async function main(options: MainOptions): Promise<void> {
   // Quick Entry's shortcut, when Settings › General has it on (never in the audit's session).
   if (options.audit === null) syncQuick();
   if (options.audit !== null) {
+    let serverStarted = true;
     try {
       server.start();
     } catch (error) {
+      serverStarted = false;
       console.error(`ragon-app: ${error instanceof Error ? error.message : String(error)}`);
     }
     // The preview tab under audit: the audit's page in a preview, laid over the (hidden) window as a tab would be.
@@ -1268,8 +1287,22 @@ export async function main(options: MainOptions): Promise<void> {
       void previews.open(host, "audit", page, null).then(() => previews.place("audit", { x: 0, y: 0, width: 800, height: 600 }, true))
         .catch((error) => console.error(`ragon-app: the audit's preview: ${error instanceof Error ? error.message : String(error)}`));
     }
-    setTimeout(() => app.quit(), options.audit * 1000);
+    setTimeout(() => {
+      // Quits 0 only when the window mounted and shook hands with the server (audit.ts).
+      const verdict = auditVerdict({ serverStarted, handshakeDone: server.ready, pageProblems: auditPageProblems, serverExit: server.running ? null : server.lastExit });
+      for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
+      server.stop();
+      app.exit(verdict.code);
+    }, options.audit * 1000);
   }
+}
+
+/**
+ * `ragon-admin`: `$RAGON_ADMIN` (the e2e's stand-in, as `RAGON_GH` names gh), then PATH, then
+ * `~/.local/bin`, which is where the installer puts it and which a desktop launcher's PATH lacks.
+ */
+function findAdmin(): string | null {
+  return findAdminTool(process.env, whichOnPath);
 }
 
 /** An executable on PATH, or null. */

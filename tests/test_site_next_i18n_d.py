@@ -28,7 +28,6 @@ SECTIONS = (
     "editor",
     "platforms",
     "fc",
-    "rbrb",
     "proof",
     "benchmarks",
     "compare",

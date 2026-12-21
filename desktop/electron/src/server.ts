@@ -51,6 +51,8 @@ export class AppServer {
   private observer: ServerObserver | null = null;
   /** Whether a window has finished the protocol's handshake (`initialized` sent) with this server. */
   private initialized = false;
+  /** How the last server process ended (its status, -1 for a signal); null while none has. The audit's session reads it. */
+  lastExit: number | null = null;
 
   constructor(private readonly resourcesPath: string | null, private readonly events: ServerEvents) {}
 
@@ -84,6 +86,7 @@ export class AppServer {
     this.openers.clear();
     this.places.clear();
     this.initialized = false;
+    this.lastExit = null;
     this.busy = new BusyTracker();
     // The launcher writes the label only after it has asked the node (later than this call returns): drop the last start's.
     if (home) clearSlowerMode(home);
@@ -200,6 +203,7 @@ export class AppServer {
   }
 
   private exited(code: number | null): void {
+    this.lastExit = code ?? -1;
     this.child = null;
     this.initialized = false;
     this.pending.clear();

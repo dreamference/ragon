@@ -11,6 +11,8 @@
 #
 # Exit: 0 no check failed; 1 a check failed; 2 usage.
 set -u
+# shellcheck source=node_gate_evidence.sh
+. "$(cd "$(dirname "$0")" && pwd)/node_gate_evidence.sh"
 
 G7_TURN_LIMIT_S=600  # G7: the same limit as scripts/mac_node_gate.sh (spec §8, Limits set so far)
 
@@ -54,6 +56,7 @@ esac
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/mac-node-gate-client.XXXXXX")" || exit 2
 trap 'rm -rf "$work"' EXIT
+node_gate_prepare
 failed=0
 
 line() {
@@ -63,6 +66,7 @@ line() {
 
 ev() {
   [ -n "$evidence_dir" ] && [ -f "$evidence_dir/$1.env" ] || return 0
+  node_gate_prov_ok "$evidence_dir/$1.env" || return 0
   awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$evidence_dir/$1.env"
 }
 
@@ -101,11 +105,12 @@ check_G3() {
   # Pair, then a key the node never authorised must be refused.
   local target="${job_user:+$job_user@}$node"
   if [ "$dry_run" -eq 1 ]; then
-    line G3 dry "would run: $RAGON_ADMIN node add $node; ssh with a fresh unauthorised key to $target must be refused"
+    line G3 dry "would run: $RAGON node pair $target; ssh with a fresh unauthorised key to $target must be refused"
     return
   fi
-  if ! "$RAGON_ADMIN" node add "$node" > "$work/G3.log" 2>&1; then
-    line G3 fail "node add failed: $(tail -n 1 "$work/G3.log")"; return
+  # `ragon node pair` is the Rust client's: a client install has no Python and no ragon-admin.
+  if ! "$RAGON" node pair "$target" > "$work/G3.log" 2>&1; then
+    line G3 fail "node pair failed: $(tail -n 1 "$work/G3.log")"; return
   fi
   "$SSH_KEYGEN" -q -t ed25519 -N "" -f "$work/wrong_key" >/dev/null 2>&1 || { line G3 fail "ssh-keygen failed"; return; }
   if "$SSH" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \

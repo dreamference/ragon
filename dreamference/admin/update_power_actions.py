@@ -51,6 +51,26 @@ UPDATE_STATUS_FILE: Final[str] = "update-status.json"
 UPDATE_ROLL_FILE: Final[str] = "update-roll.json"
 UPDATE_PREV_FILE: Final[str] = "update-previous.json"
 ROLLBACK_SUFFIX: Final[str] = ".rollback"
+# The programs `ragon update` replaces beside `ragon`: a rollback that restored only `ragon` would leave
+# these on the newer release (the bundled Codex host in particular is version-locked to the launcher).
+SIBLING_BINARIES: Final[tuple[str, ...]] = (
+    "codex-code-mode-host",
+    "ragon-delegate",
+    "ragon-automations",
+    "ragon-automation-run-one",
+    "ragon-search",
+    "ragon-fetch",
+    "ragon-code",
+    "ragon-docs",
+    "ragon-signal",
+)
+# A remote update runs as an Operation (HTTP 202); it is polled to a terminal state.
+OPERATION_POLL_S: Final[float] = 2.0
+OPERATION_TIMEOUT_S: Final[float] = 1800.0
+OPERATION_DONE: Final[frozenset[str]] = frozenset({"succeeded", "done"})
+OPERATION_FAILED: Final[frozenset[str]] = frozenset(
+    {"failed", "cancelled", "cancelling", "interrupted"}
+)
 SUMS_ASSET: Final[str] = "SHA256SUMS"
 SIG_ASSET: Final[str] = "SHA256SUMS.sig"
 HTTP_TIMEOUT_S: Final[int] = 20
@@ -82,6 +102,8 @@ class AdminUpdatePowerActions:
     SERVICE_RESTART: ClassVar[ServiceRestarter | None] = None
     POWER_CALL: ClassVar[PowerCaller | None] = None
     REMOTE_NODE_CALL: ClassVar[RemoteNodeCaller | None] = None
+    OPERATION_POLL_S: ClassVar[float] = OPERATION_POLL_S
+    OPERATION_TIMEOUT_S: ClassVar[float] = OPERATION_TIMEOUT_S
 
     @classmethod
     def runner_handlers(cls) -> dict[str, Handler]:
@@ -244,6 +266,7 @@ class AdminUpdatePowerActions:
             with contextlib.suppress(OSError):
                 staging.unlink()
             return None
+        siblings = cls._stash_siblings(binary_path)
         with contextlib.suppress(OSError):
             cls._write_state_json(
                 UPDATE_PREV_FILE,
@@ -251,11 +274,56 @@ class AdminUpdatePowerActions:
                     "previousVersion": version,
                     "binaryPath": str(binary_path),
                     "backupPath": str(backup_path),
+                    "siblings": siblings,
                     "at": int(time.time()),
                 },
             )
             return str(backup_path)
         return None
+
+    @classmethod
+    def _stash_siblings(cls, binary_path: Path) -> dict[str, str]:
+        """Copy each program installed beside `ragon` to its `.rollback`; the map of name to backup path."""
+        stashed: dict[str, str] = {}
+        for name in SIBLING_BINARIES:
+            source = binary_path.with_name(name)
+            if not source.is_file():
+                continue
+            backup = source.with_name(f".{name}{ROLLBACK_SUFFIX}")
+            staging = backup.with_name(f"{backup.name}.{os.getpid()}.tmp")
+            try:
+                shutil.copy2(source, staging)
+                staging.replace(backup)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    staging.unlink()
+                continue
+            stashed[name] = str(backup)
+        return stashed
+
+    @classmethod
+    def _restore_siblings(cls, prev: Mapping[str, Any], target: Path) -> list[str]:
+        """Put the stashed sibling programs back; the names that could not be restored."""
+        failed: list[str] = []
+        siblings = prev.get("siblings")
+        if not isinstance(siblings, dict):
+            return failed
+        for name, backup_path in siblings.items():
+            backup = Path(str(backup_path))
+            if name not in SIBLING_BINARIES or not backup.is_file():
+                failed.append(str(name))
+                continue
+            dest = target.with_name(str(name))
+            tmp = dest.with_name(f".{dest.name}.restore.{os.getpid()}.tmp")
+            try:
+                shutil.copy2(backup, tmp)
+                tmp.chmod(EXEC_FILE_MODE)
+                tmp.replace(dest)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+                failed.append(str(name))
+        return failed
 
     @classmethod
     def _invoke_ragon_update(cls, binary: str) -> tuple[bool, str]:
@@ -393,13 +461,67 @@ class AdminUpdatePowerActions:
         except ValueError:
             parsed = {}
         body = parsed if isinstance(parsed, dict) else {}
-        if status in (http.client.OK, http.client.ACCEPTED):
+        if status == http.client.ACCEPTED:
+            # An Operation, not a result: the node's `ragon update` is still to run (or to fail).
+            return cls._await_operation(node_id, held, body)
+        if status == http.client.OK:
             res = body.get("result")
             fields = res if isinstance(res, dict) else body
             return {"ok": True, "summary": f"Node {node_id} updated.", "fields": fields}
         err = body.get("error")
         msg = err.get("message") if isinstance(err, dict) else None
         return {"ok": False, "summary": str(msg or f"Node {node_id} answered HTTP {status}.")}
+
+    @classmethod
+    def _await_operation(
+        cls, node_id: str, held: dict[str, str], operation: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Poll a member's accepted Operation to a terminal state; only `succeeded` counts as updated."""
+        op_id = str(operation.get("id") or "")
+        if not op_id:
+            return {
+                "ok": False,
+                "summary": f"Node {node_id} accepted the update without an operation id.",
+            }
+        path = (
+            f"/api/admin/v1/nodes/{urllib.parse.quote(node_id, safe='')}"
+            f"/operations/{urllib.parse.quote(op_id, safe='')}"
+        )
+        deadline = time.monotonic() + cls.OPERATION_TIMEOUT_S
+        current = operation
+        while True:
+            state = str(current.get("state") or "")
+            if state in OPERATION_DONE:
+                res = current.get("result")
+                fields = res if isinstance(res, dict) else {}
+                return {"ok": True, "summary": f"Node {node_id} updated.", "fields": fields}
+            if state in OPERATION_FAILED:
+                err = current.get("error")
+                msg = err.get("message") if isinstance(err, dict) else None
+                return {
+                    "ok": False,
+                    "summary": str(msg or f"Update on node {node_id} ended {state}."),
+                }
+            if time.monotonic() >= deadline:
+                return {
+                    "ok": False,
+                    "summary": f"Update on node {node_id} did not finish within {int(cls.OPERATION_TIMEOUT_S)} s.",
+                }
+            time.sleep(cls.OPERATION_POLL_S)
+            try:
+                status, raw = NodeApiRoute.send(held, "GET", path, None, {}, timeout=60.0)
+            except (OSError, http.client.HTTPException):
+                return {"ok": False, "summary": f"Connection to node {node_id} failed."}
+            if status != http.client.OK:
+                return {
+                    "ok": False,
+                    "summary": f"Node {node_id} answered HTTP {status} for its update.",
+                }
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = {}
+            current = parsed if isinstance(parsed, dict) else {}
 
     @classmethod
     def update_roll(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -469,6 +591,13 @@ class AdminUpdatePowerActions:
             return {
                 "ok": False,
                 "summary": "Could not restore the previous Ragon binary.",
+                "fields": {},
+            }
+        failed = cls._restore_siblings(prev, target)
+        if failed:
+            return {
+                "ok": False,
+                "summary": f"Restored ragon but not {', '.join(sorted(failed))}.",
                 "fields": {},
             }
         restored_ver = str(prev.get("previousVersion") or cls._installed_version())
