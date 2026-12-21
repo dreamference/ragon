@@ -497,5 +497,7 @@ def test_every_binary_the_release_notarises_or_packages_for_the_mac_is_signed_fi
     packaged.discard("ragon-delegate")
     # ragon-node-monitor is the Linux-only systemd unit's binary: never built for the Mac.
     packaged.discard("ragon-node-monitor")
+    # build-clients.yml copies it only `if -f` (absent on the Mac targets), so it is staged but never signed.
+    staged.discard("ragon-node-monitor")
     assert staged <= signed, f"notarised but never signed: {sorted(staged - signed)}"
     assert packaged <= signed, f"packaged but never signed: {sorted(packaged - signed)}"
