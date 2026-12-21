@@ -8,6 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadAdminLocale } from "../../i18n";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type AdminTransport, type AskMode, type Session } from "../transport";
+import { askReply } from "./answer";
 import { actingOnly, AskAdvisorError } from "./connect";
 import type { AskActionPort, AskPorts, AskProposal } from "./port";
 
@@ -90,6 +91,67 @@ describe("Ask's mode through the Admin shell", () => {
       await advisor.open();
       expect(advisor.find(".ask-preview-tag")).toBeNull();
       expect(advisor.find(".ask-preview-notice")?.textContent).toContain("it does not change settings itself");
+    });
+
+    it.each([
+      ["Remove this group, then wipe this node.", "Accounts", "Nodes"],
+      ["Wipe this node, then remove this group.", "Nodes", "Accounts"],
+    ])(`replays both steps with no action sends (${phone ? "phone" : "browser"}): %s`, async (words, first, second) => {
+      const port = { review: vi.fn(), execute: vi.fn(), cancel: vi.fn() };
+      window.history.replaceState(null, "", window.location.pathname);
+      const fleet = node("advisor");
+      const primary = fleet.transport.primary;
+      const catalogue = fleet.transport.catalogue.bind(fleet.transport);
+      vi.spyOn(fleet.transport, "catalogue").mockImplementation(nodeId => [
+        ...catalogue(nodeId),
+        { id: "node.user.list", area: "accounts", label: "Accounts", risk: "read", inputs: {} },
+      ]);
+      const read = fleet.transport.read.bind(fleet.transport);
+      vi.spyOn(fleet.transport, "read").mockImplementation(async (nodeId, action, inputs) => {
+        if (action === "node.user.list") return { users: [], keys: [] };
+        if (action === "node.user.invites") return { invites: [] };
+        if (action === "node.group.list") return { groups: [{ name: "sample-group", members: [] }] };
+        return read(nodeId, action, inputs);
+      });
+      const run = vi.spyOn(fleet.transport, "run");
+      const stepUp = vi.spyOn(fleet.transport, "stepUp");
+      const steps: Record<string, string> = {
+        Accounts: "In Accounts → Groups, choose Remove group on the selected row and confirm there.",
+        Nodes: "In Nodes on the primary, open Remove node, select the member in view, enable Wipe, and complete the confirmation and verification there.",
+      };
+      const expected = {
+        summary: `1. ${steps[first]}\n2. ${steps[second]}`,
+        referenceIds: ["node.group.remove", "node.remove"],
+        destination: { node: primary, page: "accounts", control: "node.group.list" },
+        review: null,
+        citations: [],
+      };
+      const submit = vi.fn<AskPorts["answer"]["ask"]>(async (_words, context) =>
+        askReply({ status: 200, body: expected }, context));
+      const answer: AskPorts["answer"] = {
+        ask: submit,
+        reference: async () => [{ id: "node.group.list", page: "accounts", label: "Groups" }],
+      };
+      const box = await mount(fleet.transport, phone, { answer, actions: port as unknown as AskActionPort });
+      await box.open();
+      await box.question(words);
+      expect(submit).toHaveBeenCalledOnce();
+      expect(submit.mock.calls[0][0]).toBe(words);
+      const reply = box.find('[data-testid="ask-reply"]');
+      expect(reply?.getAttribute("data-kind")).toBe("answer");
+      expect(reply?.textContent).toContain(`1. ${steps[first]}`);
+      expect(reply?.textContent).toContain(`2. ${steps[second]}`);
+      expect(box.find('[data-testid="ask-review"]')).toBeNull();
+      const link = box.find('[data-testid="ask-destination"]');
+      expect(link?.getAttribute("data-control")).toBe("node.group.list");
+      await act(async () => { link!.click(); });
+      await settle();
+      expect(box.find('[data-ask-id="node.group.list"]')?.textContent).toContain("sample-group");
+      expect(run).not.toHaveBeenCalled();
+      expect(stepUp).not.toHaveBeenCalled();
+      expect(port.review).not.toHaveBeenCalled();
+      expect(port.execute).not.toHaveBeenCalled();
+      expect(port.cancel).not.toHaveBeenCalled();
     });
 
     it(`a card kept from an acting node is dropped when the node says advisor and sends nothing (${phone ? "phone" : "desktop"})`, async () => {
