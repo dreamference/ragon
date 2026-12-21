@@ -208,6 +208,7 @@ class NodePairing:
         Returns:
             List[str]: The options every connection to that node uses.
         """
+        pushed = record.get("paired_by_push")
         return [
             *(
                 [
@@ -218,13 +219,15 @@ class NodePairing:
                     "-o",
                     "GlobalKnownHostsFile=none",
                     "-o",
+                    "UpdateHostKeys=no",
+                    "-o",
                     "PreferredAuthentications=publickey",
                     "-o",
                     "IdentityAgent=none",
                     "-o",
                     "ClearAllForwardings=yes",
                 ]
-                if record.get("paired_by_push")
+                if pushed
                 else []
             ),
             *cls.identity_options(cls.key_path()),
@@ -233,7 +236,9 @@ class NodePairing:
             "-o",
             "BatchMode=yes",
             "-o",
-            f"UserKnownHostsFile={cls.known_hosts()}",
+            f'UserKnownHostsFile="{cls.known_hosts()}"'
+            if pushed
+            else f"UserKnownHostsFile={cls.known_hosts()}",
             "-o",
             f"HostKeyAlias={cls.host_alias(record['node'])}",
             "-o",
@@ -841,10 +846,12 @@ class NodePairing:
                 and record.get("address") == address
                 and record.get("user") == user
                 and record.get("ssh_port") == ssh_port
-                and cls._verified_push(record)
             ):
-                console_print("✅ The secondary is already paired through the locked key.")
-                return True
+                if cls._verified_push(record):
+                    console_print("✅ The secondary is already paired through the locked key.")
+                    return True
+                console_print("❌ Could not verify the existing locked pairing.")
+                return False
         run_dir = NodePushSession.new_run_dir()
         session = NodePushSession(address, user, run_dir, ssh_port=ssh_port, identity=identity)
         try:
@@ -935,7 +942,9 @@ class NodePairing:
             "ssh_port": session.ssh_port,
         }
         if push:
-            record.update(address=session.host, address_fixed=True, paired_by_push=True)
+            record.update(
+                name=session.host, address=session.host, address_fixed=True, paired_by_push=True
+            )
         if cls.is_overlay_name(session.host):
             record["overlay_name"] = session.host
         public_key = cls.ensure_key()
