@@ -3066,6 +3066,7 @@ mod tests {
         let q = question("accounts", "Open the accounts page.");
         let page = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"accounts","goPage":""}"#);
         assert_eq!(page.body["destination"]["page"], json!("accounts"));
+        let q = question("accounts", "Which accounts exist?");
         let prose = checked(reference, &catalogue, &q, r#"{"answer":"Open it from the navigation.","go":"","goPage":""}"#);
         assert!(prose.body.get("destination").is_none());
     }
