@@ -82,14 +82,14 @@ class AuditDelta:
         return [json.loads(line) for line in added.splitlines() if line.strip()]
 
 
-def fetch(url: str, token: str) -> Callable[[str], Any]:
-    """A reader of the official Admin API's GET routes on one node."""
+def fetch(url: str, token: str, base: str = "/api/admin/v1") -> Callable[[str], Any]:
+    """A reader of one node's Admin GET routes: the official API's, or the page's own under ``base``."""
 
     def get(path: str) -> Any:
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"not a node address: {url}")
         request = urllib.request.Request(
-            f"{url.rstrip('/')}/api/admin/v1{path}", headers={"authorization": f"Bearer {token}"}
+            f"{url.rstrip('/')}{base}{path}", headers={"authorization": f"Bearer {token}"}
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
