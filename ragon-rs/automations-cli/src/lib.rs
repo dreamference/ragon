@@ -15,6 +15,7 @@ pub mod doctor;
 pub mod remote;
 
 use std::path::{Path, PathBuf};
+use serde_json::Value;
 
 /// Captured command output and exit code, allowing deterministic in-process testing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +68,18 @@ pub struct Environment {
     pub airgapped: bool,
 }
 
+/// The port of the local `ragon web`: what it wrote to `<codex_home>/web/server.json` at start
+/// (`ragon web --port N`), else 3100.
+pub fn running_web_port(codex_home: &Path) -> u16 {
+    std::fs::read_to_string(codex_home.join("web").join("server.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.get("port")?.as_u64())
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .unwrap_or(3100)
+}
+
 impl Environment {
     /// Builds [`Environment`] from the current process environment.
     pub fn from_process() -> Result<Self, String> {
@@ -102,7 +115,7 @@ impl Environment {
         let local_web_port = std::env::var("RAGON_WEB_PORT")
             .ok()
             .and_then(|port| port.parse::<u16>().ok())
-            .unwrap_or(3100);
+            .unwrap_or_else(|| running_web_port(&codex_home));
         let api_cookie = std::env::var("RAGON_AUTOMATIONS_COOKIE")
             .ok()
             .map(|cookie| cookie.trim().to_string())
@@ -196,4 +209,20 @@ pub fn run(args: &[String]) -> i32 {
 /// Runs `ragon automations <args>` against an explicit [`Environment`].
 pub fn run_with_env(args: &[String], env: &Environment) -> Output {
     commands::dispatch(args, env)
+}
+
+#[cfg(test)]
+mod running_port_tests {
+    use super::running_web_port;
+
+    #[test]
+    fn the_local_port_is_the_one_the_running_server_wrote() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(running_web_port(home.path()), 3100, "no server.json: the default");
+        std::fs::create_dir_all(home.path().join("web")).unwrap();
+        std::fs::write(home.path().join("web/server.json"), r#"{"pid": 7, "port": 8788}"#).unwrap();
+        assert_eq!(running_web_port(home.path()), 8788);
+        std::fs::write(home.path().join("web/server.json"), "not json").unwrap();
+        assert_eq!(running_web_port(home.path()), 3100);
+    }
 }

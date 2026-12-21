@@ -43,6 +43,9 @@ and kept to ASCII so 5.1 reads it the same whatever the code page
 names (SHA256SUMS and SHA256SUMS.sig among them), checked exactly as a download is; -Version names
 the release when the folder does not (a node's engine zip carries it).
 
+Windows node installs use native components by default. Set RAGON_ENABLE_WSL=1 to opt in
+to the WSL distribution on releases that provide it (also for -WhatIf and after a restart).
+
 RAGON_RELEASE_REPO names another repository (a fork), RAGON_RELEASE_API another API root (a
 test's stand-in server), RAGON_INSTALL_DIR another install folder. GH_TOKEN or GITHUB_TOKEN, when
 set, raises GitHub's rate limit and reads a private fork.
@@ -367,9 +370,9 @@ function Get-WslState($Hooks) {
     }
 }
 
-# Every step the WSL part takes, in order, as {Id, Text, After}. After is "restart" for steps that
-# only run on the next run, once the one restart has happened. -WhatIf prints this and nothing else.
 function Get-WslReleaseEnabled([string]$Tag) {
+    if ($env:RAGON_ENABLE_WSL -ne "1") { return $false }
+    if (-not $Tag) { return $true } # Preview without a pinned release.
     if ($Tag -notmatch '^v?(\d+\.\d+\.\d+)(?:[-+].+)?$') { throw "unrecognized release version" }
     return ([version]$Matches[1] -ge [version]"0.9.11")
 }
@@ -411,6 +414,8 @@ function Get-WslContext([string]$StateDir) {
               ImportDir = $WslImportDir; Config = $WslConfigPath; Gb = $WslGb }
 }
 
+# Every step the WSL part takes, in order, as {Id, Text, After}. After is "restart" for steps that
+# only run on the next run, once the one restart has happened.
 function Get-WslPlan($State, [string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb) {
     $Steps = @()
     $After = ""
@@ -1281,7 +1286,7 @@ if ($WhatIf -and ($Role -ne "node" -or $Uninstall)) {
 
 if ($WhatIf) {
     Say "Dry run (-WhatIf): nothing below is done, downloaded or changed."
-    if (-not $Version -or (Get-WslReleaseEnabled $Version)) {
+    if (Get-WslReleaseEnabled $Version) {
         $DataDir = if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }
         $Wsl = Get-WslContext (Join-Path $DataDir "Ragon")
         Say "WSL, in order:"
@@ -1605,7 +1610,6 @@ try {
         $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
         if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
 
-        # WSL (W1 to W3) starts with the 0.9.11 distribution.
         $UseWsl = Get-WslReleaseEnabled $Tag
         if ($UseWsl) {
             $Wsl = Get-WslContext $NodePaths.State
@@ -1615,7 +1619,7 @@ try {
             if ((Invoke-WslEnable $WslState $WslHooks $false) -eq "restart") {
                 Say ""
                 if (-not $WslState.Enabled) { Say "WSL was enabled for the node's distribution." }
-                Say "Restart this PC once to finish enabling WSL (this installer does not restart it), then run the same install.ps1 -Role node command again: it resumes here. Nothing else was installed."
+                Say "Restart this PC once to finish enabling WSL (this installer does not restart it), then set RAGON_ENABLE_WSL=1 again and rerun the same install.ps1 -Role node command. Nothing else was installed."
                 return
             }
         }

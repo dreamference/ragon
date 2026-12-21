@@ -607,6 +607,14 @@ Remove a user's binding of a chat identity and revoke its key.
 | `kind` | The kind of identity to bind. |
 | `identity` | The identity to bind to the account. |
 
+#### `ragon-admin node user rekey-bridges`
+
+Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it).
+
+| Option | Description |
+|---|---|
+| `--dry-run` | Only list the bindings. |
+
 #### `ragon-admin node user reset`
 
 Print a one-time password; the next sign-in must set a new one.
@@ -1789,6 +1797,22 @@ The certificate, the setting, the timer.
 #### `ragon-admin web public renew`
 
 What the renewal timer runs: renew when due, send the expiry notice.
+
+#### `ragon-admin web public deny`
+
+Bar an account from the internet sign-in (PW-6); it stays valid on the LAN.
+
+| Option | Description |
+|---|---|
+| `user` |  |
+
+#### `ragon-admin web public allow`
+
+Lift an account's internet bar.
+
+| Option | Description |
+|---|---|
+| `user` |  |
 
 ### `ragon-admin cloud`
 

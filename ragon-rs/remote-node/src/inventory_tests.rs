@@ -358,3 +358,45 @@ fn pem_of(der: &[u8]) -> String {
     format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"))
 }
 
+
+#[test]
+fn a_record_without_a_usable_dns_name_or_a_non_file_record_is_unavailable() {
+    let s = scratch();
+    for text in [r#"{"dns_name":""}"#, r#"{"dns_name":0}"#, r#"{"dns_name":[]}"#, r#"{"dns_name":null}"#, "[1,2]", "\"text\"", "not json", ""] {
+        fs::write(s.dirs.record(), text).unwrap();
+        let rows = remote_rows(&s.dirs, Some(NODE));
+        assert!(
+            rows.iter().all(|r| r.get("state") == Some("unavailable") && r.get("reason") == Some("remote_settings_unavailable")),
+            "{text:?}"
+        );
+    }
+    // A record path that exists but cannot be read as a file is unavailable, never "not configured".
+    fs::remove_file(s.dirs.record()).unwrap();
+    fs::create_dir_all(s.dirs.record()).unwrap();
+    let rows = remote_rows(&s.dirs, Some(NODE));
+    assert!(rows.iter().all(|r| r.get("state") == Some("unavailable") && r.get("reason") == Some("remote_settings_unavailable")));
+}
+
+#[test]
+fn label_and_relay_name_limits() {
+    let l63 = "a".repeat(63);
+    assert!(valid_label(&l63));
+    assert!(!valid_label(&"a".repeat(64)));
+    assert!(!valid_label(""));
+    assert!(!valid_label("a-"));
+    assert!(!valid_label("-a"));
+    assert!(valid_label("a-b"));
+    assert!(!valid_label("a_b"));
+    assert!(valid_relay_name(&format!("{l63}.example.org"), DNS));
+    assert!(!valid_relay_name("relay..example.org", DNS), "an empty label");
+    assert!(!valid_relay_name(".relay.example.org", DNS));
+    let long = format!("{}.{}.{}.{}.org", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63));
+    assert!(long.len() > 253 && !valid_relay_name(&long, DNS), "over the 253 character limit");
+}
+
+#[test]
+fn a_time_outside_the_calendar_reads_as_empty() {
+    assert_eq!(iso_utc(i64::MAX), "");
+    assert_eq!(iso_utc(i64::MIN), "");
+    assert_eq!(iso_utc(-1), "1969-12-31T23:59:59+00:00");
+}

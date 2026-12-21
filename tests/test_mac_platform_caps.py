@@ -1,52 +1,51 @@
-"""PlatformCaps.parse: defaults, overrides and every refusal of a bad registry entry."""
+"""`PlatformCaps.parse`: the registry's per-platform memory caps, defaults and every refusal."""
 
 import pytest
 
-from dreamference.chat import mac_platform_caps as caps
 from dreamference.chat.mac_cap_error import CapError
-
-
-def test_none_and_missing_caps_give_the_defaults():
-    assert caps.PlatformCaps.parse(None).limits == caps.DEFAULT_CAPS
-    assert caps.PlatformCaps.parse({"platform": "darwin"}).limits == caps.DEFAULT_CAPS
-    assert caps.PlatformCaps.parse({"sidecar_memory_bytes": None}).limits == caps.DEFAULT_CAPS
-
-
-def test_default_dict_is_not_shared_between_results():
-    first = caps.PlatformCaps.parse({"sidecar_memory_bytes": {"images": 1}})
-    assert first.limits["images"] == 1
-    assert caps.DEFAULT_CAPS["images"] == 2 * caps.GIB
-    assert caps.PlatformCaps.parse(None).limits["images"] == 2 * caps.GIB
-
-
-def test_partial_override_keeps_other_defaults_and_total_sums():
-    parsed = caps.PlatformCaps.parse({"sidecar_memory_bytes": {"speech": caps.GIB}})
-    assert parsed.limits["speech"] == caps.GIB
-    assert parsed.limits["images"] == caps.DEFAULT_CAPS["images"]
-    assert parsed.total == sum(parsed.limits.values())
-
-
-def test_the_upper_bound_is_inclusive():
-    parsed = caps.PlatformCaps.parse({"sidecar_memory_bytes": {"images": caps.MAX_CAP_BYTES}})
-    assert parsed.limits["images"] == caps.MAX_CAP_BYTES
-
-
-@pytest.mark.parametrize(
-    "entry",
-    [
-        [],
-        "darwin",
-        {"platform": "linux"},
-        {"sidecar_memory_bytes": []},
-        {"sidecar_memory_bytes": {"gpu": 1}},
-        {"sidecar_memory_bytes": {"images": 0}},
-        {"sidecar_memory_bytes": {"images": -1}},
-        {"sidecar_memory_bytes": {"images": caps.MAX_CAP_BYTES + 1}},
-        {"sidecar_memory_bytes": {"images": True}},
-        {"sidecar_memory_bytes": {"images": 1.5}},
-        {"sidecar_memory_bytes": {"images": "1024"}},
-    ],
+from dreamference.chat.mac_platform_caps import (
+    DEFAULT_CAPS,
+    GIB,
+    PlatformCaps,
 )
-def test_bad_entries_are_refused(entry):
+
+
+def entry(caps: object) -> dict:
+    return {"platform": "darwin", "sidecar_memory_bytes": caps}
+
+
+def test_missing_entry_or_caps_gives_the_defaults() -> None:
+    assert PlatformCaps.parse(None).limits == DEFAULT_CAPS
+    assert PlatformCaps.parse({"platform": "darwin"}).limits == DEFAULT_CAPS
+    assert PlatformCaps.parse({}).limits == DEFAULT_CAPS
+
+
+def test_a_cap_overrides_only_its_sidecar_and_total_sums_all_three() -> None:
+    caps = PlatformCaps.parse(entry({"images": 3 * GIB}))
+    assert caps.limits["images"] == 3 * GIB
+    assert caps.limits["searxng"] == DEFAULT_CAPS["searxng"]
+    assert caps.total == sum(DEFAULT_CAPS.values()) - DEFAULT_CAPS["images"] + 3 * GIB
+
+
+def test_the_upper_bound_is_inclusive() -> None:
+    limit = 16 * 1024**3
+    assert PlatformCaps.parse(entry({"speech": limit})).limits["speech"] == limit
     with pytest.raises(CapError):
-        caps.PlatformCaps.parse(entry)
+        PlatformCaps.parse(entry({"speech": limit + 1}))
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, False, 1.5, "1024", None])
+def test_a_cap_that_is_not_a_positive_integer_is_refused(bad: object) -> None:
+    with pytest.raises(CapError, match="integer"):
+        PlatformCaps.parse(entry({"searxng": bad}))
+
+
+def test_wrong_shapes_and_platforms_are_refused() -> None:
+    with pytest.raises(CapError, match="not an object"):
+        PlatformCaps.parse(["darwin"])
+    with pytest.raises(CapError, match="linux"):
+        PlatformCaps.parse({"platform": "linux", "sidecar_memory_bytes": {}})
+    with pytest.raises(CapError, match="sidecar_memory_bytes"):
+        PlatformCaps.parse(entry([1, 2]))
+    with pytest.raises(CapError, match="unknown sidecar"):
+        PlatformCaps.parse(entry({"video": GIB}))

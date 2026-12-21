@@ -2521,6 +2521,11 @@
         },
         "nodeId": {
           "type": "string"
+        },
+        "nodeName": {
+          "type": "string",
+          "writeOnly": true,
+          "description": "The node's current name as typed, required when the operation switches a protection off (air-gap:set with level off)."
         }
       },
       "required": [

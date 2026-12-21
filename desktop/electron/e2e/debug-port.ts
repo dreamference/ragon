@@ -128,8 +128,26 @@ export interface DrivenApp {
 }
 
 /** Starts `exe` on a fresh scratch profile with its debug port open and connects to its window. */
-export async function launchOverCdp(exe: string, extraEnv: Record<string, string>, ms = 60_000): Promise<DrivenApp> {
+export async function launchOverCdp(exe: string, extraEnv: Record<string, string>, ms = 60_000, prepare?: (home: string) => void): Promise<DrivenApp> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-debug-port-"));
+  try {
+    prepare?.(home);
+    return await launchInHome(exe, extraEnv, home, ms);
+  } catch (error) {
+    fs.rmSync(home, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** Relaunch the packaged process with its original scratch profile and sign-in state. */
+export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Record<string, string>): Promise<DrivenApp> {
+  await app.browser.close().catch(() => undefined);
+  await stopApp(app.child);
+  for (const file of activePortFiles(app.home)) fs.rmSync(file, { force: true });
+  return launchInHome(exe, extraEnv, app.home, 60_000);
+}
+
+async function launchInHome(exe: string, extraEnv: Record<string, string>, home: string, ms: number): Promise<DrivenApp> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...homeEnv(home),
@@ -142,13 +160,15 @@ export async function launchOverCdp(exe: string, extraEnv: Record<string, string
   // The gate's secrets folder is the harness's, never the app's.
   delete env.RAGON_GATE_E7_DIR;
   delete env.RAGON_GATE_ADMIN_DIR;
-  const child = spawn(exe, ["--remote-debugging-port=0"], { env, stdio: ["ignore", "ignore", "pipe"] });
+  // RAGON_E2E_APP_ARGS: extra command-line flags for a box with no display or no usable sandbox helper
+  // (`--ozone-platform=headless --no-sandbox`); the release gate sets none.
+  const extraArgs = (process.env.RAGON_E2E_APP_ARGS ?? "").split(/\s+/).filter(Boolean);
+  const child = spawn(exe, ["--remote-debugging-port=0", ...extraArgs], { env, stdio: ["ignore", "ignore", "pipe"] });
   try {
     const browser = await chromium.connectOverCDP(await devtoolsEndpoint(child, home, ms));
     return { child, browser, page: await appWindow(browser, ms), home };
   } catch (error) {
     await stopApp(child);
-    fs.rmSync(home, { recursive: true, force: true });
     throw error;
   }
 }

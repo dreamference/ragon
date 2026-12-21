@@ -1159,3 +1159,29 @@ def test_https_connects_to_the_pinned_address_and_verifies_the_hostname(monkeypa
     assert b"\r\nHost: img.example\r\n" in request
     assert response.status == 200
     assert response.read() == b"abc"
+
+
+def test_serve_reads_the_secret_file_and_binds_the_configured_host(tmp_path, monkeypatch):
+    from dreamference.chat import image_search_service as svc
+
+    secret = tmp_path / "secret"
+    secret.write_text("from-file\n")
+    monkeypatch.delenv(svc.SECRET_ENV, raising=False)
+    monkeypatch.setenv(svc.SECRET_FILE_ENV, str(secret))
+    monkeypatch.setenv(svc.BIND_HOST_ENV, "127.0.0.1")
+    monkeypatch.setenv(svc.DATA_DIR_ENV, str(tmp_path / "d"))
+    seen = {}
+
+    class Fake:
+        def __init__(self, address, handler):
+            seen["address"], seen["expected"] = address, handler.expected
+
+        def serve_forever(self):
+            return None
+
+    monkeypatch.setattr(svc, "ThreadingHTTPServer", Fake)
+    svc.serve(8768)
+    assert seen == {"address": ("127.0.0.1", 8768), "expected": "from-file"}
+    monkeypatch.delenv(svc.BIND_HOST_ENV)
+    svc.serve(8768)
+    assert seen["address"] == ("0.0.0.0", 8768)
