@@ -29,6 +29,7 @@ The rules (each one fails closed):
 import hashlib
 import hmac
 import json
+import math
 import secrets
 import time
 import urllib.parse
@@ -452,9 +453,12 @@ class RelayHosts:
         """The position a cursor names (a revoked client's cursor still works)."""
         stamp, _, client_id = cursor.partition("|")
         try:
-            return float(stamp), client_id
+            moment = float(stamp)
         except ValueError as error:
             raise RelayError(400, "invalid cursor") from error
+        if not math.isfinite(moment):
+            raise RelayError(400, "invalid cursor")
+        return moment, client_id
 
     def revoke(self, account: RelayAccount, environment_id: str, client_id: str) -> None:
         """Removes a paired client and tells the listeners (its links close)."""
