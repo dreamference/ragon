@@ -81,12 +81,16 @@ def test_the_workflow_never_runs_on_a_pull_request_and_only_on_rel11_branches() 
     assert set(triggers) == {"push", "workflow_dispatch"}
     assert triggers["push"] == {"branches": ["rel11/**"]}
     assert flow["permissions"] == {"contents": "read"}
-    (job,) = flow["jobs"].values()
-    assert job["runs-on"] == ["self-hosted", "windows", "rel11-win"]
-    assert job["timeout-minutes"] <= 180
-    checkout = job["steps"][0]
-    assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"]["persist-credentials"] is False
+    assert set(flow["jobs"]) == {"sidecars", "sidecars-unrun"}
+    # Every job, the non-blocking extra too, stays on the box's runner with a bounded run and a
+    # checkout that keeps no credentials.
+    for job in flow["jobs"].values():
+        assert job["runs-on"] == ["self-hosted", "windows", "rel11-win"]
+        assert job["timeout-minutes"] <= 180
+        checkout = job["steps"][0]
+        assert checkout["uses"].startswith("actions/checkout@")
+        assert checkout["with"]["persist-credentials"] is False
+    assert flow["jobs"]["sidecars-unrun"]["continue-on-error"] is True
     assert "secrets." not in WORKFLOW.read_text()
 
 

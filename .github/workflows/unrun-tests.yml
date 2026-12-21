@@ -6,7 +6,7 @@ name: Unrun tests (non-blocking)
 # is a finding for the tracker issue named beside it, not a failed release. Move a test into
 # release-build.yml (and out of here) only when it has been green for a while.
 # By hand or from a push to an unrun-tests/** branch; never from a pull request (the repository is
-# public). The two Windows rows run in rel11-windows-sidecars.yml (job sidecars-unrun) instead.
+# public). The two Windows rows run in the Windows sidecars workflow (job sidecars-unrun) instead.
 
 on:
   workflow_dispatch:
