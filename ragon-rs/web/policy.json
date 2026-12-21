@@ -620,7 +620,8 @@
       "node.remove": {
         "inputs": {
           "name": "pick:node.list",
-          "wipe": "bool"
+          "wipe": "bool",
+          "localOnly": "bool"
         },
         "risk": "danger",
         "long": true,
