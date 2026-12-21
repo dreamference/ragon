@@ -846,3 +846,4 @@
 /tests/coverage/components.toml             @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+/tests/coverage/mutation_sample.json        @dreamference/quality

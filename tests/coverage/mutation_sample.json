@@ -1,0 +1,26 @@
+{
+  "schema": "coverage-run/1",
+  "run_id": "synthetic-mutation-test",
+  "components": [
+    {
+      "id": "py:accounts",
+      "mutation": {"tool": "mutmut", "scope": "sample", "killed": 1, "survived": 1, "timeout": 0}
+    },
+    {
+      "id": "py:sandbox",
+      "mutation": {"tool": "mutmut", "scope": "sample", "killed": 0, "survived": 2, "timeout": 0}
+    },
+    {
+      "id": "rs:airgapped",
+      "mutation": {"tool": "cargo-mutants", "scope": "sample", "killed": 2, "survived": 1, "timeout": 1, "equivalent": 1, "mutants": 6}
+    },
+    {
+      "id": "rs:update",
+      "mutation": {"tool": "cargo-mutants", "scope": "sample", "killed": 1, "survived": 2, "timeout": 0}
+    },
+    {
+      "id": "ts:signin",
+      "mutation": {"tool": "stryker", "scope": "sample", "killed": 2, "survived": 0, "timeout": 0}
+    }
+  ]
+}

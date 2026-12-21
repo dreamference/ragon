@@ -110,3 +110,11 @@ paths = ["website/src/"]
 class = "T"
 teams = ["quality"]
 paths = ["scripts/"]
+
+# Security components that have mutation rows before they have line coverage rows.
+# Accounts sign-in already has a line coverage row under py:accounts.
+[mutation_only]
+"py:sandbox" = "S"     # dreamference/remote/cloud_task_sandbox.py
+"rs:airgapped" = "S"   # ragon-rs/airgapped/
+"rs:update" = "S"      # ragon-rs/src/update.rs
+"ts:signin" = "S"      # desktop/ui/src/admin/pages/signin/

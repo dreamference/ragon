@@ -1,4 +1,4 @@
-"""Report coverage.py JSON by component, offline, using repository-relative paths."""
+"""Report recorded line, branch and mutation coverage by component."""
 
 import argparse
 import json
@@ -10,6 +10,9 @@ from typing import Final
 
 PYTHON_SUFFIX: Final = ".py"
 REGISTRY: Final = Path(__file__).resolve().parents[1] / "tests/coverage/components.toml"
+RUN_SCHEMA: Final = "coverage-run/1"
+MUTATION_TOOLS: Final = {"py": "mutmut", "rs": "cargo-mutants", "ts": "stryker"}
+MUTATION_SCOPES: Final = {"diff", "sample", "full"}
 
 
 def component_for(path: PurePosixPath, owners: dict[str, str]) -> str | None:
@@ -35,11 +38,12 @@ def count(summary: dict, key: str) -> int:
     return value
 
 
-def component_rows(data: dict) -> list[dict]:
+def component_rows(data: dict | None, registry: dict) -> list[dict]:
     """Aggregate only files in this input. Absent measurements remain null."""
-    registry = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["python"]
     owners = {pattern: name for name, spec in registry.items() for pattern in spec["paths"]}
     files: dict[str, list[dict]] = {name: [] for name in registry}
+    if data is None:
+        data = {"meta": {"branch_coverage": False}, "files": {}}
     branch_run = data["meta"]["branch_coverage"]
     if type(branch_run) is not bool:
         raise ValueError("meta.branch_coverage must be a boolean")
@@ -65,6 +69,51 @@ def component_rows(data: dict) -> list[dict]:
         }
         for name, spec in registry.items()
     ]
+
+
+def add_mutation(rows: list[dict], run: dict, components: dict[str, str]) -> None:
+    """Score one normalized run with timeouts separate from assertion kills.
+
+    The producer resolves equivalents and records only runnable mutants in the
+    killed, survived and timeout counts. Totals for generated mutants may also
+    include equivalent and non-compiling mutants.
+    """
+    if run["schema"] != RUN_SCHEMA:
+        raise ValueError(f"expected mutation input with schema {RUN_SCHEMA}")
+    for name, category in components.items():
+        rows.append({"id": name, "class": category, "files": [], "totals": None, "mutation": None})
+    by_id = {row["id"]: row for row in rows}
+    seen = set()
+    records = run["components"]
+    if not isinstance(records, list):
+        raise ValueError("expected mutation components as an array")
+    for record in records:
+        mutation = record.get("mutation")
+        if mutation is None:
+            continue
+        name = record["id"]
+        if name in seen:
+            raise ValueError(f"duplicate mutation measurement for {name}")
+        if name not in by_id:
+            raise ValueError(f"unregistered mutation component {name}")
+        seen.add(name)
+        tool = mutation["tool"]
+        scope = mutation["scope"]
+        if tool != MUTATION_TOOLS[name.split(":", 1)[0]] or scope not in MUTATION_SCOPES:
+            raise ValueError(f"invalid mutation tool or scope for {name}")
+        killed = count(mutation, "killed")
+        survived = count(mutation, "survived")
+        timeout = count(mutation, "timeout")
+        sample = killed + survived + timeout
+        by_id[name]["mutation"] = {
+            "tool": tool,
+            "scope": scope,
+            "killed": killed,
+            "survived": survived,
+            "timeout": timeout,
+            "sample": sample,
+            "score": (killed + timeout) / sample if sample else None,
+        }
 
 
 def file_counts(path: PurePosixPath, record: dict, branch_run: bool) -> dict:
@@ -114,30 +163,57 @@ def main() -> None:
     table = parser.add_subparsers(dest="command", required=True).add_parser("table")
     table.add_argument(
         "--python-json",
-        required=True,
         type=Path,
         help="coverage json output from the repository root",
+    )
+    table.add_argument(
+        "--mutation-json",
+        type=Path,
+        help="coverage-run/1 JSON with separate killed, survived and timeout counts",
     )
     table.add_argument(
         "--json", action="store_true", help="include per-file counts and missing lines and arcs"
     )
     args = parser.parse_args()
+    if args.python_json is None and args.mutation_json is None:
+        table.error("supply --python-json or --mutation-json")
     try:
-        rows = component_rows(json.loads(args.python_json.read_text(encoding="utf-8")))
+        registry = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+        data = (
+            json.loads(args.python_json.read_text(encoding="utf-8")) if args.python_json else None
+        )
+        if args.python_json and not isinstance(data, dict):
+            raise ValueError("expected a coverage.py JSON object")
+        rows = component_rows(data, registry["python"])
+        if args.mutation_json:
+            run = json.loads(args.mutation_json.read_text(encoding="utf-8"))
+            add_mutation(rows, run, registry["mutation_only"])
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(2, f"invalid coverage input: {error}\n")
     if args.json:
-        json.dump({"scope": "reported Python files", "components": rows}, sys.stdout, indent=2)
+        scope = "reported Python files"
+        if args.mutation_json:
+            scope = (
+                "reported Python files and mutation components"
+                if args.python_json
+                else "reported mutation components"
+            )
+        json.dump({"scope": scope, "components": rows}, sys.stdout, indent=2)
         sys.stdout.write("\n")
         return
     sys.stdout.write(
-        "Component\tReported files\tLines (covered/total)\tBranches (covered/total)\tMutation\n"
+        "Component\tReported files\tLines (covered/total)\tBranches (covered/total)"
+        "\tCan-it-fail (killed/sample)\n"
     )
     for row in rows:
         totals = row["totals"] or {}
         lines = ratio(totals.get("lines_covered"), totals.get("lines"))
         branches = ratio(totals.get("branches_covered"), totals.get("branches"))
-        sys.stdout.write(f"{row['id']}\t{len(row['files'])}\t{lines}\t{branches}\tunknown\n")
+        mutation = row["mutation"]
+        score = "unknown"
+        if mutation is not None:
+            score = ratio(mutation["killed"] + mutation["timeout"], mutation["sample"])
+        sys.stdout.write(f"{row['id']}\t{len(row['files'])}\t{lines}\t{branches}\t{score}\n")
 
 
 if __name__ == "__main__":
