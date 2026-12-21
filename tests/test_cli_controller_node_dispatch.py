@@ -164,6 +164,13 @@ def test_node_push_on_dispatches_explicit_ssh_arguments(pairing_switch_config, m
     dispatch.assert_called_with("fixture.invalid", "fixture-user", 2222, Path("fixture.key"))
 
 
+def test_node_push_help_describes_bootstrap_options(pairing_switch_config, capsys):
+    pairing_switch_config.write_text("[features]\nnode_pairing_v2 = true\n")
+    assert _go(pairing_switch_config.parent, "node", "push", "--help") == 0
+    help_text = capsys.readouterr().out
+    assert all(flag in help_text for flag in ("--user", "--ssh-port", "--identity"))
+
+
 @pytest.mark.parametrize(
     ("setting", "enabled"), [(None, False), ("true", True), ("false", False), ('"true"', False)]
 )
