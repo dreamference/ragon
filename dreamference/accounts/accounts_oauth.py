@@ -1058,18 +1058,19 @@ class AccountsOauth:
             )
             return (str(admin["user_id"]), str(admin["username"])) if admin else None
 
-        if "id" not in fields:
+        request_id = fields.get("id")
+        if request_id is None:
             requests = self.pairing.pending(authorize=lambda: actor() is not None)
             if requests:
-                return HTTPStatus.OK, {"Cache-Control": "no-store"}, requests
+                return HTTPStatus.OK, {}, requests
             return self.api_error(403, "forbidden", "An admin messenger binding is required.")
 
-        status = self.pairing.approve_as(fields["id"], actor)
+        status = self.pairing.approve_as(request_id, actor)
         if status != HTTPStatus.OK:
             return self.api_error(
                 status, "approval_refused", "The pairing request was not approved."
             )
-        return status, {}, {"status": "approved", "id": fields["id"]}
+        return status, {}, {"status": "approved", "id": request_id}
 
     def register_node(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/nodes`: creates a node's service account; a key only the first time.

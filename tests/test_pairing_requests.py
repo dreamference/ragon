@@ -14,6 +14,7 @@ from dreamference.accounts.accounts_store import ROLE_ADMIN, ROLE_USER, Accounts
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
+    PAIRING_MESSENGER_PATH,
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
@@ -279,3 +280,103 @@ def test_racing_admin_decisions_commit_one_approval(
     with ThreadPoolExecutor(max_workers=len(actors)) as executor:
         assert sorted(executor.map(decide, actors)) == [200, 404]
     assert sum("event=node_pairing_approved " in line for line in audit) == 1
+
+
+def _messenger(service: AccountsOauth, username: str, kind: str, identity: str) -> str:
+    user = service.store.user_by_name(username)
+    assert user is not None
+    binding = service.bindings.bind(user, kind, identity)
+    return f"Bearer {binding['key']}"
+
+
+@pytest.mark.parametrize("kind", ["telegram", "discord", "matrix", "signal"])
+def test_messenger_switch_and_comparison_code(service: AccountsOauth, kind: str) -> None:
+    _signin(service, "fixture-admin")
+    authorization = _messenger(service, "fixture-admin", kind, "fixture-sender")
+    fields = {"kind": kind, "identity": "fixture-sender"}
+    assert _request(service, PAIRING_MESSENGER_PATH, fields, authorization)[0] == 404
+    _switch(True)
+    status, secondary = _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))
+    assert status == 201
+    status, pending = _request(service, PAIRING_MESSENGER_PATH, fields, authorization)
+    assert status == 200
+    assert pending["requests"] == [
+        {field: secondary[field] for field in ("id", "node_id", "code", "expires")}
+    ]
+    _switch(False)
+    fields["id"] = secondary["id"]
+    assert _request(service, PAIRING_MESSENGER_PATH, fields, authorization)[0] == 404
+
+
+def test_messenger_approval_binds_request_and_audits_once(
+    service: AccountsOauth, audit: list[str]
+) -> None:
+    _switch(True)
+    _signin(service, "fixture-admin")
+    authorization = _messenger(service, "fixture-admin", "telegram", "701")
+    primary_key = _key()
+    other_key = _key()
+    fields = _fields(1, primary_key)
+    other = _fields(2, other_key)
+    _, selected = _request(service, PAIRING_REQUESTS_PATH, fields)
+    _, unselected = _request(service, PAIRING_REQUESTS_PATH, other)
+    assert selected["id"] != unselected["id"]
+    action = {"kind": "telegram", "identity": "701", "id": selected["id"]}
+    assert _request(service, PAIRING_MESSENGER_PATH, action, authorization) == (
+        200,
+        {"status": "approved", "id": selected["id"]},
+    )
+    assert _request(service, PAIRING_MESSENGER_PATH, action, authorization)[0] == 404
+    assert not service.pairing.take_grant(other["receipt"], other["node_id"], other_key)
+    assert not service.pairing.take_grant(fields["receipt"], fields["node_id"], other_key)
+    assert service.pairing.take_grant(fields["receipt"], fields["node_id"], primary_key)
+    assert not service.pairing.take_grant(fields["receipt"], fields["node_id"], primary_key)
+    events = [entry for entry in audit if "event=node_pairing_approved " in entry]
+    assert len(events) == 1
+    assert "user=fixture-admin" in events[0]
+    assert f"request:{selected['id']},node:{fields['node_id']}" in events[0]
+    assert selected["code"] not in events[0]
+
+
+def test_messenger_approval_refuses_wrong_sender_and_stale_bindings(
+    service: AccountsOauth, audit: list[str]
+) -> None:
+    _switch(True)
+    session = _signin(service, "fixture-admin")
+    _signin(service, "fixture-user", admin=False)
+    admin = _messenger(service, "fixture-admin", "discord", "701")
+    regular = _messenger(service, "fixture-user", "discord", "702")
+    _, pending = _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))
+    actor = {"kind": "discord", "identity": "701"}
+    for authorization, sender in (
+        (admin, {**actor, "identity": "702"}),
+        (admin, {**actor, "kind": "telegram"}),
+        (regular, {**actor, "identity": "702"}),
+        (session, actor),
+    ):
+        assert _request(service, PAIRING_MESSENGER_PATH, sender, authorization)[0] == 403
+        action = {**sender, "id": pending["id"]}
+        assert _request(service, PAIRING_MESSENGER_PATH, action, authorization)[0] == 403
+    replacement = _messenger(service, "fixture-admin", "discord", "701")
+    action = {**actor, "id": pending["id"]}
+    assert _request(service, PAIRING_MESSENGER_PATH, action, admin)[0] == 403
+    _signin(service, "fixture-other-admin")
+    service.store.set_role("fixture-admin", ROLE_USER)
+    assert _request(service, PAIRING_MESSENGER_PATH, action, replacement)[0] == 403
+    assert not any("event=node_pairing_approved " in entry for entry in audit)
+
+
+def test_messenger_approval_refuses_at_expiry(
+    service: AccountsOauth, clock: list[float], audit: list[str]
+) -> None:
+    _switch(True)
+    _signin(service, "fixture-admin")
+    authorization = _messenger(service, "fixture-admin", "telegram", "701")
+    _, pending = _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))
+    actor = {"kind": "telegram", "identity": "701"}
+    assert _request(service, PAIRING_MESSENGER_PATH, actor, authorization)[1]["requests"]
+    clock[0] = pending["expires"]
+    action = {**actor, "id": pending["id"]}
+    assert _request(service, PAIRING_MESSENGER_PATH, action, authorization)[0] == 404
+    assert _request(service, PAIRING_MESSENGER_PATH, actor, authorization)[1]["requests"] == []
+    assert not any("event=node_pairing_approved " in entry for entry in audit)
