@@ -2724,7 +2724,8 @@ async fn a_ticket_kept_from_acting_mode_is_refused_at_every_step_once_the_node_i
     let minted = env.audit.0.lock().unwrap().iter().any(|line| line["action"] == "node.user.remove" && line["result"] == "ok");
     assert!(!minted, "no step-up was minted for the kept review: {}", audit_text(&env));
     // A new review, the cancel of the kept one, and the command with the kept ticket, a key, the phrase and a token.
-    advisor(send(&env, &review("Remove the user ana.", N1, "node.user.remove", inputs.clone())).await);
+    // Sent as written: seeding a later answer into the conversation would itself end the kept review.
+    advisor(send(&env, &review("Remove the user ana.", N1, "node.user.remove", inputs.clone()).unseeded()).await);
     advisor(send(&env, &ask_cancel(&id)).await);
     advisor(send(&env, &ask_run(N1, "node.user.remove", inputs.clone(), 7, &id, Some("ana")).with_step_up("good")).await);
     early_refusal(&env);
