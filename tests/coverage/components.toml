@@ -1,4 +1,4 @@
-# Python slice of the component registry. An exact file takes precedence
+# Component registry. For Python, an exact file takes precedence
 # over a direct-child glob or recursive directory.
 
 [python."py:accounts"]
@@ -110,3 +110,210 @@ paths = ["website/src/"]
 class = "T"
 teams = ["quality"]
 paths = ["scripts/"]
+
+# Whole Rust packages. Split components use their own entries with a parent.
+
+[rust."rust:ragon-advise"]
+class = "P"
+teams = ["agent"]
+package = "ragon-advise"
+paths = ["ragon-rs/advise/src/"]
+
+[rust."rust:ragon-airgapped"]
+class = "S"
+teams = ["security"]
+package = "ragon-airgapped"
+paths = ["ragon-rs/airgapped/src/"]
+
+[rust."rust:ragon-apps"]
+class = "P"
+teams = ["agent"]
+package = "ragon-apps"
+paths = ["ragon-rs/apps/src/"]
+
+[rust."rust:ragon-automations"]
+class = "P"
+teams = ["agent"]
+package = "ragon-automations"
+paths = ["ragon-rs/automations/src/"]
+
+[rust."rust:ragon-automations-cli"]
+class = "P"
+teams = ["agent"]
+package = "ragon-automations-cli"
+paths = ["ragon-rs/automations-cli/src/"]
+
+[rust."rust:ragon-automations-runner"]
+class = "P"
+teams = ["agent"]
+package = "ragon-automations-runner"
+paths = ["ragon-rs/automations-runner/src/"]
+
+[rust."rust:ragon-automations-sched"]
+class = "P"
+teams = ["agent"]
+package = "ragon-automations-sched"
+paths = ["ragon-rs/automations-sched/src/"]
+
+[rust."rust:ragon-browser"]
+class = "P"
+teams = ["agent"]
+package = "ragon-browser"
+paths = ["ragon-rs/browser/src/"]
+
+[rust."rust:ragon-chat"]
+class = "P"
+teams = ["messengers"]
+package = "ragon-chat"
+paths = ["ragon-rs/chat/src/"]
+
+[rust."rust:ragon-delegate"]
+class = "P"
+teams = ["agent"]
+package = "ragon-delegate"
+paths = ["ragon-rs/delegate/src/"]
+
+[rust."rust:ragon-desk"]
+class = "P"
+teams = ["agent"]
+package = "ragon-desk"
+paths = ["ragon-rs/desk/src/"]
+
+[rust."rust:ragon-digest"]
+class = "P"
+teams = ["agent"]
+package = "ragon-digest"
+paths = ["ragon-rs/digest/src/"]
+
+[rust."rust:ragon-image-search"]
+class = "P"
+teams = ["web"]
+package = "ragon-image-search"
+paths = ["ragon-rs/image-search/src/"]
+
+[rust."rust:ragon-launcher"]
+class = "P"
+teams = ["agent"]
+package = "ragon-launcher"
+paths = ["ragon-rs/src/"]
+
+[rust."rust:ragon-log"]
+class = "P"
+teams = ["agent"]
+package = "ragon-log"
+paths = ["ragon-rs/log/src/"]
+
+[rust."rust:ragon-loop-guard"]
+class = "P"
+teams = ["agent"]
+package = "ragon-loop-guard"
+paths = ["ragon-rs/loop-guard/src/"]
+
+[rust."rust:ragon-masking"]
+class = "S"
+teams = ["agent"]
+package = "ragon-masking"
+paths = ["ragon-rs/masking/src/"]
+
+[rust."rust:ragon-model-transfer"]
+class = "P"
+teams = ["agent"]
+package = "ragon-model-transfer"
+paths = ["ragon-rs/model-transfer/src/"]
+
+[rust."rust:ragon-monitor"]
+class = "P"
+teams = ["agent"]
+package = "ragon-monitor"
+paths = ["ragon-rs/monitor/src/"]
+
+[rust."rust:ragon-names"]
+class = "P"
+teams = ["web"]
+package = "ragon-names"
+paths = ["ragon-rs/names/src/"]
+
+[rust."rust:ragon-node-locator"]
+class = "S"
+teams = ["nodes"]
+package = "ragon-node-locator"
+paths = ["ragon-rs/node-locator/src/"]
+
+[rust."rust:ragon-node-monitor"]
+class = "P"
+teams = ["nodes"]
+package = "ragon-node-monitor"
+paths = ["ragon-rs/node-monitor/src/"]
+
+[rust."rust:ragon-node-package"]
+class = "P"
+teams = ["release"]
+package = "ragon-node-package"
+paths = ["ragon-rs/node-package/src/"]
+
+[rust."rust:ragon-profile"]
+class = "P"
+teams = ["agent"]
+package = "ragon-profile"
+paths = ["ragon-rs/profile/src/"]
+
+[rust."rust:ragon-remote-node"]
+class = "S"
+teams = ["agent"]
+package = "ragon-remote-node"
+paths = ["ragon-rs/remote-node/src/"]
+
+[rust."rust:ragon-safegit"]
+class = "S"
+teams = ["agent"]
+package = "ragon-safegit"
+paths = ["ragon-rs/safegit/src/"]
+
+[rust."rust:ragon-search-service"]
+class = "P"
+teams = ["web"]
+package = "ragon-search-service"
+paths = ["ragon-rs/search-service/src/"]
+
+[rust."rust:ragon-signal"]
+class = "P"
+teams = ["messengers"]
+package = "ragon-signal"
+paths = ["ragon-rs/signal/src/"]
+
+[rust."rust:ragon-skills"]
+class = "P"
+teams = ["agent"]
+package = "ragon-skills"
+paths = ["ragon-rs/skills/src/"]
+
+[rust."rust:ragon-supervisor"]
+class = "P"
+teams = ["nodes"]
+package = "ragon-supervisor"
+paths = ["ragon-rs/supervisor/src/"]
+
+[rust."rust:ragon-sync"]
+class = "P"
+teams = ["agent"]
+package = "ragon-sync"
+paths = ["ragon-rs/sync/src/"]
+
+[rust."rust:ragon-test-home-macros"]
+class = "T"
+teams = ["agent"]
+package = "ragon-test-home-macros"
+paths = ["ragon-rs/test-home-macros/src/"]
+exclusion = "test helper"
+
+[rust."rust:ragon-tools"]
+class = "P"
+teams = ["agent"]
+package = "ragon-tools"
+paths = ["ragon-rs/tools/src/"]
+
+[rust."rust:ragon-web-server"]
+class = "S"
+teams = ["web"]
+package = "ragon-web-server"
+paths = ["ragon-rs/web/src/"]
