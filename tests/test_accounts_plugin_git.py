@@ -232,6 +232,36 @@ def test_an_executable_member_stays_executable(tmp_path, extra_members):
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_executable_mode_survives_case_insensitive_directory_alias(tmp_path, monkeypatch):
+    run_git = AccountsPluginGit._run_git
+
+    def run_git_with_case_insensitive_checkout(args, cwd, *, stdin=None):
+        result = run_git(args, cwd, stdin=stdin)
+        if args[0] == "init":
+            run_git(["config", "core.filemode", "false"], cwd)
+            run_git(["config", "core.ignorecase", "true"], cwd)
+            # Model the directory spelling already used by the first member.
+            tools = cwd / "plugins" / "demo" / "tools"
+            if not (tools / "run.sh").exists():
+                alias = tools.with_name("TOOLS")
+                (alias / "run.sh").rename(tools / "run.sh")
+                alias.rmdir()
+        return result
+
+    monkeypatch.setattr(
+        AccountsPluginGit, "_run_git", staticmethod(run_git_with_case_insensitive_checkout)
+    )
+    plugin = _cloned(
+        tmp_path, {"tools/readme.txt": (b"x", 0o644), "TOOLS/run.sh": (b"#!/bin/sh\n", 0o755)}
+    )
+    files = run_git(["ls-files", "--stage"], plugin).decode().splitlines()
+    assert {name: mode for mode, _, _, name in map(str.split, files)} == {
+        "tools/readme.txt": "100644",
+        "tools/run.sh": "100755",
+    }
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 def test_a_gitignore_in_the_bundle_does_not_drop_its_files(tmp_path):
     plugin = _cloned(
         tmp_path,
