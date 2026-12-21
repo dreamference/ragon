@@ -507,7 +507,7 @@ export function reduce(state: WorkState, action: Action): WorkState {
       // An answer without a thread changes nothing: thrown here, in the render, it would empty the
       // whole window (the e2e stand-in once answered thread/resume so, and the composer vanished).
       if (!action.thread?.id) return state;
-      return { ...laidOver(state, action.thread, state.threads[action.thread.id]?.stale === true), selected: action.thread.id };
+      return { ...laidOver(state, action.thread), selected: action.thread.id };
     case "reread":
       return action.thread?.id && state.threads[action.thread.id] ? laidOver(state, action.thread) : state;
     case "select":
