@@ -886,9 +886,15 @@ class EgressAudit:
             raw = str(Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "Ragon")
         if not raw:
             return False
+        from dreamference.node.node_settings import NodeSettings
+
+        if NodeSettings.pinned_primary():  # a secondary: the runtime suppresses its session
+            return False
         node_dir = Path(raw)
         data_dir = node_dir / SIDECAR_ID
-        return TelegramBridgeSidecar.has_configured_token(data_dir, (node_dir,)) and bool(
+        # The runtime's secret roots: the node folder, then the service account's home.
+        roots = (node_dir, Path.home())
+        return TelegramBridgeSidecar.has_configured_token(data_dir, roots) and bool(
             TelegramBridgeSidecar.sidecar_running_in_state(node_dir / "node", SIDECAR_ID)
         )
 

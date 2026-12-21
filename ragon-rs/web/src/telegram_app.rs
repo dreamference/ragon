@@ -185,8 +185,10 @@ fn bot_token(value: &Value, chat: &Path, node_dir: Option<&Path>, supervised: bo
             .map(|raw| raw.trim().to_string())
             .filter(|token| token.contains(':') && !token.chars().any(char::is_whitespace))
     };
+    let user_secret = |root: &Path| secret(&root.join(".config").join("dreamference"));
     secret(chat)
         .or_else(|| node_dir.and_then(secret))
+        .or_else(|| node_dir.and_then(user_secret))
         .or_else(|| value.get("token").filter(|_| !supervised).and_then(Value::as_str).filter(|token| !token.is_empty()).map(str::to_string))
 }
 
@@ -794,6 +796,13 @@ mod tests {
         assert_eq!(bot_in(&home, Some(&node)), Some(("9:node".to_string(), vec![5])));
         // ...and once it is removed the legacy inline token does not keep the bot alive.
         std::fs::remove_file(node.join("secrets").join("telegram-bot-token")).unwrap();
+        assert_eq!(bot_in(&home, Some(&node)), None);
+        // The node's own user-config secret store counts as the runtime's lookup does, and its removal ends the bot.
+        let alt = node.join(".config").join("dreamference").join("secrets");
+        std::fs::create_dir_all(&alt).unwrap();
+        std::fs::write(alt.join("telegram-bot-token"), "8:alt\n").unwrap();
+        assert_eq!(bot_in(&home, Some(&node)), Some(("8:alt".to_string(), vec![5])));
+        std::fs::remove_file(alt.join("telegram-bot-token")).unwrap();
         assert_eq!(bot_in(&home, Some(&node)), None);
         // An unsupervised home keeps the legacy inline token.
         assert_eq!(bot_in(&home, None), None);

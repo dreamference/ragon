@@ -304,3 +304,33 @@ def test_shared_chat_unit_does_not_take_the_supervised_telegram_line(
     assert len(lines) == 1
     assert "bridge-telegram" in lines[0]
     assert CHAT_UNIT not in lines[0]
+    # With the sidecar stopped the node-only token is not the chat unit's: both outputs agree.
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": False, "state": "stopped"}])
+    )
+    assert AdminRunner._read_bridges()["telegram"] is False
+    assert [line for line in EgressAudit.declared_exceptions() if "Telegram bridge" in line] == []
+
+
+def test_supervised_telegram_reads_the_service_home_and_ignores_a_secondary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit row 25: the runtime's roots (node, then service home); a pinned secondary is off."""
+    from dreamference.audit.egress_audit import EgressAudit
+    from dreamference.node.node_settings import NodeSettings
+
+    node = tmp_path / "Ragon"
+    home = tmp_path / "svc-home"
+    (node / "node").mkdir(parents=True)
+    secret = home / ".config" / "dreamference" / "secrets" / "telegram-bot-token"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("123456:ABCDEF-test-token")
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
+    )
+    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: None))
+    assert EgressAudit.supervised_telegram_running() is True
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: "primary-id"))
+    assert EgressAudit.supervised_telegram_running() is False
