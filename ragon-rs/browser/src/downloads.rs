@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn a_sink_refuses_bytes_past_the_cap_and_keeps_what_was_written() {
-        let home = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
         let mut sink = DownloadSink::create(home.path(), "cap.bin").unwrap();
         sink.write(b"ok").unwrap();
         sink.written = MAX_DOWNLOAD_BYTES - 1;
@@ -916,7 +916,7 @@ mod tests {
 
     #[test]
     fn collisions_run_out_with_an_error_and_never_replace_a_file() {
-        let home = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
         let first = save_download(home.path(), "dup.txt", b"first").unwrap();
         for _ in 0..MAX_COLLISIONS {
             save_download(home.path(), "dup.txt", b"more").unwrap();
