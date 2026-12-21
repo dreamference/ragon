@@ -1,6 +1,7 @@
-// A model server for the real-app specs (real-app.e2e.ts): `GET /v1/models` names one model, `POST
-// /v1/responses` streams one assistant message and completes, and every request body is kept so a
-// spec can see what the real `ragon app-server` sent. The same wire as .github/scripts/stub_model_server.py.
+// A model server for the real-app specs (real-app.e2e.ts, real-app-approval.e2e.ts): `GET /v1/models`
+// names one model, `POST /v1/responses` streams one assistant message (or a scripted response item,
+// such as a shell tool call) and completes, and every request body is kept so a spec can see what
+// the real `ragon app-server` sent. The same wire as .github/scripts/stub_model_server.py.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -12,10 +13,74 @@ export interface Stub {
   close(): Promise<void>;
 }
 
+export type StubResponder = (request: Record<string, unknown>, index: number) => Record<string, unknown>;
+
+export interface ShellCallOption {
+  command: string;
+  sandboxPermissions?: "use_default" | "require_escalated";
+  justification?: string;
+}
+
+/** True when the latest turn in `request.input` (after the last user message) already carries a tool call's output. */
+export function hasCallOutput(request: Record<string, unknown>): boolean {
+  const items = request.input;
+  if (!Array.isArray(items)) return false;
+  let lastUser = -1;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (typeof item === "object" && item !== null && (item as { role?: unknown }).role === "user") {
+      lastUser = i;
+    }
+  }
+  return items
+    .slice(lastUser + 1)
+    .some((item) => typeof item === "object" && item !== null && typeof (item as { type?: unknown }).type === "string" && (item as { type: string }).type.endsWith("call_output"));
+}
+
+/** An assistant message item for `response.output_item.done`. */
+export function messageItem(text: string, id = "msg-1"): Record<string, unknown> {
+  return { type: "message", role: "assistant", id, content: [{ type: "output_text", text }] };
+}
+
+/**
+ * A function call of whichever shell tool `request.tools` offers (`exec_command`, `shell_command`,
+ * or `shell` on Windows), or null when none is offered or a call output has already been returned.
+ */
+export function shellCallItem(request: Record<string, unknown>, option: ShellCallOption): Record<string, unknown> | null {
+  if (hasCallOutput(request)) return null;
+  const tools = Array.isArray(request.tools) ? request.tools : [];
+  const names = new Set(
+    tools
+      .filter((tool): tool is { name?: unknown } => typeof tool === "object" && tool !== null)
+      .map((tool) => tool.name)
+      .filter((name): name is string => typeof name === "string"),
+  );
+  const extra: Record<string, unknown> = {};
+  if (option.sandboxPermissions) extra.sandbox_permissions = option.sandboxPermissions;
+  if (option.justification) extra.justification = option.justification;
+  let name: string;
+  let args: Record<string, unknown>;
+  if (names.has("exec_command")) {
+    name = "exec_command";
+    args = { cmd: option.command, ...extra };
+  } else if (names.has("shell_command")) {
+    name = "shell_command";
+    args = { command: option.command, ...extra };
+  } else if (names.has("shell")) {
+    name = "shell";
+    args = { command: ["powershell.exe", "-NoProfile", "-Command", option.command], ...extra };
+  } else {
+    return null;
+  }
+  return { type: "function_call", id: "fc-1", call_id: "call-1", name, arguments: JSON.stringify(args) };
+}
+
 const sse = (events: { type: string }[]): string => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-export async function startStub(answer: string): Promise<Stub> {
+export async function startStub(answer: string | StubResponder): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
+  const responder: StubResponder = typeof answer === "function" ? answer : () => messageItem(answer);
+  let callCount = 0;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(chunk));
@@ -25,18 +90,28 @@ export async function startStub(answer: string): Promise<Stub> {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: "ci", max_model_len: 32768 }] }));
       } else if (req.method === "POST" && path === "/v1/responses") {
+        let request: Record<string, unknown> = {};
         try {
-          requests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          request = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
         } catch {
-          requests.push({});
+          request = {};
         }
+        const index = requests.length;
+        requests.push(request);
+        const rawItem = responder(request, index);
+        const item =
+          rawItem.type === "function_call"
+            ? { ...rawItem, id: `fc-${++callCount}`, call_id: `call-${callCount}` }
+            : rawItem.type === "message"
+              ? { ...rawItem, id: `msg-${index + 1}` }
+              : rawItem;
         const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         res.end(
           sse([
-            { type: "response.created", response: { id: "resp-1" } } as never,
-            { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "msg-1", content: [{ type: "output_text", text: answer }] } } as never,
-            { type: "response.completed", response: { id: "resp-1", usage } } as never,
+            { type: "response.created", response: { id: `resp-${index + 1}` } } as never,
+            { type: "response.output_item.done", item } as never,
+            { type: "response.completed", response: { id: `resp-${index + 1}`, usage } } as never,
           ]),
         );
       } else {

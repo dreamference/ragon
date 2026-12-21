@@ -72,6 +72,11 @@ export function commandChoices(params: unknown, airgappedOn: boolean): ApprovalC
         if (rule) addHost(rule);
       }
     }
+    // `ragon app-server`'s `default_available_decisions` lists `accept` and `cancel` (aborting the
+    // turn) while omitting `decline`, even though `on_command_execution_request_approval_response`
+    // accepts `decline` ("do not run it; the agent goes on"). Keep Deny offered whenever the request
+    // can be rejected.
+    if (plain.has("cancel")) plain.add("decline");
   } else {
     for (const decision of ["accept", "acceptForSession", "decline", "cancel"]) plain.add(decision);
     const prefix = amendmentOf(p.proposedExecpolicyAmendment);
