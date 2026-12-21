@@ -53,6 +53,7 @@ pub mod prompts;
 pub mod public_limits;
 pub mod public_session;
 pub mod public_signin;
+pub mod public_front;
 pub mod qr;
 pub mod relay;
 pub mod repo_limits;
