@@ -6,11 +6,12 @@ import pytest
 
 from dreamference.accounts import accounts_feedback_store as module
 from dreamference.accounts.accounts_error import AccountsError
-from dreamference.accounts.accounts_feedback_store import FEEDBACK_DAYS, FeedbackStore
+from dreamference.accounts.accounts_feedback_store import FeedbackStore
 from dreamference.accounts.accounts_remote_io import NOT_ADMIN
 
 ADMIN = {"role": "admin"}
 DAY = 86400.0
+RETENTION_DAYS = 30  # fixed by specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md, not read from production
 
 
 class Clock:
@@ -53,7 +54,7 @@ def test_entries_expire_after_the_retention_window_and_purge_counts_them(tmp_pat
     clock = Clock()
     store = FeedbackStore(tmp_path, clock)
     store.submit("u1", "ann", "old")
-    clock.now += FEEDBACK_DAYS * DAY - 60
+    clock.now += RETENTION_DAYS * DAY - 60
     store.submit("u1", "ann", "recent")
     assert [e["text"] for e in store.list(ADMIN)] == ["recent", "old"]
     clock.now += 120
