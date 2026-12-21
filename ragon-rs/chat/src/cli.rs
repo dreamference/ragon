@@ -1253,12 +1253,12 @@ fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str, supervised
 /// unreadable one only warns (the token is already gone and a re-run could never succeed); with
 /// accounts a failure is returned so the user runs `off` again.
 fn drop_bindings_for_off(dir: &Path, kind: &str, label: &str, accounts: bool) -> Result<(), ()> {
+    if !accounts && let Err(err) = crate::bindings::Bindings::try_load(dir) {
+        eprintln!("⚠️  bindings.json could not be read ({err}); it is not used on this node, so {label} is off anyway.");
+        return Ok(());
+    }
     match crate::bindings::drop_kind(dir, kind) {
         Ok(()) => Ok(()),
-        Err(err) if !accounts => {
-            eprintln!("⚠️  bindings.json could not be read ({err}); it is not used on this node, so {label} is off anyway.");
-            Ok(())
-        }
         Err(err) => {
             eprintln!("Could not drop the {label} bindings; run off again: {err}");
             Err(())
@@ -1918,11 +1918,11 @@ mod tests {
         bind(&mut bindings, "telegram", "50");
         bind(&mut bindings, "discord", "80");
         bindings.save(&dir).unwrap();
-        assert_eq!(telegram_off(&dir, &roots, false), 0);
+        assert_eq!(telegram_off(&dir, &roots, true), 0);
         let after = crate::bindings::Bindings::load(&dir);
         assert!(after.get("telegram", "50").is_none() && after.get("discord", "80").is_some() && after.get("matrix", "@a:b").is_some());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        assert_eq!(runtime.block_on(discord_off(&dir, false)), 0);
+        assert_eq!(runtime.block_on(discord_off(&dir, true)), 0);
         let after = crate::bindings::Bindings::load(&dir);
         assert!(after.get("discord", "80").is_none() && after.get("matrix", "@a:b").is_some());
         // Without accounts the legacy list is still what counts.
@@ -2139,6 +2139,22 @@ approval_timeout_s = 81
         assert_eq!(telegram_off(&dir, &[], false), 0, "without accounts it is irrelevant");
         assert_eq!(telegram_off(&dir, &[], false), 0, "and a re-run still succeeds");
         assert!(TelegramConfig::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_without_accounts_reports_a_readable_store_that_cannot_be_updated() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-tg-off-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("telegram", "42", crate::bindings::Binding { username: "ada".into(), key: "sk-t-42".into(), chat: "telegram:42".into() });
+        bindings.save(&dir).unwrap();
+        // The store reads fine but the lock cannot be taken: a directory stands where the lock file goes.
+        let _ = std::fs::remove_file(dir.join("bindings.lock"));
+        std::fs::create_dir(dir.join("bindings.lock")).unwrap();
+        assert_eq!(telegram_off(&dir, &[], false), 1, "a failed cleanup is not success");
+        assert!(crate::bindings::Bindings::load(&dir).get("telegram", "42").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
