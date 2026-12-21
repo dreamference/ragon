@@ -850,3 +850,5 @@
 /tests/test_remote_public_web_settings_edges.py   @dreamference/quality
 /tests/test_mac_engine_stage_cli_pin.py        @dreamference/quality
 /tests/test_fit_embed_main.py                  @dreamference/quality
+/desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
+/desktop/electron/src/real-stub.test.ts         @dreamference/desktop

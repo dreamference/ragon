@@ -76,7 +76,9 @@ def test_the_approval_spec_is_not_picked_up_by_the_release_selector_and_stays_ou
     # The release step selects specs by the substring `real-app` and demands exactly the original file's
     # passes; the early approval spec (tracker #292) must match neither until it is wired into the 0.9.12 gate.
     step = next(s for s in desktop_steps() if s.get("name") == STEP)
-    selector = re.search(r"playwright test -c e2e/playwright\.config\.ts (\S+)", step["run"]).group(1)
+    selector = re.search(r"playwright test -c e2e/playwright\.config\.ts (\S+)", step["run"]).group(
+        1
+    )
     spec = E2E / "real-gate-approval.e2e.ts"
     assert spec.is_file() and selector not in spec.name
     assert selector in "real-app.e2e.ts"
@@ -84,6 +86,18 @@ def test_the_approval_spec_is_not_picked_up_by_the_release_selector_and_stays_ou
     config = (E2E / "playwright.config.ts").read_text()
     assert "real-gate-approval" in config
     assert re.search(r"^test\.skip\(process\.env\.RAGON_REAL_E2E !== \"1\"", spec.read_text(), re.M)
+    # Both new tracked files added by #292 carry explicit @dreamference/desktop CODEOWNERS lines.
+    codeowners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text()
+    assert re.search(
+        r"^/desktop/electron/e2e/real-gate-approval\.e2e\.ts\s+@dreamference/desktop\s*$",
+        codeowners,
+        re.M,
+    )
+    assert re.search(
+        r"^/desktop/electron/src/real-stub\.test\.ts\s+@dreamference/desktop\s*$",
+        codeowners,
+        re.M,
+    )
 
 
 def test_the_fuse_spec_names_every_fuse_forge_flips():
