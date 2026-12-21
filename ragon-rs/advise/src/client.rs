@@ -150,11 +150,12 @@ fn parse_response(raw: &[u8]) -> Result<Response, String> {
             let size_text = size_line.trim().split(';').next().unwrap_or("0");
             // `from_str_radix` takes a leading `+`: a size line must be hex digits only.
             let size = if size_text.bytes().all(|b| b.is_ascii_hexdigit()) { usize::from_str_radix(size_text, 16).unwrap_or(0) } else { 0 };
-            if size == 0 || rest.len() < eol + 2 + size {
+            let Some(end) = (eol + 2).checked_add(size) else { break };
+            if size == 0 || rest.len() < end {
                 break;
             }
-            out.extend_from_slice(&rest[eol + 2..eol + 2 + size]);
-            rest = &rest[(eol + 2 + size + 2).min(rest.len())..];
+            out.extend_from_slice(&rest[eol + 2..end]);
+            rest = &rest[end.saturating_add(2).min(rest.len())..];
         }
         body = out;
     }
@@ -205,6 +206,23 @@ mod tests {
         assert_eq!(ok.unwrap().body, "hello");
         let signed = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n");
         assert_eq!(signed.unwrap().body, "");
+    }
+
+    #[test]
+    fn a_chunk_size_that_overflows_does_not_panic() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc\r\n0\r\n\r\n";
+        let response = parse_response(raw).unwrap();
+        assert_eq!(response.status, 200);
+    }
+
+    #[test]
+    fn an_ipv6_literal_without_a_port_takes_the_default_port() {
+        let ep = parse_url("http://[::1]", None).unwrap();
+        assert_eq!((ep.host.as_str(), ep.port), ("::1", 80));
+        let ep = parse_url("https://[fd00::1]/v1", None).unwrap();
+        assert_eq!((ep.host.as_str(), ep.port), ("fd00::1", 443));
+        let ep = parse_url("http://[::1]:8000", None).unwrap();
+        assert_eq!((ep.host.as_str(), ep.port), ("::1", 8000));
     }
 
     #[test]
