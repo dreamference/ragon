@@ -696,3 +696,52 @@ mod radix_plus_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    fn inputs(query: &str, specs: Value) -> Option<Map<String, Value>> {
+        query_inputs(&format!("/x?{query}").parse::<Uri>().unwrap(), &specs)
+    }
+
+    #[test]
+    fn query_values_are_typed_by_their_spec() {
+        let specs = json!({ "on": "bool", "n": "int:1-9?", "p": "port", "s": "text" });
+        let got = inputs("on=true&n=4&p=8080&s=hi", specs).unwrap();
+        assert_eq!(got["on"], json!(true));
+        assert_eq!(got["n"], json!(4));
+        assert_eq!(got["p"], json!(8080));
+        assert_eq!(got["s"], json!("hi"));
+    }
+
+    #[test]
+    fn a_query_that_does_not_fit_its_spec_is_refused() {
+        let specs = json!({ "on": "bool", "n": "port", "s": "text" });
+        assert!(inputs("on=yes", specs.clone()).is_none());
+        assert!(inputs("n=eighty", specs.clone()).is_none());
+        assert!(inputs("unknown=1", specs.clone()).is_none());
+        assert!(inputs("s=a&s=b", specs).is_none());
+    }
+
+    #[test]
+    fn a_list_field_collects_repeats_in_order() {
+        let got = inputs("id=a&id=b", json!({ "id": "list:text" })).unwrap();
+        assert_eq!(got["id"], json!(["a", "b"]));
+        assert!(inputs("", json!({ "id": "list:text" })).unwrap().is_empty());
+    }
+
+    #[test]
+    fn error_fields_keep_eight_short_id_like_entries_and_drop_the_rest() {
+        let ok = json!({ "field": "name", "reason": "too long" });
+        assert_eq!(error_fields(&json!([ok.clone()])), Some(json!([ok.clone()])));
+        let bad = json!({ "field": "a/b", "reason": "x" });
+        assert_eq!(error_fields(&json!([bad, ok.clone()])), Some(json!([ok.clone()])));
+        assert_eq!(error_fields(&json!([{ "field": "a", "reason": "" }])), None);
+        assert_eq!(error_fields(&json!([{ "field": "a".repeat(65), "reason": "x" }])), None);
+        assert_eq!(error_fields(&json!("nope")), None);
+        assert_eq!(error_fields(&json!([])), None);
+        let many = Value::Array(vec![ok; 12]);
+        assert_eq!(error_fields(&many).unwrap().as_array().unwrap().len(), 8);
+    }
+}

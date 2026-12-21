@@ -379,3 +379,39 @@ mod tests {
         assert!(second.is_some(), "the cursor of page one must open page two");
     }
 }
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn page_size_defaults_and_stays_between_1_and_200() {
+        assert_eq!(page_size(None, 50), Some(50));
+        assert_eq!(page_size(Some(&"1".to_string()), 50), Some(1));
+        assert_eq!(page_size(Some(&"200".to_string()), 50), Some(200));
+        assert_eq!(page_size(Some(&"0".to_string()), 50), None);
+        assert_eq!(page_size(Some(&"201".to_string()), 50), None);
+        assert_eq!(page_size(Some(&"-3".to_string()), 50), None);
+        assert_eq!(page_size(Some(&"ten".to_string()), 50), None);
+    }
+
+    #[test]
+    fn query_takes_only_allowed_names_once_each() {
+        let uri = |q: &str| format!("/ops{q}").parse::<Uri>().unwrap();
+        assert!(query(&uri(""), &["state"]).unwrap().is_empty());
+        assert_eq!(query(&uri("?state=running"), &["state"]).unwrap()["state"], "running");
+        assert!(query(&uri("?other=1"), &["state"]).is_none());
+        assert!(query(&uri("?state=a&state=b"), &["state"]).is_none());
+    }
+
+    #[test]
+    fn only_queued_running_and_unknown_jobs_are_open() {
+        for state in ["queued", "running", "unknown"] {
+            assert!(open(&json!({ "state": state })), "{state}");
+        }
+        for state in ["succeeded", "failed", "cancelled", "cancelling"] {
+            assert!(!open(&json!({ "state": state })), "{state}");
+        }
+        assert!(!open(&json!({})));
+    }
+}
