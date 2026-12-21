@@ -108,7 +108,9 @@ def _tcp_open(host: str, port: int) -> bool:
     try:
         with socket.create_connection((host, port), timeout=PROBE_TIMEOUT_S):
             return True
-    except OSError:
+    except (OSError, ValueError):
+        # ValueError: the resolver refuses the name itself (UnicodeError: a label over 63
+        # characters or an empty one; an embedded NUL), whatever the advertisement carried.
         return False
 
 
