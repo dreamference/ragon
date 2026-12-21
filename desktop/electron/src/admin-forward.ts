@@ -211,6 +211,10 @@ export class AdminForwarder {
       try {
         parsed = JSON.parse(reply.body);
       } catch {
+        if (reply.status === 404 && (type === "admin/pairingRequests" || type === "admin/pairingApprove")) {
+          // The Admin gate hides unauthorized routes with a plain 404.
+          return { status: 404, body: null };
+        }
         throw new Error(ADMIN_TEXT["admin.notJson"]);
       }
     }
