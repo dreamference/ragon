@@ -298,15 +298,17 @@ def ts_rows(package: str, data: dict) -> dict:
         for raw, record in data.items()
         if raw != TS_TOTAL
     ]
+    paths = [file["path"] for file in files]
+    if len(set(paths)) != len(paths):
+        raise ValueError("duplicate file path in the report")
     result = None
     if files:
         result = {key: sum(file[key] for file in files) for key in COUNT_KEYS}
-        for metric in ("lines", "branches"):
-            if ts_count(data[TS_TOTAL], metric, TS_TOTAL) != (
-                result[f"{metric}_covered"],
-                result[metric],
-            ):
-                raise ValueError(f"report total for {metric} does not match its files")
+    for metric in ("lines", "branches"):
+        # An empty report must still carry a consistent (zero) total.
+        want = (result[f"{metric}_covered"], result[metric]) if result else (0, 0)
+        if ts_count(data[TS_TOTAL], metric, TS_TOTAL) != want:
+            raise ValueError(f"report total for {metric} does not match its files")
     return {
         "id": package,
         "class": spec["class"],
@@ -359,7 +361,6 @@ def main() -> None:
         "--json", action="store_true", help="include per-file counts and missing lines and arcs"
     )
     args = parser.parse_args()
-    args = parser.parse_args()
     if args.python_json is None and args.rust_json is None and not args.ts_json:
         parser.error("give --python-json, --rust-json or at least one --ts-json")
     rows = []
@@ -375,13 +376,14 @@ def main() -> None:
             scopes.append(f"reported Rust files ({args.rust_metric})")
         for spec in args.ts_json:
             package, _, report = spec.partition("=")
+            if any(row["id"] == package for row in rows):
+                raise ValueError(f"package {package} given twice")
             rows.append(ts_rows(package, json.loads(Path(report).read_text(encoding="utf-8"))))
-        if args.ts_json:
-            scopes.append("reported TypeScript files")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(2, f"invalid coverage input: {error}\n")
     if args.json:
-        json.dump({"scope": " and ".join(scopes), "components": rows}, sys.stdout, indent=2)
+        scope = "reported files" if args.ts_json else " and ".join(scopes)
+        json.dump({"scope": scope, "components": rows}, sys.stdout, indent=2)
         sys.stdout.write("\n")
         return
     metric_label = "Branches"
