@@ -229,6 +229,7 @@ fn take_code_outcome(dir: &Path, code: &str) -> CodeOutcome {
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
         return CodeOutcome::Unknown;
     }
+    sweep_taken(dir, PAIRING_LIFETIME);
     let path = dir.join(sha256_hex(code));
     // Several requests may each delete the same file (a Windows delete only marks it, and APFS lets
     // concurrent unlinks of one name all succeed), so a rename to a name of this request's own takes
@@ -255,6 +256,25 @@ fn take_code_outcome(dir: &Path, code: &str) -> CodeOutcome {
         Some(expires) if now_secs() <= expires => CodeOutcome::Valid,
         Some(_) => CodeOutcome::Expired,
         None => CodeOutcome::Unknown,
+    }
+}
+
+/// Best effort: removes `.taken-*` files a failed read or remove left behind, once they are older
+/// than `max_age` (a claimed file keeps the modification time of when its code was issued, so an
+/// older one is past every code lifetime).
+fn sweep_taken(dir: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let stale_name = entry.path().extension().and_then(|e| e.to_str()).is_some_and(|e| e.starts_with("taken-"));
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if stale_name && old {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -599,6 +619,26 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-web-auth-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_stale_claimed_file_is_swept_at_the_next_take() {
+        let dir = scratch("sweeptaken");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("deadbeef.taken-0123abcd");
+        std::fs::write(&stale, "{}").unwrap();
+        let other = dir.join("keep.txt");
+        std::fs::write(&other, "x").unwrap();
+        sweep_taken(&dir, Duration::from_secs(3600));
+        assert!(stale.exists(), "a recent claimed file is kept");
+        std::thread::sleep(Duration::from_millis(1100));
+        sweep_taken(&dir, Duration::from_secs(1));
+        assert!(!stale.exists(), "an old claimed file is removed");
+        assert!(other.exists(), "other files are left alone");
+        let fresh = dir.join("cafe.taken-1");
+        std::fs::write(&fresh, "{}").unwrap();
+        take_code(&dir, "nothing");
+        assert!(fresh.exists(), "a take keeps a recent claimed file");
     }
 
     #[test]
