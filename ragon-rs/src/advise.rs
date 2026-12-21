@@ -88,16 +88,27 @@ pub fn session_stream_enabled() -> bool {
 }
 
 fn stream_enabled() -> bool {
-    crate::compaction::dreamference_settings().get("features")
-        .and_then(|features| features.get("advisor_stream")).and_then(toml::Value::as_bool) == Some(true)
+    stream_enabled_at(Path::new(""))
+}
+
+fn stream_enabled_at(cwd: &Path) -> bool {
+    crate::config_file_at(cwd)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|settings| settings.get("features")?.get("advisor_stream")?.as_bool())
+        .unwrap_or(false)
 }
 
 /// The hook protocol reserves stdout for its final JSON. While the hook runs, the
 /// terminal reads the in-progress advice belonging to its own session.
 pub fn hook_preview<T: std::fmt::Display>(thread: Option<T>) -> Option<String> {
     let session = thread?.to_string();
+    advisor_store().current_preview(&session)
+}
+
+fn advisor_store() -> ragon_advise::store::Store {
     let home = ragon_advise::hook::advisor_home(&|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
-    ragon_advise::store::Store::new(&home).current_preview(&session)
+    ragon_advise::store::Store::new(&home)
 }
 
 /// The app-server listener owns one preview for its subscribed thread. A terminal
@@ -110,8 +121,16 @@ pub struct HookPreview {
 
 impl HookPreview {
     pub fn next(&mut self, thread: impl std::fmt::Display) -> Option<(String, String, String)> {
-        let text = hook_preview(Some(thread))?;
-        if self.previous == text {
+        self.next_from(&advisor_store(), &thread.to_string())
+    }
+
+    fn next_from(
+        &mut self,
+        store: &ragon_advise::store::Store,
+        thread: &str,
+    ) -> Option<(String, String, String)> {
+        let text = store.current_preview(thread)?;
+        if text.trim().is_empty() || self.previous == text {
             return None;
         }
         self.previous.clone_from(&text);
@@ -119,19 +138,24 @@ impl HookPreview {
     }
 }
 
-pub fn track_hook_preview(preview: &mut Option<HookPreview>, event: &codex_protocol::protocol::EventMsg) {
+pub fn track_hook_preview(
+    preview: &mut Option<HookPreview>,
+    event: &codex_protocol::protocol::EventMsg,
+    cwd: &Path,
+) {
     use codex_protocol::protocol::EventMsg;
 
     match event {
         EventMsg::HookStarted(event)
-            if event.run.status_message.as_deref().is_some_and(|text| text.starts_with("Advisor on "))
-                && session_stream_enabled() =>
+            if event.run.status_message.as_deref().is_some_and(|text| text.starts_with("Advisor on ")) =>
         {
-            *preview = event.turn_id.as_ref().map(|turn| HookPreview {
-                turn: turn.clone(),
-                run: event.run.id.clone(),
-                previous: String::new(),
-            });
+            *preview = event.turn_id.as_ref()
+                .filter(|_| stream_enabled_at(cwd))
+                .map(|turn| HookPreview {
+                    turn: turn.clone(),
+                    run: event.run.id.clone(),
+                    previous: String::new(),
+                });
         }
         EventMsg::HookCompleted(event) if preview.as_ref().is_some_and(|active| active.run == event.run.id) => {
             *preview = None;

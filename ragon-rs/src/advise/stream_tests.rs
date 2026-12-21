@@ -234,3 +234,111 @@ fn the_terminal_reads_only_its_active_hooks_words_before_the_final_json() {
     assert!(hook_preview(Some("fixture")).is_none());
     server.join().unwrap();
 }
+
+fn hook_run(cwd: &Path) -> codex_protocol::protocol::HookRunSummary {
+    use codex_protocol::protocol::*;
+    HookRunSummary {
+        builtin: false,
+        id: "run".into(),
+        event_name: HookEventName::Stop,
+        handler_type: HookHandlerType::Command,
+        execution_mode: HookExecutionMode::Sync,
+        scope: HookScope::Turn,
+        source_path: cwd.join("hooks.json").try_into().unwrap(),
+        source: HookSource::Project,
+        display_order: 0,
+        status: HookRunStatus::Running,
+        status_message: Some("Advisor on fixture is reviewing".into()),
+        started_at: 0,
+        completed_at: None,
+        duration_ms: None,
+        entries: vec![],
+    }
+}
+
+#[test]
+fn preview_switch_follows_workspace_and_changes_between_hooks() {
+    use codex_protocol::protocol::{EventMsg, HookStartedEvent};
+
+    let one = tempfile::tempdir().unwrap();
+    let two = tempfile::tempdir().unwrap();
+    let path = one.path().join("dreamference.toml");
+    let global = std::path::PathBuf::from(std::env::var_os("RAGON_TEST_CONFIG_FILE").unwrap());
+    let start = EventMsg::HookStarted(HookStartedEvent {
+        turn_id: Some("turn".into()),
+        run: hook_run(one.path()),
+    });
+    let enabled = "[features]\nadvisor_stream = true\n";
+    let disabled = "[features]\nadvisor_stream = false\n";
+    let mut preview = None;
+
+    track_hook_preview(&mut preview, &start, one.path());
+    assert!(preview.is_none(), "streaming is off by default");
+    std::fs::write(&path, enabled).unwrap();
+    track_hook_preview(&mut preview, &start, one.path());
+    assert!(preview.is_some(), "workspace enables streaming");
+    track_hook_preview(&mut preview, &start, two.path());
+    assert!(preview.is_none(), "another workspace keeps its own default");
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    std::fs::write(&global, enabled).unwrap();
+    track_hook_preview(&mut preview, &start, two.path());
+    assert!(preview.is_some(), "workspace without a file falls back to user config");
+    std::fs::write(&path, disabled).unwrap();
+    track_hook_preview(&mut preview, &start, one.path());
+    assert!(preview.is_none(), "a live workspace edit overrides user config");
+    let override_path = two.path().join("override.toml");
+    std::fs::write(&override_path, enabled).unwrap();
+    // This test runs in its own subprocess.
+    unsafe { std::env::set_var("DREAMFERENCE_CONFIG_PATH", override_path) };
+    track_hook_preview(&mut preview, &start, one.path());
+    assert!(preview.is_some(), "an explicit config path has highest precedence");
+}
+
+#[test]
+fn preview_emits_changed_snapshots_and_stops_on_completion_or_abort() {
+    use codex_protocol::protocol::*;
+
+    let cwd = tempfile::tempdir().unwrap();
+    std::fs::write(cwd.path().join("dreamference.toml"), "[features]\nadvisor_stream = true").unwrap();
+    let mut run = hook_run(cwd.path());
+    let mut preview = None;
+    let started = |run| EventMsg::HookStarted(HookStartedEvent { turn_id: Some("turn".into()), run });
+    let completed = |run| EventMsg::HookCompleted(HookCompletedEvent { turn_id: Some("turn".into()), run });
+    run.status_message = Some("Other hook".into());
+    track_hook_preview(&mut preview, &started(run.clone()), cwd.path());
+    assert!(preview.is_none());
+
+    let run = hook_run(cwd.path());
+    track_hook_preview(&mut preview, &started(run.clone()), cwd.path());
+    let store = ragon_advise::store::Store::new(cwd.path());
+    let next = |preview: &mut HookPreview| preview.next_from(&store, "thread");
+    let active = preview.as_mut().unwrap();
+    assert_eq!(next(active), None);
+    let mut writer = store.preview("thread").unwrap();
+    writer.append("   ").unwrap();
+    assert_eq!(next(active), None);
+    writer.append("first").unwrap();
+    assert_eq!(next(active), Some(("turn".into(), "run".into(), "   first".into())));
+    assert_eq!(next(active), None);
+    writer.append(" words").unwrap();
+    assert_eq!(next(active).unwrap().2, "   first words");
+
+    let mut unrelated = run.clone();
+    unrelated.id = "unrelated".into();
+    track_hook_preview(&mut preview, &completed(unrelated), cwd.path());
+    assert!(preview.is_some());
+    track_hook_preview(&mut preview, &completed(run.clone()), cwd.path());
+    assert!(preview.is_none());
+
+    track_hook_preview(&mut preview, &started(run), cwd.path());
+    let abort = EventMsg::TurnAborted(TurnAbortedEvent {
+        turn_id: Some("turn".into()),
+        reason: TurnAbortReason::Interrupted,
+        started_at: None,
+        completed_at: None,
+        duration_ms: None,
+    });
+    track_hook_preview(&mut preview, &abort, cwd.path());
+    writer.append(" queued").unwrap();
+    assert!(preview.is_none());
+}
