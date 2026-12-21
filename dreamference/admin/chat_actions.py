@@ -256,9 +256,12 @@ class AdminChatActions:
             return 0
         lock_path = chat_dir / "bindings.lock"
         with lock_path.open("a+") as lock:
-            with contextlib.suppress(ImportError, OSError):
+            try:
                 import fcntl
-
+            except ImportError:
+                fcntl = None  # type: ignore[assignment]
+            if fcntl is not None:
+                # A failed lock is not "no lock": it propagates before anything is changed.
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             # A present but unreadable or malformed store raises: it is not an empty one.
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -266,13 +269,28 @@ class AdminChatActions:
                 raise ValueError("bindings store is not an object")
             bindings = data.get("bindings")
             if not isinstance(bindings, dict):
-                return 0
+                raise ValueError("bindings store has no bindings object")
             kept = {key: value for key, value in bindings.items() if not drop(key)}
             removed = len(bindings) - len(kept)
             if removed:
                 data["bindings"] = kept
                 cls._write_private(path, json.dumps(data, indent=2) + "\n")
             return removed
+
+    @classmethod
+    def _accounts_mode_strict(cls, chat_dir: Path) -> bool:
+        """`_accounts_mode`, but a malformed present store raises instead of reading as empty."""
+        marker = chat_dir / "bindings.v2"
+        with contextlib.suppress(OSError):
+            if marker.read_text(encoding="utf-8").strip() == "accounts":
+                return True
+        path = chat_dir / "bindings.json"
+        if not path.exists():
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("bindings"), dict):
+            raise ValueError("bindings store is malformed")
+        return bool(data["bindings"])
 
     @classmethod
     def _bindings_busy(cls) -> dict[str, Any]:
@@ -555,30 +573,34 @@ class AdminChatActions:
             user_id = int(raw_id)
         except ValueError:
             return cls._refused("A Telegram user id must be an integer.")
+        try:
+            accounts = cls._accounts_mode_strict(cdir)
+        except (OSError, ValueError):
+            return cls._bindings_busy()
         users: list[int] = list(loaded["users"])
-        if user_id not in users:
+        if not accounts and user_id not in users:
             return cls._refused("That Telegram user is not paired.")
         remaining = [uid for uid in users if uid != user_id]
-        if cls._accounts_mode(cdir):
+        if accounts:
             try:
                 unbound = cls._unbind(cdir, "telegram", str(user_id))
             except (OSError, ValueError):
                 return cls._bindings_busy()
             if not unbound:
                 return cls._refused("That Telegram user is not paired.")
-            return {
-                "ok": True,
-                "summary": f"Removed Telegram user {user_id}.",
-                "fields": {"removed": str(user_id), "remaining": len(remaining), "changed": True},
-            }
+            return cls._removed_ok(user_id, len(remaining))
         payload: dict[str, Any] = {"consented": loaded["consented"], "users": remaining}
         if loaded["inline"]:
             payload["token"] = loaded["token"]
         cls._write_private(cdir / "telegram.json", json.dumps(payload, indent=2) + "\n")
+        return cls._removed_ok(user_id, len(remaining))
+
+    @staticmethod
+    def _removed_ok(user_id: int, remaining: int) -> dict[str, Any]:
         return {
             "ok": True,
             "summary": f"Removed Telegram user {user_id}.",
-            "fields": {"removed": str(user_id), "remaining": len(remaining), "changed": True},
+            "fields": {"removed": str(user_id), "remaining": remaining, "changed": True},
         }
 
     @classmethod

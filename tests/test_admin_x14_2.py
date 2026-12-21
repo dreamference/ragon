@@ -395,3 +395,66 @@ def test_off_with_no_bindings_file_still_succeeds(chat_home: Path) -> None:
     cdir.mkdir(parents=True)
     (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
     assert _run("chat.telegram.off", {})["ok"] is True
+
+
+@pytest.mark.parametrize("store", [{}, {"bindings": []}, {"bindings": "x"}])
+def test_off_fails_retryably_when_the_bindings_member_is_missing_or_mistyped(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch, store: dict[str, object]
+) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "bindings.v2").write_text("accounts\n")
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
+    (cdir / "discord.json").write_text(json.dumps({"token": "d" * 30, "consented": 1}))
+    (cdir / "bindings.json").write_text(json.dumps(store))
+    monkeypatch.setattr(AdminChatActions, "DISCORD_REQUEST", lambda *_a: [])
+    for action in ("chat.telegram.off", "chat.discord.off"):
+        res = _run(action, {})
+        assert res["ok"] is False and res.get("refused") == "busy", res
+    assert (cdir / "telegram.json").is_file() and (cdir / "discord.json").is_file()
+    assert json.loads((cdir / "bindings.json").read_text()) == store
+
+
+def test_off_fails_retryably_when_the_lock_cannot_be_taken(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "bindings.v2").write_text("accounts\n")
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
+    content = json.dumps({"bindings": {"telegram:5": {"key": "k"}}})
+    (cdir / "bindings.json").write_text(content)
+
+    def boom(*_a: object) -> None:
+        raise OSError("lock failed")
+
+    monkeypatch.setattr(fcntl, "flock", boom)
+    res = AdminChatActions.chat_telegram_off({})
+    assert res["ok"] is False and res.get("refused") == "busy", res
+    assert (cdir / "telegram.json").is_file()
+    assert (cdir / "bindings.json").read_text() == content
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", "{}"])
+def test_telegram_remove_fails_retryably_when_the_bindings_store_is_malformed(
+    chat_home: Path, content: str
+) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "bindings.v2").write_text("accounts\n")
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
+    (cdir / "bindings.json").write_text(content)
+    res = AdminChatActions.chat_telegram_remove({"id": "5"})
+    assert res["ok"] is False and res.get("refused") == "busy", res
+    assert (cdir / "bindings.json").read_text() == content
+
+
+def test_telegram_remove_malformed_store_without_marker_is_busy(chat_home: Path) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": [5]}))
+    (cdir / "bindings.json").write_text("{not json")
+    res = AdminChatActions.chat_telegram_remove({"id": "5"})
+    assert res["ok"] is False and res.get("refused") == "busy", res
