@@ -403,6 +403,7 @@
 /dreamference/chat/telegram_bridge_sidecar.py   @dreamference/messengers
 /tests/test_telegram_bridge_sidecar.py          @dreamference/messengers
 /tests/test_telegram_bridge_sidecar_state.py    @dreamference/messengers
+/tests/test_telegram_bridge_sidecar_edges.py    @dreamference/messengers
 /scripts/messenger_live/                        @dreamference/messengers
 
 # Night Shift
