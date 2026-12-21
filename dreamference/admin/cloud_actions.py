@@ -30,7 +30,9 @@ from dreamference.vllm_server.model_gate_placement import GatePlacement
 JSON_SUFFIX: Final[str] = ".json"
 CONSUMER_SERVICE: Final[str] = "ragon-cloud-consumer.service"
 CONSUMER_TIMER: Final[str] = "ragon-cloud-consumer.timer"
-STAND_ENV: Final[str] = "RAGON_CLOUD_STAND_DIR"  # a box proof's side-by-side stand (see ConsumerTimer)
+STAND_ENV: Final[str] = (
+    "RAGON_CLOUD_STAND_DIR"  # a box proof's side-by-side stand (see ConsumerTimer)
+)
 STAND_STEM: Final[str] = "ragon-cloud-consumer-stand"
 TICK_EVERY_S: Final[int] = 15
 SYSTEMCTL_TIMEOUT_S: Final[int] = 60
