@@ -360,6 +360,7 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
         "admin-entry",
         "web-signin",
         "gate-forge",
+        "admin-style-shots",
     }
     assert set(exempt.group(1).split("|")) == fixture_specs
     e2e = ROOT / "desktop" / "electron" / "e2e"
