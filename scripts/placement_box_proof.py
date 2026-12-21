@@ -203,7 +203,10 @@ def run_session(argv: Sequence[str], seconds: int) -> Result:
     pid, fd = pty.fork()
     if pid == 0:
         env = {**os.environ, "TERM": "xterm-256color", "COLUMNS": "120", "LINES": "40"}
-        os.execvpe(argv[0], list(argv), env)
+        try:
+            os.execvpe(argv[0], list(argv), env)
+        finally:
+            os._exit(127)
     seen = b""
     deadline = time.monotonic() + seconds
     ended = False
@@ -226,6 +229,8 @@ def run_session(argv: Sequence[str], seconds: int) -> Result:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
     _, status = os.waitpid(pid, 0)
+    with contextlib.suppress(OSError):
+        os.close(fd)
     text = ANSI.sub("", seen.decode("utf-8", "replace")).replace("\r", "")
     return Result(os.waitstatus_to_exitcode(status) if ended else 0, text)
 
@@ -253,10 +258,10 @@ def case_remembered(proof: Proof) -> None:
         "place reaches the remembered primary by name, pin checked",
     )
     by_address = proof.ragon(
-        "node", "remote", "attach-check", f"wss://{bracket(a.primary_address)}:{a.port}/"
+        "node", "remote", "attach-check", address_url(a.primary_address, a.port)
     )
     proof.check(
-        a.dry_run or by_address.code != 0,
+        a.dry_run or (by_address.code != 0 and CONNECT_FAILED in by_address.text),
         "the bare address is refused: the certificate names the node, not an address",
     )
 
@@ -396,6 +401,27 @@ CASES: dict[str, Callable[[Proof], None]] = {
     "secondary-gate": case_secondary_gate,
     "primary-down": case_primary_down,
 }
+
+
+CONNECT_FAILED = "Could not connect and verify the node:"
+
+
+def address_url(address: str, default_port: int) -> str:
+    """A wss URL for the bare address, from any form `ragon node use` accepts."""
+    host = address.strip()
+    host = host.split("://", 1)[-1].split("/", 1)[0]
+    port = str(default_port)
+    if host.startswith("["):
+        end = host.find("]")
+        tail = host[end + 1 :]
+        host = host[1:end]
+        if tail.startswith(":") and tail[1:].isdigit():
+            port = tail[1:]
+    elif host.count(":") == 1:
+        host, embedded = host.split(":")
+        if embedded.isdigit():
+            port = embedded
+    return f"wss://{bracket(host)}:{port}/"
 
 
 def bracket(address: str) -> str:
