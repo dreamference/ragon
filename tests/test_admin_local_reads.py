@@ -418,3 +418,21 @@ def test_one_rotated_log_that_cannot_be_removed_does_not_keep_the_others(
     )
     assert [p.name for p in logs.iterdir()] == stuck_name
     assert answer["fields"]["freedBytes"] == 40
+
+
+def test_storage_clean_caches_does_not_claim_bytes_it_could_not_remove(
+    monkeypatch, tmp_path: Path
+) -> None:
+    node_id = _seed_home(monkeypatch, tmp_path)
+    cache_tmp = Path.home() / ".cache" / "dreamference" / "tmp"
+    cache_tmp.mkdir(parents=True)
+    (cache_tmp / "kept.bin").write_bytes(b"x" * 1000)
+    monkeypatch.setattr(
+        "dreamference.admin.local_reads.shutil.rmtree", lambda *_a, **_k: None
+    )  # the removal failed (the call ignores its errors)
+    cleaned = AdminRunner.run(
+        {"action": "storage.clean", "inputs": {"node": node_id, "kind": "caches"}},
+        platform="linux",
+    )
+    assert (cache_tmp / "kept.bin").exists()
+    assert cleaned["fields"]["freedBytes"] == 0
