@@ -60,7 +60,8 @@
     },
     "admin/askCancel": {
       "ticket": "uuid?",
-      "review": "text:256?"
+      "review": "text:256?",
+      "intent": "bool?"
     },
     "admin/v1/askReview": {
       "node": "nodeId",
@@ -72,7 +73,8 @@
     },
     "admin/v1/askCancel": {
       "ticket": "uuid?",
-      "review": "text:256?"
+      "review": "text:256?",
+      "intent": "bool?"
     },
     "admin/v1/operation": {
       "node": "nodeId",
