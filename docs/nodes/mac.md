@@ -1,6 +1,6 @@
 # Apple silicon Mac
 
-<p>The macOS client and desktop app, use a node over your network. Ragon runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support; this page describes that node.</p>
+<p>The macOS client and desktop app use a node over your network. Ragon runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support; this page describes that node.</p>
 
 The speed table below is generated from dated measurements (10 December 2026 on build `dfa377f5`, rows marked `†` on `f797cfb5`, against Splash 1.7.4) and shows how Ragon on Metal compares with Splash, the fastest competing Mac server measured on the same machines.
 

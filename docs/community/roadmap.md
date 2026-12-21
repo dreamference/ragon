@@ -7,8 +7,6 @@ description: What is planned for Ragon?
 
 Work that is planned or designed for upcoming releases. Nothing here is a commitment to a date beyond what is explicitly announced.
 
-## Planned for Apple silicon and AMD nodes
-
 Available now: node platforms (Linux on AMD Ryzen AI Max alongside DGX Spark, and Apple silicon Mac on M5 Max and M5 Pro and Windows 11 on AMD Ryzen AI Max; see [Nodes](../nodes/overview.md)), paged KV and copy-on-write true fork in `ragon-serve`, [Admin mode](../apps/admin.md) in `ragon web` and the desktop app, the [VS Code extension](../ide.md) (`dreamference.ragon`), Scheduled Automations (`ragon automations`), offline Desk work for `.docx`/`.xlsx`/`.pptx`/PDF files (`ragon desk`), and controlled headless browser sessions (`ragon browser`).
 
 ## Planned for Apple silicon and AMD nodes
