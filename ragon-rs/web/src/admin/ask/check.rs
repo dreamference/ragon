@@ -102,9 +102,9 @@ impl Fault {
     fn rule(self) -> &'static str {
         match self {
             Fault::ProposalDropped => "Your `propose` cannot be offered: use only an action of the REFERENCE marked proposable, with only the inputs it lists, never a page-only one. If the request names none, set `propose` to null and answer or ask instead.",
-            Fault::ProposalIncomplete => "Your `propose` leaves out an input the action requires: give every required input from the request, or set `propose` to null and ask for the missing one in `ask`.",
+            Fault::ProposalIncomplete => "Your `propose` leaves out an input the action requires: give only inputs the request states, and when one is not stated set `propose` to null and ask for it in `ask`; never guess one.",
             Fault::OfferWithoutCard => "Your answer offers a change to confirm but `propose` is empty, so no review card is shown: either put the change in `propose` (a proposable action with its inputs) or do not speak of a proposal.",
-            Fault::ConfirmNameUnlisted => "Your `propose` names a group or node that this node does not list, so its typed confirmation can never match: use the exact name the node lists, or ask which one is meant.",
+            Fault::ConfirmNameUnlisted => "Your `propose` names a group or node that this node does not list, so its typed confirmation can never match: set `propose` to null and say that no such one is listed, or ask which one is meant; never choose another one.",
             Fault::UnknownAction => "Your answer names an action that is not in the REFERENCE: name only actions the REFERENCE lists.",
             Fault::KindMismatch => "The request is a plain question: answer it in `answer` from FACTS and the REFERENCE; set `propose` to null.",
             Fault::EvidenceMissing => "Your answer cites no fact, but FACTS holds what this page shows: put the id@node of the fact your answer rests on in `cite`, and state its value.",
@@ -283,13 +283,10 @@ fn verdict_of(said: &str) -> Option<bool> {
 
 /// The messages that ask again: the same conversation, the first reply as the box kept it, and the
 /// rules it broke. Nothing here reaches the session's history.
-fn asking_again(asked: &[Value], said: &str, faults: &[Fault], question: &Question) -> Vec<Value> {
-    let mut rules: String = faults.iter().map(|fault| format!("- {}\n", fault.rule())).collect();
-    if faults.contains(&Fault::ConfirmNameUnlisted) && !question.groups.is_empty() {
-        // The node's own group names, quoted like node names; one shaped like a secret is left out.
-        let listed: Vec<String> = question.groups.iter().filter(|group| !secret_shaped(group)).take(16).map(|group| format!("{:?}", cut(group, 128))).collect();
-        rules.push_str(&format!("GROUPS THIS NODE LISTS: {}\n", listed.join(", ")));
-    }
+fn asking_again(asked: &[Value], said: &str, faults: &[Fault]) -> Vec<Value> {
+    // Fixed sentences only: no list of the node's names, which would invite the model to pick one the
+    // administrator never named.
+    let rules: String = faults.iter().map(|fault| format!("- {}\n", fault.rule())).collect();
     let mut messages = asked.to_vec();
     messages.push(json!({ "role": "assistant", "content": said }));
     messages.push(json!({ "role": "user", "content": format!("CHECK FAILED. Your reply broke these rules:\n{rules}Write the JSON object again for the same request, fixing only these.") }));
@@ -303,9 +300,31 @@ fn exempt(reply: &Reply) -> bool {
     reply.status != 200 || body.get("refused").is_some() || body.get("withheld").is_some() || body.get("dismiss").is_some()
 }
 
-/// Faults about the reply's kind: only these let a second reply of another kind replace the first, whose
-/// kind the box may have decided itself.
-const KIND_FAULTS: [Fault; 4] = [Fault::ProposalDropped, Fault::ProposalIncomplete, Fault::OfferWithoutCard, Fault::KindMismatch];
+/// Faults about the reply's kind, or a proposal the box cannot confirm as written: only these let a second
+/// reply of another kind (a question back, an answer) replace the first, whose kind the box may have
+/// decided itself.
+const KIND_FAULTS: [Fault; 5] = [Fault::ProposalDropped, Fault::ProposalIncomplete, Fault::OfferWithoutCard, Fault::KindMismatch, Fault::ConfirmNameUnlisted];
+
+/// Whether every object a second proposal names (a group, node or account, an input of a `pick:` kind) is
+/// one the first proposal already named, or one the administrator gave: in their words (a short group name
+/// the node lists in full counts, as `snapped_names` reads it), the selected row, or the node in view. A
+/// second ask never chooses the object of a change the administrator did not name.
+fn objects_named(reference: &Reference, question: &Question, first: Option<&Proposed>, second: &Proposed) -> bool {
+    let Some(declared) = reference.actions.get(&second.action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) else { return false };
+    let words: Vec<String> = question.words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| word.len() >= 3).map(str::to_string).collect();
+    let given = |value: &str| {
+        let lowered = value.to_lowercase();
+        mentions(&question.words, value)
+            || question.row.as_ref().is_some_and(|row| row.id == value)
+            || question.fleet.iter().any(|node| node.id == question.node && (node.id == value || node.name == value))
+            || words.iter().any(|word| lowered.strip_suffix(word.as_str()).is_some_and(|rest| rest.ends_with(['-', '_', ' ', '.', '/', ':'])))
+    };
+    declared.iter().filter(|(_, spec)| spec.get("kind").and_then(Value::as_str).is_some_and(|kind| kind.starts_with("pick:"))).all(|(name, _)| {
+        let Some(value) = second.inputs.get(name).and_then(Value::as_str) else { return true };
+        let same = first.is_some_and(|first| first.action == second.action && first.inputs.get(name).and_then(Value::as_str) == Some(value));
+        same || given(value)
+    })
+}
 
 /// Answers one question that passed `screen` with `ask::answer`, then makes the second pass on the reply.
 /// What the history keeps is that of the reply shown, never the attempt the pass set aside.
@@ -320,17 +339,19 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
     // The first reply as the box kept it, the object the model is told to write.
     let said = kept.clone().unwrap_or_else(|| history_turn(&first));
     let mut faults = code_faults(reference, question, kept.is_none(), &first);
-    if faults.is_empty() && settings.model_check && needs_verdict(question, &first) {
-        if let Ok(Ok(Some(true))) = tokio::time::timeout_at(until, verdict(model, &asked, &said)).await {
-            faults.push(Fault::FactOffTopic);
-        }
+    if faults.is_empty()
+        && settings.model_check
+        && needs_verdict(question, &first)
+        && let Ok(Ok(Some(true))) = tokio::time::timeout_at(until, verdict(model, &asked, &said)).await
+    {
+        faults.push(Fault::FactOffTopic);
     }
     if faults.is_empty() {
         return (first, kept);
     }
     FAILED.fetch_add(1, Ordering::Relaxed);
     REGENERATED.fetch_add(1, Ordering::Relaxed);
-    let second = match tokio::time::timeout_at(until, model.complete(asking_again(&asked, &said, &faults, question))).await {
+    let second = match tokio::time::timeout_at(until, model.complete(asking_again(&asked, &said, &faults))).await {
         Ok(Ok(raw)) => Ok((checked(reference, catalogue, question, &raw), raw)),
         Ok(Err(_)) => Err("model error"),
         Err(_) => Err("over budget"),
@@ -339,6 +360,7 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
     let (chosen, after, reason) = match second {
         Ok((second, _)) if exempt(&second) => (None, faults.clone(), "second refused or withheld"),
         Ok((second, _)) if !kind_fault && reply_kind(&second) != reply_kind(&first) => (None, faults.clone(), "second changed the kind"),
+        Ok((second, _)) if second.proposal.as_ref().is_some_and(|proposed| !objects_named(reference, question, first.proposal.as_ref(), proposed)) => (None, faults.clone(), "second named another object"),
         Ok((second, raw)) => {
             let dropped = dropped_proposal(&raw, &second);
             let mut after = code_faults(reference, question, dropped, &second);
@@ -505,13 +527,21 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_confirmation_must_name_a_group_the_node_lists() {
-        let unlisted = object("Remove the group.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": { "group": "Delta" } }));
-        let listed = object("Remove the group.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": { "group": "team-Beta" } }));
-        let model = Script::new(vec![Ok(&unlisted), Ok(&listed)]);
+    fn a_typed_confirmation_must_name_a_group_the_node_lists_and_the_second_ask_never_picks_one() {
+        let remove = |group: &str| object("Remove the group.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": { "group": group } }));
+        // A group nobody listed: asked again, the model may say so or ask back...
+        let model = Script::new(vec![Ok(&remove("Delta")), Ok(r#"{"answer":"No group Delta is listed here.","ask":"Which group do you mean?"}"#)]);
         let (reply, _) = run(&model, &question("accounts", "Remove the group Delta."), Settings::default());
         assert_eq!(model.calls(), 2);
-        assert!(model.last().contains("\"team-Beta\""), "{}", model.last());
+        assert!(!model.last().contains("team-Beta") && model.last().contains("never choose another"), "{}", model.last());
+        assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{}", reply.body);
+        // ...but never swap in a group the words did not name: the first reply stands.
+        let model = Script::new(vec![Ok(&remove("Delta")), Ok(&remove("team-Beta"))]);
+        let (reply, _) = run(&model, &question("accounts", "Remove the group Delta."), Settings::default());
+        assert_eq!(reply.proposal.unwrap().inputs["group"], "Delta");
+        // A group the words name short, written out in full as the node lists it, is the one named.
+        let model = Script::new(vec![Ok(&remove("Bta")), Ok(&remove("team-Beta"))]);
+        let (reply, _) = run(&model, &question("accounts", "Remove the group Beta."), Settings::default());
         assert_eq!(reply.proposal.unwrap().inputs["group"], "team-Beta");
     }
 
