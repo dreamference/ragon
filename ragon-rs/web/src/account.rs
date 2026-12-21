@@ -123,6 +123,9 @@ pub(crate) async fn forward(
     }
     let peer_str = peer.map_or_else(|| "unknown".to_string(), |addr| addr.ip().to_string());
     outgoing = outgoing.header(RELAY_HEADER, peer_str);
+    if target_path_and_query.split('?').next() == Some("/oauth/token") {
+        outgoing = outgoing.header("x-ragon-password-surface", if peer.is_some() { "web" } else { "unavailable" });
+    }
     let Ok(outgoing) = outgoing.header(header::CONTENT_LENGTH, bytes.len()).body(Body::from(bytes)) else {
         return Err(failure(StatusCode::BAD_REQUEST, "not_passed_on", "The request could not be passed on."));
     };

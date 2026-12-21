@@ -423,7 +423,7 @@ textarea.personal { width: 100%; font-family: var(--font-code); font-size: 12.5p
 kbd { display: inline-block; font-family: var(--font-code); font-size: 11.5px; padding: 1px 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; background: var(--raised); color: var(--muted); margin-right: 4px; white-space: nowrap; }
 /* Settings as a page of the main window (R17): its navigation where the sidebar is, the page where the thread is. The left edge leaves room for the rail. */
 .settings-view { position: fixed; top: 0; right: 0; bottom: 0; left: var(--rail-width, 0px); z-index: 25; display: grid; grid-template-columns: 280px 1fr; background: var(--canvas); }
-.settings-view .settings-sidebar { position: static; transform: none; width: auto; box-shadow: none; gap: 6px; }
+.settings-view .settings-sidebar { flex-direction: column; position: static; transform: none; width: auto; box-shadow: none; gap: 6px; }
 .settings-sidebar h2 { margin: 6px 8px 2px; font-size: 16px; }
 .settings-home { margin-bottom: 4px; }
 .settings-search { margin: 4px 4px 8px; }
@@ -888,7 +888,18 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .hunk-editor textarea { width: 100%; box-sizing: border-box; font-family: var(--font-code); font-size: 13px; line-height: 1.4; color: var(--text); background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 8px; resize: vertical; tab-size: 4; }
 .hunk-editor .buttons { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 /* Projects (projects.ts, ProjectDialog.tsx): the dialog's folders and files, and the project a new thread starts in. */
-.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); }
+.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(90vh - 16px); overflow: auto; }
+.project-dialog .field { margin-top: 14px; }
+.project-dialog .optional { color: var(--muted); font-weight: 400; }
+.project-context { margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px 12px 12px; transition: border-color 120ms var(--ease), background 120ms var(--ease); }
+.project-context.dragging { border-color: var(--accent); background: var(--accent-soft); }
+.project-context-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.project-context-items { list-style: none; margin: 0 0 8px; padding: 0; max-height: 180px; overflow: auto; }
+.project-context-items li { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
+.project-context-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-drop { display: block; width: 100%; padding: 14px 8px; border: 1px dashed var(--line); border-radius: var(--radius-md); background: transparent; color: var(--muted); text-align: center; cursor: pointer; }
+.project-drop:hover, .project-drop:focus-visible { color: var(--text); border-color: var(--muted); }
+.project-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
 .project-dialog h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 .project-folders, .project-files { list-style: none; margin: 0 0 8px; padding: 0; }
 .project-folders li, .project-files li { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-width: 0; }
@@ -984,18 +995,6 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .welcome-dots { display: flex; gap: 6px; justify-content: center; margin-top: 10px; }
 .welcome-dots span { width: 28px; height: 3px; border-radius: 2px; background: var(--line); }
 .welcome-dots span.on { background: var(--text); }
-/* The Getting started card on the home screen: collapsible, ours (find the node, pick a folder, first task). */
-.getting-started { width: calc(100% - 28px); max-width: 792px; margin: 0 auto 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); box-sizing: border-box; }
-.getting-started header { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 10px; }
-.getting-started-toggle { display: inline-flex; align-items: center; gap: 8px; background: none; border: none; padding: 6px 0; }
-.getting-started-count { color: var(--muted); font-size: 12.5px; }
-.getting-started ul { list-style: none; margin: 0; padding: 0 12px 10px; display: flex; flex-direction: column; gap: 8px; }
-.getting-started li { display: flex; gap: 10px; align-items: flex-start; }
-.getting-started-mark { flex: none; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
-.getting-started li.done .getting-started-mark { background: var(--accent); border-color: var(--accent); color: #fff; }
-.getting-started-text { flex: 1; display: flex; flex-direction: column; font-size: 13.5px; }
-.getting-started-text span { color: var(--muted); font-size: 12.5px; }
-.getting-started-done { color: var(--muted); font-size: 12.5px; }
 .dialog.welcome { max-width: 560px; }
 .welcome-head { display: flex; align-items: center; gap: 12px; }
 .welcome-choices { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
@@ -1204,7 +1203,6 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .composer .send.round.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
 .composer .send.round.primary:hover:not(:disabled) { background: var(--text); filter: none; opacity: 0.82; }
 .composer .send.round.primary:disabled { opacity: 0.35; }
-.getting-started li.done .getting-started-mark { background: var(--text); border-color: var(--text); color: var(--canvas); }
 .welcome-choice.selected { border-color: var(--text); background: var(--hover); }
 .welcome-buttons button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
 .welcome-buttons button.primary:disabled { opacity: 0.35; }
@@ -1266,13 +1264,10 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .palette-summary { display: block; color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .menu-row .count { margin-left: auto; color: var(--faint); font-size: 12px; }
 
-/* Home (rule 24): the empty new chat centres the heading, the box and the ideas under it. */
+/* Home (rule 24): the empty new chat centres the heading and the box under it. */
 .thread-pane.home .turns { flex: 0 0 auto; margin-top: auto; overflow: visible; padding-bottom: 18px; }
 .thread-pane.home .work-empty, .thread-pane.home .ask-empty { margin-top: 0; }
-.thread-pane.home .composer { padding-bottom: 8px; }
-.home-suggestions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 0 auto auto; padding: 8px 16px 24px; max-width: calc(var(--column) + 32px); }
-.home-suggestions .suggestion { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
-.home-suggestions .suggestion:hover { background: var(--hover); color: var(--text); }
+.thread-pane.home .composer { padding-bottom: 8px; margin-bottom: auto; }
 
 
 /* The chat header's "…" menu (R23): entries with their keys at the right, a separator before ours, submenus open below their entry. */
@@ -1331,6 +1326,8 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .work > .page { grid-column: 2 / -1; grid-row: 1; align-self: start; height: 100%; height: 100dvh; box-sizing: border-box; z-index: 5; position: relative; background: var(--canvas); overflow: auto; padding: 56px 32px 40px; min-width: 0; }
 .page > h3 { max-width: 760px; margin: 24px auto 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .page > table, .page > .night-report, .page > .notice, .page > .night-context { max-width: 760px; margin-left: auto; margin-right: auto; width: 100%; }
+/* While a page fills the main column the chat pane steps aside: left in the flow it would be auto-placed into a second grid row under the sidebar. */
+.work:has(> .page) > .thread-pane { display: none; }
 .page-close { position: absolute; top: 12px; right: 16px; }
 .page-hero { max-width: 760px; margin: 0 auto 24px; text-align: center; }
 .page-hero h2 { margin: 8px 0 4px; font-size: 18px; font-weight: 600; }

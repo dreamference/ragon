@@ -104,7 +104,10 @@ describe("A51 Sidecars & Air-Gap model and page", () => {
     expect("stepUp" in localVoice ? undefined : localVoice.job).toBeTruthy();
 
     // Member held by stricter environment tier refuses lowering to `off` and stays `on`.
-    const memberRefused = await transport.run({ node: "member", action: "airgap.set", inputs: { level: "off" } });
+    // Lowering to `off` is danger (owner Q76b): nothing runs before the step-up.
+    const offRequest = { node: "member", action: "airgap.set", inputs: { level: "off" } };
+    expect("stepUp" in await transport.run(offRequest)).toBe(true);
+    const memberRefused = await transport.run(offRequest, await transport.stepUp(offRequest, "proof"));
     expect("stepUp" in memberRefused ? undefined : memberRefused.ok).toBe(false);
     expect("stepUp" in memberRefused ? "" : memberRefused.summary).toContain("DREAMFERENCE_RAGON_AIRGAPPED");
     expect((await loadSidecars(transport, "member"))?.level).toBe("on");

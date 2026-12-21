@@ -24,7 +24,7 @@ Revision 3 replaces revision 2 of the same name. Revision 2 stored an opaque tok
 5. **TLS ships in 0.9.9** (owner 2026-11-19). Each node's gate serves HTTPS with a certificate from the node's own self-signed CA. Ragon pins that CA at first contact, and the installers and the pairing step add it to the user's trust store (§6).
 6. **0.9.9 serves and counts; 1.0 refuses.** In 0.9.9 a model request with no credentials is served, logged and counted per day. A request with bad credentials gets 401 at once. At 1.0 a request with no credentials gets 401 too (§10).
 7. **The login screen lives in `ragon-rs`** (owner 2026-11-19). A small Codex patch routes the onboarding sign-in step to it; Codex's own screen code is not edited in place. Three more patches follow (the issuer, the multi-entry `auth.json`, the sign-in RPC; §5.1, §11, §5.8). The series grows from 63,875 to about 74,300 bytes, and the cap rises from 64,000 to 76,000 bytes (§15).
-8. **The empty password is a password.** It is hashed with argon2id like any other. It is never logged and never put in a URL (owner 2026-11-19).
+8. **The empty password is refused (owner 2026-12, replacing 2026-11-19).** Account creation and a password change refuse an empty password, in the terminal too; service accounts are not affected. An existing account with an empty password cannot sign in with it: its next password sign-in, on any surface, is answered like a reset account's (`400 password_change_required`, `error_description` "Choose a new password to sign in."), and it signs in once the same request carries a `new_password` that is not empty. A password is never logged and never put in a URL.
 9. **Hardening goes to version 3.0.** Key rotation, refresh-token rotation, rate limits, lockout, guessing limits for pairing and device codes, client registration and certificate rotation are on the 3.0 list in [SECURITY_REVIEW](./DREAMFERENCE_SECURITY_REVIEW.md) (owner addendum, 2026-11-19).
 
 ---
@@ -257,7 +257,7 @@ Codex's account RPCs keep their names, parameters and events (owner 2026-11-19; 
 - **The desktop app** shows the two-choice form in place of the browser step and calls a **new app-server RPC** (owner 2026-11-19, question 4: a new RPC, not a restart):
   - Name `account/ragon/signIn`, a client request in `app-server-protocol/src/protocol/common.rs` beside `account/login/start`, with params and result defined in `protocol/v2/account.rs`.
   - Params: `{ "mode": "signIn" | "create", "username": string, "password": string }`. The password is sent as typed: empty and untrimmed are valid.
-  - Result: `{ "type": "ragon", "username": string, "role": string, "mustChangePassword": bool }`. A refusal is a JSON-RPC error with code `-32001` (wrong credentials), `-32002` (name taken or invalid, `create` only), or `-32003` (authentication server unreachable); the message is the screen's own text (§8.5).
+  - Result: `{ "type": "ragon", "username": string, "role": string, "mustChangePassword": bool }`. A refusal is a JSON-RPC error with code `-32001` (wrong credentials), `-32002` (name taken or invalid, `create` only), `-32003` (authentication server unreachable), or `-32004` (refused in the message's own words: the password must be changed first, or the node takes sign-in over https only); the message is the screen's own text (§8.5).
   - Behaviour: the handler runs the password grant, or the account creation, at the issuer of patch `0040`, writes the entry of the active primary through the login crate's `save_auth`, and reloads `AuthManager` (`login/src/auth/manager.rs:2481`). It then sends the usual `account/updated` notification, so the app shows the user at once: **the app-server is not restarted** and keeps its threads.
   - Patch `0042-ragon-account-signin-rpc` (about 3.6 KB, counted toward the cap of §15). The handler is in `app-server/src/request_processors/account_processor.rs`, with one call into `ragon_launcher` in the style of `0028-adapter-slash-command`, so the grant, the CA pinning and the strings are the launcher's. This is a protocol change: the generated schema files under `app-server-protocol/schema/` are regenerated in the same row. The existing RPCs, with their names, parameters and events, are not touched.
   - The device line uses `chatgptDeviceCode` unchanged; the key line uses `apiKey` unchanged.
@@ -365,7 +365,7 @@ The screen sits where Codex's sign-in step sits (§4), drawn by `ragon-rs` throu
 
 The descriptions under lines 3 and 4 name no vendor: "Sign in from another device with a one-time code" (Codex's own text) and "Paste an API key minted with /apikey or by an admin". Line order is open question 7.
 
-**The sign-in form:** Username, Password. **The create form:** Username, Password, Confirm password; no email, no display name (owner 2026-11-19). In both the password is masked with "•", never trimmed and may be empty; Codex's own credential form trims every field and refuses an empty one (`tui/src/onboarding/bedrock.rs:307-312`), so the forms are `ragon-rs` code, as the screen is. An empty password at the create form asks "Continue without a password?" once.
+**The sign-in form:** Username, Password. **The create form:** Username, Password, Confirm password; no email, no display name (owner 2026-11-19). In both the password is masked with "•" and never trimmed; an empty one is refused; Codex's own credential form trims every field and refuses an empty one (`tui/src/onboarding/bedrock.rs:307-312`), so the forms are `ragon-rs` code, as the screen is. An empty password at the create form is refused.
 
 **Errors**, shown in the form, never with the password:
 - "Wrong username or password."
@@ -404,7 +404,7 @@ The login, account and session strings ship in English, Portuguese, Spanish, Ger
 
 A node with accounts on and no account yet (every 0.9.8.1 node on its first start after the 0.9.9 upgrade, and every fresh install) asks for its first account at the first interactive start (owner 2026-11-23, "sign-in with setup"):
 
-- **The terminal launcher on the node** opens the screen at the create form, not at the note or the choices: "<node> has no accounts yet. Create the first one: it is the admin of <node>. Phones need to pair again." Name, password and the password again, with the rules of §8.2 and of `ragon-admin node user add` (an empty password asks once). The account is created on this node, which becomes the network's primary (`ragon-admin node migrate`'s steps: primary role, advertised, its service account), the user is signed in, and the start continues with the first-admin line of §8.2.
+- **The terminal launcher on the node** opens the screen at the create form, not at the note or the choices: "<node> has no accounts yet. Create the first one: it is the admin of <node>. Phones need to pair again." Name, password and the password again, with the rules of §8.2 and of `ragon-admin node user add` (an empty password is refused). The account is created on this node, which becomes the network's primary (`ragon-admin node migrate`'s steps: primary role, advertised, its service account), the user is signed in, and the start continues with the first-admin line of §8.2.
 - **`ragon-admin node user add <name>`** on the node does the same for its first account: it makes the node the primary, or says to run `ragon-admin node migrate` when it cannot. On a pinned secondary it changes nothing about the role.
 - **A launcher on another machine** whose node has no account yet gets one plain line and runs without sign-in, as the node serves without it in 0.9.9 (§10): "<node> has no accounts yet. Its first account is made on <node> itself: run ragon in a terminal there, or ragon-admin node user add <name>. Running without sign-in until then." It never shows a form the node would refuse.
 - **`ragon web` and the desktop app** in 0.9.9-rc.1 show the node's refusal as the same plain sentence when a create is tried from them; their own first-account form is an rc.2 item.
@@ -441,9 +441,9 @@ Nothing is stored in clear except usernames, names and counters. Access tokens a
 
 **Rules** (owner 2026-11-19).
 - A username is 1-32 characters of `[A-Za-z0-9._-]`, unique on the primary regardless of case.
-- A password is 0-256 characters. The empty password is hashed with argon2id like any other.
+- A password is 1-256 characters, hashed with argon2id. The empty password is refused at creation and at a change; an older account that still has it must set a new one at its next sign-in.
 - Passwords and tokens appear in no log, no URL and no error text.
-- No expiry of passwords, no lockout and no rate limit in 0.9.9 (the 3.0 list, §19).
+- No expiry of passwords. Web sign-in is throttled: per account and address a delay of 1, 2, 4 ... seconds after each wrong password and a 15-minute lock at the tenth; per account across addresses, more than 50 wrong passwords in one hour from addresses other than the node itself lock web password sign-in of that account for those addresses until the hour has passed; the node itself is never locked by the second limit. The counters are kept in the account database and survive a restart. Each wrong and each correct web sign-in writes one audit line. A web device cookie is valid while it was used in the last 30 days; each use renews it (written at most once a minute) and signing out revokes it. Web password sign-in is allowed from every address.
 
 **Roles** (owner 2026-11-19): user and admin, in 0.9.9 and 1.0. The first account created at the screen becomes admin; service accounts never count as the first. A guest role is a later idea and is not specified here.
 
@@ -774,7 +774,7 @@ The plan is `backlog/plan-auth-1.md`. Its rows form five lanes that run in paral
 
 ## 18. Tests
 
-- **Store.** Username rules and case-insensitive uniqueness. The empty password signs in. The first account that is not a service account becomes admin. A reset prints a one-time password and revokes the person's refresh tokens. Removing a user revokes everything. The last admin cannot be demoted or removed.
+- **Store.** Username rules and case-insensitive uniqueness. The empty password does not sign in: the account is flagged must-change and answered `password_change_required`. The first account that is not a service account becomes admin. A reset prints a one-time password and revokes the person's refresh tokens. Removing a user revokes everything. The last admin cannot be demoted or removed.
 - **OAuth routes.**
   - The password, refresh and authorization-code grants, with the JSON refresh body Codex sends (§4) and the form body of the standard.
   - Revoke with Codex's body.

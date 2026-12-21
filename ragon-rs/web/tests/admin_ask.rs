@@ -551,6 +551,7 @@ fn v1_operation(action: &str) -> (&'static str, &'static str, Option<&'static st
         "backup.destination" => ("POST", "backups:set-destination", Some("destination"), true),
         "fleet.run" => ("POST", "fleet:run", Some("nodes"), false),
         "fleet.import" => ("POST", "fleet:import", None, true),
+        "airgap.set" => ("POST", "air-gap:set", None, false),
         other => panic!("unmapped test operation: {other}"),
     }
 }
@@ -731,6 +732,36 @@ async fn reads_need_no_typing_and_risky_actions_follow_the_overlay_rule() {
     assert_eq!(runs(&env), 2);
 }
 
+// Owner Q76b: switching the air gap off removes a protection, so the Ask card asks for the typed node name and
+// a step-up, as the page's own control does; switching it on is an ordinary change, still typed on the card.
+
+#[tokio::test]
+async fn an_ask_review_of_switching_the_air_gap_off_asks_for_the_typed_node_name() {
+    let env = env("airgap-off", true).await;
+    let off = reviewed(&env, &review("Switch the air gap off.", N1, "airgap.set", json!({ "level": "off" }))).await;
+    assert_eq!((off["risk"].as_str(), off["stepUp"].as_bool()), (Some("danger"), Some(true)), "{off}");
+    assert_eq!(off["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{off}");
+    assert_eq!(runs(&env), 0);
+    // Executing the OFF card: the typed phrase is the node's name (the ticket's check), with the step-up.
+    let id = ticket(&off);
+    let card = |nonce: u32, phrase: &str| {
+        ask_run(N1, "airgap.set", json!({ "level": "off" }), nonce, &id, Some(phrase))
+            .with_confirm_target("airgap.set", N1, N1)
+            .with_step_up("good")
+    };
+    let (status, body) = send(&env, &card(1, "attic")).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::PRECONDITION_REQUIRED, "ask_confirm"), "{body}");
+    assert_eq!(runs(&env), 0);
+    let (status, body) = send(&env, &card(2, "studio")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs(&env), 1);
+    // Switching it on is an ordinary change (a new review replaces a pending one, so it comes last).
+    let on = reviewed(&env, &review("Switch the air gap on.", N1, "airgap.set", json!({ "level": "on" }))).await;
+    assert_eq!(on["risk"].as_str(), Some("change"), "{on}");
+    assert_eq!(on["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{on}");
+    assert_eq!(runs(&env), 1);
+}
+
 // Wrong target: any difference from the review burns it and runs nothing.
 
 #[tokio::test]
@@ -822,11 +853,7 @@ async fn only_an_administrator_reaches_the_box_actions() {
 #[tokio::test]
 async fn with_accounts_off_the_owner_at_the_node_confirms_and_types_the_node_name() {
     let env = env("owner", false).await;
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let host = host_authority();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, &host).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let cookie = format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session());
     let own = |mut spec: Spec| {
         spec.token = None;
         spec.headers.push(("cookie", cookie.clone()));

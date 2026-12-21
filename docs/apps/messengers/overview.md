@@ -28,6 +28,23 @@ Setup pages: [KakaoTalk](kakaotalk.md) and [WeChat](wechat.md). Looking for WeCh
 of Telegram's Bot API and of Discord's API and Gateway, not yet against the real services. Signal has been used with a real account and
 is not a preview.
 
+## Updated from 0.9.9.2: re-issue the bridge keys {#bridge-keys-from-0992}
+
+This applies only to a node updated from 0.9.9.2 that has a Signal or Telegram bridge bound to an account. The accounts service of 0.9.10.1 and later accepts a bridge's binding key only if it was minted by that version, so a key minted by 0.9.9.2 is refused: the bridge shows `webConnected` false or a 401 in its log, and your phone gets no answer. Nodes that were never on 0.9.9.2 are not affected.
+
+`ragon update` fixes this for you: the installer runs `ragon-admin node user rekey-bridges`, which mints a new key for each bridge bound by 0.9.9.2, hands it to the bridge, restarts the bridge and revokes the old key. The key travels on a pipe or into a private file and never on a command line or in the output. Its output has one `re-issued the key of ...` line per bridge; a line that starts with `❌` marks a bridge that could not be handed its key, which keeps its old key and is retried on the next run. Do not use `unbind` or `bind` for this: a binding made by 0.9.9.2 is refused ("revoke key ... before unbinding or re-pairing") while its key is live, and `rekey-bridges` is the one step that replaces the key and the binding together.
+
+To preview, or to repeat the step after a failure, run it on the node:
+
+```bash
+ragon-admin node user rekey-bridges --dry-run   # only list the bindings
+ragon-admin node user rekey-bridges
+```
+
+If a line says that a bridge's unit did not start again, the new key is already in place; start it with the `sudo systemctl start <unit>` the line names. If `ragon-admin` is still the old release and has no `rekey-bridges`, run `ragon update` again first. A second run says that no binding holds a key from 0.9.9.2. Phones and threads are not touched.
+
+Check: `ragon signal status` shows the bridge running and connected, and a message to Note to Self gets an answer.
+
 ## How a phone chat behaves
 
 - **Text, images and files.** A screenshot or photo is read on the node: its text goes to
