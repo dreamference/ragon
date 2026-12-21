@@ -149,4 +149,28 @@ mod tests {
         let body = r#"{"data":[{"full_name":"a/b"},{"html_url":"https://codeberg.org/a/c","full_name":"a/c"}]}"#;
         assert_eq!(Forge::Codeberg.parse(body).unwrap().len(), 1);
     }
+    #[test]
+    fn forge_rows_on_another_host_or_without_title_are_dropped() {
+        let gitlab = r#"[
+            {"web_url":"https://evil.example/g/p","path_with_namespace":"g/p"},
+            {"web_url":"https://gitlab.com/g/q","path_with_namespace":""},
+            {"web_url":"https://gitlab.com/g/r","path_with_namespace":"g/r","description":null}]"#;
+        let hits = Forge::GitLab.parse(gitlab).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "g/r");
+        // GitLab answers an array, Codeberg an object with a data array.
+        assert!(matches!(Forge::GitLab.parse(r#"{"data":[]}"#), Err(EngineError::Parse(_))));
+        assert!(matches!(Forge::Codeberg.parse("[]"), Err(EngineError::Parse(_))));
+        assert!(matches!(Forge::Codeberg.parse("<html>"), Err(EngineError::Parse(_))));
+    }
+    #[test]
+    fn only_codeberg_treats_the_rate_limit_notice_as_a_refusal() {
+        let notice = "Search and filtering is seeing a high influx of requests, try later";
+        assert!(matches!(
+            Forge::Codeberg.parse(notice),
+            Err(EngineError::Refused { retry_after: None })
+        ));
+        // GitLab never sends it: the same text is just an unparsable body.
+        assert!(matches!(Forge::GitLab.parse(notice), Err(EngineError::Parse(_))));
+    }
 }
