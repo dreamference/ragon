@@ -1456,7 +1456,7 @@ fn asks_removal(words: &str) -> bool {
 }
 
 /// The request sentence in lower case with every fleet node's name and id blanked out, so a node called "Wipe"
-/// or "Keep" is a target and never an operation word.
+/// or "Keep" is a target there, while a repeated word still reads as an operation.
 fn sentence_without_targets(question: &Question, sentence: &str) -> String {
     let mut lower = sentence.to_lowercase();
     let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
@@ -1467,7 +1467,8 @@ fn sentence_without_targets(question: &Question, sentence: &str) -> String {
             }
             let hits: Vec<usize> = lower.match_indices(&label).map(|(at, _)| at)
                 .filter(|&at| edge(lower[..at].chars().next_back()) && edge(lower[at + label.len()..].chars().next())).collect();
-            for at in hits {
+            // The first mention is the target slot; a later one of the same word is the operation.
+            for at in hits.into_iter().take(1) {
                 lower.replace_range(at..at + label.len(), &" ".repeat(label.len()));
             }
         }
