@@ -16,6 +16,8 @@ import os
 import shutil
 import socket
 import threading
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -39,6 +41,19 @@ pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl
 
 def _hmac(code: str, message: str) -> str:
     return hmac.new(code.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
+def _post_when_listening(request: urllib.request.Request) -> dict:
+    """Send the request, retrying while the server's own thread has not bound its port yet."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=30) as reply:
+                return json.loads(reply.read())
+        except urllib.error.URLError as error:
+            if not isinstance(error.reason, ConnectionRefusedError) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
 
 
 def _answer_over_http(monkeypatch) -> dict:
@@ -86,8 +101,7 @@ def _answer_over_http(monkeypatch) -> dict:
             ).encode(),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=30) as reply:
-            answer = json.loads(reply.read())
+        answer = _post_when_listening(request)
     finally:
         server.join(timeout=30)
     assert outcome.get("result") == "enrolled:laptop"
