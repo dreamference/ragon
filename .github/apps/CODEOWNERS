@@ -105,6 +105,8 @@
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
+/ragon-rs/advise/src/stream.rs                       @dreamference/agent
+/ragon-rs/src/advise/stream_tests.rs                @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
@@ -122,6 +124,7 @@
 /ragon-rs/desk-env/pins/                         @dreamference/agent
 /codex                                          @dreamference/agent
 /codex-patches/                                 @dreamference/agent
+/codex-patches/0050-advisor-stream.patch         @dreamference/agent
 /codex-tests/                                   @dreamference/agent
 /claude-plugin/                                 @dreamference/agent
 /.claude-plugin/                                @dreamference/agent
