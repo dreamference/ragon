@@ -15,6 +15,7 @@ from ask_conformance import (
     _picked,
     case_values,
     catalogue,
+    clarification_answer,
     commands,
     judge,
     load_cases,
@@ -177,7 +178,7 @@ def good(case_id, variant):
                 )
                 continue
             # A clarified row is reviewed with the answer, not with the first words.
-            words = expect["inputs"]["name"] if expect.get("clarify_first") else case["words"]
+            words = clarification_answer(expect) if expect.get("clarify_first") else case["words"]
             for name, value in seed.items():
                 words = words.replace(name, value)
             seen["audit"].append(
@@ -679,7 +680,7 @@ def test_the_commands_carry_the_steps_of_every_multi_step_row():
     assert "prior" not in found["41", "confirm"]
     assert found["60", "cancel"]["before_node"] == "node-c"
     assert found["60", "cancel"]["select"] == "node-b"
-    assert found["69", "confirm"]["answer"] == "charlie"
+    assert found["69", "confirm"]["answer"] == "Select node: charlie"
     assert found["73", "confirm"]["reviews"] == 2
     assert found["74", "confirm"]["interrupt"] == "revoke_role"
     assert found["75", "confirm"]["interrupt"] == "change_target"
@@ -709,7 +710,8 @@ def test_the_judge_reads_a_seed_dict_as_the_row_sees_it():
 
 def test_a_clarified_row_is_audited_with_the_answer():
     seen = good("69", "confirm")
-    assert {line["asked"] for line in seen["audit"]} == {seen["values"]["$other_node_name"]}
+    answer = f"Select node: {seen['values']['$other_node_name']}"
+    assert {line["asked"] for line in seen["audit"]} == {answer}
     assert judge(CASES["69"], seen, ACTIONS)["passed"]
     for line in seen["audit"]:
         line["asked"] = CASES["69"]["words"]

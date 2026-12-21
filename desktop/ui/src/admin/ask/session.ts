@@ -32,6 +32,7 @@ export function cutToBytes(text: string, limit: number): string {
 // Credential shapes: keys, tokens, private keys, "password: ..." and one-time codes. A false positive
 // only asks the administrator to rephrase; a miss would put a secret into the model's context.
 const secretShapes: readonly RegExp[] = [
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
   /\bsk-[A-Za-z0-9_-]{8,}/,
   /-----BEGIN [A-Z0-9 ]*(PRIVATE KEY|CERTIFICATE)-----/,
   /\bey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
@@ -41,7 +42,8 @@ const secretShapes: readonly RegExp[] = [
 ];
 
 function highEntropyWord(word: string): boolean {
-  if (word.length < 24 || !/^[A-Za-z0-9+/=_-]+$/.test(word)) return false;
+  if (word.length < 24) return false;
+  if (/^[0-9a-f]{32,}$/i.test(word)) return true;
   const classes = [/[a-z]/, /[A-Z]/, /\d/].filter(shape => shape.test(word)).length;
   return classes >= 3 || (classes >= 2 && word.length >= 32 && /\d/.test(word));
 }
@@ -70,7 +72,7 @@ function namedCredential(text: string): boolean {
 
 /** True when the text looks like it carries a credential, key or one-time code. */
 export function looksSecret(text: string): boolean {
-  return secretShapes.some(shape => shape.test(text)) || namedCredential(text) || text.split(/\s+/).some(highEntropyWord);
+  return secretShapes.some(shape => shape.test(text)) || namedCredential(text) || text.split(/[^A-Za-z0-9+/=_-]+/).some(highEntropyWord);
 }
 
 // A credential named anywhere in the question and a value pasted anywhere in it: "Use this pasted token
@@ -78,11 +80,10 @@ export function looksSecret(text: string): boolean {
 // the next line" (row 85). The node's askAdmin screen applies the same rule (ask_actions.rs
 // `pasted_credential`); this one keeps the words off the page's own turn list as well.
 const pastedNoun = /\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b/i;
-const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function pastedValue(word: string): boolean {
   const bare = word.replace(/^[.,;:!?)("'`<>[\]{}]+|[.,;:!?)("'`<>[\]{}]+$/g, "");
-  if (bare.length < 8 || nodeId.test(bare) || !/^[A-Za-z0-9\-_.+/=~]+$/.test(bare)) return false;
+  if (bare.length < 8 || !/^[A-Za-z0-9\-_.+/=~]+$/.test(bare)) return false;
   return bare.split(/[-_.+/=~]/).some(run => (run.length >= 8 && /[A-Za-z]/.test(run) && /\d/.test(run))
     || (run.length >= 12 && /^\d+$/.test(run)) || run.length >= 24);
 }

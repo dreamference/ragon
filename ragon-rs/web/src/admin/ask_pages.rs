@@ -290,7 +290,7 @@ mod tests {
 
     fn question(page: &str, words: &str) -> Question {
         let fleet = vec![FleetNode { id: "node-1".into(), name: "Primary".into(), primary: true }, FleetNode { id: "node-2".into(), name: String::new(), primary: false }];
-        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts: Vec::new(), groups: Vec::new(), pending: None }
+        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts: Vec::new(), groups: Vec::new(), pending: None, last_nodes_view: None }
     }
 
     #[test]
