@@ -77,7 +77,7 @@
    "PLR0913": 2
   },
   "dreamference/node/node_pairing.py": {
-   "T201": 20
+   "T201": 19
   },
   "dreamference/node/node_service_file.py": {
    "ANN401": 2
@@ -175,5 +175,5 @@
   }
  },
  "ruff": "0.16.10",
- "total": 192
+ "total": 191
 }

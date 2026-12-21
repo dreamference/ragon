@@ -7,6 +7,9 @@ The refusals, the failures half way through a pairing, and what a machine on the
 import json
 import socket
 import subprocess
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
 
 import pytest
 
@@ -234,6 +237,238 @@ def test_a_name_in_the_overlay_domain_is_kept_as_the_nodes_overlay_name(pairing)
     host = f"spark-1.{NodePairing.overlay_domain()}"
     record = NodePairing.pair_over_session(Session(answer(0, f"{NODE}\nspark-1\n"), host=host))
     assert record["overlay_name"] == host
+
+
+PUSH_HOST = "fixture.invalid"
+PUSH_USER = "fixture-user"
+PUSH_PORT = 2222
+PUSH_PRIMARY = "eeeeeeee-2222-4333-8444-555555555555"
+PUSH_PUBLIC_KEY = "ssh-ed25519 AAAAfixture ragon-node"
+PASSWORD_CANARY = "fixture-password-canary"
+
+
+class PushRecording:
+    """Replace SSH and record both ends of a pairing in disposable directories."""
+
+    def __init__(self, tmp_path):
+        self.target = f"{PUSH_USER}@{PUSH_HOST}"
+        self.host_line = f"[{PUSH_HOST}]:{PUSH_PORT} ssh-ed25519 AAAAhost"
+        self.authorized = tmp_path / "secondary" / "authorized_keys"
+        self.events = []
+        self.failure = None
+
+    def transport(self, argv, **kwargs):
+        self.events.append((argv, kwargs))
+        if argv[0] == "ssh-keygen":
+            lines = Path(argv[-1]).read_text().splitlines()
+            return answer(out="\n".join(line for line in lines if line.split()[0] == argv[2]))
+        assert argv[0] == "ssh"
+        if "-G" in argv:
+            return answer(out="fixture config\n")
+        if "-N" in argv:
+            # Even an SSH diagnostic containing a canary must stay out of surfaced output.
+            kwargs["stderr"].write(PASSWORD_CANARY)
+            return answer()
+        if "-O" in argv:
+            assert argv[-2:] == ["exit", self.target]
+            return answer()
+        assert argv[-2] == self.target
+        return self.remote(argv[-1], argv, kwargs)
+
+    def remote(self, command, argv, kwargs):
+        from dreamference.node.fleet_session import REMOTE_ADMIN
+        from dreamference.node.node_push_session import INSTALL
+
+        if command not in {"info", "true"}:
+            assert "ProxyCommand=false" in argv and "BatchMode=yes" in argv
+        setup = {
+            "uname -s": answer(out="Linux\n"),
+            'test "$(id -u)" = 0 || sudo -n true': answer(),
+            "if test -f ~/.config/dreamference/node-id; then cat ~/.config/dreamference/node-id; fi": answer(),
+            f"{REMOTE_ADMIN} node id && hostname": answer(out=f"{NODE}\nfixture-secondary\n"),
+        }
+        if command in setup:
+            return setup[command]
+        if command == "sh -s":
+            assert kwargs["input"] == INSTALL
+            assert "--role node --no-advertise --no-app" in kwargs["input"]
+            return answer()
+        if command.endswith("node authorize"):
+            return self.authorize(kwargs["input"])
+        return self.locked(command, argv)
+
+    def locked(self, command, argv):
+        assert command in {"info", "true"}, command
+        assert "ProxyCommand=false" not in argv
+        assert "ControlPath=none" in argv
+        assert f'UserKnownHostsFile="{NodePairing.known_hosts()}"' in argv
+        assert argv[argv.index("-i") + 1] == str(NodePairing.key_path())
+        if self.failure == "interrupt":
+            raise KeyboardInterrupt
+        if self.failure == "unrestricted" and command == "true":
+            return answer()
+        if self.failure == "offline" or not self.authorized.is_file():
+            return answer(255)
+        output, error = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(error):
+            code = NodeServe.serve(command)
+        return answer(code, output.getvalue(), error.getvalue())
+
+    def authorize(self, data):
+        assert data == PUSH_PUBLIC_KEY + "\n"
+        output = StringIO()
+        with redirect_stdout(output):
+            authorized = NodeServe.authorize(data.strip())
+        return answer(0 if authorized else 1, out=output.getvalue())
+
+
+@pytest.fixture
+def push_recording(tmp_path, monkeypatch):
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+    from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+
+    recording = PushRecording(tmp_path)
+    known = Path.home() / ".ssh" / "known_hosts"
+    known.parent.mkdir(parents=True, exist_ok=True)
+    known.write_text(recording.host_line + "\n")
+    key = NodePairing.key_path()
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("fixture locked key")
+    key.with_suffix(".pub").write_text(PUSH_PUBLIC_KEY)
+    monkeypatch.setattr(NodeIdentity, "read", lambda: PUSH_PRIMARY)
+    monkeypatch.setattr(NodeSettings, "auth_primary", lambda: True)
+    monkeypatch.setattr(NodeSettings, "pinned_primary", lambda: None)
+    monkeypatch.setattr(NodeSettings, "features", lambda: {NODE_PAIRING_V2: True})
+    monkeypatch.setattr(NodeAdminRuntime, "pairing_key", lambda key, _member: key)
+    monkeypatch.setattr(NodeAdminRuntime, "pairing_refusal", lambda *_args: None)
+    monkeypatch.setattr(NodeServe, "authorized_keys", lambda: recording.authorized)
+    monkeypatch.setattr(NodeServe, "wipe_tokens", lambda: recording.authorized.with_name("wipe"))
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/fixture/ragon-admin")
+    monkeypatch.setattr(NodeServe, "info", lambda: {"node": NODE})
+    monkeypatch.setattr(subprocess, "run", recording.transport)
+    return recording
+
+
+@pytest.mark.parametrize("existing_key", [False, True])
+def test_node_push_recorded_ssh(push_recording, existing_key, tmp_path, capsys):
+    identity = tmp_path / "existing-key" if existing_key else None
+    if identity is not None:
+        identity.write_text("fixture existing key")
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, identity)
+    events = push_recording.events[:]
+    [(master, kwargs)] = [(argv, options) for argv, options in events if "-N" in argv]
+    assert kwargs["env"]["SSH_ASKPASS_REQUIRE"] == "never"
+    assert "NumberOfPasswordPrompts=1" in master
+    assert "StrictHostKeyChecking=yes" in master
+    if identity is None:
+        assert "-i" not in master and "PreferredAuthentications=password" in master
+    else:
+        assert master[master.index("-i") + 1] == str(identity)
+        assert "PreferredAuthentications=publickey" in master and "BatchMode=yes" in master
+    commands = [argv[-1] for argv, _ in events]
+    assert commands.index("sh -s") < next(
+        i for i, cmd in enumerate(commands) if cmd.endswith("node authorize")
+    )
+    assert commands.index("info") < commands.index("true")
+    saved = NodePairing.record_path(NODE)
+    record = json.loads(saved.read_text())
+    assert NodePairing.resolve(record) == PUSH_HOST
+    assert NodePairing.host_alias(NODE) in NodePairing.known_hosts().read_text()
+    restriction = push_recording.authorized.read_text()
+    assert "restrict,no-pty,no-port-forwarding,no-agent-forwarding" in restriction
+    assert "node serve-job --key " in restriction
+    cap = capsys.readouterr()
+    assert all(
+        PASSWORD_CANARY not in value
+        for value in (
+            str([argv for argv, _ in events]),
+            str(kwargs["env"]),
+            saved.read_text(),
+            restriction,
+            cap.out,
+            cap.err,
+        )
+    )
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, identity)
+    requests = [
+        argv[-1]
+        for argv, _ in push_recording.events[len(events) :]
+        if argv[0] == "ssh" and "-G" not in argv
+    ]
+    assert requests == ["info", "true"]
+    push_recording.failure = "offline"
+    previous = saved.read_bytes()
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, identity)
+    assert saved.read_bytes() == previous
+    assert sum("-N" in argv for argv, _ in push_recording.events) == 1
+
+
+@pytest.mark.parametrize("failure", ["interrupt", "unrestricted"])
+def test_node_push_leaves_no_unverified_record_and_can_retry(push_recording, failure):
+    push_recording.failure = failure
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    saved = NodePairing.record_path(NODE)
+    assert not saved.exists()
+    assert push_recording.events[-1][0][-3:] == ["-O", "exit", push_recording.target]
+    push_recording.failure = None
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert saved.is_file()
+    assert len(push_recording.authorized.read_text().splitlines()) == 1
+
+
+def test_node_push_installer_retries_failure_and_skips_a_completed_install(tmp_path):
+    from dreamference.node.node_push_session import INSTALL
+
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    scripts = {
+        "curl": """#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+printf 'fixture installer' > "$2"
+""",
+        "bash": """#!/bin/sh
+test "$(cat "$1")" = 'fixture installer' || exit 1
+test "$2 $3 $4 $5" = '--role node --no-advertise --no-app' || exit 1
+printf 'installer called\n' >> "$HOME/calls"
+test -z "$INTERRUPT_INSTALL" || exit 23
+admin="$HOME/.local/share/dreamference/venv/bin/ragon-admin"
+mkdir -p "${admin%/*}" "$HOME/.config/dreamference"
+touch "$admin" "$HOME/.config/dreamference/node-id"
+chmod +x "$admin"
+printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
+""",
+    }
+    for name, script in scripts.items():
+        path = commands / name
+        path.write_text(script)
+        path.chmod(0o700)
+
+    env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": f"{commands}:/usr/bin:/bin"}
+    marker = tmp_path / ".local" / "state" / "dreamference" / "node-push-installed"
+    interrupted = subprocess.run(
+        ["/bin/sh", "-s"],
+        env={**env, "INTERRUPT_INSTALL": "1"},
+        input=INSTALL,
+        text=True,
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    assert interrupted.returncode == 23
+    assert not marker.exists()
+    for _ in range(2):
+        result = subprocess.run(
+            ["/bin/sh", "-s"],
+            env=env,
+            input=INSTALL,
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert marker.is_file()
+    assert (tmp_path / "calls").read_text().splitlines() == ["installer called", "installer called"]
 
 
 # -- pairing through a browse ------------------------------------------------------------------------
