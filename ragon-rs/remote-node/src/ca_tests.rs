@@ -236,12 +236,19 @@ fn ensure_certificate_renews_when_due_or_short_of_a_name() {
     assert_eq!(dns_names(&certificate).unwrap(), ["ragon-1.netbird.selfhosted", "x.netbird.selfhosted"]);
 }
 
+/// OpenSSL itself: macOS's `openssl` is LibreSSL, whose `verify` has neither `-x509_strict` nor
+/// `-verify_hostname`, so a Homebrew OpenSSL is looked for when the one on `PATH` is not it.
 fn openssl() -> Option<&'static str> {
-    Command::new("openssl").arg("version").output().ok().filter(|o| o.status.success()).map(|_| "openssl")
+    ["openssl", "/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl"].into_iter().find(|candidate| {
+        Command::new(candidate)
+            .arg("version")
+            .output()
+            .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"OpenSSL "))
+    })
 }
 
-fn verify(ca: &Path, leaf: &Path, name: &str) -> (bool, String) {
-    let output = Command::new("openssl")
+fn verify(openssl: &str, ca: &Path, leaf: &Path, name: &str) -> (bool, String) {
+    let output = Command::new(openssl)
         .args(["verify", "-x509_strict", "-purpose", "sslserver", "-verify_hostname", name, "-CAfile"])
         .arg(ca)
         .arg(leaf)
@@ -252,24 +259,24 @@ fn verify(ca: &Path, leaf: &Path, name: &str) -> (bool, String) {
 
 #[test]
 fn openssl_accepts_the_leaves_and_enforces_the_constraints() {
-    let Some(_) = openssl() else {
-        eprintln!("openssl is not installed: the interoperability test is skipped");
+    let Some(openssl) = openssl() else {
+        eprintln!("no OpenSSL (LibreSSL does not count): the interoperability test is skipped");
         return;
     };
     let scratch = Scratch::new();
     ensure(&scratch.dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     let ca = ca_certificate(&scratch.dirs);
     let (good, _) = issue(&scratch.dirs, "control-plane", &["remote.example.org"]).unwrap();
-    let (ok, why) = verify(&ca, &good, "remote.example.org");
+    let (ok, why) = verify(openssl, &ca, &good, "remote.example.org");
     assert!(ok, "{why}");
     let (overlay, _) = issue(&scratch.dirs, "matrix", &["ragon-1.netbird.selfhosted"]).unwrap();
-    let (ok, why) = verify(&ca, &overlay, "ragon-1.netbird.selfhosted");
+    let (ok, why) = verify(openssl, &ca, &overlay, "ragon-1.netbird.selfhosted");
     assert!(!ok, "the narrowed CA must not vouch for an overlay name: {why}");
     let (sibling, _) = issue(&scratch.dirs, "sibling", &["other.example.org"]).unwrap();
-    let (ok, why) = verify(&ca, &sibling, "other.example.org");
+    let (ok, why) = verify(openssl, &ca, &sibling, "other.example.org");
     assert!(!ok, "a sibling under the old scope must be refused: {why}");
     let (bad, _) = issue(&scratch.dirs, "evil", &["bank.example.com"]).unwrap();
-    let (ok, why) = verify(&ca, &bad, "bank.example.com");
+    let (ok, why) = verify(openssl, &ca, &bad, "bank.example.com");
     assert!(!ok, "a name outside the constraints must be refused: {why}");
     assert!(why.contains("permitted subtree"), "{why}");
 }
@@ -277,7 +284,7 @@ fn openssl_accepts_the_leaves_and_enforces_the_constraints() {
 #[test]
 fn a_ca_made_by_the_linux_openssl_command_issues_here() {
     let Some(openssl) = openssl() else {
-        eprintln!("openssl is not installed: the interoperability test is skipped");
+        eprintln!("no OpenSSL (LibreSSL does not count): the interoperability test is skipped");
         return;
     };
     let scratch = Scratch::new();
@@ -299,7 +306,7 @@ fn a_ca_made_by_the_linux_openssl_command_issues_here() {
     assert!(!permits(&scratch.dirs, "example.com"));
     ensure(&scratch.dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     let (leaf, _) = issue(&scratch.dirs, "relay", &["remote.example.org"]).unwrap();
-    let (ok, why) = verify(&ca_certificate(&scratch.dirs), &leaf, "remote.example.org");
+    let (ok, why) = verify(openssl, &ca_certificate(&scratch.dirs), &leaf, "remote.example.org");
     assert!(ok, "{why}");
     let ca_der = der_of(&ca_certificate(&scratch.dirs));
     let (_, ca) = X509Certificate::from_der(&ca_der).unwrap();
