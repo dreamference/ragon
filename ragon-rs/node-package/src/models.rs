@@ -275,9 +275,11 @@ mod tests {
         let store = store();
         std::fs::create_dir_all(store.join(ROLLBACK)).unwrap();
         std::fs::write(store.join(ROLLBACK).join(JOURNAL), b"{not json").unwrap();
+        std::fs::create_dir_all(store.join(ROLLBACK).join("whisper")).unwrap();
+        std::fs::write(store.join(ROLLBACK).join("whisper/small.bin"), b"older").unwrap();
         let err = rollback(&store).unwrap_err();
         assert!(err.contains("not JSON"), "{err}");
-        assert!(store.join(ROLLBACK).exists());
+        assert_eq!(std::fs::read(store.join(ROLLBACK).join("whisper/small.bin")).unwrap(), b"older");
     }
 
     #[test]
