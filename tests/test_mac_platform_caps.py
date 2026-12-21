@@ -6,6 +6,7 @@ from dreamference.chat.mac_cap_error import CapError
 from dreamference.chat.mac_platform_caps import (
     DEFAULT_CAPS,
     GIB,
+    SIDECAR_NAMES,
     PlatformCaps,
 )
 
@@ -49,3 +50,19 @@ def test_wrong_shapes_and_platforms_are_refused() -> None:
         PlatformCaps.parse(entry([1, 2]))
     with pytest.raises(CapError, match="unknown sidecar"):
         PlatformCaps.parse(entry({"video": GIB}))
+
+
+def test_defaults_are_a_copy_not_the_shared_table() -> None:
+    caps = PlatformCaps.parse(None)
+    caps.limits["images"] = 1
+    assert DEFAULT_CAPS["images"] == 2 * GIB
+
+
+def test_the_defaults_cover_every_sidecar_and_total_sums_them() -> None:
+    caps = PlatformCaps.parse(None)
+    assert set(caps.limits) == set(SIDECAR_NAMES)
+    assert caps.total == sum(DEFAULT_CAPS.values())
+
+
+def test_cap_error_is_a_value_error() -> None:
+    assert issubclass(CapError, ValueError)
