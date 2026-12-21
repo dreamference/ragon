@@ -415,6 +415,7 @@ def test_off_fails_retryably_when_the_bindings_member_is_missing_or_mistyped(
     assert json.loads((cdir / "bindings.json").read_text()) == store
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the bindings lock uses POSIX flock")
 def test_off_fails_retryably_when_the_lock_cannot_be_taken(
     chat_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
