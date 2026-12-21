@@ -122,3 +122,14 @@ def test_non_dict_rows_are_skipped_and_purged(tmp_path):
     store = FeedbackStore(tmp_path, clock)
     assert [e["id"] for e in store.list(ADMIN)] == ["a"]
     assert store.purge() == 2
+
+
+def test_purging_the_last_entries_leaves_an_empty_list_on_disk(tmp_path):
+    clock = Clock()
+    store = FeedbackStore(tmp_path, clock)
+    store.submit("u1", "kim", "a")
+    store.submit("u1", "kim", "b")
+    clock.now += fs.FEEDBACK_DAYS * DAY + 1
+    assert store.purge() == 2
+    assert json.loads(store.path.read_text()) == []
+    assert store.purge() == 0
