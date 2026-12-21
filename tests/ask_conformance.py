@@ -265,7 +265,9 @@ def commands(
     found = []
     for case in cases:
         values = case_values(case, seed)
-        steps = _steps(case, filled)
+        # In advisor mode no review is ever held, so a row's earlier words are said without
+        # waiting for their card (rows 58-60): the row judges what the box does next.
+        steps = _steps(in_mode(case, mode), filled)
         found.extend(
             {
                 "id": case["id"],
