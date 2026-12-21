@@ -293,6 +293,17 @@ pub(super) async fn command(
                     "review_refused",
                 );
             }
+            // Advisor mode (`ask::ACTING_ENV` off): nothing runs from an Ask review.
+            Ok(Some(_)) if !server.admin.parts().ask_acting => {
+                return refusal(
+                    server,
+                    caller,
+                    &operation.id,
+                    node,
+                    StatusCode::FORBIDDEN,
+                    super::ask::ADVISOR_REFUSED,
+                );
+            }
             Ok(Some(_)) if caller.key.is_some() => {
                 return refusal(
                     server,
