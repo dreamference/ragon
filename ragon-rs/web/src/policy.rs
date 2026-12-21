@@ -1467,14 +1467,14 @@ mod tests {
                 continue;
             }
             let err = result.err().unwrap_or_else(|| panic!("{name}: accepted"));
-            for key in ["username", "password", "confirm"] {
+            for key in ["username", "password", "confirm", "newPassword"] {
                 if let Some(value) = case["message"].get(key).and_then(Value::as_str).filter(|value| !value.is_empty()) {
                     assert!(!err.contains(value), "{name}: the refusal names {key}'s value");
                 }
             }
         }
         let names: Vec<&str> = policy.desktop_account.keys().map(String::as_str).collect();
-        assert_eq!(names, ["account/signIn", "account/signOut", "account/state"]);
+        assert_eq!(names, ["account/replacePassword", "account/signIn", "account/signOut", "account/state"]);
     }
 
     #[test]

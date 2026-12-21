@@ -12,6 +12,16 @@
       "accept": true
     },
     {
+      "name": "password replacement carries both secrets",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary", "newPassword": "fixture-new"},
+      "accept": true
+    },
+    {
+      "name": "password replacement needs a text replacement",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary", "newPassword": ["fixture-new"]},
+      "accept": false
+    },
+    {
       "name": "a sign-in names its mode, user name and password",
       "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": "correct horse"},
       "accept": true
