@@ -276,3 +276,28 @@ def test_run_sh_leaves_the_nodes_alone_when_its_preflight_fails(tmp_path):
     calls = log.read_text()
     assert "rm -rf" not in calls
     assert "kill" not in calls
+
+
+def test_a_dropped_link_after_the_break_still_mends_the_secondary(capsys):
+    calls = []
+
+    class Dropped(proof.Proof):
+        async def paused(self):
+            raise ConnectionResetError("the link dropped")
+
+    async def breaks():
+        calls.append("break")
+        return True
+
+    async def mends():
+        calls.append("mend")
+        return True
+
+    async def go():
+        return await proof.outage_run(Dropped(None, "m-s", 1.0), breaks, mends, None)
+
+    try:
+        asyncio.run(go())
+    except ConnectionResetError:
+        pass
+    assert calls == ["break", "mend"]
