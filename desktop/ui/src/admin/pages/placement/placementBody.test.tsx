@@ -14,6 +14,7 @@ const view: PlacementView = {
 const render = (offered?: (id: string) => boolean) =>
   renderToStaticMarkup(<PlacementBody view={view} offered={offered} toggleAccepts={() => {}} toggleDrain={() => {}} />);
 const buttons = (html: string) => [...html.matchAll(/<button[^>]*>/g)].map(m => m[0]);
+const boxes = (html: string) => [...html.matchAll(/<input[^>]*>/g)].map(m => m[0]);
 
 describe("PlacementBody offered actions", () => {
   it("shows no notice and enables every control when offered is not given", () => {
@@ -35,8 +36,31 @@ describe("PlacementBody offered actions", () => {
     expect(beta2).not.toContain("disabled");
   });
   it("disables the accepts checkboxes when placement.set is not offered", () => {
-    const boxes = (html: string) => [...html.matchAll(/<input[^>]*>/g)].map(m => m[0]);
     expect(boxes(render(id => id === "node.drain")).every(b => b.includes("disabled"))).toBe(true);
     expect(boxes(render(id => id === "placement.set")).some(b => b.includes("disabled"))).toBe(false);
+  });
+});
+
+describe("PlacementBody offered gating", () => {
+  it("shows no hint and enables every control when offered is absent", () => {
+    const html = render();
+    expect(html).not.toContain(t["admin.placement.drainUnavailable"]);
+    expect([...buttons(html), ...boxes(html)].some(tag => tag.includes("disabled"))).toBe(false);
+  });
+
+  it("shows the unavailable hint when neither drain nor undrain is offered", () => {
+    const html = render(id => id === "placement.set");
+    expect(html).toContain(t["admin.placement.drainUnavailable"]);
+    expect(buttons(html).every(tag => tag.includes("disabled"))).toBe(true);
+    expect(boxes(html).some(tag => tag.includes("disabled"))).toBe(false);
+  });
+
+  it("hides the hint when only undrain is offered and disables per node state", () => {
+    const html = render(id => id === "node.undrain");
+    expect(html).not.toContain(t["admin.placement.drainUnavailable"]);
+    const [alphaBtn, betaBtn] = buttons(html);
+    expect(alphaBtn).toContain("disabled");
+    expect(betaBtn).not.toContain("disabled");
+    expect(boxes(html).every(tag => tag.includes("disabled"))).toBe(true);
   });
 });
