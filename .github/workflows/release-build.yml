@@ -391,9 +391,22 @@ jobs:
       # network address or any DNS query. `docs setup` (which does fetch, pinned) runs before the trace.
       - name: Egress audit of the local file index
         run: |
-          sudo apt-get install -y strace
+          set -euo pipefail
+          # What the product runs the indexer with: strace to trace, bubblewrap for the
+          # network-less sandbox, and a systemd user manager for `systemd-run --user --scope`.
+          sudo apt-get install -y strace bubblewrap systemd dbus-user-session
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          # Fail here, plainly, if the runner cannot sandbox: not as an audit that cannot trace.
+          systemd-run --user --scope --quiet true
+          bwrap --unshare-net --ro-bind / / --dev /dev --proc /proc true
           ragon-admin docs setup
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          # The binary the build above made, not any other: it must exist and be executable.
+          test -x "$bin/ragon-docs"
+          # Exit 0 only when the fixture was indexed and found and the trace shows no destination.
           ragon-admin audit egress --docs --ragon-docs-bin "$bin/ragon-docs"
       # The messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
