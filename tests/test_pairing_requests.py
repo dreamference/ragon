@@ -1,8 +1,11 @@
 import json
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from threading import Barrier
+from unittest.mock import Mock
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -17,8 +20,26 @@ from dreamference.node.join_transport import (
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
-from dreamference.node.node_settings import NodeSettings
+from dreamference.node.node_settings import ROLE_SINGLE, NodeSettings
 from dreamference.node.pairing_requests import PairingRequests
+
+
+def test_pairing_requests_imports_without_accounts() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "from dreamference.node.pairing_requests import PairingRequests, REQUEST_ID\n"
+            "assert 'dreamference.accounts' not in sys.modules",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _switch(enabled: bool) -> None:
@@ -258,6 +279,53 @@ def test_secondary_does_not_host_the_primary_queue(service: AccountsOauth) -> No
     _switch(True)
     NodeSettings.set_pinned_primary("node-primary")
     assert _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))[0] == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", PAIRING_REQUESTS_PATH),
+        ("GET", PAIRING_REQUESTS_PATH),
+        ("POST", PAIRING_STATUS_PATH),
+        ("POST", PAIRING_APPROVE_PATH),
+    ],
+)
+def test_non_primary_accounts_service_refuses_pairing_routes(
+    service: AccountsOauth, method: str, path: str
+) -> None:
+    _switch(True)
+    NodeSettings.path().unlink()
+    assert NodeSettings.role() == ROLE_SINGLE
+    status, _, body = service.handle(method, path, {}, b"{}")
+    assert status == 404
+    assert body["error"]["code"] == "unknown_url"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", PAIRING_REQUESTS_PATH),
+        ("GET", PAIRING_REQUESTS_PATH),
+        ("POST", PAIRING_STATUS_PATH),
+        ("POST", PAIRING_APPROVE_PATH),
+        ("GET", "/ragon/v1/nodes/pairing"),
+        ("POST", f"{PAIRING_REQUESTS_PATH}/?view=local"),
+    ],
+)
+def test_pinned_secondary_refuses_pairing_routes_locally(
+    monkeypatch: pytest.MonkeyPatch, method: str, path: str, *, enabled: bool
+) -> None:
+    _switch(enabled)
+    NodeSettings.set_pinned_primary("node-primary")
+    secondary = AccountsService.build_secondary("https://primary.example")
+    transport = Mock(return_value=(200, {}))
+    monkeypatch.setattr(secondary, "transport", transport)
+
+    status, _, body = secondary.handle(method, path, {}, b"{}")
+    assert status == 404
+    assert body["error"]["code"] == "unknown_url"
+    transport.assert_not_called()
 
 
 def test_racing_admin_decisions_commit_one_approval(

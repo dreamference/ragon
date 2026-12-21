@@ -1,5 +1,7 @@
 """Primary-owned request queue and single-use node pairing grants."""
 
+from __future__ import annotations
+
 import hashlib
 import re
 import secrets
@@ -8,15 +10,17 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from http import HTTPStatus
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_public_key
 
-from dreamference.accounts.accounts_store import ROLE_ADMIN, AccountsStore
 from dreamference.node.join_transport import comparison_code
 from dreamference.node.node_pairing import NODE_ID
 from dreamference.node.node_settings import NODE_PAIRING_V2, ROLE_PRIMARY, NodeSettings
+
+if TYPE_CHECKING:
+    from dreamference.accounts.accounts_store import AccountsStore
 
 MAX_PENDING: Final[int] = 5
 PENDING_TTL_S: Final[int] = 600
@@ -208,6 +212,9 @@ class PairingRequests:
 
     def admin(self, user_id: str, session_id: int) -> str | None:
         """Resolves an active human admin's username from the authoritative store."""
+        # Loading the accounts package imports this queue through AccountsOauth.
+        from dreamference.accounts.accounts_store import ROLE_ADMIN
+
         user = self.store.user_by_id(user_id)
         if (
             user is not None

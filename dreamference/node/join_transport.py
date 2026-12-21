@@ -3,9 +3,10 @@
 import secrets
 from typing import Any, Final, Protocol
 
-PAIRING_REQUESTS_PATH: Final[str] = "/ragon/v1/nodes/pairing/requests"
-PAIRING_STATUS_PATH: Final[str] = "/ragon/v1/nodes/pairing/status"
-PAIRING_APPROVE_PATH: Final[str] = "/ragon/v1/nodes/pairing/approve"
+PAIRING_PATH: Final[str] = "/ragon/v1/nodes/pairing"
+PAIRING_REQUESTS_PATH: Final[str] = PAIRING_PATH + "/requests"
+PAIRING_STATUS_PATH: Final[str] = PAIRING_PATH + "/status"
+PAIRING_APPROVE_PATH: Final[str] = PAIRING_PATH + "/approve"
 
 CODE_GROUPS: Final[int] = 4
 GROUP_LEN: Final[int] = 4

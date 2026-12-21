@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.accounts.accounts_oauth import ME_PATH, AccountsOauth, Answer
+from dreamference.node.join_transport import PAIRING_PATH
 
 CACHE_TTL_S: Final[float] = 60.0
 CACHE_LIMIT: Final[int] = 4096
@@ -217,6 +218,8 @@ class AccountsSecondary:
     @classmethod
     def forwarded(cls, route: str) -> bool:
         """True for a route a secondary hands to its primary."""
+        if route == PAIRING_PATH or route.startswith(PAIRING_PATH + "/"):
+            return False
         return route in FORWARDED_EXACT or any(
             route == prefix or route.startswith(prefix + "/") for prefix in FORWARDED_PREFIXES
         )
