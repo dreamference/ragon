@@ -73,6 +73,7 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
             let tokens = |user: &str, role: &str| json!({"id_token": token(user, role), "access_token": "at", "refresh_token": "rt"});
             let (status, answer) = match (method.as_str(), path.as_str()) {
                 ("GET", "/ragon/v1/info") => (200, json!({"node_id": "n1", "node_name": "box", "primary_id": "p1", "primary_name": "main-box"})),
+                ("GET", "/ragon/v1/setup") => (200, json!({"setup": false, "accounts": true, "password_login": true, "local": false, "node": "main-box", "company": false})),
                 ("POST", "/api/accounts/deviceauth/usercode") => (200, json!({"device_auth_id": "d1", "user_code": "ABCD-1234", "interval": "0"})),
                 ("POST", "/api/accounts/deviceauth/token") => {
                     if polls.fetch_add(1, Ordering::SeqCst) < approve_after {

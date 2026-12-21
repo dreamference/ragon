@@ -17,9 +17,11 @@ import pytest
 from dreamference.accounts.accounts_oauth import KEY_NAME
 from tests.test_accounts_oauth import (  # noqa: F401  (fixtures)
     ALICE_PW,
+    CODEX_CLIENT,
     call,
     lines,
     oauth,
+    post_form,
     post_json,
     sign_in,
     store,
@@ -33,14 +35,24 @@ NODE = shutil.which("node")
 
 
 def run_page(
-    answers: dict, kind: str, click: str | None = None, remove_row: int | None = None
+    answers: dict,
+    kind: str,
+    click: str | None = None,
+    remove_row: int | None = None,
+    click_rows: list | None = None,
+    submits: list | None = None,
+    **extra,
 ) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
+        "html": (PAGE / "account.html").read_text(),
         "answers": answers,
         "kind": kind,
         "click": click,
+        "submits": submits,
         "removeRow": remove_row,
+        "clickRows": click_rows,
+        **extra,
     }
     out = subprocess.run(
         [NODE, str(Path(__file__).parent / "account_page_harness.js")],
@@ -100,3 +112,127 @@ def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, s
 def test_a_name_that_cannot_be_revoked_from_the_page_is_not_minted():
     assert not KEY_NAME.match(".") and not KEY_NAME.match("..")
     assert KEY_NAME.match("a.b") and KEY_NAME.match(".hidden") and KEY_NAME.match("ci-1_x")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_a_reset_account_completes_sign_in_from_the_page_with_its_new_password(oauth, store, users):  # noqa: F811
+    """Audit row 8: the page asks for the replacement and sends it in the same grant, not only the old credentials."""
+    one_time = store.reset_password("t-alice")
+    form = {
+        "grant_type": "password",
+        "username": "t-alice",
+        "password": one_time,
+        "client_id": CODEX_CLIENT,
+    }
+    status, _, upstream = post_form(oauth, "/oauth/token", form)
+    assert (status, upstream["error"]) == (
+        400,
+        "password_change_required",
+    )  # the real service's refusal
+    token_path = "/api/admin/v1/account/token"
+    # The Admin adapter's shape for it: the upstream error code in {error: {code, message}}.
+    refused = {
+        "__status": 400,
+        "__body": {"error": {"code": upstream["error"], "message": upstream["error_description"]}},
+    }
+    answers = {
+        "POST " + token_path: [refused, {"access_token": "at"}],
+        "GET /api/admin/v1/account": {"username": "t-alice", "role": "user"},
+    }
+    page = run_page(
+        answers,
+        "signal",
+        submits=[
+            {"username": "t-alice", "password": one_time},
+            {"username": "t-alice", "password": one_time, "new_password": "brand-new-pw-3"},
+        ],
+    )
+    first, second = [s["body"] for s in page["sent"] if s["path"] == token_path]
+    assert "new_password" not in first and page["newPasswordRowHidden"] is False
+    assert second["new_password"] == "brand-new-pw-3" and second["password"] == one_time
+    # What the page sent in the second grant is what the real service accepts, then the old password is refused.
+    status, _, granted = post_form(
+        oauth, "/oauth/token", {**second, "grant_type": "password", "client_id": CODEX_CLIENT}
+    )
+    assert status == 200 and granted["access_token"]
+    assert post_form(oauth, "/oauth/token", {**form, "password": one_time})[0] == 400
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_legacy_dot_only_key_names_are_revoked_one_by_one_from_the_page():
+    """Audit row 21: each legacy dot-only key is revoked from its own Account button."""
+    names = [".", "..", "...", "a.b"]
+    path = {".": "~1", "..": "~2", "...": "...", "a.b": "a.b"}
+    answers = {"GET " + V1: {"username": "t-alice", "role": "user"}}
+    for i, name in enumerate(names):
+        live = names[i:]
+        answers["GET " + V1 + "/keys"] = {
+            "keys": [{"name": n, "created": 1, "last_use": 0} for n in live]
+        }
+        answers["DELETE " + V1 + "/keys/" + path[name]] = {"changed": True}
+        page = run_page(answers, "signal", click_rows=[["keys", 0]])
+        assert [r[0] for r in page["keys"]] == live
+        assert page["disabled"] == [False] * len(live)
+        deletes = [
+            (s["path"], s["headers"]["Admin-Confirm-Target"])
+            for s in page["sent"]
+            if s["method"] == "DELETE"
+        ]
+        assert deletes == [(V1 + "/keys/" + path[name], name)]
+
+
+def test_the_service_revokes_legacy_dot_only_names_the_page_names(oauth, store, users):  # noqa: F811
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    for name in (".", "..", "..."):
+        store.mint_key("t-alice", name)
+    for name in (".", "..", "..."):
+        assert call(oauth, "DELETE", "/ragon/v1/users/me/keys/" + name, token) == (
+            200,
+            {},
+            {"revoked": 1},
+        )
+    assert call(oauth, "GET", "/ragon/v1/users/me/keys", token)[2] == {"keys": []}
+
+
+SIGN_OUT = "POST " + V1 + ":sign-out"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize("how", ["refuse", "fail"])
+def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_and_says_so(how):
+    # Audit row 59: a refused or unreachable revoke used to clear the tokens and reload as if signed out.
+    extra = {
+        how: {SIGN_OUT: {"error": {"code": "accounts_unavailable"}} if how == "refuse" else True}
+    }
+    page = run_page({}, "telegram", "signout", stored={"ragon.account.refresh": "r1"}, **extra)
+    assert [s["body"] for s in page["sent"] if s["path"] == V1 + ":sign-out"] == [{"token": "r1"}]
+    assert page["removed"] == [] and page["reloads"] == 0
+    assert page["status"] and page["statusClass"] == "error"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_sign_out_click_revokes_the_session_at_the_real_service_and_clears_the_page(oauth, users):  # noqa: F811
+    first = sign_in(oauth, "t-alice", ALICE_PW)
+    other = sign_in(oauth, "t-alice", ALICE_PW)
+    assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 200
+    stored = {"ragon.account.refresh": first["refresh_token"]}
+    # Step 1: the click's request is captured; nothing is answered, so the page must not clear anything yet.
+    probe = run_page({}, "telegram", "signout", stored=stored)
+    assert probe["removed"] == [] and probe["reloads"] == 0
+    sent = [s for s in probe["sent"] if s["path"] == V1 + ":sign-out"]
+    assert len(sent) == 1
+    # Step 2: the web server's handler is the `revokeRefresh` operation (ragon-rs/web/src/admin/surfaces.rs,
+    # POST /account:sign-out). It is Rust and is NOT run here: this test stands in for it by relaying the body
+    # as a form to /oauth/revoke and answering {"state": "signed_out"} on success, an error otherwise
+    # (the same mapping as the Rust code); the real accounts service decides the revoke, and the page is
+    # given that answer. A Rust-side test of the handler itself still needs a build host (see the PR notes).
+    status, _, body = post_form(oauth, "/oauth/revoke", {"token": sent[0]["body"]["token"]})
+    assert (status, body) == (200, {})
+    answer = (
+        {"state": "signed_out"} if status == 200 else {"error": {"code": "accounts_unavailable"}}
+    )
+    assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 401
+    assert call(oauth, "GET", "/ragon/v1/users/me", other["access_token"])[0] == 200
+    page = run_page({SIGN_OUT: answer}, "telegram", "signout", stored=stored)
+    assert sorted(page["removed"]) == ["ragon.account.refresh", "ragon.account.token"]
+    assert page["reloads"] == 1

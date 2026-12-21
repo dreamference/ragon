@@ -16,7 +16,7 @@ const NOT_ON_V1 = new Set(["admin.key.mint", "fleet.run", "signal.pair-code", "c
 // v1 takes these only when the `node` input is the node in the path.
 const OWN_NODE = new Set(["diag.bundle", "energy.show", "backup.destinations", "services.restart",
   "storage.clean", "storage.usage", "quiet-hours.set"]);
-const RUN_KEYS = new Set(["action", "node", "inputs", "nonce", "stepUp"]);
+const RUN_KEYS = new Set(["action", "node", "inputs", "nonce", "stepUp", "nodeName"]);
 const STEP_UP_KEYS = new Set(["action", "node", "inputsHash", "password", "ask"]);
 const GREYED = new Set(["command_refused", "cert_lifecycle_unavailable"]);
 // The most choices one list is read to: 200 a page.
@@ -44,7 +44,7 @@ export function destructive(found: AdminRoute, inputs: Fields): boolean {
  * Pair codes also carry it: only the primary knows whether the user is an admin (danger), and the
  * route accepts a matching confirm when it resolves non-destructive. Nothing for any other safe
  * message, or one that carries its own confirmation. */
-export function legacyConfirm(fields: Fields): { action: string; nodeId: string; target: string } | undefined {
+export function legacyConfirm(fields: Fields): { action: string; nodeId: string; target: string; nodeName?: string } | undefined {
   const found = route(fields.action);
   if (!found || found.binding !== "catalogue" || typeof fields.node !== "string" || fields.confirm !== undefined) return undefined;
   const inputs = (fields.inputs ?? {}) as Fields;
@@ -54,13 +54,16 @@ export function legacyConfirm(fields: Fields): { action: string; nodeId: string;
     ? [...(chosen as string[])].sort().join(",")
     : undefined;
   const target = typeof chosen === "string" && chosen ? chosen : ids ?? fields.node;
-  return { action: fields.action as string, nodeId: fields.node, target };
+  return { action: fields.action as string, nodeId: fields.node, target, ...(typeof fields.nodeName === "string" && { nodeName: fields.nodeName }) };
 }
 
 /** The message with its confirm field, for the old route. */
-export function withLegacyConfirm<T extends Fields>(fields: T): T | (T & { confirm: NonNullable<ReturnType<typeof legacyConfirm>> }) {
+export function withLegacyConfirm<T extends Fields>(fields: T): Fields {
   const confirm = legacyConfirm(fields);
-  return confirm ? { ...fields, confirm } : fields;
+  // A typed node name travels only inside the confirmation, never as a field of the message.
+  if (!confirm && !Object.hasOwn(fields, "nodeName")) return fields;
+  const rest = Object.fromEntries(Object.entries(fields).filter(([key]) => key !== "nodeName"));
+  return confirm ? { ...rest, confirm } : rest;
 }
 
 function known(fields: Fields, keys: Set<string>): boolean {
@@ -77,6 +80,7 @@ async function run(fields: Fields, found: AdminRoute, exchange: Exchange): Promi
     call.confirm = dangerous;
     call.nonce = fields.nonce as string;
     call.stepUp = fields.stepUp as string | undefined;
+    if (typeof fields.nodeName === "string" && dangerous) call.nodeName = fields.nodeName;
   }
   const answer = await exchange(restRequest(call));
   const code = (answer.body as { error?: { code?: unknown } } | null)?.error?.code;

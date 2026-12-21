@@ -1503,4 +1503,55 @@ mod tests {
             STALE_REF
         );
     }
+
+    #[test]
+    fn find_rejects_a_blank_needle_before_asking_the_browser_anything() {
+        for needle in ["", "   ", "\t\n"] {
+            let mut snapshots = Snapshots::default();
+            let error = snapshots
+                .find("tab", needle, None, |_, _| panic!("no request for a blank needle"))
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn find_matches_name_or_role_case_insensitively_with_ancestor_and_neighbours() {
+        let mut nodes = vec![root(1, "frame", &["2"]), node(2, "main", "", &["3", "4", "5", "6"])];
+        nodes[1]["parentId"] = json!("1");
+        for (id, role, name) in [
+            (3, "button", "Save"),
+            (4, "button", "Cancel"),
+            (5, "link", "Help"),
+            (6, "heading", "Unrelated"),
+        ] {
+            let mut child = node(id, role, name, &[]);
+            child["parentId"] = json!("2");
+            nodes.push(child);
+        }
+        let mut snapshots = Snapshots::default();
+        let captured = snapshots
+            .capture("tab", None, request("tab", "doc", nodes.clone()))
+            .unwrap();
+        let cancel_line = |text: &str| {
+            text.lines().find(|line| line.contains("\"Cancel\"")).unwrap().to_owned()
+        };
+        let found = snapshots
+            .find("tab", "  cAnCeL ", None, request("tab", "doc", nodes.clone()))
+            .unwrap();
+        // The ancestor and both neighbours come along; the far sibling does not.
+        assert!(found.text.contains("main"));
+        assert!(found.text.contains("\"Save\""));
+        assert!(found.text.contains("\"Help\""));
+        assert!(!found.text.contains("Unrelated"));
+        // The same document keeps the refs the earlier capture handed out.
+        assert_eq!(cancel_line(&found.text), cancel_line(&captured.text));
+        // A role match works too.
+        let by_role = snapshots
+            .find("tab", "HEADING", None, request("tab", "doc", nodes))
+            .unwrap();
+        assert!(by_role.text.contains("heading \"Unrelated\""));
+        assert!(by_role.text.contains("link \"Help\""));
+        assert!(!by_role.text.contains("\"Save\""));
+    }
 }

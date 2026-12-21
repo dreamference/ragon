@@ -7,7 +7,7 @@
  {"action": "admin.key.list", "cancellable": true, "confirm": false, "risk": "read", "scope": null},
  {"action": "admin.key.mint", "cancellable": true, "confirm": true, "risk": "danger", "scope": null},
  {"action": "admin.key.revoke", "cancellable": true, "confirm": true, "risk": "change", "scope": null},
- {"action": "airgap.set", "cancellable": true, "confirm": false, "risk": "change", "scope": null, "when": [{"confirm": false, "equals": "off", "field": "level", "risk": "risky", "scope": null}]},
+ {"action": "airgap.set", "cancellable": true, "confirm": false, "risk": "change", "scope": null, "when": [{"confirm": true, "equals": "off", "field": "level", "risk": "danger", "scope": null}]},
  {"action": "airgap.status", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
  {"action": "alerts.list", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
  {"action": "alerts.set", "cancellable": true, "confirm": false, "risk": "change", "scope": "operate"},

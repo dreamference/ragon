@@ -37,6 +37,7 @@ STEPS = [
     "E7",
     "E8",
     "E9",
+    "E9b",
     "E10",
     "E11",
     "E12",
@@ -90,7 +91,7 @@ def _fake(tmp_path: Path, fail: str = "") -> tuple[dict[str, str], Path, Path]:
     calls = tmp_path / "ssh-calls.log"
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    for person in ("E7", "E11"):
+    for person in ("E7", "E9b", "E11"):
         (evidence / f"{person}.env").write_text("RESULT=pass\n")
     env = {
         **os.environ,
@@ -214,7 +215,7 @@ def test_a_green_fake_run_writes_masked_evidence_and_removes_the_user(tmp_path: 
     done, calls, evidence = _real(tmp_path)
     assert done.returncode == 0, done.stdout + done.stderr
     assert "GREEN" in done.stdout
-    for step in [s for s in STEPS if s not in ("E7", "E11", "E14")]:
+    for step in [s for s in STEPS if s not in ("E7", "E9b", "E11", "E14")]:
         assert (evidence / f"{step}.log").is_file(), step
     for node in ("prim", "sec"):
         assert (evidence / f"E14-{node}.log").is_file()
@@ -724,13 +725,24 @@ def test_e7_with_a_client_drives_the_packaged_app_and_stages_the_user_there(tmp_
     assert done.returncode == 0, done.stdout + done.stderr
     assert "[pass] E7:" in done.stdout and "DRIVEN_BY" not in done.stdout
     lines = calls.read_text().splitlines()
-    e7 = [line for line in lines if line.startswith("cli\t") and "playwright test" in line]
+    e7 = [
+        line
+        for line in lines
+        if line.startswith("cli\t") and "playwright test -c" in line and "gate-signin" in line
+    ]
     assert len(e7) == 1
     assert (
         "RAGON_GATE_NODE=sec" in e7[0]
         and "RAGON_GATE_VERSION=1.2.3" in e7[0]
         and "xvfb-run -a" in e7[0]
     )
+    e9b = [
+        line
+        for line in lines
+        if line.startswith("cli\t") and "playwright test -c" in line and "gate-forge" in line
+    ]
+    assert len(e9b) == 1 and "RAGON_GATE_NODE=prim" in e9b[0] and "xvfb-run -a" in e9b[0]
+    assert "[pass] E9b:" in done.stdout
     assert any(
         line.startswith("cli\t") and "mkdir -m 700 /tmp/ragon-auth-e2e." in line for line in lines
     )
@@ -832,3 +844,20 @@ def test_e15_fails_when_the_turn_is_refused_or_silent(
     with pytest.raises(Exception) as caught:
         _local_read(tmp_path, monkeypatch, code, text, stderr)
     assert type(caught.value).__name__ == helper.Failed.__name__
+
+
+@pytest.mark.parametrize(
+    ("record", "branch", "ok"),
+    [
+        ({"status": "no-change", "result": {"last_message": "ok"}}, False, True),
+        ({"status": "no-change", "result": {"last_message": ""}}, False, False),
+        ({"status": "running"}, True, False),
+        ({"status": "failed", "result": {"last_message": "ok"}}, True, False),
+        ({"status": "done", "result": {"branch": "night/x"}}, True, True),
+        ({"status": "done"}, False, False),
+    ],
+)
+def test_e10_checks_the_expected_terminal_outcome(
+    record: dict[str, Any], branch: bool, ok: bool
+) -> None:
+    assert _helper().night_outcome_ok(record, branch)[0] is ok

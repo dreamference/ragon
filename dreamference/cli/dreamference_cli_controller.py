@@ -1221,9 +1221,12 @@ class DreamferenceCLIController:
 
         admin = PublicWebAdmin()
         command = getattr(args, "public_command", None)
+        bars = {"deny": admin.deny, "allow": admin.allow}
+        if command in bars:
+            return bars[command](args.user)
         actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
         if command not in actions:
-            print("usage: ragon-admin web public {status,renew,schedule-renewal}")
+            print("usage: ragon-admin web public {status,renew,schedule-renewal,deny,allow}")
             return 2
         return actions[command]()
 
@@ -3376,6 +3379,11 @@ class DreamferenceCLIController:
         web_public_subparsers.add_parser(
             "renew", help="What the renewal timer runs: renew when due, send the expiry notice"
         )
+        for bar, said in (
+            ("deny", "Bar an account from the internet sign-in (PW-6); it stays valid on the LAN"),
+            ("allow", "Lift an account's internet bar"),
+        ):
+            web_public_subparsers.add_parser(bar, help=said).add_argument("user")
         cloud_parser = cls._add_cloud_parser(subparsers)
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.

@@ -27,6 +27,8 @@ def test_every_documented_switch_belongs_to_a_suite() -> None:
         "RAGON_KEYCLOAK_CONTAINER_TESTS",
         "RAGON_FORGE_CONTAINER_TESTS",
         "RAGON_T9_BINARY",
+        "RAGON_E2E_RAGON",
+        "RAGON_E2E_REQUIRE",
         "RAGON_TEST_MAKENSIS",
         "RAGON_SIDECAR_WEB_URL",
         "RAGON_SIDECAR_FORGE_SSH",
@@ -96,6 +98,10 @@ def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> 
         assert jobs["suites"]["uses"] == "./.github/workflows/release-check-suites.yml"
     assert "suites" in release["release"]["needs"]
     assert "needs.suites.result == 'success'" in release["release"]["if"]
+    # build_ragon=false uploads no ragon-binaries artifact: the suites are skipped, not failed,
+    # and a skipped result must not block the release.
+    assert release["suites"]["if"] == "${{ inputs.build_ragon }}"
+    assert "needs.suites.result == 'skipped'" in release["release"]["if"]
     assert "suites" in dry["report"]["needs"]
     assert "needs.suites.result == 'success'" in dry["report"]["env"]["PASSED"]
 
@@ -185,8 +191,15 @@ def test_main_runs_each_suite_and_its_exit_follows_the_verdicts(
     assert code == 1 and "FAIL (1 failed" in out
 
 
+def test_only_refuses_names_that_are_not_suites(capsys) -> None:
+    known = rcs.SUITES[0].name
+    assert rcs.main(["--only", known, "typo"]) == 2
+    err = capsys.readouterr()
+    assert "typo" in err.err and "RELEASE_CHECK_SUITE" not in err.out
+
+
 def test_main_fails_when_no_suite_is_chosen_and_the_entry_point_exits_with_it() -> None:
-    assert rcs.main(["--only", "no-such-suite"]) == 1
+    assert rcs.main(["--only", "no-such-suite"]) == 2
     done = subprocess.run(
         [
             sys.executable,
@@ -199,7 +212,7 @@ def test_main_fails_when_no_suite_is_chosen_and_the_entry_point_exits_with_it() 
         check=False,
         timeout=60,
     )
-    assert done.returncode == 1
+    assert done.returncode == 2
 
 
 def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
@@ -226,3 +239,75 @@ def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
         "reason = run(suite, dict(os.environ))" in source
         and "sys.exit(main(sys.argv[1:]))" in source
     )
+
+
+def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_fails_on_skips(
+    tmp_path: Path,
+) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "launcher-accounts")
+    assert suite.targets == ("tests/test_accounts_cli_binary.py",)
+    assert rcs.unarmed(suite, {}) == ["RAGON_E2E_RAGON"]
+    assert suite.sets["RAGON_E2E_REQUIRE"] == "1"
+    assert "RAGON_E2E_RAGON" in rcs.CANDIDATE_BINARIES
+    assert "skipped" in (rcs.verdict(suite, [], _counts(tmp_path, 4, 4, 0), 0) or "")
+
+
+def _workflow_steps() -> list[dict]:
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / "release-check-suites.yml").read_text())
+    return data["jobs"]["suites"]["steps"]
+
+
+def _github_env_block(run: str) -> str:
+    """The lines of the `{ ... } >> "$GITHUB_ENV"` group; fails when the redirect is missing."""
+    closing = '} >> "$GITHUB_ENV"'
+    assert "{" in run and closing in run, "the env writes lack their GITHUB_ENV redirect"
+    return run.split("{", 1)[1].split(closing, 1)[0]
+
+
+def test_the_browser_suite_is_armed_by_the_workflow_with_the_candidate_and_a_runner_dir() -> None:
+    steps = _workflow_steps()
+    names = [s.get("name", "") for s in steps]
+    unpack = next(s for s in steps if s.get("name") == "Unpack the candidate")
+    block = _github_env_block(unpack["run"])
+    assert 'echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"' in block
+    runner = next(s for s in steps if "RAGON_E2E_PLAYWRIGHT_DIR=" in s.get("run", ""))
+    run = runner["run"]
+    assert "npm ci" in run and "playwright install" in run
+    # the dir and the absolute browser cache both reach the gate through GITHUB_ENV
+    env_block = _github_env_block(run)
+    assert 'echo "RAGON_E2E_PLAYWRIGHT_DIR=$PWD"' in env_block
+    assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"' in env_block
+    # the install runs with that absolute path, never under the per-test HOME cache
+    export = 'export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"'
+    assert export in run and run.index(export) < run.index("playwright install")
+    assert runner["working-directory"] == "desktop/electron"
+    assert (ROOT / "desktop" / "electron" / "package-lock.json").is_file()
+    # both are exported before the suites run, or the suite meets an unarmed switch
+    gate = names.index("Env-gated suites, switched on")
+    assert steps.index(unpack) < gate and steps.index(runner) < gate
+
+
+def test_the_browser_suite_needs_both_switches_and_the_binary_is_checked_as_the_candidate(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "keycloak-browser")
+    assert {"RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"} <= set(suite.needs)
+    assert "RAGON_E2E_RAGON" in rcs.CANDIDATE_BINARIES
+    armed = {
+        "RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"),
+        "RAGON_E2E_PLAYWRIGHT_DIR": str(tmp_path),
+    }
+    assert rcs.unarmed(suite, armed) == []
+    # the binary is a file switch: a path that is no file is not armed
+    assert rcs.unarmed(suite, {**armed, "RAGON_E2E_RAGON": str(tmp_path / "none")}) == [
+        "RAGON_E2E_RAGON"
+    ]
+    # no runner directory: the suite fails loudly in the gate, never a silent skip
+    gone = {k: v for k, v in armed.items() if k != "RAGON_E2E_PLAYWRIGHT_DIR"}
+    assert rcs.unarmed(suite, gone) == ["RAGON_E2E_PLAYWRIGHT_DIR"]
+    assert rcs.run(suite, {**gone, "RAGON_CANDIDATE_VERSION": "1.2.3"}) is not None
+    # a binary that is not the candidate's version fails before pytest
+    assert "not the candidate" in (
+        rcs.identity_error(suite, {**armed, "RAGON_CANDIDATE_VERSION": "9.9.9"}) or ""
+    )
+    assert rcs.identity_error(suite, {**armed, "RAGON_CANDIDATE_VERSION": "1.2.3"}) is None

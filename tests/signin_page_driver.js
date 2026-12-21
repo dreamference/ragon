@@ -15,6 +15,10 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
   const page = await ctx.newPage();
   const out = { net: [] };
   page.on("response", async (r) => { if (r.url().includes("/api/")) out.net.push(r.request().method() + " " + r.url().replace(env.BASE, "") + " " + r.status() + " " + (await r.text().catch(() => "")).replace(/"(id_token|access_token|refresh_token)":"[^"]*"/g, "\"$1\":\"...\"").slice(0, 300)); });
+  // The session hand-over the page makes once signed in: its status, and whether it carried the very refresh
+  // token the page stored (no token value is printed).
+  page.on("request", (q) => { if (q.method() === "POST" && new URL(q.url()).pathname === "/api/admin/v1/access/session") { try { out.attachSent = q.postDataJSON().refresh_token || ""; } catch (e) { out.attachSent = ""; } } });
+  page.on("response", (r) => { if (r.request().method() === "POST" && new URL(r.url()).pathname === "/api/admin/v1/access/session") out.attachStatus = r.status(); });
   const form = async (create) => {
     await page.fill("#username", env.USER);
     await page.fill("#password", env.PASSWORD);
@@ -43,6 +47,50 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
     }
     await page.waitForFunction(() => document.getElementById("message").textContent.trim() !== "", null, { timeout: 8000 });
     out.message = (await text(page, "#message")).trim();
+  } else if (action === "company" || action === "link") {
+    // The browser goes straight to the provider (a real HTTP server of the test, set as the
+    // authorization endpoint) and is sent back to the web callback by it; nothing is intercepted.
+    out.idp = "";
+    page.on("request", (r) => { if (r.url().startsWith(env.IDP_STUB)) out.idp = new URL(r.url()).pathname + new URL(r.url()).search; });
+    await page.goto(env.BASE + "/signin");
+    if (action === "link") {
+      // A signed-in client (its bearer) asks the page's own origin to start linking, then the browser
+      // goes to the provider and back; the web callback page tells how it ended.
+      const started = await page.evaluate(async ([bearer, password]) => {
+        const r = await fetch("/auth/enterprise/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + bearer },
+          body: JSON.stringify({ purpose: "link", password }),
+        });
+        return { status: r.status, body: await r.json() };
+      }, [env.BEARER, env.PASSWORD]);
+      out.started = started.status;
+      out.error = started.body.error || "";
+      if (started.body.authorization_url) {
+        await page.goto(started.body.authorization_url);
+        out.title = (await text(page, "h1")).trim();
+        out.page = (await text(page, "body")).trim().slice(0, 300);
+      }
+    } else {
+      await page.waitForFunction(() => { const b = document.getElementById("company-box"); return b && !b.hidden; }, null, { timeout: 10000 });
+      await page.click("#do-company");
+      await page.waitForFunction(
+        () => ["first", "done"].some((n) => document.getElementById(n) && !document.getElementById(n).hidden) || document.getElementById("message").textContent.trim() !== "",
+        null,
+        { timeout: 15000 },
+      );
+      out.afterCompany = await visible(page);
+      if (out.afterCompany.includes("first")) {
+        out.intro = (await text(page, "#first-intro")).trim();
+        await page.fill("#first-name", env.FIRST_NAME);
+        await page.click("#do-first");
+        await page.waitForFunction(
+          () => (document.getElementById("done") && !document.getElementById("done").hidden) || document.getElementById("message").textContent.trim() !== "",
+          null,
+          { timeout: 15000 },
+        );
+      }
+    }
   } else if (action === "authorize") {
     await page.route(env.REDIRECT_PREFIX + "**", (route) => route.fulfill({ status: 200, body: "callback" }));
     await page.goto(env.AUTH_URL);
@@ -54,6 +102,9 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
   out.visible = await visible(page);
   out.message = out.message || (await text(page, "#message")).trim();
   out.storage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)])));
+  const stored = out.storage["ragon.session"] ? JSON.parse(out.storage["ragon.session"]).refresh_token : null;
+  out.attach = { posted: out.attachStatus !== undefined, status: out.attachStatus || 0, carriesStoredRefresh: Boolean(stored) && out.attachSent === stored };
+  delete out.attachSent;
   await browser.close();
   console.log(JSON.stringify(out));
 })().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
