@@ -779,6 +779,13 @@ pub async fn run_cli_with_runner_gate(
     }
     let state = environment.state_dir();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // On a secondary the web UI is the primary's (primary_only.rs): opening, pairing and the status
+    // point there instead of at this node's own server, which only sends browsers on.
+    if matches!(words.first().copied(), Some("open" | "pair" | "status"))
+        && let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home)
+    {
+        return on_secondary(words[0], &primary, words.contains(&"--no-browser") || words.contains(&"--print-url"));
+    }
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
         Some("start") => start(&args[1..], &environment),
@@ -1079,6 +1086,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let forward_wanted = crate::accounts_forward::wanted(cfg!(windows), lan);
     let (accounts_addr, accounts_url) =
         start_sign_in(&environment.home, &environment.codex_home, forward_wanted, &accounts_addr, std::env::var("RAGON_ACCOUNTS_URL").ok()).await;
+    // A secondary serves no page (primary_only.rs): browsers are sent to the primary's, and only the
+    // automations API the primary dispatches work through stays (credential required, as before).
+    // The accounts forwarder above stays too (a Windows node's gate signs in through it), and so do
+    // the scheduler and the server record.
+    let secondary = match crate::primary_only::role(&environment.home) {
+        crate::primary_only::Role::Secondary(primary) => Some(primary),
+        _ => None,
+    };
     let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
@@ -1149,7 +1164,13 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         &server_file(&state),
         &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
     );
-    eprintln!("Ragon web server on {}", urls.join(", "));
+    if let Some(primary) = &secondary {
+        let id = primary.clone();
+        let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
+        eprintln!("{}", crate::primary_only::secondary_line(primary, page.as_ref()));
+    } else {
+        eprintln!("Ragon web server on {}", urls.join(", "));
+    }
     if !https_urls.is_empty() {
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
@@ -1176,22 +1197,27 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
-    // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
-    let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
-        eprintln!("The public sign-in is not served: {reason}");
-        crate::public_wiring::Front::deny()
-    });
-    let public = match crate::public_wiring::start(
-        &environment.home,
-        std::sync::Arc::new(server::public_airgap_on),
-        front,
-    )
-    .await
-    {
-        Ok(running) => running,
-        Err(reason) => {
-            eprintln!("The public page is not served: {reason}");
-            None
+    // Never on a secondary: the public page is a page too.
+    let public = if secondary.is_some() {
+        None
+    } else {
+        // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
+        let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
+            eprintln!("The public sign-in is not served: {reason}");
+            crate::public_wiring::Front::deny()
+        });
+        match crate::public_wiring::start(
+            &environment.home,
+            std::sync::Arc::new(server::public_airgap_on),
+            front,
+        )
+        .await
+        {
+            Ok(running) => running,
+            Err(reason) => {
+                eprintln!("The public page is not served: {reason}");
+                None
+            }
         }
     };
     if let Some(running) = &public {
@@ -1216,7 +1242,10 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = server::serve_with(server, listeners, tls, shutdown).await;
+    let result = match secondary {
+        Some(primary) => crate::primary_only::serve(listeners, tls, primary, Some(server), shutdown).await,
+        None => server::serve_with(server, listeners, tls, shutdown).await,
+    };
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {
@@ -1366,6 +1395,27 @@ fn print_login_url(state: &Path) -> i32 {
             1
         }
     }
+}
+
+/// `open`, `pair` and `status` on a secondary: the primary's page, found by its id now. `open`
+/// opens it in this machine's browser (or prints it with `--no-browser` / `--print-url`); there is
+/// no one-time link, since this node keeps no sign-in for the primary's page.
+fn on_secondary(command: &str, primary: &str, print_only: bool) -> i32 {
+    let page = crate::primary_only::find(primary);
+    let line = crate::primary_only::secondary_line(primary, page.as_ref());
+    let Some(page) = page else {
+        eprintln!("{line}");
+        return 1;
+    };
+    let url = format!("{}/", page.url);
+    match command {
+        "open" if print_only => println!("{url}"),
+        "open" if open_browser(&url) => println!("Opened the primary's web UI in your browser: {url}"),
+        "open" => println!("{line}"),
+        "pair" => println!("{line} Pair devices there: {url}pair"),
+        _ => println!("{line}"),
+    }
+    0
 }
 
 fn open(state: &Path, no_browser: bool) -> i32 {
