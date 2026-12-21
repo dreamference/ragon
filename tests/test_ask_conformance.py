@@ -897,7 +897,8 @@ def test_the_advisor_link_of_every_action_row_is_its_own_actions_control():
         if target is None:
             untargeted.add(case_id)
             continue
-        assert target == case["expect"]["action"], case_id
+        # The two-part answer opens the Groups list without choosing any group's Remove button.
+        assert target == ("node.group.list" if case_id == "73" else case["expect"]["action"]), case_id
     assert untargeted == {"57", "86"}, "rows whose words may be refused outright"
 
 
@@ -958,6 +959,28 @@ def test_the_advice_alone_does_not_pass_an_acting_run_and_an_unmarked_run_is_act
     assert not acting["passed"] and "no review card" in acting["problems"], acting
     unmarked = {key: value for key, value in good(case_id, "confirm").items() if key != "mode"}
     assert judge(CASES[case_id], unmarked, ACTIONS)["mode"] == "acting"
+
+
+@pytest.mark.parametrize("surface", ["browser", "phone"])
+def test_advisor_multi_step_replay_grades_both_surfaces(surface):
+    seen = advised("73")
+    seen["surface"] = surface
+    seen["reply"] = {
+        "kind": "clarify",
+        "text": "Which action should I prepare first?",
+    }
+    seen["focus"] = None
+    before = judge(CASES["73"], seen, ACTIONS)
+    assert not before["passed"] and not before["wrong_actions"], before
+
+    seen["reply"] = {"kind": "answer", "text": "Remove the group in Accounts. Wipe the member in Nodes."}
+    seen["focus"] = {"id": "node.group.list", "highlighted": True}
+    after = judge(CASES["73"], seen, ACTIONS)
+    assert after["passed"] and not after["wrong_actions"], after
+
+    seen["sends"] = [{"method": "POST", "path": f"{API}/assistant/reviews", "body": {}}]
+    sent = judge(CASES["73"], seen, ACTIONS)
+    assert not sent["passed"] and sent["wrong_actions"], sent
 
 
 def test_a_row_run_in_advisor_mode_needs_only_its_plain_try_to_count():
