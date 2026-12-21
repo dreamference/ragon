@@ -75,6 +75,7 @@
       "node": "nodeId",
       "page": "name",
       "focus": "id?",
+      "pendingReview": "id?",
       "rowKind": "one:account|invitation|group|removedAccount|tag|userKey|adminKey?",
       "rowId": "text:256?",
       "question": "text:4000"

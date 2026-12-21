@@ -198,6 +198,7 @@ export function createAskAnswerPort(send: AskRestSend): AskAnswerPort {
       const focus = context.field && controlId.test(context.field) ? context.field : undefined;
       const inputs: Record<string, unknown> = { node: context.node, page: context.area, question: routeQuestion(question) };
       if (focus) inputs.focus = focus;
+      if (context.pendingReview) inputs.pendingReview = context.pendingReview;
       // The selected row (askAdmin rowKind/rowId); the node checks it against its own list. A node row is the node.
       if (context.row && context.row.kind !== "node") Object.assign(inputs, { rowKind: context.row.kind, rowId: context.row.id });
       const answer = await send({ operation: "askAdmin", inputs });

@@ -1412,6 +1412,7 @@ class FakeDocker:
     def __init__(self, images=("busybox",)):
         self.images, self.up, self.calls = list(images), False, []
         self.stopped = self.mine = False
+        self.can_pull = True
 
     def __call__(self, *argv):
         import subprocess
@@ -1427,6 +1428,10 @@ class FakeDocker:
                 out = "1" if self.mine else ""
             else:
                 out = "true" if self.up else "false"
+        elif argv[0] == "pull":
+            code = 0 if self.can_pull else 1
+            if self.can_pull:
+                self.images.append(argv[1])
         elif argv[0] == "run":
             self.up = self.mine = True
         elif argv[0] == "rm":

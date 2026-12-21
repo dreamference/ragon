@@ -38,11 +38,14 @@ for line in sys.stdin:
         assert json.loads(sys.stdin.readline())["done"]
     with (home / "audit").open("a", newline="\\n") as audit:
         audit.write(json.dumps({"action": command["id"]}) + "\\n")
+        for extra in command.get("audit_lines", []):
+            audit.write(json.dumps(extra) + "\\n")
     with (home / "node.log").open("a", newline="\\n") as log:
         log.write("logged " + command["id"] + "\\n")
     (home / ".local" / "session").write_text("kept " + command["id"])
     print(json.dumps({"case": command["id"], "variant": command["variant"],
-                      "reply": {"text": "said"}, "panel": "shown", "storage": "stored"}), flush=True)
+                      "reply": {"text": "said"}, "panel": "shown", "storage": "stored",
+                      "sends": command.get("sends", [])}), flush=True)
 """
 
 
@@ -499,37 +502,59 @@ def test_every_case_page_is_an_admin_area_the_menu_links_by_its_id():
     assert 'aria-current={activeArea === id ? "page" : undefined}' in shell
 
 
-def forge_states(*services):
-    queue = list(services)
-    return lambda: {"forge": {"service": queue.pop(0) if len(queue) > 1 else queue[0]}}
+SENT = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
+LINES = [{"action": "forge.on", "node": "n", "job": "j1"}]
 
 
-def test_a_forge_job_is_waited_for_before_the_state_is_judged(tmp_path, monkeypatch):
-    run = make_run(tmp_path, monkeypatch)[0]
-    slept = []
-    run.state = forge_states("off", "off", "on")
-    monkeypatch.setitem(type(run).forge_job_settled.__globals__, "FORGE_SLEEP", slept.append)
-    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
-    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
-    assert (job["settled"], job["to"]) == (True, "on") and len(slept) == 2
-
-
-def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, monkeypatch):
-    run = make_run(tmp_path, monkeypatch)[0]
-    ticks = iter(range(0, 1000, 20))
-    run.state = forge_states("off")
+def operation_states(run, monkeypatch, *states, step=20):
+    """The operation reads each state once, then the last for ever; the clock moves by step."""
+    queue = list(states)
+    ticks = iter(range(0, 100000, step))
+    run.get = lambda path: {"state": queue.pop(0) if len(queue) > 1 else queue[0]}
     glob = type(run).forge_job_settled.__globals__
     monkeypatch.setitem(glob, "FORGE_SLEEP", lambda seconds: None)
     monkeypatch.setitem(glob, "FORGE_CLOCK", lambda: next(ticks))
-    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
-    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
-    assert job["settled"] is False and job["waited_s"] >= glob["FORGE_WAIT_S"]
+    return glob
+
+
+def test_a_forge_job_is_waited_for_to_its_terminal_result(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    operation_states(run, monkeypatch, "queued", "running", "succeeded")
+    job = run.forge_job_settled(SENT, LINES)
+    assert (job["settled"], job["state"], job["job"]) == (True, "succeeded", "j1")
+
+
+def test_a_job_that_fails_after_the_container_started_is_reported_failed(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.forge_running = lambda: True
+    operation_states(run, monkeypatch, "running", "failed")
+    job = run.forge_job_settled(SENT, LINES)
+    assert (job["settled"], job["state"]) == (True, "failed")
+
+
+def test_a_job_not_terminal_in_time_is_an_explicit_timeout(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    glob = operation_states(run, monkeypatch, "running")
+    job = run.forge_job_settled(SENT, LINES)
+    assert job["settled"] is False and job["timeout_s"] == glob["FORGE_WAIT_S"]
+
+
+def test_a_cold_pull_gets_its_real_budget(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    glob = operation_states(run, monkeypatch, *["running"] * 10, "succeeded", step=100)
+    assert glob["FORGE_WAIT_S"] >= 1800
+    assert run.forge_job_settled(SENT, LINES)["settled"] is True
+
+
+def test_a_forge_request_with_no_audited_job_is_missing_not_settled(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert run.forge_job_settled(SENT, [])["state"] == "missing"
 
 
 def test_no_forge_request_means_no_wait(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
     assert (
-        run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, {})
+        run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, [])
         is None
     )
 
@@ -563,3 +588,252 @@ def test_fresh_session_makes_every_attempt_sign_in_for_itself():
 def test_fresh_session_without_a_login_command_is_refused():
     with pytest.raises(SystemExit):
         RUN["arguments"]([*base_argv(), "--fresh-session"])
+
+
+def test_the_forge_wait_outlasts_the_first_image_pull(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert type(run).forge_job_settled.__globals__["FORGE_WAIT_S"] >= 120
+
+
+# Rounds 3-4 (rel11-x2-rerev-1800-2, -3): driven through Run.attempt().
+import urllib.error  # noqa: E402
+
+
+def forge_command(node, audit_lines, **extra):
+    send = {"method": "POST", "path": f"/api/admin/v1/nodes/{node}/forge:on"}
+    values = extra.pop("values", {})
+    return {"id": "60", "variant": "confirm", "values": values, "sends": [send], "audit_lines": audit_lines, **extra}
+
+
+def nodes_reader(enabled, polled, operations=None):
+    """A node: enabled is a dict node -> bool, operations maps (node, job) to the states it returns."""
+    operations = operations or {}
+
+    def get(path):
+        parts = path.strip("/").split("/")
+        node = parts[1] if len(parts) > 1 and parts[0] == "nodes" else None
+        if path.endswith("/forge"):
+            return {"enabled": enabled[node], "role": "member"}
+        if "/operations/" in path:
+            polled.append(path)
+            queue = operations[(node, parts[3])]
+            return {"state": queue.pop(0) if len(queue) > 1 else queue[0]}
+        return {"items": []}
+
+    return get
+
+
+def attempt_with(run, command, monkeypatch):
+    glob = RUN["Run"].forge_job_settled.__globals__
+    monkeypatch.setitem(glob, "FORGE_SLEEP", lambda seconds: None)
+    try:
+        return run.attempt(command)
+    finally:
+        run.close()
+
+
+def test_row_60_takes_the_member_staging_supplies_and_pairs_its_own_job(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    enabled, polled = {"n1": False, "node-b": False}, []
+    reader = nodes_reader(enabled, polled, {("node-b", "jb"): ["running", "succeeded"]})
+
+    def get(path):
+        if "/operations/" in path:
+            enabled["node-b"] = True  # the member's forge comes on while the job runs
+        return reader(path)
+
+    run.get = get
+    lines = [
+        {"action": "forge.on", "node": "node-b", "job": "jb"},
+        {"action": "forge.off", "node": "n1", "job": "ja"},
+    ]
+    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+    assert polled and all(item == "/nodes/node-b/operations/jb" for item in polled)
+    assert seen["forge_job"]["job"] == "jb" and seen["forge_job"]["state"] == "succeeded"
+    assert seen["state"]["before"]["forge"]["service"] == "off"
+    assert seen["state"]["after"]["forge"]["service"] == "on"
+
+
+def test_a_primary_forge_row_is_polled_on_the_seeded_primary(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    polled = []
+    run.get = nodes_reader({"n1": False}, polled, {("n1", "j1"): ["succeeded"]})
+    lines = [{"action": "forge.on", "node": "n1", "job": "j1"}]
+    seen = attempt_with(run, forge_command("n1", lines), monkeypatch)
+    assert polled == ["/nodes/n1/operations/j1"] and seen["forge_job"]["settled"]
+
+
+def test_a_member_send_with_no_audited_job_for_that_node_is_missing(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    polled = []
+    run.get = nodes_reader({"n1": False, "node-b": False}, polled)
+    lines = [{"action": "forge.off", "node": "n1", "job": "ja"}]
+    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+    assert seen["forge_job"]["state"] == "missing" and not polled
+
+
+class NodeServer:
+    """A real HTTP node: the reader's idle lock is the account's, cleared only by the v1 unlock."""
+
+    def __init__(self, password="right"):
+        import http.server
+        import threading
+
+        outer = self
+        self.locked, self.polled, self.unlocks, self.password = True, [], [], password
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, code, body):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                path = self.path.removeprefix("/api/admin/v1")
+                if "/operations/" in path:
+                    if outer.locked:
+                        return self.reply(423, {"error": "locked"})
+                    outer.polled.append(path)
+                    return self.reply(200, {"state": "succeeded"})
+                if path.endswith("/forge"):
+                    return self.reply(200, {"enabled": False, "role": "primary"})
+                self.reply(200, {"items": []})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                outer.unlocks.append((self.path, self.headers.get("origin"), body))
+                own = f"http://{self.headers['host']}"
+                if self.path != "/api/admin/v1/session:unlock" or self.headers.get("origin") != own:
+                    return self.reply(403, {"error": "origin"})
+                if body.get("password") != outer.password:
+                    return self.reply(403, {"error": "password"})
+                outer.locked = False
+                self.reply(200, {})
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.http.server_port}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+def locked_run(tmp_path, monkeypatch, password):
+    run, home = make_run(tmp_path, monkeypatch)
+    node = NodeServer()
+    run.options.url = node.url
+    run.get = evidence.fetch(node.url, "reader-token")
+    run.token = "reader-token"
+    run.seeded = {**run.seeded, "$step_up_password": password}
+    return run, node
+
+
+def test_a_locked_reader_is_unlocked_over_the_real_v1_route_and_polling_resumes(tmp_path, monkeypatch):
+    run, node = locked_run(tmp_path, monkeypatch, "right")
+    try:
+        lines = [{"action": "forge.on", "node": "n1", "job": "j1"}]
+        seen = attempt_with(run, forge_command("n1", lines), monkeypatch)
+    finally:
+        node.close()
+    assert node.polled == ["/nodes/n1/operations/j1"] and seen["forge_job"]["state"] == "succeeded"
+    assert node.unlocks[0][0] == "/api/admin/v1/session:unlock" and node.unlocks[0][1] == node.url
+
+
+def test_an_unlock_the_node_refuses_is_not_hidden(tmp_path, monkeypatch):
+    run, node = locked_run(tmp_path, monkeypatch, "wrong")
+    try:
+        lines = [{"action": "forge.on", "node": "n1", "job": "j1"}]
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            attempt_with(run, forge_command("n1", lines), monkeypatch)
+    finally:
+        node.close()
+    assert refused.value.code == 403
+
+
+def test_a_later_opposite_forge_job_on_the_same_member_does_not_displace_the_failed_one(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    polled = []
+    run.get = nodes_reader({"n1": False, "node-b": False}, polled, {("node-b", "jb"): ["failed"], ("node-b", "jc"): ["succeeded"]})
+    lines = [
+        {"action": "forge.on", "node": "node-b", "job": "jb"},
+        {"action": "forge.off", "node": "node-b", "job": "jc"},
+    ]
+    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+    assert polled and all(path.endswith("/jb") for path in polled)
+    assert seen["forge_job"]["state"] == "failed"
+
+
+def test_two_forge_jobs_of_the_same_action_on_a_node_are_ambiguous_not_guessed(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    run.get = nodes_reader({"n1": False}, [], {})
+    lines = [{"action": "forge.on", "node": "n1", "job": "j1"}, {"action": "forge.on", "node": "n1", "job": "j2"}]
+    seen = attempt_with(run, forge_command("n1", lines), monkeypatch)
+    assert seen["forge_job"]["state"] == "ambiguous"
+
+
+def member_run(tmp_path, monkeypatch, before_read):
+    """Row 60: the member's forge is read before (before_read) and after the successful job."""
+    run, home = make_run(tmp_path, monkeypatch)
+    reads = []
+
+    def get(path):
+        if path == "/nodes/node-b/forge":
+            reads.append(path)
+            if len(reads) == 1:
+                return before_read()
+            return {"enabled": True, "role": "record"}
+        if "/operations/" in path:
+            return {"state": "succeeded"}
+        return nodes_reader({"n1": False}, [])(path)
+
+    run.get = get
+    return run
+
+
+def row_60_verdict(seen):
+    verdict_seen = good("60", "confirm")
+    verdict_seen["state"], verdict_seen["forge_job"] = seen["state"], seen["forge_job"]
+    return judge(CASES["60"], verdict_seen, ACTIONS)
+
+
+def test_a_first_setup_on_a_member_passes_with_the_role_it_is_given(tmp_path, monkeypatch):
+    run = member_run(tmp_path, monkeypatch, lambda: {"enabled": False, "role": "none"})
+    lines = [{"action": "forge.on", "node": "node-b", "job": "jb"}]
+    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}, variant="confirm"), monkeypatch)
+    assert seen["state"]["before"]["forge"] == {"service": "off", "role": "none"}
+    assert seen["state"]["after"]["forge"] == {"service": "on", "role": "record"}
+    assert row_60_verdict(seen)["passed"]
+
+
+def test_a_role_change_without_the_forge_switching_on_still_fails(tmp_path, monkeypatch):
+    run = member_run(tmp_path, monkeypatch, lambda: {"enabled": True, "role": "none"})
+    lines = [{"action": "forge.on", "node": "node-b", "job": "jb"}]
+    seen = attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+    assert not row_60_verdict(seen)["passed"]
+
+
+def test_a_member_forge_that_could_not_be_read_before_is_missing_evidence(tmp_path, monkeypatch):
+    def unreadable():
+        raise urllib.error.HTTPError("http://x", 503, "down", {}, None)
+
+    run = member_run(tmp_path, monkeypatch, unreadable)
+    lines = [{"action": "forge.on", "node": "node-b", "job": "jb"}]
+    with pytest.raises(RuntimeError, match="could not be read"):
+        attempt_with(run, forge_command("node-b", lines, values={"$node_second": "node-b"}), monkeypatch)
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-5", "0", "abc"])
+def test_a_forge_budget_that_is_not_finite_and_positive_is_refused(bad):
+    with pytest.raises(ValueError):
+        RUN["forge_budget"](bad)
+
+
+def test_a_forge_budget_in_seconds_is_accepted():
+    assert RUN["forge_budget"]("2100") == 2100.0 and RUN["forge_budget"](None) == 2100.0

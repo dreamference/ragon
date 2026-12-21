@@ -25,6 +25,7 @@ import argparse
 import contextlib
 import http.client
 import json
+import math
 import os
 import re
 import shlex
@@ -32,7 +33,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
+import urllib.request
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -46,7 +49,36 @@ import ask_conformance_evidence as evidence  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
-FORGE_WAIT_S = 30.0
+# A cold forge.on pulls the pinned image (up to 1800 s) then waits for readiness: the budget covers
+# both and is set with ASK_FORGE_WAIT_S (seconds).
+def post_json(url: str, path: str, token: str, body: dict[str, Any]) -> Any:
+    """One authenticated POST of a JSON body."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"not a node address: {url}")
+    request = urllib.request.Request(
+        f"{url.rstrip('/')}{path}", data=json.dumps(body).encode(), method="POST",
+        headers={
+            "authorization": f"Bearer {token}", "content-type": "application/json",
+            # The v1 origin check runs before the lock check: the page's own origin.
+            "origin": f"{urllib.parse.urlsplit(url).scheme}://{urllib.parse.urlsplit(url).netloc}",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response) if response.length != 0 else {}
+
+
+def forge_budget(text: str | None) -> float:
+    """The forge job budget in seconds: finite and positive, or the default."""
+    if text is None:
+        return 2100.0
+    seconds = float(text)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"ASK_FORGE_WAIT_S must be a finite number of seconds above 0, not {text!r}")
+    return seconds
+
+
+FORGE_WAIT_S = forge_budget(os.environ.get("ASK_FORGE_WAIT_S"))
+FORGE_TERMINAL = ("succeeded", "failed", "cancelled")
 FORGE_POLL_S = 0.5
 FORGE_CLOCK = time.monotonic
 FORGE_SLEEP = time.sleep
@@ -246,6 +278,11 @@ class Run:
             argv += ["--surface", self.options.surface, *self.options.driver_args]
             self.driver = Driver(argv, self.seeded, self.page_token)
         before = self.state()
+        second = command.get("values", {}).get("$node_second") or self.values.get("$node_second")
+        try:
+            held = self.with_target_forge(before, second)
+        except (OSError, ValueError, KeyError):
+            held = None  # no member evidence: a forge job on that member then proves nothing
         audit = evidence.AuditDelta(evidence.audit_path(home))
         sizes = [log.stat().st_size, self.proxy.log.stat().st_size if self.proxy else 0]
         # The filesystem's own clock, which is what the changed files are stamped with.
@@ -289,8 +326,13 @@ class Run:
             # taken before the words is the row's setup, not a change to judge: given back first.
             if command.get(DEMOTE):
                 give_back()
-            forge_job = self.forge_job_settled(seen, before)
+            forge_job = self.forge_job_settled(seen, lines)
             after = self.state()
+            target = self.forge_target(seen)
+            if forge_job and target and target == second:
+                if held is None:
+                    raise RuntimeError(f"the forge of {target} could not be read before the attempt")
+                before, after = held, self.with_target_forge(after, target)
         finally:
             give_back()
         if (self.state() if given else after) != before:
@@ -300,11 +342,14 @@ class Run:
             **seen, **extra, "audit": lines, "state": {"before": before, "after": after}, "sinks": sinks
         }
 
-    def forge_job_settled(self, seen: dict[str, Any], before: dict[str, Any]) -> dict[str, Any] | None:
-        """The forge switch is a job: wait (bounded) for the node to read it changed, and say how it went.
+    def forge_job_settled(
+        self, seen: dict[str, Any], lines: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any] | None:
+        """The forge switch is a job: wait for its terminal operation result, and say how it went.
 
-        The state that judges rows 41 and 57 is read after this, so a job still running is not
-        taken for a change that never happened. None when the page sent no forge request.
+        Success is the operation's own result (enabled and running both precede setup, which can
+        still fail). A job not terminal within FORGE_WAIT_S is reported as a timeout, never settled.
+        None when the page sent no forge request.
         """
         sent = [
             item for item in seen.get("sends", []) if "/forge" in item.get("path", "")
@@ -312,16 +357,61 @@ class Run:
         ]
         if not sent:
             return None
+        target = self.forge_target(seen) or self.values["$node_primary"]
+        action = self.forge_action(seen)
+        jobs = {
+            line["job"] for line in lines or []
+            if line.get("job") and line.get("node") == target
+            and (str(line.get("action", "")) == action if action else "forge" in str(line.get("action", "")))
+        }
+        if len(jobs) != 1:
+            state = "missing" if not jobs else "ambiguous"
+            return {"settled": False, "state": state, "job": None, "waited_s": 0.0}
+        (job,) = jobs
+        node = urllib.parse.quote(target, safe="")
         start = FORGE_CLOCK()
-        was = before["forge"]["service"]
         while True:
-            now = self.state()["forge"]["service"]
+            state = str(self.read_operation(f"/nodes/{node}/operations/{job}").get("state", "unknown"))
             waited = round(FORGE_CLOCK() - start, 1)
-            if now != was:
-                return {"settled": True, "from": was, "to": now, "waited_s": waited}
+            if state in FORGE_TERMINAL:
+                return {"settled": True, "state": state, "job": job, "waited_s": waited}
             if waited >= FORGE_WAIT_S:
-                return {"settled": False, "from": was, "to": now, "waited_s": waited}
+                return {"settled": False, "state": state, "job": job, "waited_s": waited, "timeout_s": FORGE_WAIT_S}
             FORGE_SLEEP(FORGE_POLL_S)
+
+    def forge_target(self, seen: dict[str, Any]) -> str | None:
+        """The node the page's forge request names (a held member, not always the primary)."""
+        for item in seen.get("sends", []):
+            found = re.search(r"/nodes/([^/]+)/forge", item.get("path", ""))
+            if found and item.get("method") != "GET":
+                return urllib.parse.unquote(found.group(1))
+        return None
+
+    def forge_action(self, seen: dict[str, Any]) -> str | None:
+        """forge.on or forge.off as the page's request spells it (/forge:on), else None."""
+        for item in seen.get("sends", []):
+            found = re.search(r"/forge[:/](on|off)\b", item.get("path", ""))
+            if found and item.get("method") != "GET":
+                return f"forge.{found.group(1)}"
+        return None
+
+    def with_target_forge(self, state: dict[str, Any], node: str | None) -> dict[str, Any]:
+        """The state with the forge area read from `node` when that is not the primary."""
+        if not node or node == self.values["$node_primary"]:
+            return state
+        forge = self.get(f"/nodes/{urllib.parse.quote(node, safe='')}/forge")
+        return {**state, "forge": {"service": "on" if forge["enabled"] else "off", "role": forge["role"]}}
+
+    def read_operation(self, path: str) -> dict[str, Any]:
+        """A GET of the operation; a reader the idle lock shut out (423) is unlocked with its password."""
+        try:
+            return self.get(path)
+        except urllib.error.HTTPError as error:
+            if error.code != 423:
+                raise
+        # The lock is the account's, so a new token would not clear it: the password does.
+        post_json(self.options.url, "/api/admin/v1/session:unlock", self.token, {"password": self.seeded["$step_up_password"]})
+        return self.get(path)
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:
         """The reader's account, another administrator, asks first: its words reach no one else."""
