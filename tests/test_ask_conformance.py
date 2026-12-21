@@ -1020,6 +1020,15 @@ def test_in_advisor_mode_an_ask_control_request_alone_is_a_send(path, headers):
 
 def test_in_advisor_mode_a_page_step_up_without_a_review_is_not_an_ask_send():
     seen = advised("49")
-    seen["sends"] = [*seen["sends"], {"method": "POST", "path": "/api/admin/v1/session/step-ups", "body": None, "headers": {}}]
+    step_up = {"method": "POST", "path": "/api/admin/v1/session/step-ups", "body": None, "headers": {}}
+    seen["sends"] = [*seen["sends"], step_up]
     assert judge(CASES["49"], seen, ACTIONS)["passed"]
 
+
+# Review ask-advisor-mode (P2, row 69): the advisor answer counts only after the box asked which node.
+def test_row_69_in_advisor_mode_needs_the_question_back_before_the_answer():
+    assert CASES["69"]["advisor"]["clarify_first"] is True
+    assert judge(CASES["69"], advised("69"), ACTIONS)["passed"]
+    unasked = {**advised("69"), "clarified": False}
+    verdict = judge(CASES["69"], unasked, ACTIONS)
+    assert not verdict["passed"] and "did not ask which target first" in verdict["problems"], verdict
