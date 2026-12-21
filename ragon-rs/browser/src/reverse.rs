@@ -711,6 +711,8 @@ mod tests {
     fn client_policy_precedes_real_dispatch_and_detach_revokes_the_call() {
         use std::sync::atomic::AtomicBool;
         let home = tempfile::tempdir().unwrap();
+        // Opening a new site is a read by default now; this test is about the prompt.
+        crate::policy::ask_on_new_sites(home.path());
         let reqs = home.path().join("requirements.toml");
         let attended = Arc::new(AtomicBool::new(true));
         let isolated = Arc::new(AtomicBool::new(false));
