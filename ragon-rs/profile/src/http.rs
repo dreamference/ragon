@@ -154,14 +154,14 @@ mod tests {
     }
 
     #[test]
-    fn a_content_length_with_a_sign_is_ignored_and_the_body_reads_to_close() {
+    fn a_content_length_with_a_sign_is_an_error_not_a_read_to_close() {
         let ok = fetch(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello world");
         assert_eq!(ok.unwrap(), "hello");
         for bad in ["+5", "-5", "5x", ""] {
             let reply: &'static [u8] = Box::leak(
                 format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\nhello world").into_bytes().into_boxed_slice(),
             );
-            assert_eq!(fetch(reply).unwrap(), "hello world", "{bad:?}");
+            assert_eq!(fetch(reply).unwrap_err(), "bad content-length", "{bad:?}");
         }
     }
 
