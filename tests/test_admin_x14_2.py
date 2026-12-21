@@ -103,7 +103,6 @@ def test_chat_telegram_setup_users_remove_and_off(
     # What the dashboard's bridge lights and the egress audit's declared exceptions say once the
     # unit runs: Telegram is on, though telegram.json holds no token.
     import shutil
-    import sys
 
     from dreamference.audit.egress_audit import CHAT_UNIT
 
@@ -244,7 +243,6 @@ def test_supervised_telegram_bridge_is_seen_without_systemd(
 ) -> None:
     """Audit row 25: with no systemd, a configured, running supervised bridge still shows."""
     import shutil
-    import sys
 
     from dreamference.audit.egress_audit import EgressAudit
 
@@ -284,7 +282,6 @@ def test_shared_chat_unit_does_not_take_the_supervised_telegram_line(
     This holds even with the chat unit enabled: the audit does not name `ragon-chat.service`.
     """
     import shutil
-    import sys
 
     from dreamference.audit.egress_audit import CHAT_UNIT, EgressAudit
 
