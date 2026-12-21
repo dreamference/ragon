@@ -325,3 +325,119 @@ def test_output_replaces_symlink_without_modifying_its_target(tmp_path):
     result = bwd.pack(lock, "amd64", d, out)
     assert target.read_bytes() == b"keep"
     assert not (out / result["file"]).is_symlink()
+
+
+# ---- guards of the input helpers (error paths) ----
+
+
+@pytest.mark.parametrize("name", ["/etc/passwd", "a/../b", "x" * 4097, "a//b", "a/./b"])
+def test_member_name_refuses_unsafe_or_ambiguous(name):
+    with pytest.raises(bwd.Refused):
+        bwd._member_name(name)
+
+
+def test_member_name_strips_leading_dot_slash():
+    assert bwd._member_name("./././usr/bin") == "usr/bin"
+    assert bwd._member_name("./") == ""
+
+
+def test_copy_refuses_over_limit_and_hashes_exact_input():
+    data = b"abcdef"
+    out = io.BytesIO()
+    digest, size = bwd._copy(io.BytesIO(data), out, 6)
+    assert (digest, size) == (hashlib.sha256(data).hexdigest(), 6)
+    assert out.getvalue() == data
+    with pytest.raises(bwd.Refused):
+        bwd._copy(io.BytesIO(data), io.BytesIO(), 5)
+
+
+def test_regular_refuses_symlink_and_fifo(tmp_path):
+    real = tmp_path / "real"
+    real.write_bytes(b"x")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    with pytest.raises(OSError):
+        with bwd._regular(link):
+            pass
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with pytest.raises(bwd.Refused):
+        with bwd._regular(fifo):
+            pass
+
+
+def test_load_lock_guards(tmp_path):
+    p = tmp_path / "lock.json"
+    p.write_text("[]")
+    with pytest.raises(bwd.Refused, match="object"):
+        bwd.load_lock(p)
+    p.write_text(json.dumps({"source_date_epoch": 1, "images": {}}))
+    with pytest.raises(bwd.Refused, match="arches"):
+        bwd.load_lock(p)
+    p.write_bytes(b" " * (bwd.MAX_LOCK_BYTES + 1))
+    with pytest.raises(bwd.Refused, match="byte limit"):
+        bwd.load_lock(p)
+
+
+def test_check_images_requires_exact_roles_and_digest_pins():
+    good = {r: "reg/x" + DIG for r in bwd.ROLES}
+    assert [n for n, _ in bwd.check_images({"images": good})] == sorted(bwd.ROLES)
+    with pytest.raises(bwd.Refused):
+        bwd.check_images({"images": {**good, "extra": "reg/x" + DIG}})
+    with pytest.raises(bwd.Refused):
+        bwd.check_images({"images": {**good, "forge": "reg/x:latest"}})
+
+
+def test_arch_inputs_guards():
+    pin = {"file": "a.deb", "sha256": "b" * 64}
+    base = {"file": "base.tar", "sha256": "c" * 64}
+    lock = {"arches": {"amd64": {"base": base, "debs": [pin]}}}
+    assert bwd.arch_inputs(lock, "amd64")["debs"] == [pin]
+    with pytest.raises(bwd.Refused):
+        bwd.arch_inputs(lock, "arm64")
+    with pytest.raises(bwd.Refused):
+        bwd.arch_inputs(lock, "riscv")
+    dup = {"arches": {"amd64": {"base": base, "debs": [{**pin, "file": "base.tar"}]}}}
+    with pytest.raises(bwd.Refused, match="duplicate"):
+        bwd.arch_inputs(dup, "amd64")
+    bad = {"arches": {"amd64": {"base": base, "debs": [{"file": "../x", "sha256": "b" * 64}]}}}
+    with pytest.raises(bwd.Refused):
+        bwd.arch_inputs(bad, "amd64")
+    nosha = {"arches": {"amd64": {"base": base, "debs": [{"file": "a.deb", "sha256": "zz"}]}}}
+    with pytest.raises(bwd.Refused, match="sha256"):
+        bwd.arch_inputs(nosha, "amd64")
+    nodebs = {"arches": {"amd64": {"base": base, "debs": []}}}
+    with pytest.raises(bwd.Refused):
+        bwd.arch_inputs(nodebs, "amd64")
+
+
+def test_stage_pins_detects_digest_mismatch_and_budget(tmp_path):
+    data = b"payload"
+    good = {"file": "base.tar", "sha256": hashlib.sha256(data).hexdigest()}
+    spec = {"base": good, "debs": [{"file": "a.deb", "sha256": "0" * 64}]}
+    opener = lambda pin: io.BytesIO(data)  # noqa: E731
+    with pytest.raises(bwd.Refused, match="a.deb"):
+        bwd._stage_pins(spec, tmp_path, opener)
+    assert (tmp_path / "base.tar").read_bytes() == data
+
+
+def test_stage_pins_refuses_to_overwrite_existing_file(tmp_path):
+    data = b"payload"
+    pin = {"file": "base.tar", "sha256": hashlib.sha256(data).hexdigest()}
+    (tmp_path / "base.tar").write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        bwd._stage_pins({"base": pin, "debs": []}, tmp_path, lambda p: io.BytesIO(data))
+
+
+def test_plain_base_sniffs_gzip_bz2_xz_and_plain(tmp_path):
+    import bz2
+    import lzma
+    import gzip
+
+    payload = b"tar-bytes" * 10
+    for i, comp in enumerate((gzip.compress, bz2.compress, lzma.compress, lambda b: b)):
+        src = tmp_path / f"in{i}"
+        src.write_bytes(comp(payload))
+        out = tmp_path / f"out{i}"
+        bwd._plain_base(src, out)
+        assert out.read_bytes() == payload
