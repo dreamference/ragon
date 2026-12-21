@@ -75,9 +75,9 @@ pub fn air_gap_on() -> bool {
 
 /// What one browse found, split by identity: a node whose identity is pinned is paired; the rest
 /// are advertisements anyone on the network could make (AD1 F1).
-struct Discovery {
-    paired: Vec<(crate::node::Advert, std::path::PathBuf)>,
-    unpaired: Vec<crate::node::Advert>,
+pub struct Discovery {
+    pub paired: Vec<(crate::node::Advert, std::path::PathBuf)>,
+    pub unpaired: Vec<crate::node::Advert>,
 }
 
 fn discover() -> Discovery {
@@ -115,13 +115,30 @@ fn resolve_among(found: &Discovery, env: &ragon_advise::Env, browse: &dyn Fn() -
 /// advisor the flag is false and no CA is set: only a loopback address can then be called, and not
 /// under air-gap (AD1 F3).
 fn bind_trusted_record(env: &mut ragon_advise::Env) {
+    let setup = ragon_advise::setup::state_dir().map(|dir| ragon_advise::setup::read(&dir)).unwrap_or_default();
+    bind_record(env, &discover(), &setup);
+}
+
+/// The binding itself, on a given discovery and setup state. The hook was handed the address and CA
+/// the setup recorded and `Env::from_vars` checked them; the record resolved here replaces both, so
+/// it must be that same record. A discovery that resolves to another (even legitimately paired)
+/// node, address or CA, or to none, leaves the advisor not set up for this call.
+pub fn bind_record(env: &mut ragon_advise::Env, found: &Discovery, setup: &ragon_advise::setup::Setup) {
     env.paired = false;
     env.ca_file = None;
-    let found = discover();
     let none = || Vec::new();
-    let Some(resolved) = resolve_among(&found, env, &none) else { return };
-    let Some((advert, pin)) = found.paired.iter().find(|(advert, _)| advert.node.name == resolved.peer.name) else { return };
-    env.url = Some(advert.node.model_url().replacen("http://", "https://", 1));
+    let resolved = resolve_among(found, env, &none);
+    let record = resolved.and_then(|resolved| found.paired.iter().find(|(advert, _)| advert.node.name == resolved.peer.name));
+    let Some((advert, pin)) = record else {
+        env.set_up = false;
+        return;
+    };
+    let url = advert.node.model_url().replacen("http://", "https://", 1);
+    if env.set_up && !(setup.installed && setup.paired && setup.url == url && std::path::Path::new(&setup.ca_file) == pin.as_path()) {
+        env.set_up = false;
+        return;
+    }
+    env.url = Some(url);
     env.ca_file = Some(pin.clone());
     env.paired = true;
 }
@@ -145,6 +162,15 @@ fn status(env: &ragon_advise::Env) -> String {
 /// The launcher's export (rows 6 and 7 of the 0.9.11 advisor plan): from the setup state alone it sets
 /// `RAGON_ADVISOR_URL`, `RAGON_ADVISOR_CA` and `RAGON_ADVISOR_PAIRED` for the session's hooks, and it
 /// removes any it inherited when the advisor is not set up (removed, or never set up).
+/// A command that is the advisor's own (`ragon advise ...`, the hook a session starts) keeps what its
+/// parent session exported, so it can tell a setup change since the session began; every other
+/// command starts a session and takes the current state.
+pub fn export_setup_env_for(subcommand: Option<&str>) {
+    if subcommand != Some("advise") {
+        export_setup_env();
+    }
+}
+
 pub fn export_setup_env() {
     use ragon_advise::setup;
     let setup_state = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();

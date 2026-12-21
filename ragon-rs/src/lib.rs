@@ -366,8 +366,6 @@ pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
 /// unchanged when the command never reaches a model, e.g. `--version`.
 pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
-    // The advisor's variables come from its setup state only (advise.rs).
-    advise::export_setup_env();
     // No tool the agent starts reaches `sudo` (RQ-9.2): `main` set the flag before the runtime was
     // built (patch 0014); this repeats it for the thread running here, refusing on failure.
     if no_new_privs::starts_agents(&args) {
@@ -423,6 +421,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         std::process::exit(compat_print::run(&user_args).await);
     }
     let subcommand = first_positional(command, &user_args);
+    // The advisor's variables come from its setup state only, set when a session starts; the
+    // `advise` hook a session starts keeps what its parent handed it (advise.rs).
+    advise::export_setup_env_for(subcommand.map(|index| user_args[index].as_str()));
     if let Some((name, reason)) = removed_command(&user_args, subcommand) {
         bail!("`ragon {name}` is not available: {reason}.");
     }
