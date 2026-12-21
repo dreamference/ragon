@@ -867,3 +867,4 @@
 /tests/test_accounts_enterprise_member_flow_edges.py          @dreamference/nodes @dreamference/security
 /tests/test_accounts_update_switch_failclosed.py @dreamference/nodes @dreamference/security
 /tests/test_openhands_logsink_gaps_0911_e.py        @dreamference/quality
+/desktop/ui/src/tabs.test.ts                   @dreamference/desktop
