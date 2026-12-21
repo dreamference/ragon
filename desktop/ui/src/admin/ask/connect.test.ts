@@ -208,4 +208,34 @@ describe("production Ask ports (connect.ts)", () => {
     expect(await transport.refreshAskMode!()).toBe("unknown");
     expect(transport.askMode!()).toBe("acting");
   });
+
+  // Review ask-advisor-mode round 2 (P2): the browser downloads a support bundle over its own route, Electron
+  // over its bridge message; the send wrapper must not hide which one the page connected with.
+  it("downloads a support bundle over the web route in the browser and over the bridge message elsewhere", async () => {
+    const JOB = "0123456789abcdef";
+    const gzip = Uint8Array.from([0x1f, 0x8b, 8, 0]);
+    const urls: string[] = [];
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      urls.push(`${init.method ?? "GET"} ${url.replace(/\?.*/, "")}`);
+      if (url.includes("/download")) {
+        return { status: 200, headers: new Headers({ "content-type": "application/gzip" }), arrayBuffer: async () => gzip.buffer };
+      }
+      const body = { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: "advisor", actions: {} };
+      return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => body, text: async () => JSON.stringify(body) };
+    });
+    const web = await connectAdmin(webAdminMessage, true);
+    expect((await web.downloadBundle!(NODE, JOB)).bytes[0]).toBe(0x1f);
+    expect(urls).toContain(`POST /api/admin/jobs/${JOB}/download`);
+
+    const bridged: Message[] = [];
+    const electron = await connectAdmin(async message => {
+      bridged.push(message);
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }] } };
+      if (message.type === "admin/bundleDownload") return { status: 200, body: { ok: true, bytesBase64: "H4sIAA==" } };
+      return { status: 200, body: { actions: {} } };
+    }, true);
+    expect((await electron.downloadBundle!(NODE, JOB)).bytes[1]).toBe(0x8b);
+    expect(bridged.map(message => message.type)).toContain("admin/bundleDownload");
+  });
 });
