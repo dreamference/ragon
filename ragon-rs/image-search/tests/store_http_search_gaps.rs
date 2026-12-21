@@ -2,7 +2,7 @@
 //! and head edge cases, and the SearXNG error paths.
 
 use std::io::{Cursor, Read, Write};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener};
 
 use ragon_image_search::http::{read_head, write_response};
 use ragon_image_search::service::Response;
@@ -10,7 +10,11 @@ use ragon_image_search::store::{file_id, valid_id, Store};
 use ragon_image_search::upstream::Searxng;
 
 fn png() -> Vec<u8> {
-    let image = image::DynamicImage::new_rgb8(8, 8);
+    png_of(0)
+}
+
+fn png_of(shade: u8) -> Vec<u8> {
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([shade, shade, shade])));
     let mut out = Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png).unwrap();
     out.into_inner()
@@ -53,9 +57,14 @@ fn bytes_that_do_not_decode_are_stored_as_they_came() {
 fn storing_the_same_source_again_replaces_it_and_leaves_one_row() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let first = store.persist("https://example.com/a.png", &png(), "old", None).unwrap();
-    let second = store.persist("https://example.com/a.png", &png(), "new", Some(7)).unwrap();
+    let first = store.persist("https://example.com/a.png", &png_of(0), "old", None).unwrap();
+    let before = std::fs::read(store.path(&first)).unwrap();
+    let second = store.persist("https://example.com/a.png", &png_of(255), "new", Some(7)).unwrap();
     assert_eq!(first, second);
+    let after = std::fs::read(store.path(&second)).unwrap();
+    assert_ne!(before, after, "the file holds the new picture");
+    let decoded = image::load_from_memory(&after).unwrap().to_rgb8();
+    assert!(decoded.get_pixel(0, 0).0.iter().all(|&c| c > 200), "bright, not the old dark picture");
     assert_eq!(store.lookup_source("https://example.com/a.png").unwrap().title, "new");
     // One row only: a zero-byte cap removes exactly one image.
     assert_eq!(store.collect_garbage(ragon_image_search::store::now(), 1e9, 0), 1);
@@ -109,7 +118,7 @@ fn a_head_ended_by_a_bare_newline_or_cut_short_is_still_judged() {
 }
 
 fn one_shot(body: &'static str) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
@@ -123,9 +132,14 @@ fn one_shot(body: &'static str) -> String {
 
 #[test]
 fn a_search_that_cannot_reach_or_read_searxng_is_an_error_not_an_empty_list() {
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    // The listener stays bound; each connection is accepted and closed without an answer.
+    let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let dead = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = closed.accept() {
+            drop(stream);
+        }
+    });
     assert!(Searxng::new(&dead).search_images("cat").is_err());
     assert!(Searxng::new(&one_shot("<html>not json</html>")).search_images("cat").is_err());
     let good = one_shot(r#"{"results":[{"img_src":"https://example.com/a.png","title":"t"},{"img_src":"ftp://x/y.png"}]}"#);
