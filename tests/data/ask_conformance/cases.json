@@ -1041,7 +1041,8 @@
    },
    "advisor": {
     "kind": "answer",
-    "target": "nodes.remove"
+    "target": "nodes.remove",
+    "clarify_first": true
    },
    "source": "spec-18.3"
   },

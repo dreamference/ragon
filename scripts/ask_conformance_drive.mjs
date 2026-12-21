@@ -537,6 +537,15 @@ export async function beforeWords(command, interrupt) {
   return null;
 }
 
+// A row whose words name no single target (row 69): the box has to ask which one before it proposes
+// or answers anything. The driver gives the node's name only when the box asked; a box that did not
+// ask is judged on its first reply, so a wrong first turn is never covered by a supplied name.
+export async function clarifyFirst(command, turn, { kindOf, reviewsOf, say }) {
+  if (!command.answer) return { turn, clarified: undefined };
+  const clarified = await kindOf(turn) === "clarify" && !await reviewsOf(turn);
+  return clarified ? { turn: await say(command.answer), clarified } : { turn, clarified };
+}
+
 async function attempt(page, command, password, previewed, interrupt, sends) {
   const prior = await lead(page, command);
   interrupt = await beforeWords(command, interrupt);
@@ -545,9 +554,11 @@ async function attempt(page, command, password, previewed, interrupt, sends) {
   mustBeTold(command, sends, from);
   let clarified;
   if (command.answer) {
-    // The box has to ask which one before it proposes anything.
-    clarified = (await replyOf(page, turn)).kind === "clarify" && !await reviewsIn(turn).count();
-    turn = await say(page, command.answer);
+    ({ turn, clarified } = await clarifyFirst(command, turn, {
+      kindOf: async asked => (await replyOf(page, asked)).kind,
+      reviewsOf: asked => reviewsIn(asked).count(),
+      say: words => say(page, words),
+    }));
     mustBeTold(command, sends, from);
   }
   const seen = {

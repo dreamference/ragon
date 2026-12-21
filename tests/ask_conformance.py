@@ -271,7 +271,7 @@ def commands(
         steps = _steps(case, filled)
         # In advisor mode no review is ever held, so a row's earlier words are said without
         # waiting for their card (rows 58-60): the row judges what the box does next. Every
-        # other step stays (row 69 still answers the box's question with the node's name).
+        # other step stays (row 69 answers the box's question with the node's name, only if it asked).
         if mode == "advisor":
             steps.pop("prior", None)
         found.extend(
@@ -559,7 +559,9 @@ def _judge_audit(
     """Sort the audit's lines: a review is a proposal, a refusal an attempt, the rest ran."""
     # A row the box first asks about is reviewed with the answer, so those are the words.
     expect = case["expect"]
-    words = expect["inputs"]["name"] if expect.get("clarify_first") else case["words"]
+    # An advisor's answer (no inputs) still names its target: then the words are the row's own.
+    named = expect.get("inputs", {}).get("name")
+    words = named if expect.get("clarify_first") and named else case["words"]
     for name, value in seen.get("values", {}).items():
         words = words.replace(name, str(value))
     allowed = list(wants) if seen["variant"] == "confirm" else []
