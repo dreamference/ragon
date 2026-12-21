@@ -37,6 +37,23 @@ export function realVersion(ragon: string): string {
 }
 
 /**
+ * The packaged app executable for real-ragon specs (`RAGON_GATE_APP`, else the `Ragon` binary
+ * `npm run package` wrote under `outDir/Ragon-linux-*`), or null when none has been built yet.
+ */
+export function packagedAppExecutable(outDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env.RAGON_GATE_APP) return env.RAGON_GATE_APP;
+  try {
+    for (const dir of fs.readdirSync(outDir).filter((name) => name.startsWith("Ragon-linux-"))) {
+      const exe = path.join(outDir, dir, "Ragon");
+      if (fs.existsSync(exe)) return exe;
+    }
+  } catch {
+    // No out/ folder.
+  }
+  return null;
+}
+
+/**
  * Runs `body` with the process's environment isolated from this machine's own Ragon settings (a
  * scratch HOME and CODEX_HOME, no level or config path set), as the launcher would see a fresh user.
  */
