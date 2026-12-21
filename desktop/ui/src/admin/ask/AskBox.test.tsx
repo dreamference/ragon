@@ -28,7 +28,8 @@ it("labels Ask as Preview on desktop and phone and shows the notice once per use
   const render = (phone: boolean, user: string) => act(() => root.render(<Harness key={user} {...{ phone, user }} />));
   const click = (id: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
   const notice = () => host.querySelector(".ask-preview-notice")?.textContent;
-  const exactNotice = "Ask explains and takes you to the right page; it does not change settings itself. It can be wrong: check what it says. Ask was tested in English.";
+  // An acting node's notice: Ask prepares changes there, so it never promises that it does not (review ask-advisor-mode, P2).
+  const exactNotice = "Ask is a preview. It can be wrong. It never acts without your confirmation. Check what it proposes before you confirm. Ask was tested in English.";
 
   try {
     render(false, "sample-account");

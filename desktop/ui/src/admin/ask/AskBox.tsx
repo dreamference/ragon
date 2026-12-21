@@ -373,7 +373,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
           <button type="button" className="ask-close" data-testid="ask-close" aria-label={t("admin.ask.close")}
             title={t("admin.ask.close")} onClick={close}>×</button>
         </header>}
-    {previewNotice && <p className="ask-state ask-preview-notice">{t("admin.ask.previewNotice")} {t("admin.ask.testedEnglish")}</p>}
+    {previewNotice && <p className="ask-state ask-preview-notice">{t(acting ? "admin.ask.actingNotice" : "admin.ask.previewNotice")} {t("admin.ask.testedEnglish")}</p>}
     <p className="ask-context">{isolate(t("admin.ask.context", { area: areas[area], node: mark }), node.name)}</p>
     {fieldLabel && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), fieldLabel)}</p>}
     {modelState !== "ready" && <p role="status" className="ask-state" data-testid={modelState === "busy" ? "ask-busy" : "ask-down"}>
