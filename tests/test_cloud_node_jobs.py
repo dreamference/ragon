@@ -88,6 +88,7 @@ def node(tmp_path, platform="linux", runner=None, namespaces=None):
         {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"},
         ragon="C:/tools/ragon.exe" if platform == "win32" else "ragon",
         exists=lambda path: True,
+        which=lambda tool: f"/bin/{tool}",
         windows_verified=True,
     )
     return (

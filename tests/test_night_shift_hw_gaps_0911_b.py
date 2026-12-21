@@ -35,6 +35,7 @@ def test_executable_on_windows_prefers_exe_then_cmd(tmp_path: Path, monkeypatch)
     assert NightShiftIndex.executable() == str(tmp_path / "bin" / "ragon-code.exe")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="NTFS has no exec bit to test")
 def test_executable_off_windows_ignores_exe_and_needs_the_exec_bit(
     tmp_path: Path, monkeypatch
 ) -> None:

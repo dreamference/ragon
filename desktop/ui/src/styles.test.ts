@@ -122,4 +122,8 @@ describe("the look", () => {
     expect(css).toMatch(/font-family: "Atkinson Hyperlegible";[^}]*font-weight: 700;/);
     expect(cleanAppearance({ fontUi: READABLE_FONT }).fontUi).toBe(READABLE_FONT);
   });
+  it("lays the Settings navigation out as a column and keeps the chat pane out of a second row (#80)", () => {
+    expect(rules).toMatch(/\.settings-view \.settings-sidebar \{[^}]*flex-direction: column;/);
+    expect(rules).toMatch(/\.work:has\(> \.page\) > \.thread-pane \{ display: none; \}/);
+  });
 });

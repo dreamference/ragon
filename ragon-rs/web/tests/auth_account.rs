@@ -51,11 +51,7 @@ async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, axum
 }
 
 async fn cookie(server: &Arc<Server>) -> String {
-    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST);
-    let (status, headers, _) = call(server, login.body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
+    format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 fn get(path: &str, cookie: &str) -> Request<Body> {
@@ -205,8 +201,8 @@ async fn a_password_sign_in_names_the_browser_or_the_proxys_client() {
         (Some(phone), Some("203.0.113.9"), "x-ragon-peer: 192.168.1.30"),
         (Some(front), None, "x-ragon-peer: 127.0.0.1"),
         (Some(front), Some("198.51.100.1, 203.0.113.9"), "x-ragon-peer: 203.0.113.9"),
-        (Some(front), Some("nonsense"), "x-ragon-peer: unknown"),
-        (None, None, "x-ragon-peer: unknown"),
+        (Some(front), Some("nonsense"), ""),
+        (None, None, ""),
     ] {
         let mut request = Request::builder()
             .method("POST")
@@ -222,7 +218,15 @@ async fn a_password_sign_in_names_the_browser_or_the_proxys_client() {
         if let Some(address) = peer {
             request.extensions_mut().insert(axum::extract::ConnectInfo(address));
         }
-        call(&server, request).await;
+        let (status, _, _) = call(&server, request).await;
+        if named.is_empty() {
+            // A client the node cannot name is passed on as `unknown` for the accounts service to
+            // count and refuse.
+            assert_eq!(status, StatusCode::CREATED);
+            let sent = seen.lock().unwrap().pop().unwrap().to_ascii_lowercase();
+            assert!(sent.contains("x-ragon-peer: unknown"), "{sent}");
+            continue;
+        }
         let sent = seen.lock().unwrap().pop().unwrap().to_ascii_lowercase();
         assert!(sent.starts_with("post /oauth/token") && sent.contains(named), "{sent}");
     }
@@ -235,6 +239,7 @@ async fn every_password_and_device_code_route_names_the_browser_and_keeps_retry_
     let scratch = scratch("limited");
     let (url, seen) = stand_in_answering("400 Bad Request", "retry-after: 900\r\n", r#"{"error":"invalid_grant"}"#).await;
     let mut built = config(&scratch.0, Some(url.clone()));
+    built.public_names = vec!["overlay.test".into()];
     built.accounts_addr = url.trim_start_matches("http://").to_string();
     let server = Arc::new(Server::new(built).unwrap());
     let cookie = cookie(&server).await;
@@ -254,22 +259,49 @@ async fn every_password_and_device_code_route_names_the_browser_and_keeps_retry_
         let mut request = Request::builder()
             .method("POST")
             .uri(uri)
-            .header(header::HOST, HOST)
-            .header(header::ORIGIN, ORIGIN)
+            .header(header::HOST, "overlay.test")
+            .header(header::ORIGIN, "https://overlay.test")
             .header(header::COOKIE, &cookie)
             .header(header::AUTHORIZATION, "Bearer abc")
             .header(header::CONTENT_TYPE, "application/json")
-            .header("x-forwarded-for", "203.0.113.9")
+            .header("x-forwarded-for", "100.101.102.103")
             .body(Body::from(body))
             .unwrap();
         request.extensions_mut().insert(axum::extract::ConnectInfo(front));
         let (status, headers, _) = call(&server, request).await;
         let sent = seen.lock().unwrap().pop().unwrap_or_default().to_ascii_lowercase();
-        if !sent.contains("x-ragon-peer: 203.0.113.9") || headers.get(header::RETRY_AFTER).map(|value| value.as_bytes()) != Some(b"900") {
+        if !sent.contains("x-ragon-peer: 100.101.102.103") || headers.get(header::RETRY_AFTER).map(|value| value.as_bytes()) != Some(b"900") {
             wrong.push(format!("{uri} {status} peer={} retry={:?}", sent.lines().find(|line| line.starts_with("x-ragon-peer")).unwrap_or("none"), headers.get(header::RETRY_AFTER)));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Audit row 8: a reset account's sign-in from the Account page carries its replacement password
+/// through the adapter to the accounts service, which refuses the grant without it.
+#[tokio::test]
+async fn the_account_token_route_forwards_the_replacement_password_of_a_reset_account() {
+    let scratch = scratch("replacement");
+    let (url, seen) = stand_in_answering("200 OK", "", r#"{"access_token":"at"}"#).await;
+    let mut built = config(&scratch.0, Some(url.clone()));
+    built.accounts_addr = url.trim_start_matches("http://").to_string();
+    let server = Arc::new(Server::new(built).unwrap());
+    let cookie = cookie(&server).await;
+    let grant = r#"{"grant_type":"password","username":"t-alice","password":"one-time","new_password":"brand-new-pw-3"}"#;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/admin/v1/account/token")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(grant))
+        .unwrap();
+    let (status, _, _) = call(&server, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = seen.lock().unwrap().pop().unwrap();
+    assert!(sent.starts_with("POST /oauth/token"), "{sent}");
+    assert!(sent.contains("new_password=brand-new-pw-3") && sent.contains("password=one-time"), "{sent}");
 }
 
 #[tokio::test]

@@ -331,6 +331,12 @@ impl PromptSource for MessagePrompts<'_> {
         is_work_folder(self.root, Path::new(cwd))
     }
 
+    fn project_root(&self, path: &str) -> Option<bool> {
+        let codex_home = self.codex_home();
+        let account = crate::project_folders::account_segment(&crate::auth::state_dir(codex_home), codex_home);
+        Some(crate::project_folders::own_folder(codex_home, &account, path).is_some())
+    }
+
     fn repo_checkout(&self, cwd: &str) -> Option<bool> {
         crate::chat_repos::repo_checkout(self.codex_home(), Path::new(cwd))
     }
@@ -401,6 +407,12 @@ impl PromptSource for TabPrompts<'_> {
 
     fn work_folder(&self, cwd: &str) -> bool {
         self.inner.work_folder(cwd)
+    }
+
+    fn project_root(&self, path: &str) -> Option<bool> {
+        let Some(server) = self.server else { return self.inner.project_root(path) };
+        let account = crate::project_folders::account_segment(&server.config.state_dir, &server.config.codex_home);
+        Some(crate::project_folders::own_folder(&server.config.codex_home, &account, path).is_some())
     }
 
     fn workspace_sandbox(&self, thread_id: &str) -> crate::policy::WorkspaceSandbox {

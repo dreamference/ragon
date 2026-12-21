@@ -85,6 +85,10 @@ from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.refresh_rotation import RefreshRotation
 
+WEB_SURFACE: Final[str] = "web"
+PASSWORD_SURFACE: Final[str] = "x-ragon-password-surface"
+BROWSER_HOME: Final[str] = "browser_home"
+RETRY_AFTER: Final[str] = "Retry-After"
 GRANT_PASSWORD: Final[str] = "password"
 GRANT_REFRESH: Final[str] = "refresh_token"
 JSON_TYPE: Final[str] = "application/json"
@@ -212,6 +216,7 @@ class AccountsOauth:
                 (GET,),
                 lambda _h, _b: (200, {}, self.discovery()),
             ),
+            "/oauth/browser/session": ((POST, DELETE), self.browser_session),
             "/oauth/token": ((POST,), self.token),
             AUTHORIZE_PATH: ((GET,), lambda headers, _b: self.authorize_redirect(headers)),
             AUTHORIZE_PATH + "/info": ((GET,), lambda headers, _b: self.authorize_info(headers)),
@@ -462,6 +467,11 @@ class AccountsOauth:
             fields.setdefault("client_secret", basic[1])
         grant = fields.get("grant_type")
         source = headers.get(":source", LOCAL_SOURCE)
+        if grant == GRANT_PASSWORD and PASSWORD_SURFACE in headers:
+            # This mark can only restrict a grant. The relay supplies it from its connection.
+            fields["surface"] = "web"
+            if headers[PASSWORD_SURFACE] != WEB_SURFACE:
+                source = "unknown"
         if grant == GRANT_PASSWORD and self.is_true(fields.get("create")):
             refused = self.first_account_refused(headers)
             if refused is not None:
@@ -486,6 +496,16 @@ class AccountsOauth:
             return None
         return [str(value) for value in values]
 
+    def browser_session(self, headers: dict[str, str], _body: bytes) -> Answer:
+        """Checks only the web device cookie, returning no OAuth credentials."""
+        cookie = self.credential(headers)
+        account = (
+            self.store.browser_account(cookie, revoke=headers.get(":method") == DELETE)
+            if cookie
+            else None
+        )
+        return (200, {}, {"user_id": account}) if account else self.unauthorized()
+
     def password_grant(self, fields: dict[str, Any], source: str = LOCAL_SOURCE) -> Answer:
         """Signs in with a username and password (possibly empty); `create` makes the account."""
         values = self.text_fields(fields, "username", "password", "client_id")
@@ -494,33 +514,86 @@ class AccountsOauth:
                 400, "invalid_request", "username, password and a valid client_id are required."
             )
         username, password, client_id = values
+        browser_or_desktop = client_id == RESERVED_CLIENT or fields.get("surface") in (
+            "desktop",
+            "web",
+        )
+        answer = self._password_session(
+            fields, source, username, password, client_id, browser_or_desktop
+        )
+        if browser_or_desktop:
+            status, headers, result = answer
+            outcome = "ok" if status == HTTPStatus.OK else result.get("error", "refused")
+            self.store.audit(
+                "signin", username, "web", "rate-limited" if RETRY_AFTER in headers else outcome
+            )
+        return answer
+
+    def _password_session(
+        self,
+        fields: dict[str, Any],
+        source: str,
+        username: str,
+        password: str,
+        client_id: str,
+        browser_or_desktop: bool,
+    ) -> Answer:
+        """Applies account policy before issuing a session for this client."""
         machine = str(fields.get("machine") or "")
         if self.is_true(fields.get("create")):
             refused = self.create_for_grant(source, username, password)
             if refused is not None:
                 return refused
-        user, wait = self.limits.sign_in(source, username, password)
+        if browser_or_desktop:
+            user, wait = self.store.browser_password(username, password, source)
+        else:
+            user, wait = self.limits.sign_in(source, username, password)
         if user is None or Enforcement.password_refused(self.store, user, client_id):
             said = SIGNIN_FAILED if user is None else USE_COMPANY
             refusal = self.oauth_error(400, "invalid_grant", said)
             return self.limits.after(refusal, wait) if wait else refusal
+        enrolling = client_id == RESERVED_CLIENT and BROWSER_HOME in fields
+        if enrolling and (
+            not password
+            or fields[BROWSER_HOME] != user["user_id"]
+            or self.is_true(fields.get("create"))
+        ):
+            return self.oauth_error(HTTPStatus.FORBIDDEN, "wrong_account", SIGNIN_FAILED)
         if user["must_change"]:
-            new_password = fields.get("new_password")
-            if not isinstance(new_password, str):
-                return (
-                    400,
-                    {},
-                    {
-                        "error": "password_change_required",
-                        "error_description": "Choose a new password to sign in.",
-                    },
-                )
-            try:
-                self.store.set_password(user["username"], new_password)
-            except AccountsError as error:
-                return self.oauth_error(400, "invalid_request", str(error))
-            user = {**user, "must_change": False}
+            changed = self.change_required(user, fields.get("new_password"))
+            if isinstance(changed, tuple):
+                return changed
+            user = changed
+        if enrolling:
+            refresh, sid = self.store.open_session(username, client_id, "Browser")
+            tokens = self.token_set(user, client_id, "Browser", sid, refresh)
+            tokens["browser_cookie"] = self.store.remember_browser(sid, user["user_id"])
+            return 200, {}, tokens
         return 200, {}, self.new_session(user, client_id, machine)
+
+    def change_required(
+        self, user: dict[str, Any], new_password: object
+    ) -> "Answer | dict[str, Any]":
+        """The new-password step of a must-change account (reset, below policy or empty password).
+
+        Returns:
+            The 400 `password_change_required` answer while no `new_password` came, an error answer
+            when it is refused, else the user with the flag cleared.
+        """
+        if not isinstance(new_password, str):
+            return (
+                400,
+                {},
+                {
+                    "error": "password_change_required",
+                    "error_description": "Choose a new password to sign in.",
+                },
+            )
+        try:
+            self.store.set_password(user["username"], new_password)
+        except AccountsError as error:
+            return self.oauth_error(400, "invalid_request", str(error))
+        return {**user, "must_change": False}
 
     def create_for_grant(self, source: str, username: str, password: str) -> Answer | None:
         """The account a password grant with `create` makes first; None once it exists."""
@@ -930,6 +1003,7 @@ class AccountsOauth:
             # This service is the accounts gate: a caller of /setup is always on a node with accounts.
             # `local` only says the caller is the node's own loopback, whatever the accounts state.
             "accounts": True,
+            "password_login": True,
             "local": self.is_local(headers),
             "node": self.store.primary_name,
             # The desktop and the terminal show the company choice only when it can be started.
@@ -1166,7 +1240,7 @@ class AccountsOauth:
         if not self.step_up.has_credential(user["username"]):
             return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
         if (
-            self.store.verify_password(user["username"], current, client="ragon", keep_empty=True)
+            self.store.verify_password(user["username"], current, client="ragon", may_set=True)
             is None
         ):
             return self.api_error(403, "invalid_password", "The current password is wrong.")

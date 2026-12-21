@@ -6,14 +6,17 @@
 //!   second Linux user on the node, whose server cannot also take 3100 (a Signal bridge of their
 //!   own answers through it, specs/DREAMFERENCE_RAGON_SIGNAL.md §18).
 //! - `status`: whether it answers, where, and how many devices are paired.
-//! - `open [--no-browser | --print-url]`: signs this machine's browser in with a one-time link;
-//!   `--print-url` prints the link alone, for the desktop app's Ask window.
-//! - `pair`: an eight-digit code for another device, for ten minutes, and in a terminal its QR
-//!   code (the Devices page, `/devices`, shows the same).
-//! - `devices`, `revoke <device>`: paired devices (browsers and sync agents), and ending one;
+//! - `open [--no-browser | --print-url]`: opens the page in this machine's browser, which then
+//!   signs in with the account's username and password; `--print-url` prints the address alone,
+//!   for the desktop app's Ask window.
+//! - `pair`: says that pairing was replaced by sign-in; with the sync hub on, an eight-digit code
+//!   for another computer's sync agent, for ten minutes.
+//! - `devices`, `revoke <device>`: paired devices (sync agents, Signal bridges, and browsers
+//!   paired before sign-in, which open nothing now), and ending one;
 //!   `devices --scope <device> watch|control` narrows a device to watching other devices' threads,
 //!   or gives it control again (specs/DREAMFERENCE_RAGON_SYNC.md §5.1).
-//! - `owner-pairing register … | remove …`: automations hop credentials for a paired fleet node.
+//! - `owner-pairing issue … | register … | remove …`: automations hop credentials for a paired
+//!   fleet node (`issue` on the member writes one, `register` on the primary stores it).
 //! - `ask [--port N] <question>`: one Ask thread through the running server, for scripts and the
 //!   egress audit (ask_client.rs).
 //!
@@ -23,7 +26,6 @@
 //! whose `node-advertise.json` says the node shares its web UI, and the server makes the node's
 //! certificate itself (node_tls.rs): a Windows node has no gate that would.
 
-use std::io::IsTerminal;
 use std::io::Read;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -38,7 +40,6 @@ use serde_json::json;
 use crate::app_server;
 use crate::app_server::Launch;
 use crate::auth;
-use crate::qr;
 use crate::server;
 use crate::server::Config;
 use crate::server::DEFAULT_PORT;
@@ -46,7 +47,7 @@ use crate::server::Server;
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <issue|register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -123,6 +124,18 @@ pub fn lan_refusal(windows: bool) -> &'static str {
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
+}
+
+/// The `ragon-admin` the "Phone on the overlay" button runs, found where the installer put it (the
+/// symlink, the venv, a macOS Application Support venv, beside the launcher). None when this is not
+/// a remote-access peer or no `ragon-admin` exists (a Windows node has none): the button is then not
+/// offered, instead of answering 502 on every click.
+pub fn phone_admin_for(home: &Path, launcher: &Path, remote_peer: bool) -> Option<PathBuf> {
+    if !remote_peer || cfg!(windows) {
+        return None;
+    }
+    let admin = crate::admin::runtime::resolve_admin_executable(home, launcher);
+    admin.is_file().then_some(admin)
 }
 
 /// This node's name in the remote-access overlay (`~/.config/dreamference/remote/remote.json`,
@@ -254,6 +267,40 @@ pub fn lan_names() -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// This machine's IPv6 addresses a device on the LAN may reach it by: what `ragon sync` puts in
+/// `Host` and `Origin` as `[addr]:port` when its node resolved to IPv6. Kept out of `lan_names()`,
+/// which the pages show and sort as names to type; the server's Host check adds these.
+pub fn lan_ipv6_names() -> Vec<String> {
+    let mut names = Vec::new();
+    #[cfg(unix)]
+    unsafe {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut list) == 0 {
+            let mut entry = list;
+            while !entry.is_null() {
+                let address = (*entry).ifa_addr;
+                if !address.is_null() && i32::from((*address).sa_family) == libc::AF_INET6 {
+                    let v6 = &*(address as *const libc::sockaddr_in6);
+                    if let Some(name) = lan_ipv6(std::net::Ipv6Addr::from(v6.sin6_addr.s6_addr)) {
+                        names.push(name);
+                    }
+                }
+                entry = (*entry).ifa_next;
+            }
+            libc::freeifaddrs(list);
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// An IPv6 interface address as a Host name (lower-case, no zone), or None for loopback,
+/// unspecified and multicast.
+fn lan_ipv6(ip: std::net::Ipv6Addr) -> Option<String> {
+    (!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()).then(|| ip.to_string())
 }
 
 /// A machine's host name as one LAN label: a trailing `.` and `.local` are cut; an empty, loopback,
@@ -636,9 +683,11 @@ fn unexpected_argument(args: &[String]) -> Option<String> {
 }
 
 fn owner_pairing_command(args: &[&str], environment: &Environment) -> i32 {
-    const USAGE: &str = "Usage: ragon web owner-pairing register <owner> <node-id> <https-url> <device-cookie-file> <ca-pem-file> [account-id]\n       ragon web owner-pairing remove <owner>\nThe 0600 cookie file contains a dedicated member credential as ragon_device=<value>.";
+    const USAGE: &str = "Usage: ragon web owner-pairing issue <name> <device-cookie-file>\n       ragon web owner-pairing register <owner> <node-id> <https-url> <device-cookie-file> <ca-pem-file> [account-id]\n       ragon web owner-pairing remove <owner>\nThe 0600 cookie file contains a dedicated member credential as ragon_device=<value>.";
     let state = environment.state_dir();
     let result = match args {
+        // On the member: a hop credential for the primary, written to a new 0600 file, never shown.
+        ["issue", name, cookie_file] => return issue_owner_hop(&state, name, Path::new(cookie_file)),
         ["register", owner, node_id, url, cookie_file, ca_file, account_id @ ..]
             if account_id.len() <= 1 =>
         {
@@ -675,6 +724,45 @@ fn owner_pairing_command(args: &[&str], environment: &Environment) -> i32 {
     0
 }
 
+/// `ragon web owner-pairing issue <name> <file>` on a member: a [`auth::DeviceKind::Node`]
+/// credential that opens this node's `/api/automations` and nothing else, written as
+/// `ragon_device=<token>` to a file that must not exist yet (mode 0600), for the primary's
+/// `owner-pairing register`. The token is never printed; `ragon web revoke <name>` ends it.
+fn issue_owner_hop(state: &Path, name: &str, cookie_file: &Path) -> i32 {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(cookie_file) {
+        Ok(file) => file,
+        Err(err) => {
+            eprintln!("Could not create {}: {err}", cookie_file.display());
+            return 1;
+        }
+    };
+    let written = auth::add_device_of(state, name, auth::DeviceKind::Node).and_then(|(id, token)| {
+        file.write_all(format!("{}={token}\n", auth::DEVICE_COOKIE).as_bytes()).and_then(|()| file.sync_all())?;
+        Ok(id)
+    });
+    match written {
+        Ok(_) => {
+            println!(
+                "Wrote an automations hop credential for {name} to {}. Copy it to the primary and run `ragon web owner-pairing register` there; `ragon web revoke {name}` ends it.",
+                cookie_file.display()
+            );
+            0
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(cookie_file);
+            eprintln!("Could not issue the automations hop credential: {err}");
+            1
+        }
+    }
+}
+
 pub async fn run_cli(args: &[String], environment: Environment) -> i32 {
     let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
     run_cli_with_runner_gate(args, environment, gate).await
@@ -691,6 +779,13 @@ pub async fn run_cli_with_runner_gate(
     }
     let state = environment.state_dir();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // On a secondary the web UI is the primary's (primary_only.rs): opening, pairing and the status
+    // point there instead of at this node's own server, which only sends browsers on.
+    if matches!(words.first().copied(), Some("open" | "pair" | "status"))
+        && let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home)
+    {
+        return on_secondary(words[0], &primary, words.contains(&"--no-browser") || words.contains(&"--print-url"));
+    }
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
         Some("start") => start(&args[1..], &environment),
@@ -756,7 +851,7 @@ pub async fn prepare_accounts_forward(
 /// The accounts address and Account page URL `serve` uses, with the forwarder started when one is
 /// wanted (a Windows node serving the LAN, accounts_forward.rs). Only a forwarder that is ready
 /// (see [`prepare_accounts_forward`]) and listening counts as started; otherwise sign-in with an
-/// account is off and fails closed, and browsers sign in by pairing or the one-time link only.
+/// account is off and fails closed, and no browser can sign in.
 pub async fn start_sign_in(
     home: &Path,
     codex_home: &Path,
@@ -907,10 +1002,45 @@ async fn wait_for<S, F: std::future::Future<Output = ()>>(signal: Option<S>, rec
     }
 }
 
+/// `[::]:port` for IPv6 clients alone (`IPV6_V6ONLY`), so it never takes the IPv4 listener's port.
+fn bind_ipv6_only(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v6()?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let on: libc::c_int = 1;
+        // SAFETY: a valid socket descriptor and an int option of the size given.
+        let set = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_IPV6,
+                libc::IPV6_V6ONLY,
+                (&on as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if set != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)))?;
+    socket.listen(1024)
+}
+
 /// The listeners a server binds: loopback alone, or every interface on an advertised node.
 pub async fn bind(port: u16, lan: bool) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     if lan {
-        return Ok(vec![tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?]);
+        let v4 = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?;
+        let port = v4.local_addr()?.port();
+        let mut listeners = vec![v4];
+        // A device that resolved this node to an IPv6 address (`ragon sync`, a browser) connects
+        // to `[addr]:port`: serve the IPv6 interfaces too, where the machine has them.
+        if let Ok(v6) = bind_ipv6_only(port) {
+            listeners.push(v6);
+        }
+        return Ok(listeners);
     }
     let mut listeners = vec![tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?];
     // Browsers may resolve `localhost` to ::1 first; serve it too where the machine has IPv6.
@@ -956,6 +1086,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let forward_wanted = crate::accounts_forward::wanted(cfg!(windows), lan);
     let (accounts_addr, accounts_url) =
         start_sign_in(&environment.home, &environment.codex_home, forward_wanted, &accounts_addr, std::env::var("RAGON_ACCOUNTS_URL").ok()).await;
+    // A secondary serves no page (primary_only.rs): browsers are sent to the primary's, and only the
+    // automations API the primary dispatches work through stays (credential required, as before).
+    // The accounts forwarder above stays too (a Windows node's gate signs in through it), and so do
+    // the scheduler and the server record.
+    let secondary = match crate::primary_only::role(&environment.home) {
+        crate::primary_only::Role::Secondary(primary) => Some(primary),
+        _ => None,
+    };
     let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
@@ -968,7 +1106,12 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         public_names: ragon_airgapped::user_config_file()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| crate::telegram_app::front_authorities(&text))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into_iter()
+            // The internet page's names (PUBLIC_WEB PW3, PW-22), so the shared router answers to them behind
+            // the public sign-in (`public_front`).
+            .chain(crate::public_wiring::page_names(&environment.home))
+            .collect(),
         socket: app_server::socket_for(&environment.codex_home, &environment.home, &state),
         launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: app_server_log(&state, node_dir.is_some()) },
         images_dir: node_dir
@@ -979,7 +1122,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         accounts_addr,
         user_config: ragon_airgapped::user_config_file(),
         forge_url: None,
-        phone_admin: overlay_name(&environment.home).map(|_| environment.home.join(".local/bin/ragon-admin")),
+        phone_admin: phone_admin_for(&environment.home, &environment.ragon, overlay_name(&environment.home).is_some()),
         monitor: Some(environment.home.join(".local/bin/ragon-node-monitor")),
         #[cfg(target_os = "linux")]
         monitor_store: Some(environment.home.join(ragon_node_monitor::store::DB_PATH)),
@@ -1021,7 +1164,13 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         &server_file(&state),
         &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
     );
-    eprintln!("Ragon web server on {}", urls.join(", "));
+    if let Some(primary) = &secondary {
+        let id = primary.clone();
+        let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
+        eprintln!("{}", crate::primary_only::secondary_line(primary, page.as_ref()));
+    } else {
+        eprintln!("Ragon web server on {}", urls.join(", "));
+    }
     if !https_urls.is_empty() {
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
@@ -1048,16 +1197,27 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
-    let public = match crate::public_wiring::start(
-        &environment.home,
-        std::sync::Arc::new(server::public_airgap_on),
-    )
-    .await
-    {
-        Ok(running) => running,
-        Err(reason) => {
-            eprintln!("The public page is not served: {reason}");
-            None
+    // Never on a secondary: the public page is a page too.
+    let public = if secondary.is_some() {
+        None
+    } else {
+        // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
+        let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
+            eprintln!("The public sign-in is not served: {reason}");
+            crate::public_wiring::Front::deny()
+        });
+        match crate::public_wiring::start(
+            &environment.home,
+            std::sync::Arc::new(server::public_airgap_on),
+            front,
+        )
+        .await
+        {
+            Ok(running) => running,
+            Err(reason) => {
+                eprintln!("The public page is not served: {reason}");
+                None
+            }
         }
     };
     if let Some(running) = &public {
@@ -1082,7 +1242,10 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = server::serve_with(server, listeners, tls, shutdown).await;
+    let result = match secondary {
+        Some(primary) => crate::primary_only::serve(listeners, tls, primary, Some(server), shutdown).await,
+        None => server::serve_with(server, listeners, tls, shutdown).await,
+    };
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {
@@ -1183,7 +1346,7 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         return 1;
     }
     println!(
-        "Ragon web server started on http://127.0.0.1:{port}/{}. Sign this machine in with `ragon web open`.",
+        "Ragon web server started on http://127.0.0.1:{port}/{}. Open it with `ragon web open` and sign in with your Ragon username and password.",
         if lan { ", and on the LAN" } else { "" }
     );
     0
@@ -1209,18 +1372,18 @@ fn status(state: &Path) -> i32 {
     }
 }
 
-/// A one-time sign-in link to the running server, or the reason there is none.
+/// The running server's page on this machine, or the reason there is none. It carries no code and
+/// signs nothing in: the page asks for the account's username and password like any other visit.
 fn login_url(state: &Path) -> Result<String, String> {
     let port = running_port(state);
     if probe(state, port).is_none() {
         return Err("The Ragon web server is not running: start it with `ragon web start`.".to_string());
     }
-    let code = auth::issue_login_code(state).map_err(|err| format!("Could not write a sign-in code: {err}"))?;
-    Ok(format!("http://127.0.0.1:{port}/login?code={code}"))
+    Ok(format!("http://127.0.0.1:{port}/"))
 }
 
-/// `ragon web open --print-url`: the link alone on stdout, for a program that loads it itself (the
-/// desktop app's Ask window). The code is written by the caller's own process, as for `open`.
+/// `ragon web open --print-url`: the page's address alone on stdout, for a program that loads it
+/// itself (the desktop app's Ask window), which then signs in on the page.
 fn print_login_url(state: &Path) -> i32 {
     match login_url(state) {
         Ok(url) => {
@@ -1234,6 +1397,27 @@ fn print_login_url(state: &Path) -> i32 {
     }
 }
 
+/// `open`, `pair` and `status` on a secondary: the primary's page, found by its id now. `open`
+/// opens it in this machine's browser (or prints it with `--no-browser` / `--print-url`); there is
+/// no one-time link, since this node keeps no sign-in for the primary's page.
+fn on_secondary(command: &str, primary: &str, print_only: bool) -> i32 {
+    let page = crate::primary_only::find(primary);
+    let line = crate::primary_only::secondary_line(primary, page.as_ref());
+    let Some(page) = page else {
+        eprintln!("{line}");
+        return 1;
+    };
+    let url = format!("{}/", page.url);
+    match command {
+        "open" if print_only => println!("{url}"),
+        "open" if open_browser(&url) => println!("Opened the primary's web UI in your browser: {url}"),
+        "open" => println!("{line}"),
+        "pair" => println!("{line} Pair devices there: {url}pair"),
+        _ => println!("{line}"),
+    }
+    0
+}
+
 fn open(state: &Path, no_browser: bool) -> i32 {
     let url = match login_url(state) {
         Ok(url) => url,
@@ -1243,14 +1427,20 @@ fn open(state: &Path, no_browser: bool) -> i32 {
         }
     };
     if no_browser || !open_browser(&url) {
-        println!("Open this link once, within two minutes: {url}");
+        println!("Open {url} and sign in with your Ragon username and password.");
     } else {
-        println!("Opened Ragon in your browser.");
+        println!("Opened Ragon in your browser: sign in with your Ragon username and password.");
     }
     0
 }
 
+/// `ragon web pair`: a browser or a phone no longer pairs (it signs in with the account's username
+/// and password); the code is only for another computer's sync agent, when the hub is on.
 fn pair(state: &Path) -> i32 {
+    println!("{}", crate::server::PAIRING_REPLACED);
+    if !crate::sync_store::enabled(state.parent().unwrap_or(state)) {
+        return 0;
+    }
     let code = match auth::issue_pairing_code(state) {
         Ok(code) => code,
         Err(err) => {
@@ -1258,42 +1448,9 @@ fn pair(state: &Path) -> i32 {
             return 1;
         }
     };
-    let mut urls: Vec<String> = std::fs::read_to_string(server_file(state))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.get("urls").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|url| !url.contains("127.0.0.1"))
-        .map(|url| format!("{url}pair"))
-        .collect();
-    // The address a phone most likely reaches first (qr.rs), and its code in the terminal.
-    urls.sort_by_key(|url| qr::reachability(url_host(url).unwrap_or_default()));
-    println!("Pairing code: {} {}", &code[..4], &code[4..]);
+    println!("For another computer's sync agent, run `ragon sync enable` there and type this code: {} {}", &code[..4], &code[4..]);
     println!("It works once, for ten minutes.");
-    if urls.is_empty() {
-        println!("This server is on loopback only, so no other device can reach it; on an advertised node, `ragon web start --lan` serves the LAN.");
-        return 0;
-    }
-    println!("On the other device, open {} and type the code.", urls.join(" or "));
-    if crate::sync_store::enabled(state.parent().unwrap_or(state)) {
-        println!("For another computer's sync agent, run `ragon sync enable` there and type the code.");
-    }
-    if std::io::stdout().is_terminal()
-        && let Some(drawn) = qr::terminal(&format!("{}?code={code}", urls[0]))
-    {
-        println!("Or scan this with it ({}):\n{drawn}", url_host(&urls[0]).unwrap_or_default());
-    }
     0
-}
-
-/// The host of an `http://host:port/…` link, without brackets.
-fn url_host(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
-    let authority = rest.split('/').next()?;
-    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
-    Some(host.trim_start_matches('[').trim_end_matches(']'))
 }
 
 async fn ask_command(args: &[String], state: &Path) -> i32 {
@@ -1333,11 +1490,16 @@ async fn ask_command(args: &[String], state: &Path) -> i32 {
 fn devices(state: &Path) -> i32 {
     let devices = auth::load_devices(state);
     if devices.is_empty() {
-        println!("No paired devices. Pair one with `ragon web pair`.");
+        println!("No paired devices.");
         return 0;
     }
     for device in devices {
-        let kind = if device.kind == auth::DeviceKind::Sync { "sync agent, " } else { "" };
+        let kind = match device.kind {
+            auth::DeviceKind::Sync => "sync agent, ",
+            auth::DeviceKind::Node => "automations hop, ",
+            auth::DeviceKind::Bridge => "phone bridge, ",
+            auth::DeviceKind::Browser => "",
+        };
         println!(
             "{}  {}  {kind}{}, paired {}, last used {}",
             device.id,
@@ -1403,6 +1565,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_phone_button_runs_the_ragon_admin_the_installer_put_there_or_is_not_offered() {
+        let home = scratch("phone-admin");
+        let launcher = home.join("ragon");
+        // No ragon-admin anywhere: the button is not offered (it would answer 502).
+        assert_eq!(phone_admin_for(&home, &launcher, true), None);
+        // A venv install without the ~/.local/bin symlink (a macOS or hand-made venv).
+        let venv = home.join(".local/share/dreamference/venv/bin");
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::write(venv.join("ragon-admin"), "#!/bin/sh\n").unwrap();
+        assert_eq!(phone_admin_for(&home, &launcher, true), Some(venv.join("ragon-admin")));
+        // Not a remote-access peer: never offered.
+        assert_eq!(phone_admin_for(&home, &launcher, false), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ipv6_lan_addresses_are_host_names_but_loopback_and_multicast_are_not() {
+        let v6 = |text: &str| lan_ipv6(text.parse().unwrap());
+        assert_eq!(v6("fd00::5"), Some("fd00::5".to_string()));
+        assert_eq!(v6("fe80::1"), Some("fe80::1".to_string()));
+        assert_eq!(v6("::1"), None);
+        assert_eq!(v6("::"), None);
+        assert_eq!(v6("ff02::fb"), None);
+        // A sync client's Host for an IPv6 node is accepted once the server knows the address.
+        let lan = vec!["fd00::5".to_string()];
+        assert!(crate::auth::Addresses::new(3100, &lan).hosts.contains("[fd00::5]:3100"));
     }
 
     #[test]
@@ -1612,6 +1804,27 @@ mod tests {
         for listener in bind(0, false).await.unwrap() {
             assert!(listener.local_addr().unwrap().ip().is_loopback(), "{:?}", listener.local_addr());
         }
+    }
+
+    #[tokio::test]
+    async fn a_lan_server_is_reachable_over_ipv6_as_well_as_ipv4() {
+        let listeners = bind(0, true).await.unwrap();
+        let v4 = listeners.iter().find(|l| l.local_addr().unwrap().is_ipv4()).expect("an IPv4 listener");
+        let port = v4.local_addr().unwrap().port();
+        // Without an IPv6 stack in the sandbox there is nothing to prove.
+        if std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_err() {
+            return;
+        }
+        let v6 = listeners.iter().find(|l| l.local_addr().unwrap().is_ipv6()).expect("an IPv6 LAN listener");
+        assert_eq!(v6.local_addr().unwrap().port(), port);
+        // A client of the machine's IPv6 address reaches it.
+        let connect = tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port));
+        let (accepted, connected) = tokio::join!(v6.accept(), connect);
+        assert!(accepted.is_ok() && connected.is_ok());
+        // IPv4 clients still reach the IPv4 listener.
+        let connect = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+        let (accepted, connected) = tokio::join!(v4.accept(), connect);
+        assert!(accepted.is_ok() && connected.is_ok());
     }
 
     #[test]
@@ -1889,7 +2102,7 @@ for line in sys.stdin:
         // `/api/automations`) can be queried while repair is still gated.
         let login_code = auth::issue_login_code(&codex_home.join("web")).unwrap();
         let login_req = format!(
-            "GET /login?code={login_code} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            "GET /login?code={login_code}&bridge=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
         );
         let mut login_stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         login_stream.write_all(login_req.as_bytes()).await.unwrap();

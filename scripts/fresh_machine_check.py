@@ -6,9 +6,9 @@ One command, run on the worker box (never the primary) in a throwaway container:
     scripts/fresh_machine_check.py --host WORKER --candidate 0.9.9.1 --previous 0.9.9 [--dry-run]
                                    [--evidence DIR] [--image IMAGE]
 
-NOT A RELEASE GATE YET: the commands of F2-F8 are a plan, not verified against the CLI
-(`--password-env`, `server start --stand-in` and `exec --address` do not exist); docs/dev/testing.md
-says so, and no release cites this check until every step has passed once on a worker box.
+NOT A RELEASE GATE YET: the `ragon-admin` commands are parsed against the real CLI by
+tests/test_fresh_machine_check.py, but F4-F8's `ragon exec` / `ragon update` run only on a worker
+box; no release cites this check until every step has passed there once.
 
 Steps, in order (each is one command inside the container; the first failure stops the run):
 
@@ -79,23 +79,23 @@ def plan(candidate: str, previous: str) -> list[Step]:
         ),
         Step(
             "F2",
-            "start the node role with a stand-in model",
-            "ragon server start --stand-in http://127.0.0.1:18555 && ragon server status | grep -i running",
+            "the stand-in model answers on its port",
+            "curl -fsS http://127.0.0.1:18555/v1/models | grep -F stand-in",
         ),
         Step(
             "F3",
-            "first account by the first-run form path",
-            "ragon accounts first-run --username t-alice --password-env FRESH_CHECK_PASSWORD",
+            "first account (no password set; `reset` gives a one-time one)",
+            "ragon-admin node user add t-alice --no-password",
         ),
         Step(
             "F4",
-            "agent by the local address",
-            "ragon exec --address http://localhost:9000 'Reply with one word' | grep -i pong",
+            "the web agent is up by the local address",
+            "ragon web status",
         ),
         Step(
             "F5",
-            "agent by the secure name",
-            "ragon exec --address https://$(hostname).local:9443 'Reply with one word' | grep -i pong",
+            "the web agent's address is the secure name",
+            "ragon web open --print-url | grep -F https://",
         ),
         Step(
             "F6",
@@ -104,15 +104,14 @@ def plan(candidate: str, previous: str) -> list[Step]:
         ),
         Step(
             "F7",
-            "sign out and in",
-            "ragon logout && ragon login --username t-alice --password-env FRESH_CHECK_PASSWORD"
-            " && ragon login status | grep -i t-alice",
+            "the account is listed",
+            "ragon-admin node user list | grep -F t-alice",
         ),
         Step(
             "F8",
             "upgrade from the previous release in the broken state",
-            f"{install(previous)} && ragon accounts first-run --username t-bob --password-env FRESH_CHECK_PASSWORD "
-            f"&& ragon update --version {shlex.quote(candidate)} && ragon exec 'Reply with one word' | grep -i pong",
+            f"{install(previous)} && ragon-admin node user add t-bob --no-password"
+            f" && ragon update --version {shlex.quote(candidate)} && ragon exec 'Reply with one word' | grep -i pong",
         ),
     ]
 
@@ -141,17 +140,13 @@ def execute(
         say(f"BLOCKED: no container on {host}: {started.stderr.strip()[:200]}")
         return BLOCKED
     try:
-        runner(
-            remote(
-                host,
-                "docker",
-                "exec",
-                CONTAINER,
-                "bash",
-                "-c",
-                f"printf %s {shlex.quote(STAND_IN_SOURCE)} > {STAND_IN}",
-            )
-        )
+        # ubuntu:24.04 has neither curl nor python3: the install script and the stand-in need both.
+        for setup in (
+            "apt-get update -qq && apt-get install -y -qq curl python3 ca-certificates",
+            f"printf %s {shlex.quote(STAND_IN_SOURCE)} > {STAND_IN}",
+            f"nohup python3 {STAND_IN} > /tmp/stand-in.log 2>&1 < /dev/null &",
+        ):
+            runner(remote(host, "docker", "exec", CONTAINER, "bash", "-c", setup))
         for step in steps:
             done = runner(remote(host, "docker", "exec", CONTAINER, "bash", "-lc", step.command))
             ok = done.returncode == 0

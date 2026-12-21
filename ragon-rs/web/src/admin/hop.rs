@@ -250,6 +250,21 @@ mod tests {
 
     use super::*;
 
+    /// The hash of the signed request against hand-written canonical text and digests that the
+    /// Python member checks too (`tests/test_remote_admin_hop_wire.py`).
+    #[test]
+    fn inputs_hash_matches_the_shared_vectors() {
+        let file: Value = serde_json::from_str(include_str!("../../../tests/fixtures/hop_hash_vectors.json")).unwrap();
+        let vectors = file["vectors"].as_array().unwrap();
+        assert!(!vectors.is_empty());
+        for vector in vectors {
+            let action = vector["action"].as_str().unwrap();
+            let canonical_text = canonical(&json!({ "action": action, "inputs": vector["inputs"] }));
+            assert_eq!(canonical_text, vector["canonical"].as_str().unwrap());
+            assert_eq!(inputs_hash(action, &vector["inputs"]), vector["ih"].as_str().unwrap(), "{action}");
+        }
+    }
+
     struct Fake(AtomicU64);
     impl Clock for Fake {
         fn now(&self) -> u64 {

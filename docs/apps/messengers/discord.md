@@ -20,7 +20,7 @@ button shows while an answer is written, and approvals come as buttons.
 
 With `discord_web_url` under `[chat]` set to your HTTPS front for `ragon web`, `/app` and the
 repository notices carry an **Open** button that opens the chat in `ragon web`. Signing in there
-is the same as from any browser: `ragon web pair`, or a code confirmed from Signal or Matrix.
+is the same as from any browser: your Ragon username and password.
 
 `ragon chat status` lists the paired accounts, `ragon chat discord users` and
 `ragon chat discord remove <id>` manage them, and `ragon chat discord off` deletes the token and the

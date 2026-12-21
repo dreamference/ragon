@@ -144,4 +144,96 @@ mod tests {
             assert!(!hits[0].content.is_empty());
         }
     }
+    fn pairs(req: reqwest::RequestBuilder) -> (String, Vec<(String, String)>) {
+        let req = req.build().unwrap();
+        let q = req
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        (
+            format!("{}{}", req.url().host_str().unwrap(), req.url().path()),
+            q,
+        )
+    }
+    fn has(q: &[(String, String)], k: &str, v: &str) -> bool {
+        q.iter().any(|(a, b)| a == k && b == v)
+    }
+    #[test]
+    fn locale_defaults_to_en_us_for_auto_and_empty_and_passes_through_otherwise() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        for lang in ["", "auto", "all"] {
+            let mut query = test_query("fetch", 1);
+            query.language = lang.into();
+            let (_, q) = pairs(Reference::Mdn.request(&query, &ctx).unwrap().unwrap());
+            assert!(has(&q, "locale", "en-US"), "{lang:?}");
+        }
+        let mut query = test_query("fetch", 1);
+        query.language = "de".into();
+        let (url, q) = pairs(Reference::Learn.request(&query, &ctx).unwrap().unwrap());
+        assert_eq!(url, "learn.microsoft.com/api/search");
+        assert!(has(&q, "locale", "de") && has(&q, "search", "fetch"));
+    }
+    #[test]
+    fn learn_skips_ten_per_page_and_page_zero_clamps_to_the_first() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        for (page, skip) in [(0, "0"), (1, "0"), (2, "10"), (5, "40")] {
+            let (_, q) = pairs(
+                Reference::Learn
+                    .request(&test_query("x", page), &ctx)
+                    .unwrap()
+                    .unwrap(),
+            );
+            assert!(
+                has(&q, "$skip", skip) && has(&q, "$top", "10"),
+                "page {page}"
+            );
+        }
+        let (url, q) = pairs(
+            Reference::SourceHut
+                .request(&test_query("x", 0), &ctx)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(url, "sr.ht/projects");
+        assert!(has(&q, "page", "1"));
+    }
+    #[test]
+    fn mdn_drops_rows_whose_path_is_not_site_relative() {
+        let body = r#"{"documents":[
+            {"mdn_url":"https://evil.example/x","title":"abs","summary":"s"},
+            {"mdn_url":"","title":"empty","summary":"s"},
+            {"mdn_url":"/en-US/docs/Web/API/fetch","title":"fetch","summary":"s"}]}"#;
+        let hits = Reference::Mdn.parse(body).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].url,
+            "https://developer.mozilla.org/en-US/docs/Web/API/fetch"
+        );
+        assert!(matches!(
+            Reference::Mdn.parse("{}"),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Reference::Learn.parse("[]"),
+            Err(EngineError::Parse(_))
+        ));
+    }
+    #[test]
+    fn sourcehut_requires_the_list_and_keeps_only_user_project_links() {
+        assert!(matches!(
+            Reference::SourceHut.parse("<html><body><div class='event-list'></div></body></html>"),
+            Err(EngineError::Parse(_))
+        ));
+        let page = r#"<form></form><div class="event-list">
+          <div class="event"><h4><a href="/~a">a</a><a href="/~a/p">p</a></h4><p>kept</p></div>
+          <div class="event"><h4><a href="/~a">a</a><a href="/other/p">q</a></h4><p>dropped</p></div>
+          <div class="event"><h4><a href="/~a">a</a><a href="/~a/nodesc">nodesc</a></h4></div>
+        </div>"#;
+        let hits = Reference::SourceHut.parse(page).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, "https://sr.ht/~a/p");
+        assert_eq!(hits[0].content, "kept");
+        assert_eq!(hits[1].url, "https://sr.ht/~a/nodesc");
+    }
 }

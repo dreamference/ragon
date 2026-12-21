@@ -746,4 +746,12 @@ mod tests {
         );
         assert_eq!(since_date_utc(dec_15_2026, "unknown"), None);
     }
+
+    #[test]
+    fn page_offset_treats_page_zero_as_the_first_page_and_steps_by_the_page_size() {
+        assert_eq!(page_offset(0), 0);
+        assert_eq!(page_offset(1), 0);
+        assert_eq!(page_offset(2), u64::from(PAGE_SIZE));
+        assert_eq!(page_offset(u32::MAX), (u64::from(u32::MAX) - 1) * u64::from(PAGE_SIZE));
+    }
 }

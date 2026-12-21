@@ -36,6 +36,12 @@ ACCOUNT: Final[str] = "account.key"
 CHALLENGES: Final[str] = "acme-challenge"
 NAMES: Final[str] = "names.json"
 NAMES_LOCK: Final[str] = "names.lock"
+# The per-account internet bar (PW-6), read by the node's sign-in for every request
+# (`ragon-rs/web/src/public_front.rs` DENIED): no file bars nobody, an unreadable one bars everyone.
+DENIED: Final[str] = "denied.json"
+DENIED_LOCK: Final[str] = "denied.lock"
+# The sign-in's account key (`public_limits::name_key`): trimmed, lower case, 64 characters at most.
+NAME_KEY_CHARS: Final[int] = 64
 PENDING: Final[str] = "acme-pending"
 PARENT: Final[str] = ".."
 MAX_NAME: Final[int] = 253
@@ -260,6 +266,45 @@ class PublicWebStore:
                 json.dumps({"project": project, "own": own}, indent=2, sort_keys=True) + "\n"
             ).encode(),
         )
+
+    @staticmethod
+    def internet_key(name: str) -> str:
+        """The key the node's sign-in matches an account under (`public_limits::name_key`)."""
+        return name.strip().lower()[:NAME_KEY_CHARS]
+
+    def denied(self) -> list[str]:
+        """The accounts barred from the internet (PW-6), as keys; none when no list is kept.
+
+        Raises:
+            PublicRouteError: When a list is kept but cannot be read: the sign-in then bars everyone.
+        """
+        raw = self._read(self.root / DENIED)
+        if raw is None:
+            return []
+        try:
+            value = json.loads(raw)
+        except ValueError as error:
+            raise PublicRouteError("the internet bar list cannot be read") from error
+        names = value.get("denied") if isinstance(value, dict) else None
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise PublicRouteError("the internet bar list cannot be read")
+        return [self.internet_key(n) for n in names]
+
+    def set_denied(self, name: str, barred: bool) -> bool:
+        """Bars `name` from the internet or lifts the bar; True when the list changed."""
+        key = self.internet_key(name)
+        if not key:
+            raise PublicRouteError("an account name is required")
+        with self._lock(self.root / DENIED_LOCK):
+            names = self.denied()
+            if (key in names) == barred:
+                return False
+            names = sorted({*names, key}) if barred else [n for n in names if n != key]
+            self._write(
+                self.root / DENIED,
+                (json.dumps({"denied": names}, indent=2) + "\n").encode(),
+            )
+            return True
 
     @contextmanager
     def names_lock(self) -> Iterator[None]:

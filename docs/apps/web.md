@@ -7,43 +7,70 @@
 
 ```bash
 ragon web start               # run it as a user service (loopback only)
-ragon web open                # sign this machine's browser in, with a one-time link
-ragon web status              # whether it runs, where, and how many devices are paired
+ragon web open                # open the page in this machine's browser
+ragon web status              # whether it runs and where
 ragon web stop
 ```
 
 The page opens on **Ask**, questions with no project, each in a scratch folder of its own; **Work**,
-your projects and their chats, is one click away. Every request needs a sign-in, on this machine
-too: `ragon web open` signs your browser in with a link that works once. Work behaves as in the
-desktop app: Full Access can be chosen unless `/airgapped` is on, and `!command` in the composer runs
-in your own shell on the machine running `ragon web`, with no sandbox (refused at `/airgapped on`).
+your projects and their chats, is one click away. Work behaves as in the desktop app: Full Access
+can be chosen unless `/airgapped` is on, and `!command` in the composer runs in your own shell on
+the machine running `ragon web`, with no sandbox (refused at `/airgapped on`).
 
 The page follows the browser's light or dark theme. **Settings › Appearance** can keep it on
 **Light** or **Dark** instead; a browser remembers that choice for itself, so a phone and a computer
 can differ.
 
-### Admin mode in the browser
+### Signing in
+
+Every browser signs in with the username and password of a Ragon account; this is the only way
+into the page, on this machine too. `ragon web open` only opens the page: it carries no link or
+code that signs you in. The desktop app's window signs in the same way.
+
+- **Where.** The form is offered wherever the page is reached: on the machine itself, on the home
+  network, through remote access on the overlay, and on a public address. A node reachable on a
+  public address needs a strong password.
+- **No account yet.** Create the first account on the machine itself with `ragon login`, then sign
+  in on the page.
+- **No empty passwords.** An account that has none (from an older version) is asked to choose one
+  at its next sign-in, in the page or in the terminal.
+- **What a signed-in browser may do.** Everything the account may: Ask and Work for every account,
+  and Admin for an `admin` account. The role is checked on every request, so a demoted account
+  loses Admin at once.
+- **Staying signed in.** The browser stays signed in for 30 days, renewed while you use it; one
+  unused for 30 days asks again. It is listed under the account's devices on the **Account** page,
+  where you can remove it; **Sign out** in the account menu ends it at once. Dangerous Admin
+  actions still ask for the password again.
+- **Wrong passwords.** Each wrong try makes the next one wait longer. After ten, password sign-in
+  for that account from that address is locked for 15 minutes; browsers already signed in keep
+  working. A slower limit per account also stops guesses spread over many addresses.
+
+Pairing was removed in 0.9.11. A browser or phone paired with an earlier version is signed out at
+the update and shows once: "Pairing was replaced by sign-in. Use your Ragon username and password."
 
 When signed in with an `admin` account, the top bar shows **Ask / Work / Admin**: Admin opens the fleet dashboard, durable jobs, node and account controls, sidecars and the air-gap switch, TLS key and certificate inventory, and scrubbed support bundles. See [Admin mode](admin.md).
 
+### Several nodes: the page is on the primary
+
+With more than one node, only the **primary** (the node that keeps the accounts, see
+[Accounts](../nodes/accounts.md)) serves the web UI, and project folders made through it live there.
+Opening any other node's address, or an old bookmark of it, sends your browser on to the same page on
+the primary; that node serves nothing else (it keeps only the automations API the primary uses to
+hand it work). `ragon web open` on such a node opens the primary's page,
+and `ragon web status` there says where it is. If the primary cannot be found on the network, the
+other node says so in one line. Work started from the primary's page can still run on another node.
+A single node, and the desktop app on any machine, are unchanged.
+
 ### A phone or another computer
 
-On a node (`ragon-admin node enable`, which also starts `ragon web` on the local network), other
-devices can use it once they are paired. Pairing happens on the Ragon machine itself:
+On a node (`ragon-admin node enable`, which also starts `ragon web` on the local network), open the
+node's address in the other device's browser and sign in with your username and password, as
+above. If the device is on another network, such as your Tailscale network, use the node's address
+on that network.
 
-1. In Ragon on that machine, click **Pair a phone or another device** at the bottom of the
-   sidebar (the **Devices** page, `/devices`), then **Show a pairing code**.
-2. Scan the QR code with the phone's camera. It opens the pairing page on this machine with the
-   code filled in; give the device a name and press **Pair**.
-
-The QR code carries only this machine's address and an eight-digit code that works once, for ten
-minutes. The device then stays signed in until you revoke it on the same page. If the phone is on
-another network, such as your Tailscale network, open the other addresses under the QR code and scan
-the one for that network.
-
-Without a camera: `ragon web pair` in a terminal prints the code and the address to open (and the
-same QR code, drawn in the terminal), and `ragon web devices` and `ragon web revoke <device>` list and
-remove paired devices.
+The phone messengers (Signal, Telegram, `ragon chat`) keep their own binding; they are not the web
+page. `ragon web devices` and `ragon web revoke <device>` list and remove those bridges and sync
+agents.
 
 From another device the page is text only: the microphone and the clipboard buttons need a secure
 connection, which plain HTTP on the local network is not (selecting and copying text still works).

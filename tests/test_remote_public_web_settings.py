@@ -1,5 +1,7 @@
-"""PublicWebSettings: reading refusals, the restart permission and the atomic write."""
+"""The public page's settings file: read refusals, the restart permission and the atomic write."""
 
+import fcntl
+import os
 from pathlib import Path
 
 import pytest
@@ -7,116 +9,138 @@ import pytest
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_settings import MAX_BYTES, PublicWebSettings
 
-try:
-    import fcntl
-except ImportError:  # Windows has no fcntl: the restart permission is POSIX only
-    fcntl = None  # type: ignore[assignment]
-
-pytestmark = pytest.mark.skipif(fcntl is None, reason="POSIX restart permissions and file modes")
+NAME = "node.example.org"
 
 
 def _settings(tmp_path: Path) -> PublicWebSettings:
-    return PublicWebSettings(tmp_path / "web-public.toml")
+    return PublicWebSettings(tmp_path / "conf" / "web-public.toml")
 
 
-def _raw(settings: PublicWebSettings, text: str, mode: int = 0o600) -> None:
-    settings.path.write_text(text, encoding="utf-8")
-    settings.path.chmod(mode)
+def _plain(path: Path, text: str, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
 
 
-def test_missing_file_reads_as_off(tmp_path: Path) -> None:
+def test_no_file_means_the_page_is_off(tmp_path):
     assert _settings(tmp_path).read() is None
 
 
-def test_write_then_read_round_trips_with_a_fresh_grant(tmp_path: Path) -> None:
-    s = _settings(tmp_path)
-    s.write("node.example.org", staging=True)
-    assert s.read() == ("node.example.org", True)
-    assert oct(s.path.stat().st_mode & 0o777) == "0o600"
-    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".web-public-")]
+def test_write_then_read_round_trips_with_a_private_file_and_a_grant(tmp_path):
+    settings = _settings(tmp_path)
+    settings.write(NAME, staging=True)
+    assert settings.read() == (NAME, True)
+    assert settings.path.stat().st_mode & 0o777 == 0o600
+    assert settings.path.with_suffix(".resume").read_bytes() == b"1"
+    assert not [p for p in settings.path.parent.iterdir() if p.name.startswith(".web-public-")]
 
 
-def test_disabled_write_grants_no_start(tmp_path: Path) -> None:
-    s = _settings(tmp_path)
-    s.write("node.example.org", staging=False, enabled=False)
-    assert s.read() is None
-    assert s.path.with_suffix(".resume").read_bytes() == b""  # no fresh grant was issued
-    s.write("node.example.org", staging=False, enabled=True)
-    assert s.read() == ("node.example.org", False)
+def test_a_disabled_write_turns_the_page_off_and_clears_the_grant(tmp_path):
+    settings = _settings(tmp_path)
+    settings.write(NAME, staging=False)
+    settings.write(NAME, staging=False, enabled=False)
+    assert settings.read() is None
+    assert settings.path.with_suffix(".resume").read_bytes() == b""
 
 
-def test_spent_grant_is_not_reissued_while_idle_without_enable(tmp_path: Path) -> None:
-    s = _settings(tmp_path)
-    s.write("node.example.org", staging=False)
-    s.path.with_suffix(".resume").write_bytes(b"")  # the service consumed it
-    assert s.read() is None
+def test_a_name_that_is_not_a_host_name_is_refused_before_any_file_exists(tmp_path):
+    settings = _settings(tmp_path)
+    for bad in ("", "Node.Example.org", "10.0.0.1", "a b.example"):
+        with pytest.raises(PublicRouteError):
+            settings.write(bad, staging=False)
+    assert not settings.path.parent.exists()
 
 
-def test_busy_permission_refuses_unless_a_live_responder_is_verified(tmp_path: Path) -> None:
-    s = _settings(tmp_path)
-    s.write("node.example.org", staging=False)
-    with s._permit(create=False) as holder:
-        holder.truncate(0)  # the running service spent its grant
-        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+def test_a_spent_grant_means_off_until_the_next_enable(tmp_path):
+    settings = _settings(tmp_path)
+    settings.write(NAME, staging=False)
+    settings.path.with_suffix(".resume").write_bytes(b"")  # the service consumed it
+    assert settings.read() is None
+    settings.write(NAME, staging=False)
+    assert settings.read() == (NAME, False)
+
+
+def test_a_running_service_that_holds_its_lock_keeps_the_page_on(tmp_path):
+    settings = _settings(tmp_path)
+    settings.write(NAME, staging=False)
+    resume = settings.path.with_suffix(".resume")
+    resume.write_bytes(b"")
+    with resume.open("r+b") as service:
+        fcntl.flock(service, fcntl.LOCK_EX)
+        assert settings.read() == (NAME, False)
+
+
+def test_enable_against_a_busy_permission_needs_a_verified_live_responder(tmp_path):
+    settings = _settings(tmp_path)
+    settings.write(NAME, staging=False)
+    resume = settings.path.with_suffix(".resume")
+    resume.write_bytes(b"")
+    with resume.open("r+b") as service:
+        fcntl.flock(service, fcntl.LOCK_EX)
         with pytest.raises(PublicRouteError, match="busy"):
-            s.write("other.example.org", staging=False)
-        assert s.read() == ("node.example.org", False)  # file untouched, held lock => authorized
-        s.write("other.example.org", staging=True, live_responder=True)
-        assert s.read() == ("other.example.org", True)
-        holder.seek(0)
-        assert holder.read(2) == b""  # no new grant while the service owns the spent one
-
-
-@pytest.mark.parametrize("name", ["", "has space", "a/b", "-x"])
-def test_write_refuses_names_that_are_not_host_names(tmp_path: Path, name: str) -> None:
-    s = _settings(tmp_path)
-    with pytest.raises(PublicRouteError):
-        s.write(name, staging=False)
-    assert not s.path.exists()
-
-
-def test_read_refuses_group_writable_oversized_and_linked_files(tmp_path: Path) -> None:
-    s = _settings(tmp_path)
-    _raw(s, 'enabled = true\nname = "a.example.org"\n', mode=0o620)
-    with pytest.raises(PublicRouteError, match="writable by others"):
-        s.read()
-    _raw(s, "#" * (MAX_BYTES + 1))
-    with pytest.raises(PublicRouteError, match="small plain file"):
-        s.read()
-    target = tmp_path / "real.toml"
-    target.write_text('enabled = true\nname = "a.example.org"\n')
-    link = tmp_path / "link.toml"
-    link.symlink_to(target)
-    with pytest.raises(PublicRouteError, match="link"):
-        PublicWebSettings(link).read()
+            settings.write(NAME, staging=True)
+        assert settings.read() == (NAME, False)  # the refused write changed nothing
+        settings.write(NAME, staging=True, live_responder=True)
+        assert resume.read_bytes() == b""  # the spent grant is not re-issued under a live lock
+        assert settings.read() == (NAME, True)
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        "not toml [",
+        "enabled = true\nname = ",
         "enabled = true\nname = 7\n",
-        'enabled = true\nname = "a.example.org"\nstaging = "yes"\n',
-        'enabled = true\nname = "bad name"\n',
+        'enabled = true\nname = "Bad Name"\n',
+        'enabled = true\nname = "10.0.0.1"\n',
+        f'enabled = true\nname = "{NAME}"\nstaging = "yes"\n',
+        "enabled = true\n",
     ],
 )
-def test_read_refuses_unparsable_or_unusable_content(tmp_path: Path, text: str) -> None:
-    s = _settings(tmp_path)
-    _raw(s, text)
+def test_an_unparsable_or_unusable_file_raises_rather_than_guessing(tmp_path, text):
+    settings = _settings(tmp_path)
+    _plain(settings.path, text)
     with pytest.raises(PublicRouteError):
-        s.read()
+        settings.read()
 
 
-def test_enabled_must_be_exactly_true(tmp_path: Path) -> None:
-    s = _settings(tmp_path)
-    _raw(s, 'enabled = "true"\nname = 7\n')
-    assert s.read() is None
+def test_a_file_that_is_not_enabled_is_off_even_with_a_bad_name(tmp_path):
+    settings = _settings(tmp_path)
+    _plain(settings.path, 'enabled = false\nname = "Bad Name"\n')
+    assert settings.read() is None
 
 
-def test_permission_file_that_is_not_private_is_refused(tmp_path: Path) -> None:
-    s = _settings(tmp_path)
-    s.write("node.example.org", staging=False)
-    resume = s.path.with_suffix(".resume")
-    resume.chmod(0o666)
-    with pytest.raises(PublicRouteError, match="not a private restart permission"):
-        s.read()
+def test_an_oversized_or_group_writable_or_linked_file_is_refused(tmp_path):
+    settings = _settings(tmp_path)
+    _plain(settings.path, "# " + "x" * MAX_BYTES + "\n")
+    with pytest.raises(PublicRouteError, match="small plain"):
+        settings.read()
+    _plain(settings.path, f'enabled = true\nname = "{NAME}"\n', mode=0o620)
+    with pytest.raises(PublicRouteError, match="writable by others"):
+        settings.read()
+    real = tmp_path / "real.toml"
+    _plain(real, f'enabled = true\nname = "{NAME}"\n')
+    settings.path.unlink()
+    settings.path.symlink_to(real)
+    with pytest.raises(PublicRouteError, match="link"):
+        settings.read()
+
+
+@pytest.mark.parametrize("kind", ["wrong-mode", "symlink", "hardlink"])
+def test_a_restart_permission_that_is_not_private_refuses_enable_and_read(tmp_path, kind):
+    settings = _settings(tmp_path)
+    settings.write(NAME, staging=False)
+    resume = settings.path.with_suffix(".resume")
+    if kind == "wrong-mode":
+        resume.chmod(0o644)
+    elif kind == "symlink":
+        other = tmp_path / "elsewhere"
+        other.write_bytes(b"1")
+        resume.unlink()
+        resume.symlink_to(other)
+    else:
+        os.link(resume, tmp_path / "second-name")
+    with pytest.raises(PublicRouteError):
+        settings.read()
+    # A symlinked permission is refused by O_NOFOLLOW as a raw OSError (not wrapped: reported).
+    with pytest.raises(OSError if kind == "symlink" else PublicRouteError):
+        settings.write(NAME, staging=False)
