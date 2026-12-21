@@ -111,7 +111,19 @@ pub fn owner_id(transport: &mut impl Transport, token: &str) -> Result<String, R
 /// A new 365-day token made with a valid one (`POST /api/users/<id>/tokens`), after which the
 /// node's older tokens and the one-day setup token are deleted, so one is left. `today` is the
 /// date in the token's name (`YYYYMMDD`).
+///
+/// A caller that keeps the token in a file uses [`new_token`], writes the file, and only then
+/// [`prune_tokens`]: pruning deletes the token that was used to make this one.
 pub fn renew_token(transport: &mut impl Transport, token: &str, user_id: &str, today: &str) -> Result<String, Refused> {
+    let (plain, keep) = new_token(transport, token, user_id, today)?;
+    if let Some(keep) = keep {
+        prune_tokens(transport, &plain, user_id, &keep);
+    }
+    Ok(plain)
+}
+
+/// [`renew_token`] without the deletion: the new token and the id to keep when pruning.
+pub fn new_token(transport: &mut impl Transport, token: &str, user_id: &str, today: &str) -> Result<(String, Option<String>), Refused> {
     let body = Value::Object(vec![
         ("name".into(), Value::str(format!("{NODE_TOKEN_PREFIX}{today}"))),
         ("expires_in".into(), Value::num(TOKEN_DAYS as f64)),
@@ -125,10 +137,7 @@ pub fn renew_token(transport: &mut impl Transport, token: &str, user_id: &str, t
         return Err(refused("a management token", status));
     };
     let keep = parsed.get("personal_access_token").and_then(|p| text(p, "id"));
-    if let Some(keep) = keep {
-        prune_tokens(transport, &plain, user_id, &keep);
-    }
-    Ok(plain)
+    Ok((plain, keep))
 }
 
 /// Deletes the node's tokens other than `keep`, and the setup token. Tokens of anyone else stay.
