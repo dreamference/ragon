@@ -85,7 +85,8 @@ class RequestDeadline:
         with self._lock:
             self.expired.set()
             for handle, target in zip(self._sockets, self._targets, strict=False):
-                self._shut(handle, target)
+                with contextlib.suppress(Exception):  # one bad target must not stop the rest
+                    self._shut(handle, target)
 
     @staticmethod
     def _shut(handle: socket.socket, target: socket.socket | None = None) -> None:
@@ -94,8 +95,21 @@ class RequestDeadline:
         if target is not None and os.name == WINDOWS_OS:
             with contextlib.suppress(OSError):
                 handle.close()
-            with contextlib.suppress(OSError):
-                super(socket.socket, target).close()
+            owner = _owning_socket(target)
+            if owner is not None:
+                with contextlib.suppress(OSError):
+                    super(socket.socket, owner).close()
+
+
+def _owning_socket(target: object) -> socket.socket | None:
+    """The real socket behind `target`, unwrapping urllib3's SSLTransport (TLS-in-TLS)."""
+    for _ in range(8):
+        if isinstance(target, socket.socket):
+            return target
+        target = getattr(target, "socket", None)
+        if target is None:
+            return None
+    return None
 
 
 def deadline_pools(pools: dict[str, _Pool]) -> dict[str, _Pool]:
