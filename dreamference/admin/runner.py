@@ -2416,10 +2416,21 @@ class AdminRunner:
         return {"state": "none", "when": None, "detail": ""}
 
     @staticmethod
+    def _supervised_telegram() -> bool:
+        try:
+            from dreamference.audit.egress_audit import EgressAudit
+
+            return EgressAudit.supervised_telegram_running()
+        except (ImportError, OSError):
+            return False
+
+    @staticmethod
     def _read_bridges() -> dict[str, bool]:
         bridges = dict.fromkeys(("signal", "telegram", "discord", "matrix"), False)
         if sys.platform == WINDOWS:
-            return bridges  # no systemd: no unit to read
+            # No systemd: the supervisor's sidecar state says whether Telegram runs.
+            bridges["telegram"] = AdminRunner._supervised_telegram()
+            return bridges
         try:
             from dreamference.audit.egress_audit import (
                 CHAT_UNIT,
@@ -2431,13 +2442,15 @@ class AdminRunner:
             )
         except ImportError:  # the audit package could not load; no unit to read either
             return bridges
-        if shutil.which("systemctl") is None:
-            return bridges  # no systemd (macOS): no unit to read
+        if shutil.which("systemctl") is None:  # no systemd (macOS): no unit to read
+            bridges["telegram"] = AdminRunner._supervised_telegram()
+            return bridges
         from dreamference.node.node_settings import NodeSettings
 
         # A pinned primary identifies a secondary on this topic branch.
         if NodeSettings.pinned_primary():
             return bridges
+        bridges["telegram"] = AdminRunner._supervised_telegram()
 
         with contextlib.suppress(OSError):
             bridges["signal"] = EgressAudit._unit_enabled(SIGNAL_UNIT, user=False) or any(
@@ -2447,7 +2460,7 @@ class AdminRunner:
                 for name in EgressAudit._signal_instances()
             )
             if EgressAudit._unit_enabled(CHAT_UNIT, user=True):
-                bridges["telegram"] = EgressAudit.telegram_configured()
+                bridges["telegram"] = bridges["telegram"] or EgressAudit.telegram_configured()
                 bridges["discord"] = bool(EgressAudit._chat_file("discord.json").get("token"))
             if EgressAudit._unit_enabled(MATRIX_PROXY_UNIT, user=True):
                 matrix = EgressAudit._chat_file("matrix.json")

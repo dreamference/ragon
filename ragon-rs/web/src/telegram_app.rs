@@ -160,10 +160,12 @@ pub fn bot(codex_home: &Path) -> Option<(String, Vec<i64>)> {
 /// [`bot`] with the supervised node's folder given: there `ragon chat telegram setup` and Admin's
 /// `chat.telegram.setup` keep `telegram.json` in `<node dir>/bridge-telegram/`, not in the codex home.
 fn bot_in(codex_home: &Path, node_dir: Option<&Path>) -> Option<(String, Vec<i64>)> {
-    let chat = node_dir.map(|dir| dir.join("bridge-telegram")).filter(|dir| dir.join("telegram.json").is_file()).unwrap_or_else(|| codex_home.join("chat"));
+    let supervised_chat = node_dir.map(|dir| dir.join("bridge-telegram")).filter(|dir| dir.join("telegram.json").is_file());
+    let supervised = supervised_chat.is_some();
+    let chat = supervised_chat.unwrap_or_else(|| codex_home.join("chat"));
     let text = std::fs::read_to_string(chat.join("telegram.json")).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
-    let token = bot_token(&value, &chat, node_dir)?;
+    let token = bot_token(&value, &chat, node_dir, supervised)?;
     if accounts_on(&chat) {
         return Some((token, home_account(codex_home).map(|owner| bound_telegram_users(&chat, &owner)).unwrap_or_default()));
     }
@@ -174,7 +176,9 @@ fn bot_in(codex_home: &Path, node_dir: Option<&Path>) -> Option<(String, Vec<i64
 /// The bot token: the secret store (`<chat>/secrets/telegram-bot-token`, then the node's
 /// `<node dir>/secrets/telegram-bot-token`), where `ragon chat telegram setup` under a supervisor
 /// and Admin's `chat.telegram.setup` keep it, and otherwise the inline `"token"` of `telegram.json`.
-fn bot_token(value: &Value, chat: &Path, node_dir: Option<&Path>) -> Option<String> {
+/// A supervised node's bridge folder never falls back to the inline token (as
+/// `TelegramConfig::load_supervised`): once its secret is removed, a stale legacy token is not a bot.
+fn bot_token(value: &Value, chat: &Path, node_dir: Option<&Path>, supervised: bool) -> Option<String> {
     let secret = |dir: &Path| {
         std::fs::read_to_string(dir.join("secrets").join("telegram-bot-token"))
             .ok()
@@ -183,7 +187,7 @@ fn bot_token(value: &Value, chat: &Path, node_dir: Option<&Path>) -> Option<Stri
     };
     secret(chat)
         .or_else(|| node_dir.and_then(secret))
-        .or_else(|| value.get("token").and_then(Value::as_str).filter(|token| !token.is_empty()).map(str::to_string))
+        .or_else(|| value.get("token").filter(|_| !supervised).and_then(Value::as_str).filter(|token| !token.is_empty()).map(str::to_string))
 }
 
 fn bindings_of(chat: &Path) -> serde_json::Map<String, Value> {
@@ -701,6 +705,7 @@ mod tests {
 
     #[test]
     fn with_accounts_only_users_bound_to_the_homes_account_may_pair_the_device() {
+        let _env = NODE_DIR_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let home = std::env::temp_dir().join(format!("ragon-tg-accounts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let chat = home.join("chat");
@@ -751,25 +756,51 @@ mod tests {
 
     #[test]
     fn a_supervised_node_keeps_its_bot_in_the_node_folder() {
-        let _env = NODE_DIR_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        const CHILD: &str = "RAGON_TEST_TG_NODE_CHILD";
         let home = std::env::temp_dir().join(format!("ragon-web-tg-node-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
         let node = home.join("node");
+        if std::env::var_os(CHILD).is_some() {
+            // Child process: its environment came from `Command::env`, nothing here mutates it.
+            assert_eq!(bot(&home), Some(("9:node".to_string(), vec![5])));
+            return;
+        }
+        let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(node.join("bridge-telegram")).unwrap();
         std::fs::create_dir_all(node.join("secrets")).unwrap();
         std::fs::write(node.join("bridge-telegram").join("telegram.json"), r#"{"consented":1,"users":[5]}"#).unwrap();
         std::fs::write(node.join("secrets").join("telegram-bot-token"), "9:node\n").unwrap();
         // The codex home has no chat folder at all.
-        let before = std::env::var_os("RAGON_NODE_DIR");
-        unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
-        let found = bot(&home);
-        unsafe {
-            match before {
-                Some(value) => std::env::set_var("RAGON_NODE_DIR", value),
-                None => std::env::remove_var("RAGON_NODE_DIR"),
-            }
-        }
-        assert_eq!(found, Some(("9:node".to_string(), vec![5])));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "telegram_app::tests::a_supervised_node_keeps_its_bot_in_the_node_folder", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env(crate::node_sidecars::NODE_DIR_VAR, &node)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn a_supervised_bridge_folder_ignores_a_stale_inline_token_once_its_secret_is_gone() {
+        let _env = NODE_DIR_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let home = std::env::temp_dir().join(format!("ragon-web-tg-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let node = home.join("node");
+        std::fs::create_dir_all(node.join("bridge-telegram")).unwrap();
+        std::fs::create_dir_all(node.join("secrets")).unwrap();
+        std::fs::write(node.join("bridge-telegram").join("telegram.json"), r#"{"token":"1:stale","users":[5]}"#).unwrap();
+        // The secret store wins while it holds the token...
+        std::fs::write(node.join("secrets").join("telegram-bot-token"), "9:node\n").unwrap();
+        assert_eq!(bot_in(&home, Some(&node)), Some(("9:node".to_string(), vec![5])));
+        // ...and once it is removed the legacy inline token does not keep the bot alive.
+        std::fs::remove_file(node.join("secrets").join("telegram-bot-token")).unwrap();
+        assert_eq!(bot_in(&home, Some(&node)), None);
+        // An unsupervised home keeps the legacy inline token.
+        assert_eq!(bot_in(&home, None), None);
+        let chat = home.join("chat");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::write(chat.join("telegram.json"), r#"{"token":"2:legacy","users":[6]}"#).unwrap();
+        assert_eq!(bot_in(&home, None), Some(("2:legacy".to_string(), vec![6])));
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -803,8 +834,8 @@ mod tests {
         std::fs::create_dir_all(node.join("secrets")).unwrap();
         std::fs::write(node.join("secrets").join("telegram-bot-token"), "8:node\n").unwrap();
         let value: Value = serde_json::from_str(r#"{"consented":1}"#).unwrap();
-        assert_eq!(bot_token(&value, &chat, Some(&node)), Some("8:node".to_string()));
-        assert_eq!(bot_token(&value, &chat, None), None);
+        assert_eq!(bot_token(&value, &chat, Some(&node), false), Some("8:node".to_string()));
+        assert_eq!(bot_token(&value, &chat, None, false), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 
