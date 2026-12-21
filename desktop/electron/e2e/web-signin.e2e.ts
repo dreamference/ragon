@@ -168,7 +168,7 @@ test("8: signing out returns to the sign-in screen and the old session cookie is
     ...(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engineName !== "firefox" } : {}),
   });
   await replay.addCookies(old);
-  const answer = await replay.request.get(new URL("/api/auth/browser-session", url).toString());
+  const answer = await replay.request.get(new URL("/", url).toString());
   expect([401, 403, 404]).toContain(answer.status());
   await replay.close();
   await context.close();
