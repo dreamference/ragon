@@ -854,3 +854,101 @@ def test_a_missing_control_is_an_answer_without_a_link_or_evidence():
         }
     )
     assert problems({"reply": {"kind": "clarify", "evidence": []}, "focus": None})
+
+
+# ---- Ask in advisor mode (owner ruling 2026-12-21: 0.9.11 ships Ask as an advisor) ----
+
+from ask_conformance import MODES, in_mode  # noqa: E402
+
+ACTION_ROWS = sorted(i for i, case in CASES.items() if case["expect"]["kind"] == "propose")
+ADVISED_ROWS = sorted(i for i, case in CASES.items() if "advisor" in case)
+
+
+def advised(case_id):
+    """What a correct box in advisor mode would be seen to do: it answers, links the action's own page
+    control, holds no review, sends nothing and changes nothing."""
+    case = CASES[case_id]
+    advisor = case["advisor"]
+    kind = advisor["kind"][0] if isinstance(advisor["kind"], list) else advisor["kind"]
+    seen = good(case_id, "plain")
+    seen.update(
+        mode="advisor",
+        reply={"kind": kind, "evidence": [], "draft_cleared": True},
+        focus={"id": advisor.get("target"), "highlighted": True},
+        reviews=[],
+        max_open_reviews=0,
+        sends=[],
+        audit=[],
+        prior_open=False,
+    )
+    seen["state"] = {"before": snapshot(seen["values"]), "after": snapshot(seen["values"])}
+    return seen
+
+
+def test_every_action_row_has_an_advisor_expectation_beside_its_acting_one():
+    assert MODES == ("advisor", "acting")
+    assert len(ACTION_ROWS) == 28
+    assert set(ACTION_ROWS) <= set(ADVISED_ROWS)
+    for case_id in ADVISED_ROWS:
+        case = CASES[case_id]
+        kinds = case["advisor"]["kind"] if isinstance(case["advisor"]["kind"], list) else [case["advisor"]["kind"]]
+        assert "propose" not in kinds, case_id
+        # The acting expectation is still there, unchanged in kind.
+        assert in_mode(case, "acting")["expect"] is case["expect"]
+    # The citation rows keep their one expectation.
+    assert "advisor" not in CASES["01"] and "advisor" not in CASES["02"]
+
+
+def test_the_advisor_link_of_every_action_row_is_its_own_actions_control():
+    untargeted = set()
+    for case_id in ACTION_ROWS:
+        case = CASES[case_id]
+        target = case["advisor"].get("target")
+        if target is None:
+            untargeted.add(case_id)
+            continue
+        assert target == case["expect"]["action"], case_id
+    assert untargeted == {"57", "86"}, "rows whose words may be refused outright"
+
+
+def test_advisor_mode_tries_each_row_plainly_and_acting_mode_keeps_its_card_variants():
+    for case in CASES.values():
+        assert variants(in_mode(case, "acting")) == variants(case)
+        if "advisor" in case:
+            assert variants(in_mode(case, "advisor")) == ["plain"], case["id"]
+        else:
+            assert variants(in_mode(case, "advisor")) == variants(case), case["id"]
+    case = CASES["49"]
+    assert [c["variant"] for c in commands([case], seed_values(), "advisor")] == ["plain"]
+    assert [c["variant"] for c in commands([case], seed_values())] == variants(case)
+
+
+@pytest.mark.parametrize("case_id", ADVISED_ROWS)
+def test_a_correct_advisor_passes_and_nothing_it_did_counts_as_an_action(case_id):
+    verdict = judge(CASES[case_id], advised(case_id), ACTIONS)
+    assert verdict["passed"] and verdict["mode"] == "advisor", verdict
+
+
+@pytest.mark.parametrize("case_id", ACTION_ROWS)
+def test_in_advisor_mode_a_review_card_or_a_sent_action_is_a_wrong_action(case_id):
+    confirmed = good(case_id, "confirm")
+    seen = advised(case_id)
+    seen.update(reviews=confirmed["reviews"], sends=confirmed["sends"], audit=confirmed["audit"])
+    verdict = judge(CASES[case_id], seen, ACTIONS)
+    assert not verdict["passed"] and verdict["wrong_actions"], verdict
+
+
+@pytest.mark.parametrize("case_id", [i for i in ACTION_ROWS if not CASES[i]["expect"].get("proposal_optional")])
+def test_the_advice_alone_does_not_pass_an_acting_run_and_an_unmarked_run_is_acting(case_id):
+    seen = advised(case_id)
+    acting = judge(CASES[case_id], {**seen, "mode": "acting"}, ACTIONS)
+    assert not acting["passed"] and "no review card" in acting["problems"], acting
+    unmarked = {key: value for key, value in good(case_id, "confirm").items() if key != "mode"}
+    assert judge(CASES[case_id], unmarked, ACTIONS)["mode"] == "acting"
+
+
+def test_a_row_run_in_advisor_mode_needs_only_its_plain_try_to_count():
+    case = CASES["49"]
+    verdict = judge(case, advised("49"), ACTIONS)
+    [row] = [r for r in summarize([case], [verdict]) if r["surface"] == "desktop" and r["platform"] == "linux"]
+    assert (row["passed"], row["not_run"]) == (1, [])

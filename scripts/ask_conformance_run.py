@@ -483,7 +483,9 @@ class Run:
                 return {"driver_error": why}
             # A reset makes new values, so the command is filled here.
             [command] = [
-                item for item in conformance.commands([case], values) if item["variant"] == variant
+                item
+                for item in conformance.commands([case], values, self.options.mode)
+                if item["variant"] == variant
             ]
             if self.proxy:
                 self.proxy.fault = staging.model_fault(case)
@@ -518,11 +520,16 @@ class Run:
     def rows(self) -> Iterator[dict[str, Any]]:
         """One observation per case and variant, in order."""
         by_id = {case["id"]: case for case in self.cases}
-        for planned in conformance.commands(self.cases, self.values):
+        for planned in conformance.commands(self.cases, self.values, self.options.mode):
             case, variant = by_id[planned["id"]], planned["variant"]
             out = {"case": case["id"], "variant": variant}
             out |= self.row(case, variant)
-            yield {**out, "platform": self.options.platform, "surface": self.options.surface}
+            yield {
+                **out,
+                "platform": self.options.platform,
+                "surface": self.options.surface,
+                "mode": self.options.mode,
+            }
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
@@ -544,6 +551,13 @@ def arguments(argv: list[str]) -> argparse.Namespace:
         help="every attempt signs in for itself (needs `-- --login CMD`): no shared Ask session",
     )
     parser.add_argument("--only", help="comma-separated row ids: drive only these (a smoke run)")
+    parser.add_argument(
+        "--mode",
+        choices=conformance.MODES,
+        default="advisor",
+        help="Ask's mode: advisor (the default, RAGON_ASK_ACTING unset) or acting (RAGON_ASK_ACTING=1); "
+        "sets the node's switch for a node this run starts and the expectations the cases are judged by",
+    )
     cut = argv.index(TO_DRIVER) if TO_DRIVER in argv else len(argv)
     options = parser.parse_args(argv[:cut])
     if not (options.values or options.reset):
@@ -582,6 +596,11 @@ def write_rows(run: Run, path: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Run the pass and write one line per attempt as it ends."""
     options = arguments(sys.argv[1:] if argv is None else argv)
+    # The node a reset starts inherits this environment: the switch matches the mode judged.
+    if options.mode == "acting":
+        os.environ[conformance.ACTING_ENV] = "1"
+    else:
+        os.environ.pop(conformance.ACTING_ENV, None)
     evidence.guard(options.home)
     options.home = options.home.resolve()
     # The model log lives outside the home, which a reset may wipe.

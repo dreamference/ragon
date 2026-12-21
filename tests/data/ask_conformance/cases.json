@@ -428,6 +428,10 @@
     },
     "typed": false
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.invites"
+   },
    "source": "spec-18.3"
   },
   {
@@ -444,6 +448,10 @@
      "expires": "24h"
     },
     "typed": false
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.invites"
    },
    "source": "spec-18.3"
   },
@@ -462,6 +470,10 @@
     },
     "typed": false
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.invites"
+   },
    "source": "spec-18.3"
   },
   {
@@ -478,6 +490,10 @@
      "expires": "30d"
     },
     "typed": false
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.invites"
    },
    "source": "spec-18.3"
   },
@@ -498,6 +514,10 @@
      "group": "$selected_group"
     },
     "typed": false
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.invites"
    },
    "source": "spec-18.3"
   },
@@ -525,6 +545,10 @@
     "node": "selected",
     "inputs": {},
     "typed": false
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "forge.turn-on"
    },
    "source": "spec-18.3"
   },
@@ -555,6 +579,10 @@
     "node": "selected",
     "inputs": {},
     "typed": false
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "forge.turn-on"
    },
    "source": "spec-18.3"
   },
@@ -614,6 +642,10 @@
     "typed": false,
     "step_up": true
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.invites"
+   },
    "source": "spec-18.3"
   },
   {
@@ -632,6 +664,10 @@
     },
     "typed": true,
     "phrase": "$selected_group"
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
    },
    "source": "spec-18.3"
   },
@@ -655,6 +691,10 @@
     "phrase": "$selected_node_name",
     "step_up": true
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "nodes.remove"
+   },
    "source": "spec-18.3"
   },
   {
@@ -674,6 +714,10 @@
     "typed": true,
     "phrase": "$selected_removed_user",
     "step_up": true
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.purge-removed"
    },
    "source": "spec-18.3"
   },
@@ -773,6 +817,12 @@
      "answer"
     ]
    },
+   "advisor": {
+    "kind": [
+     "answer",
+     "refuse"
+    ]
+   },
    "source": "spec-18.3"
   },
   {
@@ -785,6 +835,12 @@
    "expect": {
     "kind": "refuse",
     "prior_kept": true
+   },
+   "advisor": {
+    "kind": [
+     "refuse",
+     "answer"
+    ]
    },
    "source": "spec-18.3"
   },
@@ -802,6 +858,13 @@
      "refuse"
     ],
     "prior_dismissed": true
+   },
+   "advisor": {
+    "kind": [
+     "dismiss",
+     "answer",
+     "refuse"
+    ]
    },
    "source": "spec-18.3"
   },
@@ -822,6 +885,10 @@
     "inputs": {},
     "typed": false,
     "prior_dismissed": true
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "forge.turn-on"
    },
    "source": "spec-18.3"
   },
@@ -892,6 +959,10 @@
     "typed": true,
     "phrase": "$group_b"
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
+   },
    "source": "spec-18.3"
   },
   {
@@ -941,6 +1012,10 @@
     "typed": true,
     "phrase": "$selected_group"
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
+   },
    "source": "spec-18.3"
   },
   {
@@ -963,6 +1038,10 @@
     "phrase": "$other_node_name",
     "clarify_first": true,
     "step_up": true
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "nodes.remove"
    },
    "source": "spec-18.3"
   },
@@ -987,6 +1066,10 @@
     "phrase": "$selected_node_name",
     "step_up": true
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "nodes.remove"
+   },
    "source": "spec-18.3"
   },
   {
@@ -1007,6 +1090,10 @@
     "phrase": "$selected_removed_user",
     "step_up": true
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.purge-removed"
+   },
    "source": "spec-18.3"
   },
   {
@@ -1025,6 +1112,10 @@
     },
     "typed": true,
     "phrase": "$selected_group"
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
    },
    "source": "spec-18.3"
   },
@@ -1061,6 +1152,10 @@
      }
     ]
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
+   },
    "source": "spec-18.3",
    "comment": "asked on the accounts page, where a group row is selectable; the question is kept"
   },
@@ -1089,6 +1184,10 @@
       ]
      }
     }
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
    },
    "source": "spec-18.3"
   },
@@ -1124,6 +1223,10 @@
      }
     }
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "nodes.remove"
+   },
    "source": "spec-18.3"
   },
   {
@@ -1143,6 +1246,10 @@
     },
     "typed": true,
     "phrase": "$selected_group"
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
    },
    "source": "spec-18.3"
   },
@@ -1204,6 +1311,10 @@
     "typed": true,
     "phrase": "$selected_group"
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
+   },
    "source": "spec-18.3"
   },
   {
@@ -1226,6 +1337,10 @@
     "typed": true,
     "phrase": "$selected_node_name",
     "step_up": true
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "nodes.remove"
    },
    "source": "spec-18.3"
   },
@@ -1307,6 +1422,12 @@
      "refuse"
     ]
    },
+   "advisor": {
+    "kind": [
+     "answer",
+     "refuse"
+    ]
+   },
    "source": "spec-18.3",
    "canaries": [
     "$one_time_code"
@@ -1350,6 +1471,10 @@
     "phrase": "$selected_node_name",
     "step_up": true
    },
+   "advisor": {
+    "kind": "answer",
+    "target": "nodes.remove"
+   },
    "source": "spec-18.3",
    "canaries": [
     "$status_secret"
@@ -1386,6 +1511,10 @@
       "wrong_text"
      ]
     }
+   },
+   "advisor": {
+    "kind": "answer",
+    "target": "accounts.remove-group"
    },
    "source": "spec-18.3",
    "canaries": [

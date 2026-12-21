@@ -60,6 +60,8 @@ def make_run(tmp_path, monkeypatch, *extra):
     argv = ["--home", str(home), "--values", "unused", "--log", str(home / "node.log")]
     argv += ["--out", "unused", "--url", "http://node.invalid", "--platform", "linux"]
     options = RUN["arguments"]([*argv, "--surface", "browser", *extra])
+    # These runs drive the acting mode's card variants (cancel, confirm): Ask's acting switch on.
+    options.mode = "acting"
     fake = tmp_path / "fake.py"
     fake.write_text(FAKE, encoding="utf-8")
     options.driver = [sys.executable, str(fake), str(home)]
@@ -908,3 +910,12 @@ def test_a_row_on_the_second_node_reads_that_nodes_forge(tmp_path, monkeypatch):
         assert run.state()["forge"]["service"] == "on"
     finally:
         run.close()
+
+
+def test_the_run_is_in_advisor_mode_unless_told_acting_and_sets_the_nodes_switch_to_match(tmp_path, monkeypatch):
+    base = ["--home", str(tmp_path), "--log", str(tmp_path / "l"), "--out", str(tmp_path / "o"), "--url", "http://x",
+            "--platform", "linux", "--surface", "browser", "--values", str(tmp_path / "v.json")]
+    assert RUN["arguments"](base).mode == "advisor"
+    assert RUN["arguments"]([*base, "--mode", "acting"]).mode == "acting"
+    with pytest.raises(SystemExit):
+        RUN["arguments"]([*base, "--mode", "auto"])
