@@ -1,0 +1,167 @@
+name: Unrun tests (non-blocking)
+
+# Tracker issue #90: real tests the feature audit found that no workflow ran (verdict NOT-RUN).
+# Switched on as NON-BLOCKING checks before 0.9.11 (owner ruling 2026-12-21): every job and every
+# step has continue-on-error, nothing is required, and no other workflow needs this one. A red step
+# is a finding for the tracker issue named beside it, not a failed release. Move a test into
+# release-build.yml (and out of here) only when it has been green for a while.
+# By hand or from a push to an unrun-tests/** branch; never from a pull request (the repository is
+# public). The two Windows rows run in rel11-windows-sidecars.yml (job sidecars-unrun) instead.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["unrun-tests/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unrun-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # One ragon build, then every test that needs the built launcher, each as its own step so one red
+  # step does not hide the next.
+  built-ragon:
+    name: Tests that need the built ragon (non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: git submodule update --init --depth 1 codex
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: setup.py
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - run: pip install -e ".[dev]" pytest
+      - name: Build ragon
+        run: ragon-admin codex build --force
+      - name: Locate the built binaries
+        run: |
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          test -x "$bin/ragon"
+          echo "RAGON_DIR=$bin" >> "$GITHUB_ENV"
+          echo "RAGON_BIN=$bin/ragon" >> "$GITHUB_ENV"
+          ls "$bin" | head -40
+      # a-cli-01, tracker #89 area; the inherited commands (exec, review, resume, fork, apply, mcp...) are
+      # only tested by Codex's own suite on the patched tree.
+      - name: a-cli-01 Codex suite on the patched tree (ragon-admin codex test)
+        continue-on-error: true
+        run: ragon-admin codex test
+      # b-node-04, tracker #35: a node job in a bubblewrap worktree (skips without user namespaces).
+      - name: b-node-04 ragon-admin node run through serve-job (tracker 35)
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python -m pytest tests/test_node_run_through_serve_job.py -q -rs
+      # b-file-05, the copy-paste commands in the docs parse on the built launcher.
+      - name: b-file-05 docs commands run on the built ragon
+        continue-on-error: true
+        run: RAGON_DOCS_BIN="$RAGON_BIN" python -m pytest tests/test_docs_commands_run.py -q -rs
+      # b-auto-02, tracker #43: an automation run through the real app-server.
+      - name: b-auto-02 automation run through the real app-server (tracker 43)
+        continue-on-error: true
+        run: python -m pytest tests/test_automation_run_one_real_app_server.py -q -rs
+      # b-desk-03, tracker #45: desk check renders real office files with LibreOffice.
+      - name: b-desk-03 desk check with real tools (tracker 45)
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils
+          RAGON_RELEASE_GATE=1 RAGON_DOCS_BIN="$RAGON_BIN" python -m pytest tests/test_desk_check_real_tools.py tests/test_desk_gate_cli.py -q -rs
+      # b-forge-03, tracker #48: the Forge scripts as far as Linux runs them; the macOS build itself is
+      # forge-mac.yml (by hand, three hours, macOS runner) and the Windows service script runs on the box.
+      - name: b-forge-03 forge native and Windows scripts (tracker 48)
+        continue-on-error: true
+        run: python -m pytest tests/test_forge_native.py tests/test_forge_windows_scripts.py -q -rs
+      # b-code-01 (no issue yet): the code index router's integration tests, never run (only --lib on Windows).
+      - name: b-code-01 code index router tests
+        continue-on-error: true
+        working-directory: ragon-code-rs
+        run: ~/.cargo/bin/cargo test --release --locked
+      # b-file-01, tracker #23: the desktop test that adds, finds, reindexes and removes against the real
+      # ragon docs, and the index crate's own tests.
+      - name: b-file-01 ragon docs add / reindex / remove (tracker 23)
+        continue-on-error: true
+        run: |
+          (cd ragon-docs-rs && ~/.cargo/bin/cargo test --release --locked --test index)
+          cd desktop/electron
+          npm ci
+          test -x "$RAGON_DIR/ragon-docs"
+          RAGON_REAL_BIN="$RAGON_BIN" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts
+      # b-desktop-14, tracker #24: Settings > Node list against `ragon node list --json`.
+      - name: b-desktop-14 desktop node discovery against the real ragon (tracker 24)
+        continue-on-error: true
+        working-directory: desktop/electron
+        run: |
+          npm ci
+          RAGON_RELEASE_GATE=1 RAGON_BIN="$RAGON_BIN" npx vitest run src/nodes.discovery.real.test.ts
+
+  # b-ide-01 and b-ide-02 (no issues yet): the VS Code extension's suites, never run by a workflow.
+  ide-vscode:
+    name: VS Code extension suites (non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ide/vscode
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - name: b-ide-01 typecheck
+        continue-on-error: true
+        run: npm run typecheck
+      - name: b-ide-01 and b-ide-02 vitest (panel, context, account, node, bundle)
+        continue-on-error: true
+        run: npm test
+      - name: b-ide-01 ide-link suite in a real VS Code host
+        continue-on-error: true
+        run: xvfb-run -a npm run test:ide-link
+
+  # b-ide-03 (no issue yet): the JetBrains plugin core.
+  ide-jetbrains:
+    name: JetBrains plugin core tests (non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: b-ide-03 gradle :core:test
+        continue-on-error: true
+        working-directory: ide/jetbrains
+        run: ./gradlew :core:test --no-daemon
+
+  # a-engine-01, tracker #8: the engine's ctest needs CUDA, HIP or Metal, so it runs only where the
+  # repository variable ENGINE_CI_RUNNER names such a runner (a JSON runs-on value); unset, the job
+  # is skipped and the row stays "cannot run on hosted runners".
+  engine-ctest:
+    name: Engine ctest (non-blocking, needs ENGINE_CI_RUNNER)
+    if: ${{ vars.ENGINE_CI_RUNNER != '' }}
+    runs-on: ${{ fromJSON(vars.ENGINE_CI_RUNNER) }}
+    continue-on-error: true
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: false
+      - name: a-engine-01 build the pinned engine and run ctest (tracker 8)
+        continue-on-error: true
+        run: |
+          git submodule update --init ragon-engine
+          cmake -S ragon-engine -B "$RUNNER_TEMP/engine-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/engine-build" -j 8
+          ctest --test-dir "$RUNNER_TEMP/engine-build" --output-on-failure
