@@ -50,7 +50,9 @@ pub fn is_export_path(path: &str) -> bool {
 /// Whether an answer must never be kept by a browser or a cache: a one-time link's content, and the
 /// account lifecycle's notices (a person's "An admin signed out this device", RQ-53.2).
 pub fn is_uncached_path(path: &str) -> bool {
-    is_export_path(path) || matches!(path, "/ragon/v1/users/me/notices" | PAIRING_MESSENGER_PATH)
+    is_export_path(path)
+        || path == "/ragon/v1/users/me/notices"
+        || path.trim_end_matches('/') == PAIRING_MESSENGER_PATH
 }
 
 /// Where the accounts service answers: host and port of the configured URL (plain HTTP only).
