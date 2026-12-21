@@ -824,6 +824,17 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path) -> bool {
     fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info).is_some()
 }
 
+// Client onboarding reads explicit or user configuration, independent of the working tree.
+fn node_pairing_v2() -> bool {
+    let path = std::env::var_os("DREAMFERENCE_CONFIG_PATH")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(ragon_airgapped::user_config_file);
+    path.and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml::Value>().ok())
+        .and_then(|config| config.get("features")?.get("node_pairing_v2")?.as_bool())
+        .unwrap_or(false)
+}
 
 /// Does everything the launcher owes the account system at a start. See the module comment.
 /// `interactive` is a start a person sits at: only then is a node with no account yet asked about
@@ -928,6 +939,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
         codex_home: codex_home.to_path_buf(),
         upgrade: screen::used_before(codex_home),
         first,
+        client_password_only: accounts && interactive && !ragon_node_locator::is_node() && node_pairing_v2(),
     });
     let ragon_key = std::env::var("RAGON_API_KEY").ok();
     let openai_key = std::env::var("OPENAI_API_KEY").ok();
@@ -971,6 +983,17 @@ mod codex_env_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_onboarding_switch_requires_an_explicit_true() {
+        let config = ragon_airgapped::user_config_file().unwrap();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        assert!(!node_pairing_v2());
+        for (setting, enabled) in [("false", false), ("true", true), (r#""true""#, false)] {
+            std::fs::write(&config, format!("[features]\nnode_pairing_v2 = {setting}\n")).unwrap();
+            assert_eq!(node_pairing_v2(), enabled, "{setting}");
+        }
+    }
 
     /// R-1: an overlay session reaches [`secure_gate`]'s refusals, and a user who dropped the pin
     /// on their advice would have the next session pin the CA of whichever peer holds the name.

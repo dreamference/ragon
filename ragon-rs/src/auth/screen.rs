@@ -62,6 +62,8 @@ pub struct Node {
     /// The node has no account yet and the launcher runs on it: the screen opens at the create
     /// form for its first account (§8.6).
     pub first: bool,
+    /// Start a terminal client directly in the username and password form.
+    pub client_password_only: bool,
 }
 
 /// What a grant asks of the primary.
@@ -190,6 +192,7 @@ pub struct Screen {
     pub upgrade: bool,
     /// The node has no account yet: the create form is for its first (§8.6).
     pub first: bool,
+    client_password_only: bool,
 }
 
 /// `[A-Za-z0-9._-]{1,32}`, the store's rule.
@@ -319,6 +322,8 @@ impl Screen {
             primary_name: node.primary_name.clone(),
             view: if node.first {
                 View::Form(Form::new(Kind::Create))
+            } else if node.client_password_only {
+                View::Form(Form::new(Kind::SignIn))
             } else if node.upgrade {
                 View::Note
             } else {
@@ -328,6 +333,7 @@ impl Screen {
             error: None,
             upgrade: node.upgrade,
             first: node.first,
+            client_password_only: node.client_password_only,
         }
     }
 
@@ -426,6 +432,9 @@ impl Screen {
         match code {
             KeyCode::Esc => {
                 self.error = None;
+                if self.client_password_only {
+                    self.view = View::Form(Form::new(Kind::SignIn));
+                }
                 return Step::Redraw;
             }
             KeyCode::Char(c) => form.fields[form.focus].push(c),
@@ -583,15 +592,15 @@ impl Screen {
                     View::AskEmpty(_) => lines.push("  Continue without a password? (y/n)".into()),
                     View::Working(_) => lines.push(format!("  {}", strings::t(Key::SigningIn)).dim().into()),
                     View::Offline(_) => lines.push(Line::from(vec!["  Press ".dim(), "r".into(), " to try again, ".dim(), "Esc".into(), " to go back".dim()])),
-                    _ => lines.push(Line::from(vec![
-                        "  Press ".dim(),
-                        "Enter".into(),
-                        " to continue, ".dim(),
-                        "Tab".into(),
-                        " for the next field, ".dim(),
-                        "Esc".into(),
-                        " to go back".dim(),
-                    ])),
+                    _ => {
+                        let mut help = vec!["  Press ".dim(), "Enter".into(), " to continue, ".dim(), "Tab".into()];
+                        if self.client_password_only {
+                            help.push(" for the next field".dim());
+                        } else {
+                            help.extend([" for the next field, ".dim(), "Esc".into(), " to go back".dim()]);
+                        }
+                        lines.push(Line::from(help));
+                    }
                 }
             }
             View::Welcome { user, admin } => {

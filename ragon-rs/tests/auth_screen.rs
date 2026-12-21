@@ -88,6 +88,30 @@ fn the_picker_keeps_codexs_four_lines_and_keys() {
 }
 
 #[test]
+fn the_client_starts_in_the_password_form_and_stays_there_after_refusal() {
+    let mut client = node("prime", false);
+    client.client_password_only = true;
+    let mut screen = Screen::new(&client);
+    assert!(matches!(&screen.view, View::Form(form) if form.kind == Kind::SignIn));
+
+    typed(&mut screen, "t-client");
+    assert_eq!(press(&mut screen, KeyCode::Enter), Step::Redraw);
+    typed(&mut screen, "fixture-secret");
+    let rendered = text(&screen);
+    assert!(rendered.contains("Password: •"));
+    assert!(!rendered.contains("fixture-secret"));
+    let Step::Send(grant) = press(&mut screen, KeyCode::Enter) else { panic!("no password grant") };
+    assert_eq!(grant.username, "t-client");
+    assert!(!grant.create);
+    screen.apply(&grant, Outcome::Wrong);
+    assert_eq!(screen.error.as_deref(), Some("Wrong username or password."));
+    assert!(!text(&screen).contains("Password: •"));
+
+    assert_eq!(press(&mut screen, KeyCode::Esc), Step::Redraw);
+    assert!(matches!(&screen.view, View::Form(form) if form.kind == Kind::SignIn));
+}
+
+#[test]
 fn an_empty_or_blank_password_is_sent_as_typed() {
     let mut screen = Screen::new(&node("prime", false));
     assert_eq!(press(&mut screen, KeyCode::Char('1')), Step::Redraw);
