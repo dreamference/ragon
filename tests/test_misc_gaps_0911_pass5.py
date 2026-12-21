@@ -100,3 +100,10 @@ def test_a_failed_chmod_without_fchmod_leaves_the_old_file_and_no_staging(
         ConfigFileStorageManager.save_config_dict(path, {"new": 1})
     assert path.read_text() == '{"old": true}'
     assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_saving_a_new_file_without_fchmod_does_not_chmod(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    path = tmp_path / "fresh.json"
+    ConfigFileStorageManager.save_config_dict(path, {"b": 2})
+    assert ConfigFileStorageManager.load_config_dict(path) == {"b": 2}
