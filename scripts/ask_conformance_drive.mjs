@@ -243,8 +243,10 @@ async function follow(page, turn) {
   const landed = await page.waitForFunction(({ want, area }) => {
     const highlighted = () => document.querySelector(".ask-highlight") !== null;
     if (want) {
-      const at = document.activeElement?.closest("[data-ask-id]");
-      return at?.getAttribute("data-ask-id") === want ? { id: want, highlighted: highlighted() } : null;
+      // Focus on a field inside the control lands on it: the box focuses a form's first field, which
+      // carries its own anchor (the invite form's role select is node.user.invite.role).
+      const at = document.activeElement?.closest(`[data-ask-id=${JSON.stringify(want)}]`);
+      return at ? { id: want, highlighted: highlighted() } : null;
     }
     const current = document.querySelector(`[data-admin-control="area-${area}"][aria-current="page"]`);
     return current ? { id: area, highlighted: true } : null;

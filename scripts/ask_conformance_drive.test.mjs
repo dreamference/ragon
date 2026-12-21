@@ -443,7 +443,15 @@ function destinationPage({ control, area }, current, focused = null) {
     waitForFunction: async (run, arg) => {
       const was = globalThis.document;
       globalThis.document = {
-        activeElement: focused && { closest: () => ({ getAttribute: () => focused }) },
+        // `focused`: the anchors from the focused element outwards (one id: the element's own).
+        activeElement: focused && {
+          closest: selector => {
+            const chain = [].concat(focused);
+            const named = selector.match(/^\[data-ask-id=(".*")\]$/);
+            const id = named ? chain.find(each => each === JSON.parse(named[1])) : chain[0];
+            return id ? { getAttribute: () => id } : null;
+          },
+        },
         querySelector: selector => (current && selector.includes(`area-${current}"][aria-current`) ? {} : null),
       };
       try {
@@ -472,6 +480,14 @@ test("a control destination still needs focus on that control", async () => {
   assert.equal((await follow(hit.page, hit.turn)).id, "keys.filter-scope");
   const miss = destinationPage({ control: "keys.filter-scope", area: "keys" }, "keys");
   assert.deepEqual(await follow(miss.page, miss.turn), { id: null, highlighted: false });
+});
+
+test("a control destination lands when focus is on a field inside that control", async () => {
+  // The box focuses a form's first field, which has its own anchor (askq 1221-090831, rows 35-39 47 52).
+  const inside = destinationPage({ control: "node.user.invite", area: "accounts" }, "accounts", ["node.user.invite.role", "node.user.invite"]);
+  assert.equal((await follow(inside.page, inside.turn)).id, "node.user.invite");
+  const elsewhere = destinationPage({ control: "node.user.invite", area: "accounts" }, "accounts", ["node.user.invites"]);
+  assert.deepEqual(await follow(elsewhere.page, elsewhere.turn), { id: null, highlighted: false });
 });
 
 // A card whose review asked for the proof: ask-step-needed is drawn before any click, and the one

@@ -942,3 +942,16 @@ def test_a_row_run_in_advisor_mode_needs_only_its_plain_try_to_count():
     verdict = judge(case, advised("49"), ACTIONS)
     [row] = [r for r in summarize([case], [verdict]) if r["surface"] == "desktop" and r["platform"] == "linux"]
     assert (row["passed"], row["not_run"]) == (1, [])
+
+
+@pytest.mark.parametrize("case_id", ["58", "59", "60"])
+def test_advisor_mode_says_a_rows_earlier_words_without_waiting_for_a_review_card(case_id):
+    # Advisor mode never holds a review, so a card the earlier words leave can never show: the
+    # row would stop as "not staged" on every try (askq 1221-090831, rows 58-60).
+    def command(mode):
+        return next(c for c in commands(load_cases(), seed_values(), mode) if c["id"] == case_id)
+
+    acting, advisor = command("acting"), command("advisor")
+    assert acting["prior"] is True
+    assert "prior" not in advisor
+    assert advisor["before"] == acting["before"] and advisor["before"]
