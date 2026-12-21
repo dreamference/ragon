@@ -138,6 +138,9 @@ fn wake_is_remembered_consumed_and_times_out() {
     h.join().unwrap();
 }
 
+/// Only the stop behaviour: the loop runs until `stop` is set (no notify) and then returns promptly.
+/// The wake itself is covered by `wake_is_remembered_consumed_and_times_out`; the loop re-checks
+/// `stop` on a short poll, so this test does not claim to tell wake handling from polling.
 #[test]
 fn run_with_wake_runs_until_stop_is_set() {
     let root = std::env::temp_dir().join(format!("rsj-wake-{}", std::process::id()));
@@ -147,16 +150,15 @@ fn run_with_wake_runs_until_stop_is_set() {
     let mut runner = Runner::new(store, spawner, Vec::new(), Sandbox::None);
     let stop = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(Wake::default());
-    let (s, w) = (Arc::clone(&stop), Arc::clone(&wake));
+    let s = Arc::clone(&stop);
     let h = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(200));
         s.store(true, Ordering::SeqCst);
-        w.notify();
     });
     let t = Instant::now();
     runner.run_with_wake(&stop, &wake);
     assert!(t.elapsed() >= Duration::from_millis(150), "the runner keeps running until stop is set");
-    assert!(t.elapsed() < Duration::from_secs(10), "the runner honours stop");
+    assert!(t.elapsed() < Duration::from_secs(5), "the runner honours stop without a notify");
     h.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
