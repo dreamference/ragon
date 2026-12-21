@@ -4938,7 +4938,8 @@ async fn ask_in_advisor_mode_answers_each_action_kind_with_advice_and_its_page_a
             let summary = reply["summary"].as_str().unwrap();
             assert!(summary.starts_with("Ask does not make this change itself.") && summary.ends_with(ragon_web_server::admin::ask::ADVISOR_NOTE), "{action}: {summary}");
             assert!(env.server.admin.conversations.open_review(&session_key(ANA), "u1", env.server.admin.clock.now()).is_none(), "{action}: nothing held to confirm");
-            assert_eq!(runs(&env), only_status_reads(&env).len(), "{action}: nothing but the status reads ran");
+            // Only reads ran (the status reads, and the row's own list for a selected row): never the action, no job, no step-up.
+            assert!(env.runs.lock().unwrap().iter().all(|run| run.risk == "read" && !run.job && !run.step_up && run.action != action), "{action}: only reads ran");
             assert!(!env.audit.0.lock().unwrap().iter().any(|line| line["action"] == action), "{action}: nothing audited as the action");
         }
     }
