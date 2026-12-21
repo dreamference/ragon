@@ -26,6 +26,7 @@ from dreamference.node.pairing_requests import REQUEST_ID
 TIMEOUT_S: Final[int] = 10
 MAX_RESPONSE: Final[int] = 8192
 AUTH_ENTRIES: Final[str] = "entries"
+AUTH_REFUSED: Final[tuple[HTTPStatus, ...]] = (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN)
 APPROVED: Final[str] = "approved"
 TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._-]+")
 CODE_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -50,12 +51,20 @@ class NodePairingAdmin:
             return cls._refuse("Node pairing approval requires an opted-in primary.")
         if request_id is not None and not REQUEST_ID.fullmatch(request_id):
             return cls._refuse("Use a request ID from `ragon-admin node approve`.")
-        token = cls._access_token()
+        tokens = cls._saved_tokens()
+        token = cls._valid_token(tokens.get("access_token"))
         if token is None:
             return cls._refuse("Sign in to this primary with `ragon login` as an admin.")
 
         try:
             status, answer = cls._request(token, request_id)
+            refresh = cls._valid_token(tokens.get("refresh_token"))
+            if status in AUTH_REFUSED and refresh is not None:
+                # The primary returns the same refresh token. Keep the new access token
+                # in memory so a concurrent login or logout can own auth.json writes.
+                renewed = cls._refresh_access_token(refresh)
+                if renewed is not None:
+                    status, answer = cls._request(renewed, request_id)
         except (OSError, HTTPException, ValueError):
             return cls._refuse("Could not read the local accounts service response.")
         return cls._handle_response(status, answer, request_id)
@@ -64,7 +73,7 @@ class NodePairingAdmin:
     def _handle_response(
         cls, status: int, answer: dict[str, object], request_id: str | None
     ) -> int:
-        if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        if status in AUTH_REFUSED:
             return cls._refuse("A signed-in admin session on this primary is required.")
         if status == HTTPStatus.NOT_FOUND and request_id is not None:
             return cls._refuse("Pairing request is unavailable, expired, or already approved.")
@@ -78,45 +87,65 @@ class NodePairingAdmin:
         return 0
 
     @staticmethod
-    def _access_token() -> str | None:
+    def _saved_tokens() -> dict[str, object]:
         primary_id = NodeIdentity.read()
         if primary_id is None:
-            return None
+            return {}
         home = Path(os.environ.get("CODEX_HOME") or "~/.ragon").expanduser()
         try:
             entry = json.loads((home / "auth.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return None
+            return {}
         if not isinstance(entry, dict):
-            return None
+            return {}
         if AUTH_ENTRIES in entry:
             entries = entry[AUTH_ENTRIES]
             entry = entries.get(primary_id) if isinstance(entries, dict) else None
         tokens = entry.get("tokens") if isinstance(entry, dict) else None
-        token = tokens.get("access_token") if isinstance(tokens, dict) else None
-        return token if isinstance(token, str) and TOKEN_PATTERN.fullmatch(token) else None
+        return tokens if isinstance(tokens, dict) else {}
 
     @staticmethod
-    def _request(token: str, request_id: str | None) -> tuple[int, dict[str, object]]:
+    def _valid_token(token: object) -> str | None:
+        return token if isinstance(token, str) and TOKEN_PATTERN.fullmatch(token) else None
+
+    @classmethod
+    def _refresh_access_token(cls, refresh: str) -> str | None:
+        status, answer = cls._exchange(
+            "/oauth/token", fields={"grant_type": "refresh_token", "refresh_token": refresh}
+        )
+        return cls._valid_token(answer.get("access_token")) if status == HTTPStatus.OK else None
+
+    @classmethod
+    def _request(cls, token: str, request_id: str | None) -> tuple[int, dict[str, object]]:
         headers = {"Authorization": f"Bearer {token}"}
+        if request_id is None:
+            return cls._exchange(PAIRING_REQUESTS_PATH, headers=headers)
+        return cls._exchange(PAIRING_APPROVE_PATH, fields={"id": request_id}, headers=headers)
+
+    @staticmethod
+    def _exchange(
+        path: str,
+        *,
+        fields: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        request_headers = dict(headers or {})
+        body = None
+        if fields is not None:
+            request_headers["Content-Type"] = "application/json"
+            body = json.dumps(fields)
         # A direct loopback connection cannot follow redirects or use a shell proxy.
         with closing(HTTPConnection(LOOPBACK, ACCOUNTS_PORT, timeout=TIMEOUT_S)) as connection:
-            if request_id is None:
-                connection.request("GET", PAIRING_REQUESTS_PATH, headers=headers)
-            else:
-                headers["Content-Type"] = "application/json"
-                connection.request(
-                    "POST", PAIRING_APPROVE_PATH, json.dumps({"id": request_id}), headers
-                )
+            connection.request("GET" if body is None else "POST", path, body, request_headers)
             response = connection.getresponse()
             if response.status != HTTPStatus.OK:
                 return response.status, {}
-            body = response.read(MAX_RESPONSE + 1)
-            if len(body) > MAX_RESPONSE:
-                raise ValueError("Pairing response is too large")
-            answer = json.loads(body)
+            response_body = response.read(MAX_RESPONSE + 1)
+            if len(response_body) > MAX_RESPONSE:
+                raise ValueError("Accounts response is too large")
+            answer = json.loads(response_body)
             if not isinstance(answer, dict):
-                raise ValueError("Invalid pairing response")
+                raise ValueError("Invalid accounts response")
             return response.status, answer
 
     @classmethod

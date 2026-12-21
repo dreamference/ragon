@@ -42,6 +42,24 @@ def test_pairing_requests_imports_without_accounts() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_node_pairing_admin_imports_in_fresh_interpreter() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "assert 'dreamference.accounts' not in sys.modules\n"
+            "from dreamference.node.node_pairing_admin import NodePairingAdmin",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def _switch(enabled: bool) -> None:
     config = ConfigPathResolver.user_path()
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -74,6 +92,11 @@ def _request(
 
 
 def _signin(service: AccountsOauth, username: str, *, admin: bool = True) -> str:
+    access, _ = _signin_tokens(service, username, admin=admin)
+    return f"Bearer {access}"
+
+
+def _signin_tokens(service: AccountsOauth, username: str, *, admin: bool) -> tuple[str, str]:
     password = "disposable-fixture-password"
     service.store.create_user(username, password)
     service.store.set_role(username, ROLE_ADMIN if admin else ROLE_USER)
@@ -88,7 +111,15 @@ def _signin(service: AccountsOauth, username: str, *, admin: bool = True) -> str
         },
     )
     assert status == 200
-    return f"Bearer {answer['access_token']}"
+    return answer["access_token"], answer["refresh_token"]
+
+
+def _expired_session(service: AccountsOauth, username: str, *, admin: bool) -> tuple[str, str]:
+    access, refresh = _signin_tokens(service, username, admin=admin)
+    claims = service.signer.verify(access)
+    assert claims is not None
+    claims["exp"] = claims["iat"]
+    return f"Bearer {service.signer.sign(claims)}", refresh
 
 
 @pytest.fixture
@@ -383,6 +414,8 @@ def pairing_cli(service, tmp_path, monkeypatch):
 
         def request(self, method, path, body=None, headers=None):
             payload = json.loads(body) if body is not None else None
+            if path == "/oauth/token":
+                payload.pop("refresh_token", None)
             calls.append((method, path, payload))
             headers = {key.lower(): value for key, value in (headers or {}).items()}
             status, _, answer = service.handle(method, path, headers, (body or "").encode())
@@ -398,9 +431,12 @@ def pairing_cli(service, tmp_path, monkeypatch):
 
     monkeypatch.setattr(node_pairing_admin, "HTTPConnection", RecordingConnection)
 
-    def use_session(authorization):
+    def use_session(authorization, refresh=None):
         token = authorization.removeprefix("Bearer ")
-        entry = {"tokens": {"access_token": token}}
+        tokens = {"access_token": token}
+        if refresh is not None:
+            tokens["refresh_token"] = refresh
+        entry = {"tokens": tokens}
         other_primary = "00000000-0000-4000-8000-000000000001"
         (home / "auth.json").write_text(
             json.dumps(
@@ -448,6 +484,61 @@ def test_primary_cli_displays_and_approves_once(service, pairing_cli, capsys, au
     assert "user=cli-admin " in approval_events[0]
     assert request_id in approval_events[0]
     assert secondary["code"] not in approval_events[0]
+
+
+def test_primary_cli_refreshes_expired_access_for_list_and_approve(
+    service, pairing_cli, capsys, audit, tmp_path
+):
+    use_session, run, calls = pairing_cli
+    use_session(*_expired_session(service, "cli-admin", admin=True))
+    auth_file = tmp_path / "ragon-home" / "auth.json"
+    original_auth = auth_file.read_bytes()
+    fields = _fields(1, _key())
+    _, secondary = _request(service, PAIRING_REQUESTS_PATH, fields)
+    request_id = secondary["id"]
+
+    assert run() == 0
+    assert f"{request_id}  {fields['node_id']}  {secondary['code']}" in capsys.readouterr().out
+    assert run(request_id) == 0
+    assert "approved" in capsys.readouterr().out
+
+    listing = ("GET", PAIRING_REQUESTS_PATH, None)
+    approve = ("POST", PAIRING_APPROVE_PATH, {"id": request_id})
+    refresh = ("POST", "/oauth/token", {"grant_type": "refresh_token"})
+    assert calls == [listing, refresh, listing, approve, refresh, approve]
+    if auth_file.read_bytes() != original_auth:
+        pytest.fail("Pairing approval changed saved credentials")
+    assert sum("event=node_pairing_approved " in line for line in audit) == 1
+
+
+@pytest.mark.parametrize("admin", [True, False], ids=["revoked-admin", "live-non-admin"])
+def test_primary_cli_refuses_expired_access_without_admin_session(
+    service, pairing_cli, capsys, audit, *, admin
+):
+    use_session, run, calls = pairing_cli
+    _signin(service, "cli-admin")
+    expired, refresh = _expired_session(service, "cli-user", admin=admin)
+    if admin:
+        assert service.store.revoke_refresh_token(refresh)
+    use_session(expired, refresh)
+    fields = _fields(1, _key())
+    _, secondary = _request(service, PAIRING_REQUESTS_PATH, fields)
+    request_id = secondary["id"]
+    refresh_call = ("POST", "/oauth/token", {"grant_type": "refresh_token"})
+
+    for args, attempt in (
+        ((), ("GET", PAIRING_REQUESTS_PATH, None)),
+        ((request_id,), ("POST", PAIRING_APPROVE_PATH, {"id": request_id})),
+    ):
+        calls.clear()
+        assert run(*args) == 1
+        denied = capsys.readouterr()
+        assert "admin session" in denied.err
+        assert secondary["code"] not in denied.out
+        assert calls == ([attempt, refresh_call] if admin else [attempt, refresh_call, attempt])
+    _, answer = _request(service, PAIRING_STATUS_PATH, {"receipt": fields["receipt"]})
+    assert answer["status"] == "pending"
+    assert not any("event=node_pairing_approved " in line for line in audit)
 
 
 def test_primary_cli_refuses_expired_request(service, pairing_cli, clock, capsys, audit):
