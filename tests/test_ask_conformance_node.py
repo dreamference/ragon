@@ -130,6 +130,8 @@ def test_a_directory_with_anything_in_it_is_refused_and_left_as_it_was(tmp_path,
 
 
 def test_the_run_starts_the_node_itself_and_tells_it_where_the_model_is(tmp_path, monkeypatch):
+    # No node behind this address.
+    monkeypatch.setattr(RUN["Run"], "require_mode", lambda self: None)
     seen = []
 
     def record(command, **kwargs):
