@@ -41,11 +41,16 @@ except OSError as exc:
     connect_errno = exc.errno or -1
     error_name = type(exc).__name__
 
-ro_root_errno = 0
+usr_ro = bool(os.statvfs("/usr").f_flag & os.ST_RDONLY)
+tree_ro = bool(os.statvfs(".").f_flag & os.ST_RDONLY)
+dot_git_ro = bool(os.statvfs(".git").f_flag & os.ST_RDONLY)
+dot_git_write_errno = 0
 try:
-    Path("/usr/ragon-job-ro-probe").write_text("x", encoding="utf-8")
+    fd = os.open(".git", os.O_WRONLY | os.O_APPEND)
 except OSError as exc:
-    ro_root_errno = exc.errno or -1
+    dot_git_write_errno = exc.errno or -1
+else:
+    os.close(fd)
 
 report = {
     "connect_errno": connect_errno,
@@ -60,7 +65,10 @@ report = {
     "rocr": os.environ.get("ROCR_VISIBLE_DEVICES"),
     "ragon_job": os.environ.get("RAGON_JOB"),
     "ssh_auth_sock": os.environ.get("SSH_AUTH_SOCK"),
-    "ro_root_errno": ro_root_errno,
+    "usr_ro": usr_ro,
+    "tree_ro": tree_ro,
+    "dot_git_ro": dot_git_ro,
+    "dot_git_write_errno": dot_git_write_errno,
 }
 Path("probe.json").write_text(json.dumps(report), encoding="utf-8")
 """
@@ -273,6 +281,23 @@ def test_an_unreadable_airgap_setting_counts_as_on(monkeypatch: pytest.MonkeyPat
     assert NodeJob.node_airgap_level() == "on"
 
 
+def _assert_job_sandbox_hygiene(probe: dict[str, Any], job_id: str) -> None:
+    """Assert host secrets, devices, and read-only system/.git mounts inside a job sandbox."""
+    assert probe["home_entries"] == [".ragon"]
+    assert probe["ragon_entries"] == ["jobs"]
+    assert probe["run_entries"] == []
+    assert probe["cuda"] == ""
+    assert probe["nvidia"] == "none"
+    assert probe["hip"] == ""
+    assert probe["rocr"] == ""
+    assert probe["ssh_auth_sock"] is None
+    assert probe["ragon_job"] == job_id
+    assert probe["usr_ro"] is True
+    assert probe["tree_ro"] is False
+    assert probe["dot_git_ro"] is True
+    assert probe["dot_git_write_errno"] == errno.EROFS
+
+
 def test_a_job_on_an_airgapped_node_gets_connect_refused_in_bwrap_and_connects_at_off(
     sandboxed_job_node: dict[str, Any],
     loopback_listener: tuple[int, list[int]],
@@ -298,16 +323,7 @@ def test_a_job_on_an_airgapped_node_gets_connect_refused_in_bwrap_and_connects_a
     assert on_probe["error_name"] == "ConnectionRefusedError"
     assert on_probe["payload"] == ""
     assert connections == []
-    assert on_probe["home_entries"] == [".ragon"]
-    assert on_probe["ragon_entries"] == ["jobs"]
-    assert on_probe["run_entries"] == []
-    assert on_probe["cuda"] == ""
-    assert on_probe["nvidia"] == "none"
-    assert on_probe["hip"] == ""
-    assert on_probe["rocr"] == ""
-    assert on_probe["ssh_auth_sock"] is None
-    assert on_probe["ragon_job"] == on_id
-    assert on_probe["ro_root_errno"] == errno.EROFS
+    _assert_job_sandbox_hygiene(on_probe, on_id)
 
     config_path.write_text('ragon_airgapped = "off"\n', encoding="utf-8")
     off_id = "20261221-1900-aa2"
@@ -325,13 +341,65 @@ def test_a_job_on_an_airgapped_node_gets_connect_refused_in_bwrap_and_connects_a
     assert off_probe["connect_errno"] == 0
     assert off_probe["payload"] == "synthetic-node-peer"
     assert len(connections) == 1
-    assert off_probe["home_entries"] == [".ragon"]
-    assert off_probe["ragon_entries"] == ["jobs"]
-    assert off_probe["run_entries"] == []
-    assert off_probe["cuda"] == ""
-    assert off_probe["nvidia"] == "none"
-    assert off_probe["ssh_auth_sock"] is None
-    assert off_probe["ro_root_errno"] == errno.EROFS
+    _assert_job_sandbox_hygiene(off_probe, off_id)
+
+
+def test_sandbox_command_mounts_disposable_readable_ro_and_writable_rw(
+    tmp_path: Path,
+) -> None:
+    _require_bwrap_netns()
+    tree = tmp_path / "tree"
+    ro_dir = tmp_path / "readable"
+    rw_dir = tmp_path / "writable"
+    for directory in (tree, ro_dir, rw_dir):
+        directory.mkdir()
+    (ro_dir / "fixture.txt").write_text("ro-fixture\n", encoding="utf-8")
+    interpreter = shutil.which("python3", path="/usr/local/bin:/usr/bin:/bin") or sys.executable
+    script = """
+import errno
+import json
+import os
+from pathlib import Path
+import sys
+
+ro_dir = Path(sys.argv[1])
+rw_dir = Path(sys.argv[2])
+ro_write_errno = 0
+try:
+    (ro_dir / "disposable-probe.txt").write_text("x", encoding="utf-8")
+except OSError as exc:
+    ro_write_errno = exc.errno or -1
+(rw_dir / "disposable-probe.txt").write_text("rw-ok", encoding="utf-8")
+Path("mount-probe.json").write_text(
+    json.dumps(
+        {
+            "fixture": (ro_dir / "fixture.txt").read_text(encoding="utf-8").strip(),
+            "ro_flag": bool(os.statvfs(ro_dir).f_flag & os.ST_RDONLY),
+            "rw_flag": bool(os.statvfs(rw_dir).f_flag & os.ST_RDONLY),
+            "ro_write_errno": ro_write_errno,
+        }
+    ),
+    encoding="utf-8",
+)
+"""
+    argv = NodeJob.sandbox_command(
+        tree=tree,
+        command=[interpreter, "-c", script, str(ro_dir), str(rw_dir)],
+        network=False,
+        job_id="20261221-1900-aa6",
+        writable=[str(rw_dir)],
+        readable=[str(ro_dir)],
+    )
+    subprocess.run(argv, check=True, timeout=15)
+    result = json.loads((tree / "mount-probe.json").read_text(encoding="utf-8"))
+    assert result == {
+        "fixture": "ro-fixture",
+        "ro_flag": True,
+        "rw_flag": False,
+        "ro_write_errno": errno.EROFS,
+    }
+    assert not (ro_dir / "disposable-probe.txt").exists()
+    assert (rw_dir / "disposable-probe.txt").read_text(encoding="utf-8") == "rw-ok"
 
 
 def test_a_malformed_node_config_fails_closed_to_airgapped_on_in_bwrap(
