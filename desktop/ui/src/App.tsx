@@ -966,7 +966,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!before || before.id === incognitoShown?.id) return;
     const active = stateRef.current.threads[before.id]?.activeTurnId;
     void (async () => {
-      if (active) await client.request("turn/interrupt", { threadId: before.id, turnId: active }).catch(() => {});
+      if (active) await client.interruptTurn(before.id, active).catch(() => {});
       await client.request("thread/unsubscribe", { threadId: before.id }).catch(() => {});
       await bridge.incognito.forget(before.id);
       setTabs((list) => list.filter((tab) => !(tab.kind === "file" && insideFolder(tab.path, before.cwd))));
@@ -1621,9 +1621,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
-  const stop = () => {
+  const stop = async () => {
     if (!selected?.activeTurnId || !composerHere) return;
-    client.request("turn/interrupt", { threadId: selected.thread.id, turnId: selected.activeTurnId }).catch(notice);
+    const { thread: { id: threadId }, activeTurnId: turnId } = selected;
+    try {
+      await client.interruptTurn(threadId, turnId);
+    } catch (error) {
+      notice(error);
+    }
   };
 
   const setName = async (threadId: string, name: string) => {
@@ -2132,7 +2137,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     sideRef.current = null;
     setSide(null);
     const active = stateRef.current.threads[open.id]?.activeTurnId;
-    if (active) await client.request("turn/interrupt", { threadId: open.id, turnId: active }).catch(() => {});
+    if (active) await client.interruptTurn(open.id, active).catch(() => {});
     await client.request("thread/unsubscribe", { threadId: open.id }).catch(() => {});
     dispatch({ type: "archived", threadId: open.id });
   };
@@ -3741,7 +3746,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
             onOpen={(id) => void openThread(id)} onStop={(id) => {
               const active = state.threads[id]?.activeTurnId;
-              if (active) client.request("turn/interrupt", { threadId: id, turnId: active }).catch(notice);
+              if (active) client.interruptTurn(id, active).catch(notice);
               else notice("Open the subagent to stop it: this window has not seen its turn start.");
             }} onClose={() => setAgentsHidden(true)} />
         ) : null}
