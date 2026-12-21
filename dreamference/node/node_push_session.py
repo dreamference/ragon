@@ -2,11 +2,11 @@
 
 import ipaddress
 import re
+import shlex
 import shutil
+import sys
 from pathlib import Path
 from typing import Final
-
-from rich import print as console_print
 
 from dreamference.node.fleet_session import CONNECT_TIMEOUT, REMOTE_ADMIN, FleetSession
 
@@ -31,9 +31,14 @@ installer=$(mktemp)
 trap 'rm -f -- "$installer"' EXIT
 curl --proto '=https' --proto-redir '=https' -fsSL -o "$installer" \
     https://github.com/dreamference/ragon/releases/latest/download/install.sh
-bash "$installer" --role node --no-advertise --no-app </dev/null
+bash "$installer" --role node --no-advertise --no-app --no-model </dev/null
+{REMOTE_ADMIN} node id >/dev/null
 touch "$state/node-push-installed"
 """
+
+
+def _say(line: str) -> None:
+    sys.stdout.write(line + "\n")
 
 
 class NodePushSession(FleetSession):
@@ -55,7 +60,7 @@ class NodePushSession(FleetSession):
 
     def options(self, first_contact: bool = False) -> list[str]:
         """Restrict the bootstrap to one explicit key or one native password prompt."""
-        auth = "publickey" if self.identity is not None else "password"
+        auth = "publickey" if self.identity is not None else "keyboard-interactive,password"
         options = [
             "-F",
             "none",
@@ -122,21 +127,28 @@ class NodePushSession(FleetSession):
         """Install the Linux node through the existing release installer and record completion."""
         platform = self.run("uname -s")
         if platform.returncode or platform.stdout.strip() != LINUX:
-            console_print("❌ Node push deployment currently requires a Linux secondary.")
+            _say("❌ Node push deployment currently requires a Linux secondary.")
             return False
         existing = self.run(
             "if test -f ~/.config/dreamference/node-id; then cat ~/.config/dreamference/node-id; fi"
         )
         if existing.returncode or existing.stdout.strip() == primary_id:
-            console_print("❌ Could not confirm a separate secondary node.")
+            _say("❌ Could not confirm a separate secondary node.")
             return False
-        if self.run('test "$(id -u)" = 0 || sudo -n true').returncode:
-            console_print(
-                "❌ Node deployment needs an account that can install without a sudo prompt."
+        passwordless = self.run('test "$(id -u)" = 0 || sudo -n true').returncode == 0
+        if passwordless:
+            installed = self.run("sh -s", input_text=INSTALL, timeout=INSTALL_TIMEOUT)
+        elif sys.stdin.isatty():
+            # The installer uses the remote tty to ask for elevation separately. OpenSSH's
+            # master is already authenticated and never asks for the bootstrap password again.
+            installed = self.run(
+                f"sh -c {shlex.quote(INSTALL)}", terminal=True, timeout=INSTALL_TIMEOUT
             )
+        else:
+            _say("❌ Node installation needs a terminal for the secondary's sudo prompt.")
             return False
-        if self.run("sh -s", input_text=INSTALL, timeout=INSTALL_TIMEOUT).returncode:
-            console_print(
+        if installed.returncode:
+            _say(
                 "❌ Node installation failed or is still running. See the secondary's install log."
             )
             return False
