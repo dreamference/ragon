@@ -407,7 +407,14 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     closeAreas();
   };
   const askPorts = useMemo(() => ask ?? (transport.preview ? previewAsk(transport) : undefined), [ask, transport]);
-  const askBox = useAskBox({ ports: idleState.locked ? undefined : askPorts, transport, session, area: activeArea, node, phone, openJob: openJobDrawer, visible: visibleAreas,
+  // Ask's mode on the node (read at connect, again before a review card sends): the notice and the
+  // review cards follow it; an advisor node drops any card the box still holds.
+  const askMode = useSyncExternalStore(
+    useCallback((listener: () => void) => transport.watchAskMode?.(listener) ?? (() => {}), [transport]),
+    () => transport.askMode?.() ?? "advisor",
+    () => transport.askMode?.() ?? "advisor",
+  );
+  const askBox = useAskBox({ acting: askMode === "acting", ports: idleState.locked ? undefined : askPorts, transport, session, area: activeArea, node, phone, openJob: openJobDrawer, visible: visibleAreas,
     openArea: (next, nodeId) => openArea(next, nodeId) });
   const nav = <nav className="settings-nav" aria-label={en.menu}>
     <label className="admin-areas-search">{areaMenu.filter}
