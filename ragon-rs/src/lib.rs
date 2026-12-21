@@ -1117,6 +1117,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let catalog = catalog.unwrap_or_else(|| codex_home.join("model_catalog.json"));
     let args = prompt::with_catalog(args, &catalog);
     let args = with_local_model_args(args, &session_model);
+    // This session's endpoint, fixed for its process: a later start that rewrites `config.toml`
+    // for another server must not re-point it.
+    let args = with_endpoint_args(args, &host);
     // Refine mode in `ragon exec`: the study step runs here, and Codex gets the doing step.
     let code_tools = code_index::named_in(&code_block) == Some(code_index::TOOLS_NAME);
     let args = refine::around_exec(command, &original, args, code_tools);
@@ -2325,6 +2328,36 @@ pub(crate) fn option_values<'a>(user_args: &'a [String], flags: &'a [&'a str]) -
     })
 }
 
+/// Pins the endpoint of this process on its command line, unless the user chose their own.
+///
+/// `config.toml` is shared by every session of a user and each start rewrites the provider URL to
+/// the server it found (`updated_config`). Codex reads that file again while a session runs, so a
+/// second `ragon start` against another server re-pointed the sessions already running. A `-c`
+/// override belongs to the process and outranks the file at every read: the session keeps the
+/// endpoint it started with.
+pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
+    let user_args: Vec<String> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let overrides = |key: &str| {
+        option_values(&user_args, &["-c", "--config"])
+            .any(|value| value.split_once('=').is_some_and(|(name, _)| name.trim() == key))
+    };
+    let gate = reachable_gate(host.trim_end_matches('/'));
+    let quoted = |text: String| serde_json::Value::String(text).to_string();
+    let mut injected: Vec<OsString> = Vec::new();
+    let base_key = format!("model_providers.{PROVIDER}.base_url");
+    if !overrides(&base_key) {
+        injected.extend(["-c".into(), format!("{base_key}={}", quoted(format!("{gate}/v1"))).into()]);
+    }
+    if !overrides("chatgpt_base_url") {
+        injected.extend(["-c".into(), format!("chatgpt_base_url={}", quoted(format!("{gate}/backend-api/"))).into()]);
+    }
+    let mut args = args.into_iter();
+    let mut out: Vec<OsString> = args.next().into_iter().collect();
+    out.extend(injected);
+    out.extend(args);
+    out
+}
+
 /// Puts the model options in front of the user's arguments, unless the user chose their own.
 ///
 /// The provider is the `[model_providers.ragon]` entry `config.toml` carries (`updated_config`),
@@ -2749,6 +2782,32 @@ mod tests {
         assert!(model_needed(&[]));
         assert!(model_needed(&["exec", "fix the tests"]));
         assert!(model_needed(&["resume", "--last"]));
+    }
+
+    #[test]
+    fn a_second_start_leaves_a_running_session_on_its_endpoint() {
+        let args = |list: &[&str]| -> Vec<OsString> { list.iter().map(OsString::from).collect() };
+        let text = |out: Vec<OsString>| -> Vec<String> { out.into_iter().map(|a| a.to_string_lossy().into_owned()).collect() };
+        // The first start: its session's command line names its server, and `config.toml` agrees.
+        let first = text(with_endpoint_args(args(&["ragon", "exec", "hi"]), "http://one:8000/"));
+        assert!(first.contains(&"model_providers.ragon.base_url=\"http://one:8000/v1\"".to_string()), "{first:?}");
+        assert!(first.contains(&"chatgpt_base_url=\"http://one:8000/backend-api/\"".to_string()), "{first:?}");
+        let catalog = Path::new("/h/c.json");
+        let written = updated_config("", catalog, "http://one:8000").unwrap();
+        // A second start against another server rewrites the shared file...
+        let rewritten = updated_config(&written, catalog, "http://two:8000").unwrap();
+        assert!(rewritten.contains("http://two:8000/v1"));
+        // ...but the first session's own endpoint is on its command line, not in the file.
+        assert!(!first.iter().any(|arg| arg.contains("two")), "{first:?}");
+        // The second session is pinned to its own server.
+        let second = text(with_endpoint_args(args(&["ragon", "exec", "hi"]), "http://two:8000"));
+        assert!(second.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://two:8000/v1\""), "{second:?}");
+        // Their own override is left alone.
+        let own = text(with_endpoint_args(args(&["ragon", "-c", "chatgpt_base_url=\"http://m/\""]), "http://one:8000"));
+        assert_eq!(own.iter().filter(|arg| arg.starts_with("chatgpt_base_url")).count(), 1);
+        // The any-address gate is pinned as loopback.
+        let any = text(with_endpoint_args(args(&["ragon"]), "http://0.0.0.0:8000"));
+        assert!(any.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://127.0.0.1:8000/v1\""), "{any:?}");
     }
 
     #[test]
