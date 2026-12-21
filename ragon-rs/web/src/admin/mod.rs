@@ -1800,7 +1800,9 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
         deadline: Some(deadline),
     };
-    let (mut reply, kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    // Checked once more before it is shown, and asked again once when it fails (`[ask] self_check`).
+    let settings = ask::check::Settings::read(server.config.user_config.as_deref());
+    let (mut reply, kept) = ask::check::answer(&model, reference, &server.policy.admin_actions, &question, &history, settings).await;
     if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
         server.admin.conversations.drop_review(&session);
     }

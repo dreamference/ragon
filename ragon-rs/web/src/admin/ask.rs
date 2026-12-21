@@ -32,6 +32,9 @@ use tokio::io::AsyncWriteExt;
 use crate::policy::AdminCatalogue;
 use crate::policy::AdminLists;
 
+/// The second pass on every reply (owner ruling 12-19).
+pub mod check;
+
 /// The generated reference, carried in the binary like `policy.json`.
 pub const REFERENCE_JSON: &str = include_str!("../../admin-reference.json");
 
@@ -427,6 +430,12 @@ pub enum ModelError {
 /// The node's model, behind a seam so tests answer for it.
 pub trait Model: Send + Sync {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>>;
+    /// A completion of at most `tokens` tokens (the second pass's one-word verdict, `check`); the whole
+    /// completion where a model cannot cut it short.
+    fn complete_short<'a>(&'a self, messages: Vec<Value>, tokens: u64) -> BoxFuture<'a, Result<String, ModelError>> {
+        let _ = tokens;
+        self.complete(messages)
+    }
 }
 
 /// The node's model gate: the engine's public port on loopback (the gate on a Linux node, which
@@ -506,11 +515,16 @@ pub fn completion_body(model: &str, messages: Vec<Value>) -> Value {
 
 impl Model for LoopbackModel {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
+        self.complete_short(messages, MODEL_ANSWER_TOKENS)
+    }
+
+    fn complete_short<'a>(&'a self, messages: Vec<Value>, tokens: u64) -> BoxFuture<'a, Result<String, ModelError>> {
         Box::pin(async move {
             // Ask the server which model it serves, never the configuration.
             let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
             let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
-            let body = completion_body(&model, messages);
+            let mut body = completion_body(&model, messages);
+            body["max_tokens"] = json!(tokens.min(MODEL_ANSWER_TOKENS));
             let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), MODEL_TIMEOUT).await?;
             answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
         })
