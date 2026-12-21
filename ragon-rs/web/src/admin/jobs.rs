@@ -848,3 +848,125 @@ pub(super) async fn download(
         }
     }
 }
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+    use crate::admin::Reach;
+
+    #[test]
+    fn socket_and_download_paths_name_one_job_only() {
+        assert_eq!(socket_job("jobs/abc/log"), Some("abc"));
+        assert_eq!(socket_job("jobs/a/b/log"), None);
+        assert_eq!(socket_job("jobs/abc/download"), None);
+        assert_eq!(socket_job("jobs//log"), Some(""));
+        assert_eq!(download_job("jobs/abc/download"), Some("abc"));
+        assert_eq!(download_job("jobs/a/b/download"), None);
+        assert_eq!(download_job("jobs/abc/log"), None);
+        assert_eq!(download_job("x/abc/download"), None);
+    }
+
+    #[test]
+    fn bundle_name_keeps_a_clean_candidate_and_rebuilds_the_rest() {
+        assert_eq!(safe_bundle_name("a-b_1.tar.gz", "n", "j"), "a-b_1.tar.gz");
+        // Not a tarball, bare suffix, slash, space, too long: all rebuilt from node and job.
+        for bad in ["a.zip", ".tar.gz", "../x.tar.gz", "a b.tar.gz", &format!("{}.tar.gz", "a".repeat(128))] {
+            assert_eq!(safe_bundle_name(bad, "n1", "job"), "ragon-support-n1-job.tar.gz", "{bad}");
+        }
+        assert_eq!(safe_bundle_name("", "a/b c", "j"), "ragon-support-a_b_c-j.tar.gz");
+        assert_eq!(safe_bundle_name("", "", "j"), "ragon-support-node-j.tar.gz");
+        let long = "n".repeat(100);
+        assert_eq!(safe_bundle_name("", &long, "j"), format!("ragon-support-{}-j.tar.gz", "n".repeat(48)));
+        // 128 characters exactly is still accepted.
+        let edge = format!("{}.tar.gz", "a".repeat(128 - 7));
+        assert_eq!(safe_bundle_name(&edge, "n", "j"), edge);
+    }
+
+    #[test]
+    fn job_states_split_into_active_and_ended() {
+        for s in ["queued", "running", "unknown"] {
+            assert!(active(s) && !ended(s), "{s}");
+        }
+        for s in ["done", "failed", "cancelled", "interrupted"] {
+            assert!(ended(s) && !active(s), "{s}");
+        }
+        assert!(!active("weird") && !ended("weird"));
+        assert_eq!(state_of(&json!({"state": "done"})), "done");
+        assert_eq!(state_of(&json!({"state": 3})), "unknown");
+        assert_eq!(state_of(&json!({})), "unknown");
+    }
+
+    #[test]
+    fn job_ids_are_sixteen_lowercase_hex() {
+        assert!(is_job_id("0123456789abcdef"));
+        assert!(!is_job_id("0123456789ABCDEF"));
+        assert!(!is_job_id("0123456789abcde"));
+        assert!(!is_job_id("0123456789abcdeg"));
+        assert!(!is_job_id(""));
+    }
+
+    #[test]
+    fn body_parses_only_as_a_json_object() {
+        assert!(parse_body(br#"{"job":"x"}"#).is_some());
+        assert!(parse_body(b"[1]").is_none());
+        assert!(parse_body(b"\"s\"").is_none());
+        assert!(parse_body(b"{broken").is_none());
+        assert!(parse_body(b"").is_none());
+    }
+
+    #[test]
+    fn a_ticket_is_single_use_and_bound_to_job_reach_and_time() {
+        let jobs = Jobs::new();
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Lan, 100);
+        assert_eq!(t.len(), 48);
+        assert_eq!(jobs.redeem(&t, "job1", Reach::Lan, 101), Some(("u".into(), "alice".into(), "n1".into())));
+        assert!(jobs.redeem(&t, "job1", Reach::Lan, 101).is_none(), "second use");
+        // A wrong job or reach burns the ticket.
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Lan, 100);
+        assert!(jobs.redeem(&t, "job2", Reach::Lan, 101).is_none());
+        assert!(jobs.redeem(&t, "job1", Reach::Lan, 101).is_none());
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Lan, 100);
+        assert!(jobs.redeem(&t, "job1", Reach::Overlay, 101).is_none());
+        assert!(jobs.redeem(&t, "job1", Reach::Lan, 101).is_none());
+        // Expired exactly at the end of its life.
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Node, 100);
+        assert!(jobs.redeem(&t, "job1", Reach::Node, 100 + TICKET_LIFE).is_none());
+        let t = jobs.issue("n1", "job1", "u", "alice", Reach::Node, 100);
+        assert!(jobs.redeem(&t, "job1", Reach::Node, 100 + TICKET_LIFE - 1).is_some());
+    }
+
+    #[test]
+    fn issuing_drops_expired_tickets() {
+        let jobs = Jobs::new();
+        let old = jobs.issue("n", "j", "u", "a", Reach::Node, 0);
+        let _fresh = jobs.issue("n", "j", "u", "a", Reach::Node, TICKET_LIFE + 5);
+        assert!(!jobs.tickets().contains_key(&old));
+        assert_eq!(jobs.tickets().len(), 1);
+    }
+
+    #[test]
+    fn a_log_tail_is_audited_once_per_user_and_job_and_the_cache_is_bounded() {
+        let jobs = Jobs::new();
+        assert!(jobs.note_log_audited("u", "j"));
+        assert!(!jobs.note_log_audited("u", "j"));
+        assert!(jobs.note_log_audited("v", "j"));
+        assert!(jobs.note_log_audited("u", "k"));
+        for i in 0..AUDITED_LOG_CAP {
+            jobs.note_log_audited("bulk", &i.to_string());
+        }
+        let guard = jobs.audited_logs.lock().unwrap();
+        assert_eq!(guard.0.len(), AUDITED_LOG_CAP);
+        assert_eq!(guard.1.len(), AUDITED_LOG_CAP);
+        // The oldest pair was evicted, so it audits again.
+        drop(guard);
+        assert!(jobs.note_log_audited("u", "j"));
+    }
+
+    #[test]
+    fn board_failures_map_to_distinct_statuses() {
+        assert_eq!(board_failure(&JobError::Unavailable).status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(board_failure(&JobError::Missing).status(), StatusCode::NOT_FOUND);
+        assert_eq!(board_failure(&JobError::Unreadable).status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(board_failure(&JobError::Refused("no".into())).status(), StatusCode::CONFLICT);
+    }
+}

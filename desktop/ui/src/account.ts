@@ -12,6 +12,7 @@ export interface AccountState {
   text: Record<string, string>;
   reachable: boolean;
   accounts: boolean;
+  passwordLogin?: boolean;
   setup: boolean;
   local: boolean;
   node: string | null;
@@ -33,6 +34,7 @@ export type AccountView =
   | { kind: "createFirst" }
   /** No account yet but the node is another machine: its first account is made there. */
   | { kind: "remoteSetup" }
+  | { kind: "passwordUnavailable" }
   /** Accounts on and signed out. */
   | { kind: "signIn" }
   /** The node could not be asked (a changed certificate, say): its words, Try again or Not now. */
@@ -45,6 +47,7 @@ export function accountView(state: AccountState | null): AccountView {
   if (state.reachable && state.accounts) {
     if (state.apiKey) return { kind: "none" };
     if (state.setup) return state.local ? { kind: "createFirst" } : { kind: "remoteSetup" };
+    if (state.passwordLogin === false) return { kind: "passwordUnavailable" };
     return { kind: "signIn" };
   }
   if (!state.reachable && state.error) return { kind: "unreachable", error: state.error };
@@ -55,7 +58,7 @@ export function accountView(state: AccountState | null): AccountView {
 export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !== "signedIn";
 
 /** The face that cannot be put away: the agent answers nobody until someone signs in. */
-export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable";
+export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable";
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */
 export const ENGLISH: Record<string, string> = {
@@ -86,6 +89,7 @@ export const ENGLISH: Record<string, string> = {
   PasswordMismatch: "The passwords do not match.",
   RetryAction: "Try again",
   SignInAction: "Sign in",
+  DeviceHint: "Sign in from another device with a one-time code",
   SignInHint: "With the username and password of your account",
   SignInInstead: "I already have an account",
   SignInTitle: "Sign in to {0}",

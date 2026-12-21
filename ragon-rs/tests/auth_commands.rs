@@ -104,8 +104,9 @@ fn stub(taken: &'static [&'static str]) -> Stub {
                 }
                 ("GET", "/ragon/v1/users/me/sessions") => (
                     200,
-                    json!({"sessions": [{"id": "s1", "machine": "laptop", "client": "ragon-cli", "last_used": "today"}],
-                           "bindings": [{"id": "b1", "kind": "signal", "last_used": "never"}]}),
+                    json!({"sessions": [
+                        {"id": 7, "client_id": "ragon-cli", "machine": "laptop", "created": 1.5, "last_use": 1700000000.25, "current": true},
+                        {"id": 9, "client_id": "ragon-desktop", "machine": "phone", "created": 2.5, "last_use": null, "current": false}]}),
                 ),
                 ("POST", "/ragon/v1/bindings/redeem") if auth.ends_with("sk-ragon-svc") && parsed["code"] == "ABC234" => {
                     (200, json!({"id": "b1", "username": "ann", "key": "sk-ragon-bound", "chat_kind": parsed["chat_kind"], "chat_identity": parsed["chat_identity"]}))
@@ -303,10 +304,13 @@ async fn sessions_list_and_revoke_use_the_bearer() {
     assert_eq!((outcome.code, out.trim()), (1, "Not signed in. Run ragon login."));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
     let (_, out) = run("sessions", &[], &stub, &home, "").await;
-    assert!(out.contains("session s1  laptop  ragon-cli  last used today") && out.contains("binding b1  signal"), "{out}");
-    let (outcome, out) = run("sessions", &["--revoke", "s1"], &stub, &home, "").await;
+    // The accounts service's real shape: integer id, client_id, numeric or null last_use (no bindings member).
+    assert!(out.contains("session 7  laptop  ragon-cli  last used 1700000000.25  (this session)"), "{out}");
+    assert!(out.contains("session 9  phone  ragon-desktop  last used never"), "{out}");
+    assert!(!out.contains("binding"), "{out}");
+    let (outcome, out) = run("sessions", &["--revoke", "9"], &stub, &home, "").await;
     assert_eq!(outcome.code, 0, "{out}");
-    assert!(stub.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE /ragon/v1/users/me/sessions/s1 ") && r.ends_with("Bearer at")));
+    assert!(stub.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE /ragon/v1/users/me/sessions/9 ") && r.ends_with("Bearer at")));
 }
 
 #[test]

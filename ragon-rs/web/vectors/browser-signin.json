@@ -1,0 +1,21 @@
+{
+  "comment": "Conformance cases for policy.json `browserSignIn`: a person's browser has one way into the UI, the account's username and password. Each case is one request to `ragon web`'s router (tests/no_way_in.rs runs them). `credential` is what the request carries: none; owner = this node's own session (what a signed-in account's browser gets past the guard); bridge = a phone bridge's session from `/login?code=...&bridge=1`; signalBridge = a Signal bridge's device cookie; stalePaired = the device cookie of a browser paired before sign-in replaced pairing; loginCode = a fresh login code in the query, without bridge=1. `expect.status` is exact; `bodyHas` must appear in the body, `bodyLacks` must not; `clearsPairedCookie` means a Set-Cookie that empties the old device cookie; `setsCookie` false means no Set-Cookie at all.",
+  "cases": [
+    {"name": "the page with no sign-in shows the sign-in form", "method": "GET", "path": "/", "credential": "none", "expect": {"status": 401, "bodyHas": ["type=\"password\""], "bodyLacks": ["href=\"/pair\"", "/pair.js", "ragon web open"], "setsCookie": false}},
+    {"name": "a browser paired before is told once why and its cookie is cleared", "method": "GET", "path": "/", "credential": "stalePaired", "expect": {"status": 401, "bodyHas": ["Pairing was replaced by sign-in. Use your Ragon username and password."], "clearsPairedCookie": true}},
+    {"name": "a browser paired before opens no other page either", "method": "GET", "path": "/account", "credential": "stalePaired", "expect": {"status": 401, "clearsPairedCookie": true}},
+    {"name": "a phone bridge's session opens no page", "method": "GET", "path": "/", "credential": "bridge", "expect": {"status": 401}},
+    {"name": "a phone bridge's session opens no account page", "method": "GET", "path": "/account", "credential": "bridge", "expect": {"status": 401}},
+    {"name": "a Signal bridge's device cookie opens no page", "method": "GET", "path": "/", "credential": "signalBridge", "expect": {"status": 401}},
+    {"name": "a Signal bridge's device cookie opens no status page", "method": "GET", "path": "/status", "credential": "signalBridge", "expect": {"status": 401}},
+    {"name": "a login code without bridge=1 is spent and gives no session", "method": "GET", "path": "/login", "credential": "loginCode", "expect": {"status": 303, "location": "/", "setsCookie": false}},
+    {"name": "the pairing page is gone for a signed-in caller", "method": "GET", "path": "/pair", "credential": "owner", "expect": {"status": 404}},
+    {"name": "posting a pairing code is gone for a signed-in caller", "method": "POST", "path": "/pair", "credential": "owner", "expect": {"status": 404}},
+    {"name": "the device list is gone for a signed-in caller", "method": "GET", "path": "/devices", "credential": "owner", "expect": {"status": 404}},
+    {"name": "minting a pairing code is gone for a signed-in caller", "method": "POST", "path": "/devices/pair", "credential": "owner", "expect": {"status": 404}},
+    {"name": "minting a phone pairing is gone for a signed-in caller", "method": "POST", "path": "/devices/phone", "credential": "owner", "expect": {"status": 404}},
+    {"name": "the pairing page refuses a caller with no sign-in", "method": "GET", "path": "/pair", "credential": "none", "expect": {"status": 401, "setsCookie": false}},
+    {"name": "posting a pairing code with no sign-in gives no session", "method": "POST", "path": "/pair", "credential": "none", "expect": {"status": 401, "setsCookie": false}},
+    {"name": "the pairing script with no sign-in is refused", "method": "GET", "path": "/pair.js", "credential": "none", "expect": {"status": 401, "setsCookie": false}}
+  ]
+}

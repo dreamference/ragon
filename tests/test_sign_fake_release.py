@@ -1,0 +1,97 @@
+"""The signed stand-in release windows.yml installs with install.ps1 (audit row 114).
+
+windows.yml signs the stand-in release with .github/scripts/sign_fake_release.py and runs a patched
+copy of install.ps1 against it under Windows PowerShell 5.1, which is where Test-Signature's
+`ssh-keygen -Y verify` call is exercised. Here the helper runs for real with the runner's own
+ssh-keygen: what it signs verifies under the key it patched into install.ps1, and a SHA256SUMS
+changed after signing does not. No PowerShell runs here.
+"""
+
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+HELPER = ROOT / ".github" / "scripts" / "sign_fake_release.py"
+WINDOWS_YML = ROOT / ".github" / "workflows" / "windows.yml"
+
+pytestmark = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+
+
+def _sign(tmp_path: Path, *extra: str) -> tuple[Path, Path]:
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "ragon-x86_64-pc-windows-msvc.gz").write_bytes(b"binary")
+    (assets / "ragon-x86_64-pc-windows-msvc.sha256sums").write_text("sums\n")
+    subprocess.run(
+        [sys.executable, str(HELPER), str(assets), str(tmp_path / "work"), *extra], check=True
+    )
+    return assets, tmp_path / "work"
+
+
+def _verify(assets: Path, work: Path, namespace: str = "ragon-release") -> int:
+    patched = (work / "install.ps1").read_text(encoding="utf-8")
+    key = re.search(r"^\$ReleaseKeys = @\('([^']+)'\)", patched, re.MULTILINE).group(1)
+    signers = work / "allowed_signers"
+    signers.write_text(f"ragon-release {key}\n")
+    with (assets / "SHA256SUMS").open("rb") as message:
+        return subprocess.run(
+            [
+                "ssh-keygen",
+                "-Y",
+                "verify",
+                "-f",
+                str(signers),
+                "-I",
+                "ragon-release",
+                "-n",
+                namespace,
+                "-s",
+                str(assets / "SHA256SUMS.sig"),
+            ],
+            stdin=message,
+            capture_output=True,
+        ).returncode
+
+
+def test_the_signed_release_verifies_under_the_key_patched_into_install_ps1(tmp_path):
+    assets, work = _sign(tmp_path)
+    sums = (assets / "SHA256SUMS").read_text()
+    assert "ragon-x86_64-pc-windows-msvc.gz" in sums and "SHA256SUMS" not in sums
+    assert _verify(assets, work) == 0
+    assert _verify(assets, work, namespace="another-namespace") != 0
+    # Only the trusted key changed: the rest of the script is the repository's install.ps1.
+    original = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    patched = (work / "install.ps1").read_text(encoding="utf-8")
+    strip = lambda text: re.sub(r"^\$ReleaseKeys = .*$", "", text, flags=re.MULTILINE)  # noqa: E731
+    assert strip(original) == strip(patched)
+    assert "ragon-release-2026" not in patched
+
+
+def test_a_sha256sums_changed_after_signing_does_not_verify(tmp_path):
+    assets, work = _sign(tmp_path, "--tamper")
+    assert "injected-after-signing.zip" in (assets / "SHA256SUMS").read_text()
+    assert _verify(assets, work) != 0
+
+
+def test_windows_yml_installs_a_signed_release_and_refuses_a_tampered_one():
+    data = yaml.safe_load(WINDOWS_YML.read_text())
+    found = [
+        s
+        for job in data["jobs"].values()
+        for s in job.get("steps", [])
+        if "sign_fake_release.py" in s.get("run", "")
+    ]
+    assert len(found) == 1
+    step = found[0]
+    assert step["shell"] == "powershell"
+    run = step["run"]
+    assert '"signed", "tampered"' in run and "--tamper" in run
+    assert '-File (Join-Path $work "$case-keys\\install.ps1")' in run
+    assert 'throw "a correctly signed release did not install"' in run
+    assert 'throw "a release whose SHA256SUMS changed after signing installed"' in run

@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type 
 
 import { ringTooltip, type ContextCount } from "./contextRing";
 import {
-  activeTrigger, applyCompletion, effortChoices, effortWord, enterSends, modelChipLabel, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
+  activeTrigger, applyCompletion, effortChoices, effortWord, hasEffortLevels, enterSends, modelChipLabel, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
   THIRD_PARTY_ADAPTER_WARNING, type CommandContext, type ModelEntry, type PromptHistory, type SlashCommand, type Trigger,
 } from "./composer";
 import { Icon } from "./icons";
@@ -430,7 +430,7 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
           {entries.filter((entry) => !entry.adapter).map(row)}
           {adapters.length > 0 ? <h3>Adapters</h3> : null}
           {adapters.map(row)}
-          {efforts.length > 0 ? (
+          {hasEffortLevels(current) ? (
             <>
               <h3>Reasoning effort</h3>
               <div className="efforts">
@@ -442,7 +442,7 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
               </div>
             </>
           ) : null}
-          <p className="picker-note">One model is served at a time; the efforts are the ones its catalog entry allows.</p>
+          <p className="picker-note">{hasEffortLevels(current) ? "One model is served at a time; the efforts are the ones its catalog entry allows." : "One model is served at a time."}</p>
         </div>
       ) : null}
     </span>
