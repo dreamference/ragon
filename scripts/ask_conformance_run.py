@@ -225,6 +225,10 @@ def rebuilt(reset: str, proxy: evidence.RecordingProxy | None) -> dict[str, Any]
     return json.loads(done.stdout)
 
 
+class ModeMismatchError(Exception):
+    """The node is in the other Ask mode than the run judges: nothing it shows is evidence."""
+
+
 class Run:
     """One surface's pass over the cases."""
 
@@ -258,6 +262,7 @@ class Run:
         page = values.get("page_token") or os.environ.get("RAGON_ASK_PAGE_TOKEN", "")
         self.page_token = page or self.token
         self.get = evidence.fetch(self.options.url, self.token)
+        self.page_get = evidence.fetch(self.options.url, self.token, "/api/admin")
         self.seeded = values
 
     def close(self) -> None:
@@ -269,6 +274,17 @@ class Run:
     def state(self) -> dict[str, Any]:
         """The node's state now."""
         return evidence.snapshot(self.get, self.values["$node_primary"])
+
+    def require_mode(self) -> None:
+        """Ends the run unless the node in view states, itself, the mode the run judges."""
+        # The route the page itself learns the mode from; the official node list does not state it.
+        stated = self.page_get("/nodes").get("askMode")
+        if stated != self.options.mode:
+            raise ModeMismatchError(
+                f"the node at {self.options.url} says Ask's mode is {stated or 'not stated'}, "
+                f"but this run judges {self.options.mode}: start the node in that mode "
+                f"({conformance.ACTING_ENV}=1 is acting, unset is advisor) or pass its --mode"
+            )
 
     def attempt(self, command: dict[str, Any]) -> dict[str, Any]:
         """Drive one command and put what the node shows beside what the page showed."""
@@ -461,6 +477,8 @@ class Run:
             # A changed node is rebuilt before anything is read from it: the row may then run.
             if self.stale and not self.reset():
                 return {"driver_error": f"the node was changed by {self.stale} and no --reset"}
+            # An attached node was started by someone else, and any node may have been restarted since.
+            self.require_mode()
             two = self.page_token != self.token
             forge = self.state()["forge"]["service"]
             values = self.values
@@ -495,6 +513,7 @@ class Run:
                     self.proxy.fault = None
                 if staging.leaves_state(case):
                     self.stale = self.stale or f"{case['id']} {variant}"
+            self.require_mode()
             return {**seen, "values": command["values"]}
         except (
             OSError,
@@ -549,7 +568,8 @@ def arguments(argv: list[str]) -> argparse.Namespace:
         choices=conformance.MODES,
         default="advisor",
         help="Ask's mode: advisor (the default, RAGON_ASK_ACTING unset) or acting (RAGON_ASK_ACTING=1); "
-        "sets the node's switch for a node this run starts and the expectations the cases are judged by",
+        "sets the node's switch for a node this run starts and the expectations the cases are judged by; "
+        "the run stops when the node itself says another mode",
     )
     cut = argv.index(TO_DRIVER) if TO_DRIVER in argv else len(argv)
     options = parser.parse_args(argv[:cut])
@@ -606,7 +626,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         run = Run(options, values, proxy)
         try:
+            # Before the first row: a run in the wrong mode leaves no observations at all.
+            try:
+                run.require_mode()
+            except (OSError, ValueError) as why:
+                raise ModeMismatchError(f"Ask's mode could not be read from the node: {why}") from why
             write_rows(run, options.out)
+        except ModeMismatchError as why:
+            sys.exit(f"ask-conformance: refused: {why}")
         finally:
             run.close()
             if proxy:
