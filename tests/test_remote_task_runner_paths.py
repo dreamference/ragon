@@ -60,9 +60,7 @@ def _placement(monkeypatch, config):
     monkeypatch.setattr(cloud_job_consumer, "GatePlacement", Fake)
 
 
-@pytest.mark.parametrize(
-    "config", [None, _Config("primary", _Primary()), _Config(SECONDARY, None)]
-)
+@pytest.mark.parametrize("config", [None, _Config("primary", _Primary()), _Config(SECONDARY, None)])
 def test_seams_fail_closed_unless_this_is_a_secondary_with_a_primary(monkeypatch, tmp_path, config):
     _placement(monkeypatch, config)
     make, drop = cloud_job_consumer._linux_egress_seams(tmp_path)

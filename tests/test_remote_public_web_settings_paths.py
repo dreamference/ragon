@@ -99,7 +99,7 @@ def test_a_permission_file_that_is_not_private_is_refused(tmp_path):
     settings = PublicWebSettings(tmp_path / "web-public.toml")
     settings.write("a.example.org", staging=False)
     settings.path.with_suffix(".resume").chmod(0o644)
-    with pytest.raises(PublicRouteError, match="cannot check|not a private"):
+    with pytest.raises(PublicRouteError, match=r"cannot check|not a private"):
         settings.read()
     with pytest.raises(PublicRouteError, match="not a private restart permission"):
         settings.write("a.example.org", staging=False)
