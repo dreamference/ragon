@@ -129,7 +129,9 @@ class Fleet:
             self.remembered = words[2]
             return proof_script.Result(0, "Using node.\n")
         if words[:3] == ["node", "remote", "attach-check"]:
-            return proof_script.Result(1, "Could not connect and verify the node: certificate does not name the address\n")
+            return proof_script.Result(
+                1, "Could not connect and verify the node: certificate does not name the address\n"
+            )
         if words == ["node", "remote", "place"]:
             return self.view()
         if words[:3] == ["node", "remote", "place"]:
