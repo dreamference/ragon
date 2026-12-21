@@ -33,7 +33,13 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("USERPROFILE", str(h))
     monkeypatch.delenv("RAGON_ADMIN_JOB_ID", raising=False)
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
-    for name in ("RELEASE_CHECK", "UPDATE_RUNNER", "SERVICE_RESTART", "POWER_CALL", "REMOTE_NODE_CALL"):
+    for name in (
+        "RELEASE_CHECK",
+        "UPDATE_RUNNER",
+        "SERVICE_RESTART",
+        "POWER_CALL",
+        "REMOTE_NODE_CALL",
+    ):
         monkeypatch.setattr(Act, name, None)
     return h
 
@@ -180,7 +186,9 @@ def test_rollback_without_record_is_refused_and_stops_at_first_failing_node(
         return {"ok": False, "summary": "peer down"}
 
     monkeypatch.setattr(
-        Act, "_local_rollback", classmethod(lambda _c: {"ok": True, "fields": {"version": "0.9.10"}})
+        Act,
+        "_local_rollback",
+        classmethod(lambda _c: {"ok": True, "fields": {"version": "0.9.10"}}),
     )
     monkeypatch.setattr(Act, "REMOTE_NODE_CALL", remote)
     res = Act.update_rollback({})
@@ -199,7 +207,7 @@ def test_ordered_roll_nodes_puts_own_last_and_drops_blank_entries(
     assert Act._ordered_roll_nodes([PEER]) == [PEER]
     from dreamference.admin.local_reads import AdminLocalReads
 
-    monkeypatch.setattr(AdminLocalReads, "known_node_ids", staticmethod(lambda: []))
+    monkeypatch.setattr(AdminLocalReads, "known_node_ids", staticmethod(list))
     assert Act._ordered_roll_nodes(None) == [OWN]
 
 
@@ -223,7 +231,9 @@ def test_update_roll_failure_persists_only_the_completed_nodes(
 def test_call_remote_update_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Act, "REMOTE_NODE_CALL", None)
     monkeypatch.setattr(NodeApiRoute, "credential", staticmethod(lambda _n: None))
-    assert "no readable Admin API key" in Act._call_remote_update(PEER, "updates:run", {})["summary"]
+    assert (
+        "no readable Admin API key" in Act._call_remote_update(PEER, "updates:run", {})["summary"]
+    )
     monkeypatch.setattr(NodeApiRoute, "credential", staticmethod(lambda _n: object()))
 
     def conn_error(*_a: Any, **_k: Any) -> Any:
@@ -233,7 +243,9 @@ def test_call_remote_update_error_paths(monkeypatch: pytest.MonkeyPatch) -> None
     got = Act._call_remote_update(PEER, "updates:run", {})
     assert got["summary"] == f"Connection to node {PEER} failed."
     monkeypatch.setattr(
-        NodeApiRoute, "send", staticmethod(lambda *_a, **_k: (409, b'{"error": {"message": "busy"}}'))
+        NodeApiRoute,
+        "send",
+        staticmethod(lambda *_a, **_k: (409, b'{"error": {"message": "busy"}}')),
     )
     assert Act._call_remote_update(PEER, "updates:run", {}) == {"ok": False, "summary": "busy"}
     monkeypatch.setattr(NodeApiRoute, "send", staticmethod(lambda *_a, **_k: (502, b"<html>")))
@@ -242,7 +254,7 @@ def test_call_remote_update_error_paths(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(
         NodeApiRoute,
         "send",
-        staticmethod(lambda *_a, **_k: (202, b'{"result": {"version": "0.9.11"}}')),
+        staticmethod(lambda *_a, **_k: (200, b'{"result": {"version": "0.9.11"}}')),
     )
     ok = Act._call_remote_update(PEER, "updates:run", {})
     assert ok["ok"] is True
