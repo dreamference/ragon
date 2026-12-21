@@ -886,3 +886,7 @@
 /tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_timer.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_acme_http.py @dreamference/nodes @dreamference/security
+/desktop/electron/src/advisor.ts                @dreamference/desktop
+/desktop/electron/src/advisor.test.ts           @dreamference/desktop
+/desktop/ui/src/advisor.ts                      @dreamference/desktop
+/desktop/ui/src/advisor.test.ts                 @dreamference/desktop

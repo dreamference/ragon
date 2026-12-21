@@ -20,6 +20,7 @@ import * as userFs from "./userfs";
 import { BrowserWindow, app, dialog, globalShortcut, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
 
 import { CHANNEL_CHUNK_ACK, CHANNEL_FOR_VIEW, CHANNEL_FROM_VIEW, FAILED, Reassembler, chunked, isChunk, type ForView, type FromView } from "./api";
+import { advise, advisorStatus } from "./advisor";
 import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
 import { auditPreview, type WorkTarget } from "./args";
@@ -815,6 +816,15 @@ export async function main(options: MainOptions): Promise<void> {
         // The page asks after `/airgapped` and on a thread's change: open preview tabs read the level again too.
         void previews.recheck().catch(() => {});
         return ragon ? airgapped(ragon, message.thread) : { level: "off", source: "ragon is not installed" };
+      }
+      case "work/advisor-status": {
+        const ragon = findRagon(resourcesPath());
+        return ragon ? advisorStatus(ragon) : { state: "unknown", node: null, level: null };
+      }
+      case "work/advise": {
+        const ragon = findRagon(resourcesPath());
+        if (!ragon) return { ok: false, reason: "ragon is not installed" };
+        return advise(ragon, message.question, message.cwd);
       }
       case "work/airgapped-default": {
         const ragon = findRagon(resourcesPath());
