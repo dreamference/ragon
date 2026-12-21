@@ -275,6 +275,9 @@ class PushRecording:
         if "-G" in argv:
             return answer(out="fixture config\n")
         if "-N" in argv:
+            from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
+
+            assert (ModelGateTls.directory() / CA_CERT).is_file()
             # Even an SSH diagnostic containing a canary must stay out of surfaced output.
             kwargs["stderr"].write(PASSWORD_CANARY)
             return answer()
@@ -369,7 +372,6 @@ class PushRecording:
 def push_recording(tmp_path, monkeypatch):
     from dreamference.accounts.accounts_service import AccountsService
     from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
-    from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
     recording = PushRecording(tmp_path)
     known = Path.home() / ".ssh" / "known_hosts"
@@ -382,9 +384,6 @@ def push_recording(tmp_path, monkeypatch):
     NodeIdentity.path().parent.mkdir(parents=True)
     NodeIdentity.path().write_text(PUSH_PRIMARY + "\n")
     NodeSettings.set_self_primary()
-    tls = ModelGateTls.directory()
-    tls.mkdir(parents=True)
-    ModelGateTls.create_ca(tls)
     monkeypatch.setattr(NodeSettings, "features", lambda: {NODE_PAIRING_V2: True})
     monkeypatch.setattr(
         AccountsService, "follow_role", lambda: recording.roles.append(NodeSettings.role())
@@ -467,6 +466,27 @@ def test_node_push_recorded_ssh(push_recording, existing_key, receiver, tmp_path
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, identity)
     assert saved.read_bytes() == previous
     assert sum("-N" in argv for argv, _ in push_recording.events) == 1
+
+
+@pytest.mark.parametrize("failure", ["ssh-key", "ca", "signer"])
+def test_node_push_checks_primary_trust_before_bootstrap(push_recording, failure, monkeypatch):
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    def unavailable(*_args):
+        raise OSError("fixture: primary trust unavailable")
+
+    if failure == "ssh-key":
+        monkeypatch.setattr(NodePairing, "ensure_key", lambda: "invalid key")
+    elif failure == "ca":
+        monkeypatch.setattr(ModelGateTls, "ensure", unavailable)
+    else:
+        monkeypatch.setattr(NodeAdminRuntime, "signer", unavailable)
+
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert not push_recording.events
+    assert not push_recording.authorized.exists()
+    assert not NodePairing.record_path(NODE).exists()
 
 
 @pytest.mark.parametrize("failure", ["interrupt", "unrestricted"])
