@@ -179,8 +179,9 @@ _ARG_NIGHT: Final[str] = "night"
 _ARG_USER: Final[str] = "user"
 _ARG_NODE: Final[str] = "node"
 _ARG_FEATURES: Final[str] = "features"
+_ARG_PUSH: Final[str] = "push"
 _PAIRING_V2_COMMANDS: Final[dict[str, str]] = {
-    "push": "Deploy and pair a secondary node from this primary",
+    _ARG_PUSH: "Deploy and pair a secondary node from this primary",
     "request": "Request pairing with a primary node",
 }
 _ARG_NVFP4: Final[str] = "nvfp4"
@@ -2545,7 +2546,20 @@ class DreamferenceCLIController:
         node_subparsers.add_parser(_ARG_FEATURES, help="List this node's feature switches as JSON")
         if NodeSettings.features()[NODE_PAIRING_V2]:
             for command, help_text in _PAIRING_V2_COMMANDS.items():
-                node_subparsers.add_parser(command, help=help_text)
+                pairing_parser = node_subparsers.add_parser(command, help=help_text)
+                if command == _ARG_PUSH:
+                    pairing_parser.add_argument("address", help="Secondary hostname or address")
+                    pairing_parser.add_argument("--user", required=True, help="Secondary SSH user")
+                    pairing_parser.add_argument("--ssh-port", type=int, default=22, help="SSH port")
+                    pairing_parser.add_argument(
+                        "--identity",
+                        type=pathlib.Path,
+                        help="Existing SSH private key. Without it, SSH asks for a hidden password.",
+                    )
+                    pairing_parser.epilog = (
+                        "Linux secondary with SSH already enabled, its host key enrolled in "
+                        "~/.ssh/known_hosts, and non-interactive installer privileges."
+                    )
         AccountsAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
@@ -4697,6 +4711,12 @@ class DreamferenceCLIController:
 
             print(json.dumps(NodeSettings.features()))
             return
+        if args.command == _ARG_NODE and args.node_command == _ARG_PUSH:
+            from dreamference.node.node_pairing import NodePairing
+
+            sys.exit(
+                0 if NodePairing.push(args.address, args.user, args.ssh_port, args.identity) else 1
+            )
         if args.command == _ARG_NODE and args.node_command in _PAIRING_V2_COMMANDS:
             parser.error(f"node {args.node_command} is not available in this build")
         if args.command == _ARG_ADMIN_EXEC:
