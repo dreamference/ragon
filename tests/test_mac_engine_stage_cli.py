@@ -64,7 +64,7 @@ def test_load_pin_refuses_an_asset_of_another_version_and_a_short_commit(tmp_pat
     pin = make_pin(make_tarball(tmp_path / ASSET, {"bin/ragon-serve": b"serve"}))
     path = tmp_path / "pin.json"
     path.write_text(json.dumps(dict(pin, asset="ragon-engine-macos-arm64-0.9.10.tar.gz")))
-    with pytest.raises(SystemExit, match="is not the one of 0.9.11"):
+    with pytest.raises(SystemExit, match=r"is not the one of 0\.9\.11"):
         stage.load_pin(path)
     path.write_text(json.dumps(dict(pin, engine_commit="abc123")))
     with pytest.raises(SystemExit, match="engine_commit is not a full commit id"):
@@ -98,12 +98,24 @@ def test_cli_decide_prints_staged_true_and_false(staged_files, capsys):
     assert stage.main(["--pin", str(pin_path), "decide", "--version", "0.9.12"]) == 0
     assert capsys.readouterr().out == "staged=false\n"
     with pytest.raises(SystemExit, match="but the staged tarball is"):
-        stage.main(["--pin", str(pin_path), "decide", "--version", VERSION, "--submodule", "b" * 40])
+        stage.main(
+            ["--pin", str(pin_path), "decide", "--version", VERSION, "--submodule", "b" * 40]
+        )
 
 
 def test_cli_fetch_refuses_a_version_the_pin_does_not_name(staged_files, tmp_path):
     _, pin_path = staged_files
-    argv = ["--pin", str(pin_path), "fetch", "--version", "0.9.12", "--repo", "o/r", "--out", str(tmp_path / "o")]
+    argv = [
+        "--pin",
+        str(pin_path),
+        "fetch",
+        "--version",
+        "0.9.12",
+        "--repo",
+        "o/r",
+        "--out",
+        str(tmp_path / "o"),
+    ]
     with pytest.raises(SystemExit, match=f"pins {VERSION}, not 0.9.12"):
         stage.main(argv)
 

@@ -57,7 +57,9 @@ def test_a_garbage_content_length_is_411(base_port):
 
 def test_two_content_lengths_are_refused_as_ambiguous(base_port):
     model = Mock()
-    status, answer = raw(base_port(model), POST + "\r\nContent-Length: 2\r\nContent-Length: 2", b"ab")
+    status, answer = raw(
+        base_port(model), POST + "\r\nContent-Length: 2\r\nContent-Length: 2", b"ab"
+    )
     assert status == 400 and "ambiguous" in answer["error"]
     model.transcribe.assert_not_called()
 
@@ -83,11 +85,13 @@ def test_a_post_to_another_path_is_404_without_reading_the_model(base_port):
 
 def test_parts_without_a_name_are_skipped():
     body = (
-        b'--b\r\nContent-Disposition: form-data\r\n\r\nanon\r\n'
+        b"--b\r\nContent-Disposition: form-data\r\n\r\nanon\r\n"
         b'--b\r\nContent-Disposition: form-data; name="file"\r\nContent-Type: audio/ogg\r\n\r\nabc\r\n'
         b"--b--\r\n"
     )
-    assert parse_multipart("multipart/form-data; boundary=b", body) == {"file": ("audio/ogg", b"abc")}
+    assert parse_multipart("multipart/form-data; boundary=b", body) == {
+        "file": ("audio/ogg", b"abc")
+    }
 
 
 @pytest.mark.parametrize(

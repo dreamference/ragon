@@ -4,6 +4,7 @@ inference.cpp: the GPU-fault marker is written before GPU inference and cleared 
 or a plain failure (a crash must leave it so a restart serves CPU). build.ps1: its guards and the
 staged layout match the archive notes.
 """
+
 import re
 from pathlib import Path
 
@@ -47,6 +48,10 @@ def test_staged_layout_matches_archive_notes():
     script, notes = read("build.ps1"), read("ARCHIVE.md")
     for stage_path in ("bin/voice", "bin/sidecars", "models", "licenses/voice"):
         assert f"'{stage_path}'" in script
-    for archive_path in ("bin/sidecars/voice.json", "bin/voice/ragon-voice.exe",
-                         "models/ggml-small.bin", "notices/voice/"):
+    for archive_path in (
+        "bin/sidecars/voice.json",
+        "bin/voice/ragon-voice.exe",
+        "models/ggml-small.bin",
+        "notices/voice/",
+    ):
         assert archive_path in notes
