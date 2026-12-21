@@ -48,6 +48,31 @@ else console.log("Using node " + process.argv[4] + " at http://192.168.50.106:80
     expect(fs.readFileSync(log, "utf8").trim().split("\n")).toEqual(["node list --json", "node use 22222222-bbbb"]);
   });
 
+  it("discovers the node join feature through ragon-admin", async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-features-")));
+    try {
+      const ragon = nodeScript(dir, "ragon", `console.log(${JSON.stringify(JSON.stringify(LIST))});`);
+      const nodes = new Nodes();
+      expect((await nodes.list(ragon)).features.node_join_code).toBe(false);
+      for (const [label, value, enabled] of [
+        ["absent", {}, false],
+        ["off", { node_join_code: false }, false],
+        ["on", { node_join_code: true }, true],
+        ["string", { node_join_code: "true" }, false],
+      ] as const) {
+        const admin = nodeScript(dir, `admin-${label}`, `
+if (process.argv.slice(2).join(" ") !== "node features") process.exit(2);
+console.log(${JSON.stringify(JSON.stringify(value))});
+`);
+        const list = await nodes.list(ragon, admin);
+        expect(list.features.node_join_code, label).toBe(enabled);
+        expect(list.nodes).toHaveLength(LIST.nodes.length);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("offers no choice on a node or with a configured host", async () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-nodes-")));
     const ragon = nodeScript(home, "ragon", `console.log(${JSON.stringify(JSON.stringify({ ...LIST, thisMachine: "node" }))});\n`);

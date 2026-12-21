@@ -33,6 +33,7 @@ import * as git from "./git";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
 import { boardFile, readBoards } from "./board";
+import { programOnPath } from "./platform";
 import { Prefs } from "./prefs";
 import { AppServer } from "./server";
 import { insights, readPersonal, writePersonal } from "./insights";
@@ -655,7 +656,7 @@ export async function main(options: MainOptions): Promise<void> {
       case "node/list": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
-        return nodes.list(ragon, whichOnPath("ragon-admin"));
+        return nodes.list(ragon, programOnPath("ragon-admin"));
       }
       case "status/text": {
         const ragon = findRagon(resourcesPath());
