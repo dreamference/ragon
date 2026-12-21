@@ -1,0 +1,120 @@
+//! Primary watchdog policy and durable action reservations (tracker #193).
+//! Platform adapters supply trusted local probes and execute typed requests.
+
+mod ledger;
+mod policy;
+
+pub use ledger::FileLedger;
+pub use policy::*;
+
+use serde::Deserialize;
+use std::io;
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub primary_watchdog: bool,
+}
+
+impl Settings {
+    /// Read the effective machine configuration supplied by the caller.
+    /// A caller must treat a parse error as disabled.
+    pub fn from_toml(config: &str) -> Result<Self, toml::de::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Config {
+            features: Settings,
+        }
+        toml::from_str::<Config>(config).map(|config| config.features)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Primary,
+    NonPrimary,
+    Unknown,
+}
+
+pub trait Probes {
+    /// Resolve primary ownership from trusted local state.
+    fn role(&mut self) -> Role;
+    /// Read bounded local readiness and host-safety evidence while holding the repair lease.
+    fn observe(&mut self) -> Observation;
+}
+
+pub trait ServiceManager {
+    /// Request the fixed local action once. Adapters must revalidate the action's
+    /// live safety preconditions, use the manual model-start entry point, and avoid retries.
+    fn request(&mut self, action: Action) -> RequestResult;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestResult {
+    Submitted,
+    Refused,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Idle,
+    LeaseBusy,
+    Waiting,
+    Healthy,
+    Recovered,
+    AlertOnly,
+    Requested(Action, RequestResult),
+}
+
+/// Evaluate one sample, opening the existing protected ledger only when enabled
+/// on the confirmed primary. The ledger lock also serves as the local repair lease.
+/// The privileged watchdog owns the ledger and lease. Node-monitor observes
+/// read-only, and update registers transactions through the watchdog authority.
+pub fn tick(
+    settings: Settings,
+    path: &Path,
+    probes: &mut impl Probes,
+    manager: &mut impl ServiceManager,
+) -> Outcome {
+    if !settings.primary_watchdog || probes.role() != Role::Primary {
+        return Outcome::Idle;
+    }
+    let mut store = match FileLedger::try_open(path) {
+        Ok(store) => store,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Outcome::LeaseBusy,
+        Err(_) => return Outcome::AlertOnly,
+    };
+    tick_locked(&mut store, probes, manager).unwrap_or(Outcome::AlertOnly)
+}
+
+trait Store {
+    fn record(&self) -> policy::Record;
+    /// Return success only when the replacement survives loss of power.
+    fn persist(&mut self, record: policy::Record) -> io::Result<()>;
+}
+
+fn tick_locked(
+    store: &mut impl Store,
+    probes: &mut impl Probes,
+    manager: &mut impl ServiceManager,
+) -> io::Result<Outcome> {
+    let current = store.record();
+    let mut next = current;
+    let (outcome, action) = next.evaluate(probes.observe());
+    if next != current {
+        store.persist(next)?;
+    }
+    if let Some(action) = action {
+        // A reservation is spent even if ownership changed or the request's outcome is uncertain.
+        if probes.role() != Role::Primary {
+            return Ok(Outcome::Idle);
+        }
+        return Ok(Outcome::Requested(action, manager.request(action)));
+    }
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests;
