@@ -80,21 +80,30 @@ pub(crate) fn rank(groups: Vec<(&'static str, Vec<RawResult>)>) -> Vec<Row> {
                 continue;
             }
             let key = (canonical(&url), img_src.clone().unwrap_or_default());
+            let thumbnail = hit.thumbnail.filter(|s| http(s).is_some());
             let row = rows.entry(key).or_insert_with(|| Row {
                 url: hit.url,
                 title: hit.title.chars().take(384).collect(),
-                content: hit.content.chars().take(1200).collect(),
+                content: String::new(),
                 engine: id,
                 category: hit.category,
                 engines: vec![],
                 positions: vec![],
                 score: 0.0,
-                published: hit.published,
-                thumbnail_src: hit.thumbnail.filter(|s| http(s).is_some()),
+                published: None,
+                thumbnail_src: None,
                 img_src,
-                author: hit.author,
-                doi: hit.doi,
+                author: None,
+                doi: None,
             });
+            // The first engine to report a page need not have the best description.
+            if row.content.is_empty() {
+                row.content = hit.content.chars().take(1200).collect();
+            }
+            row.published = row.published.take().or(hit.published);
+            row.thumbnail_src = row.thumbnail_src.take().or(thumbnail);
+            row.author = row.author.take().or(hit.author);
+            row.doi = row.doi.take().or(hit.doi);
             if !row.engines.contains(&id) {
                 row.engines.push(id);
                 row.positions.push(i + 1);
@@ -146,6 +155,25 @@ mod tests {
 
     fn urls(rows: &[Row]) -> Vec<&str> {
         rows.iter().map(|r| r.url.as_str()).collect()
+    }
+
+    #[test]
+    fn a_later_engine_fills_the_fields_the_first_one_left_empty() {
+        let bare = hit("https://a.test/p", "A");
+        let mut full = hit("https://a.test/p?utm_source=x", "A");
+        full.content = "A description".into();
+        full.published = Some("2024-05-01".into());
+        full.author = Some("Someone".into());
+        full.doi = Some("10.1/x".into());
+        full.thumbnail = Some("https://i.test/t.png".into());
+        let rows = rank(vec![("aaa", vec![bare]), ("bbb", vec![full])]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].engines, ["aaa", "bbb"]);
+        assert_eq!(rows[0].content, "A description");
+        assert_eq!(rows[0].published.as_deref(), Some("2024-05-01"));
+        assert_eq!(rows[0].author.as_deref(), Some("Someone"));
+        assert_eq!(rows[0].doi.as_deref(), Some("10.1/x"));
+        assert_eq!(rows[0].thumbnail_src.as_deref(), Some("https://i.test/t.png"));
     }
 
     #[test]
