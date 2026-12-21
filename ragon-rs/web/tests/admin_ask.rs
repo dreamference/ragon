@@ -2693,3 +2693,65 @@ async fn a_step_up_for_a_box_review_is_audited_as_the_box_s_request() {
     assert!(status.is_success(), "{status}");
     assert_eq!(runs(&env), 1);
 }
+
+// Review ask-advisor-mode (P1): a card the page kept from an acting node holds a valid ticket. Once the node
+// is an advisor (`RAGON_ASK_ACTING` off), every Ask-tagged step of that card is refused with `ask_advisor`:
+// the review, its cancel, the step-up (before the password is read, so nothing is minted) and the command.
+#[tokio::test]
+async fn a_ticket_kept_from_acting_mode_is_refused_at_every_step_once_the_node_is_an_advisor() {
+    let env = env("ask-advisor-kept-ticket", true).await;
+    let inputs = json!({ "name": "ana" });
+    let card = reviewed(&env, &review("Remove the user ana.", N1, "node.user.remove", inputs.clone())).await;
+    let id = ticket(&card);
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let advisor = |(status, body): (StatusCode, String)| {
+        assert_eq!((status, refused(&body)), (StatusCode::FORBIDDEN, "ask_advisor".to_string()), "{body}");
+    };
+    let step_body = |password: &str| json!({ "action": "node.user.remove", "node": N1, "inputsHash": "ab".repeat(32), "password": password });
+    // The v1 step-up naming the kept review: refused with the right password, a wrong one and a repeated header.
+    for (password, copies) in [("pw", 1), ("wrong", 1), ("pw", 2)] {
+        let mut spec = Spec::post("v1/session/step-ups", step_body(password));
+        for _ in 0..copies {
+            spec.headers.push(("admin-review", id.clone()));
+        }
+        advisor(send(&env, &spec).await);
+        assert_eq!(last_audit(&env)["result"].as_str(), Some("refused: ask_advisor"), "{password} x{copies}");
+    }
+    // The old step-up route carries the review as `ask`.
+    let mut legacy_step = step_body("pw");
+    legacy_step["ask"] = json!(id);
+    advisor(send(&env, &Spec::post("stepUp", legacy_step)).await);
+    let minted = env.audit.0.lock().unwrap().iter().any(|line| line["action"] == "node.user.remove" && line["result"] == "ok");
+    assert!(!minted, "no step-up was minted for the kept review: {}", audit_text(&env));
+    // A new review, the cancel of the kept one, and the command with the kept ticket, a key, the phrase and a token.
+    advisor(send(&env, &review("Remove the user ana.", N1, "node.user.remove", inputs.clone())).await);
+    advisor(send(&env, &ask_cancel(&id)).await);
+    advisor(send(&env, &ask_run(N1, "node.user.remove", inputs.clone(), 7, &id, Some("ana")).with_step_up("good")).await);
+    // The old run route with the kept review.
+    let legacy_run = json!({ "node": N1, "action": "node.user.remove", "inputs": inputs.clone(), "nonce": uuid(8), "ask": id });
+    advisor(send(&env, &Spec::post("run", legacy_run)).await);
+    assert_eq!(runs(&env), 0, "nothing ran");
+    // The ticket itself was valid all along: back in acting mode the same card runs once.
+    env.server.admin.set_parts(|parts| parts.ask_acting = true);
+    let (status, body) = send(&env, &ask_run(N1, "node.user.remove", inputs, 9, &id, Some("ana")).with_step_up("good")).await;
+    assert!(status.is_success(), "{status} {body}");
+    assert_eq!(runs(&env), 1);
+}
+
+// Review ask-advisor-mode (P1, retries): a submission accepted in acting mode, retried identically (same ticket,
+// same idempotency key) after the node became an advisor, is refused with `ask_advisor`; it is not replayed.
+#[tokio::test]
+async fn an_identical_retry_of_an_acting_submission_is_refused_not_replayed_once_the_node_is_an_advisor() {
+    let env = env("ask-advisor-retry", true).await;
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] });
+    let card = reviewed(&env, &review("Pause night shift for an hour.", N1, "fleet.run", inputs.clone())).await;
+    let tok = ticket(&card);
+    let submit = ask_run(N1, "fleet.run", inputs, 1971, &tok, Some("studio"));
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001971".into(), member: false };
+    assert_eq!(send(&env, &submit).await.0, StatusCode::ACCEPTED);
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &submit).await;
+    assert_eq!((status, refused(&body)), (StatusCode::FORBIDDEN, "ask_advisor".to_string()), "{body}");
+    assert_eq!(runs(&env), 1);
+    assert_ne!(last_audit(&env)["result"].as_str(), Some("replayed"), "{}", last_audit(&env));
+}
