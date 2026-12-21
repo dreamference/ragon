@@ -7,6 +7,14 @@
 //! `dreamference/`) when set, else from the Python's own site-packages (`pip install -e .`).
 //! The Python is `RAGON_TEST_PYTHON` or `python3`; it needs the package's dependencies. The pinned-TLS path is not covered here: the
 //! Python service speaks plain HTTP only.
+
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Cursor;
@@ -108,7 +116,7 @@ fn session_ids(out: &str) -> Vec<(u64, bool)> {
         .collect()
 }
 
-#[tokio::test]
+#[test]
 async fn login_pair_every_kind_and_sessions_work_against_the_real_accounts_service() {
     // The environment's key would override the service-key file the bridge reads.
     // SAFETY: this binary has one test, so nothing else reads the environment meanwhile.
