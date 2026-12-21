@@ -133,8 +133,19 @@ try {
   await page.waitForURL(`${origin}/`);
   check("signed in again with the new password", (await fetchStatus("/api/airgapped")) === 200);
 
-  // Sign-out closes it.
+  // A refused sign-out keeps the page, says so, and leaves the session alive.
   await page.goto(origin + "/auth/signout");
+  await page.route(`${origin}/auth/logout`, route => route.fulfill({ status: 429, body: "" }));
+  await Promise.all([page.waitForResponse(r => r.url() === `${origin}/auth/logout`), page.click("#submit")]);
+  await sleep(300);
+  const refused = await status();
+  const stillIn = await fetchStatus("/api/airgapped");
+  check("sign-out refused (429): the page stays, says so, and the session is alive",
+    new URL(page.url()).pathname === "/auth/signout" && /try again/i.test(refused) && stillIn === 200 && Boolean(await cookie()),
+    `url=${page.url()} status=${JSON.stringify(refused)} api=${stillIn}`);
+  await page.unroute(`${origin}/auth/logout`);
+
+  // Sign-out closes it.
   await Promise.all([page.waitForURL(`${origin}/auth/signin`), page.click("#submit")]);
   await page.goto(origin + "/");
   const after = await fetchStatus("/auth/sessions");
