@@ -481,5 +481,34 @@ mod tests {
             value.as_object_mut().unwrap().insert("signalCliArgs".to_string(), bad);
             assert!(Config::from_json(&value).is_err());
         }
+
+    #[test]
+    fn signal_cli_args_must_be_a_list_of_strings() {
+        let mut json = sample().to_json();
+        json["signalCliArgs"] = serde_json::json!(["--a", "b"]);
+        assert_eq!(Config::from_json(&json).unwrap().signal_cli_args, vec!["--a".to_string(), "b".to_string()]);
+        assert_eq!(Config::from_json(&sample().to_json()).unwrap().signal_cli_args, Vec::<String>::new());
+        json["signalCliArgs"] = serde_json::json!("--a");
+        assert!(Config::from_json(&json).is_err(), "a bare string is not a list");
+        json["signalCliArgs"] = serde_json::json!(["--a", 3]);
+        assert!(Config::from_json(&json).is_err(), "every entry is a string");
+    }
+
+    #[test]
+    fn a_failed_private_write_leaves_the_old_file_and_no_temporary() {
+        let dir = scratch("failedwrite");
+        let target = dir.join("bridge.json");
+        write_private(&target, b"old").unwrap();
+        // A directory in the way makes the final rename fail.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("inner")).unwrap();
+        assert!(write_private(&blocked, b"new").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let stray: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".signal-")).collect();
+        assert!(stray.is_empty(), "temporary left behind: {stray:?}");
+        write_private(&target, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
