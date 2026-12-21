@@ -189,7 +189,9 @@ def test_authorising_asks_a_windows_node_again_by_its_own_command_only(
     assert NodePairing.authorize_on_node(record, "ssh-ed25519 AAAA", NodePairing.key_path()) is (
         asked == 2
     )
-    assert len(calls) == asked
+    # `uname -s` (answered empty: not a Mac) is the one question a missing ragon-admin adds.
+    authorizing = [c for c in calls if c != "uname -s"]
+    assert len(authorizing) == asked
     assert calls[0].startswith("$HOME/") and (asked == 1 or calls[1] == "ragon node authorize")
 
 
@@ -938,3 +940,50 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
     assert NodePairing.model_probe_addresses(["fixed-overlay"]) == {
         "fixed-overlay": [f"{overlay_fixed}:{DEFAULT_MODEL_PORT}"]
     }
+
+
+class MacSession(Session):
+    """A Mac node: zsh says no such file for ragon-admin; the launcher answers `node id`."""
+
+    def __init__(self, uname="Darwin\n"):
+        super().__init__(answer(0, f"{NODE}\nmac-1\nmac-1\n"))
+        self.uname = uname
+
+    def run(self, command, input_text=None):
+        self.commands.append((command, input_text))
+        if command.startswith("$HOME/.local/share/dreamference/venv/bin/ragon-admin"):
+            return answer(127, "", "zsh: no such file or directory: /Users/o/ragon-admin")
+        if command == "uname -s":
+            return answer(0, self.uname)
+        return self.id_answer if command.endswith("hostname") else self.authorize
+
+
+def test_a_mac_node_without_ragon_admin_is_paired_through_the_launcher(pairing):
+    session = MacSession()
+    record = NodePairing.pair_over_session(session)
+    assert record is not None and record["name"] == "mac-1"
+    asked = [c for c, _ in session.commands]
+    assert "$HOME/.local/bin/ragon node id && hostname" in asked
+    assert asked[-1] == "$HOME/.local/bin/ragon node authorize"
+
+
+def test_a_linux_node_without_ragon_admin_is_not_asked_for_the_launcher(pairing, capsys):
+    session = MacSession(uname="Linux\n")
+    assert NodePairing.pair_over_session(session) is None
+    assert not any(".local/bin/ragon " in c for c, _ in session.commands)
+    assert "did not report a node id" in capsys.readouterr().out
+
+
+def test_authorising_a_mac_node_asks_its_launcher_when_it_says_darwin(monkeypatch):
+    calls = []
+
+    def ssh(argv, **_):
+        calls.append(argv[-1])
+        if argv[-1].startswith("$HOME/.local/bin/ragon-admin"):
+            return answer(127, "", "zsh: no such file or directory: ragon-admin")
+        return answer(0, "Darwin\n")
+
+    monkeypatch.setattr(subprocess, "run", ssh)
+    record = {"node": NODE, "address": "192.0.2.7", "user": "owner"}
+    assert NodePairing.authorize_on_node(record, "ssh-ed25519 AAAA", NodePairing.key_path()) is True
+    assert calls[-1] == "$HOME/.local/bin/ragon node authorize"

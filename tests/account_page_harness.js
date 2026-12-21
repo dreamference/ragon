@@ -22,7 +22,7 @@ process.stdin.on("end", async () => {
   const store = { "ragon.account.token": "t" };
   const localStorage = { getItem: (k) => store[k] || null, setItem() {}, removeItem() {} };
   const fetch = async (path, init) => {
-    sent.push({ method: init.method, path, body: init.body ? JSON.parse(init.body) : null });
+    sent.push({ method: init.method, path, headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
     const body = input.answers[init.method + " " + path];
     return { ok: body !== undefined, status: body !== undefined ? 200 : 404, text: async () => JSON.stringify(body ?? {}) };
   };
@@ -32,6 +32,16 @@ process.stdin.on("end", async () => {
   vm.runInNewContext(input.js, sandbox);
   await new Promise((r) => setTimeout(r, 50));
   if (input.click) { byId(input.click).listeners.click(); await new Promise((r) => setTimeout(r, 50)); }
+  // `removeRow: n` clicks the Remove button the page rendered in row n of the bound list.
+  if (input.removeRow != null) {
+    const button = byId("bindings").children[input.removeRow].children.at(-1).children[0];
+    button.listeners.click();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  for (const [id, row] of input.clickRows || []) {
+    const b = byId(id).children[row].children.slice(-1)[0].children[0];
+    if (!b.disabled && b.listeners.click) { b.listeners.click(); await new Promise((r) => setTimeout(r, 50)); }
+  }
   const rows = (id) => byId(id).children.map((tr) => tr.children.map((td) => td.textContent));
-  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), sent, code: byId("pairing-code").textContent }));
+  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), disabled: byId("keys").children.map((tr) => !!tr.children.slice(-1)[0].children[0].disabled), sent, code: byId("pairing-code").textContent }));
 });

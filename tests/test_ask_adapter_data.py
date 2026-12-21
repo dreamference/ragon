@@ -9,7 +9,7 @@ from scripts.adapters.ask_data import ROOT, WEB, generate
 
 def test_generated_conversations_match_the_product(tmp_path):
     generate(tmp_path)
-    registry = json.loads((WEB / "admin-reference.json").read_text())
+    registry = json.loads((WEB / "admin-reference.json").read_text(encoding="utf-8"))
     actions = {a["id"]: a for a in registry["actions"]}
     pages = {p["id"] for p in registry["pages"]}
     controls = {(c["page"], c["id"]) for c in registry["controls"]}
@@ -19,7 +19,7 @@ def test_generated_conversations_match_the_product(tmp_path):
     locales = {p.stem for p in (ROOT / "desktop/ui/i18n").glob("*.json")}
     unique_prompts = set()
     for split in ("train", "validation"):
-        rows = (tmp_path / (split + ".jsonl")).read_text().splitlines()
+        rows = (tmp_path / (split + ".jsonl")).read_text(encoding="utf-8").splitlines()
         for line in rows:
             row = json.loads(line)
             messages = row["messages"]

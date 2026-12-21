@@ -253,3 +253,32 @@ fn an_access_violation_after_an_on_demand_switch_is_restarted_and_the_status_sta
     assert_eq!(updated("state"), "healthy");
     stop(sup, &state);
 }
+
+/// The node update's health wait (`ragon-node-package`'s `NodeProbe`) against the real supervisor:
+/// it reads the `sidecars-state.json` the supervisor wrote and sends `server sidecar start <id>
+/// --state-dir <dir>` through the supervisor binary itself. If the request's arguments or the
+/// state file's schema drift from this crate, the wait never sees the on-demand sidecar run.
+#[test]
+fn the_node_updates_health_wait_brings_an_on_demand_sidecar_up_through_the_real_supervisor() {
+    use ragon_node_package::health::{NodeProbe, wait_healthy};
+    let port = free_port();
+    let (state, dir) = layout("node-probe", port, &[("images", DESCRIPTOR.replace("\"standin\"", "\"images\""))]);
+    let root = state.parent().unwrap().to_path_buf();
+    let policy = POLICY.replacen(
+        "\"sidecars\": {",
+        "\"sidecars\": {\"images\": {\"share_mb\": 512, \"shed_rank\": 1, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, ",
+        1,
+    );
+    std::fs::write(dir.join("policy.json"), policy).unwrap();
+    let since = std::time::SystemTime::now();
+    let sup = run(&state, &dir);
+    wait_for(&state, "images", 30, "on demand: not running");
+    let mut probe = NodeProbe::new(&state, Path::new(SUPERVISOR));
+    probe.interval = Duration::from_millis(200);
+    let healthy = wait_healthy(&probe, &["images".to_string()], since, Duration::from_secs(60));
+    let line = line(&state, "images");
+    let _ = root;
+    stop(sup, &state);
+    healthy.unwrap();
+    assert!(line.contains("): running"), "{line}");
+}

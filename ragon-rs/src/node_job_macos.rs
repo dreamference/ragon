@@ -8,7 +8,8 @@
 //!
 //! Served: `job-submit <base64 JSON>` (and its output), `job-logs <id> [offset]`, `job-list`,
 //! `job-fetched <id>`, `job-cancel <id>`. Anything else is refused with exit 2, as on Linux.
-//! Not served yet: `job-out` and the git services a job's push and fetch use.
+//! Also `git-receive-pack` and `git-upload-pack` for `jobs/<name>.git` (a job's push and fetch, as
+//! `node_serve.py` `git_service`), kept under `<jobs>/repos/<name>.git`. Not served yet: `job-out`.
 //!
 //! The module compiles on every Unix so its tests run on Linux too; the launcher declares it on
 //! macOS only.
@@ -46,6 +47,8 @@ pub enum Operation {
     Fetched(String),
     Cancel(String),
     Logs(String, u64),
+    /// `git-receive-pack` or `git-upload-pack` for `jobs/<name>.git`: a job's push and fetch.
+    Git(String, String),
     /// Part of the Linux protocol, not served by a Mac node yet.
     NotYet(String),
     Refused,
@@ -72,8 +75,53 @@ pub fn parse_operation(original: &str) -> Operation {
             Some(o) => Operation::Logs((*id).to_string(), o),
             None => Operation::Refused,
         },
-        ("job-out", _) | ("git-receive-pack", _) | ("git-upload-pack", _) => Operation::NotYet((*op).to_string()),
+        ("git-receive-pack" | "git-upload-pack", [path]) => match git_repo_name(path) {
+            Some(name) => Operation::Git((*op).to_string(), name),
+            None => Operation::Refused,
+        },
+        ("job-out", _) => Operation::NotYet((*op).to_string()),
         _ => Operation::Refused,
+    }
+}
+
+/// The repository name in git's path argument, `'jobs/<name>.git'` (git quotes it; a leading `/` is
+/// accepted as on Linux): letters, digits, `.`, `_`, `-`, starting alphanumeric, 81 characters at
+/// most, never `..`. Any other path is not a job repository.
+fn git_repo_name(argument: &str) -> Option<String> {
+    let path = argument.trim_matches(|c| c == '\'' || c == '"');
+    let name = path.strip_prefix('/').unwrap_or(path).strip_prefix("jobs/")?.strip_suffix(".git")?;
+    let ok = !name.is_empty()
+        && name.len() <= 81
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        && !name.contains("..");
+    ok.then(|| name.to_string())
+}
+
+/// Runs git's own server side on a job repository under `<jobs>/repos/<name>.git` with this
+/// process's standard streams. A push creates the bare repository; a fetch of a missing one is
+/// refused. Returns git's exit code.
+fn git_service(service: &str, name: &str, paths: &Paths, err: &mut dyn Write) -> i32 {
+    let repo = paths.jobs_dir.join("repos").join(format!("{name}.git"));
+    if !repo.is_dir() {
+        if service != "git-receive-pack" {
+            let _ = writeln!(err, "ragon-admin node serve-job: no such job repository.");
+            return 2;
+        }
+        let created = std::fs::create_dir_all(&repo).ok().and_then(|()| {
+            std::process::Command::new("git").args(["init", "--quiet", "--bare"]).arg(&repo).status().ok()
+        });
+        if !created.is_some_and(|status| status.success()) {
+            let _ = writeln!(err, "could not create the job repository.");
+            return 1;
+        }
+    }
+    match std::process::Command::new(service).arg(&repo).status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            let _ = writeln!(err, "{service}: {e}");
+            1
+        }
     }
 }
 
@@ -231,6 +279,7 @@ pub fn serve(original: &str, paths: &Paths, node_airgapped_on: bool, out: &mut d
                 Err(_) => refuse(err),
             }
         }
+        Operation::Git(service, name) => git_service(&service, &name, paths, err),
         Operation::NotYet(op) => {
             let _ = writeln!(err, "{REFUSAL}");
             let _ = writeln!(err, "This Mac node does not serve `{op}` yet.");
@@ -302,7 +351,11 @@ mod tests {
         assert_eq!(parse_operation("job-submit e30="), Operation::Submit("e30=".into()));
         assert_eq!(parse_operation("job-submit a b"), Operation::Refused);
         assert_eq!(parse_operation("job-out 20261125-1200-abc"), Operation::NotYet("job-out".into()));
-        assert_eq!(parse_operation("git-upload-pack 'jobs/x.git'"), Operation::NotYet("git-upload-pack".into()));
+        assert_eq!(parse_operation("git-upload-pack 'jobs/x.git'"), Operation::Git("git-upload-pack".into(), "x".into()));
+        assert_eq!(parse_operation("git-receive-pack '/jobs/proj-1.git'"), Operation::Git("git-receive-pack".into(), "proj-1".into()));
+        for bad in ["git-receive-pack 'jobs/../x.git'", "git-receive-pack 'repos/x.git'", "git-receive-pack '/etc/x.git'", "git-receive-pack 'jobs/a..b.git'", "git-receive-pack 'jobs/-x.git'", "git-receive-pack", "git-upload-pack 'jobs/x.git' extra"] {
+            assert_eq!(parse_operation(bad), Operation::Refused, "{bad}");
+        }
         assert_eq!(parse_operation("bash -c id"), Operation::Refused);
         assert_eq!(parse_operation(""), Operation::Refused);
     }

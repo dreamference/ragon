@@ -182,6 +182,8 @@ impl Tier {
 pub struct Rule {
     /// Its share of the sidecars' budget, in MiB: over it, it is restarted (Q29).
     pub share_mb: u64,
+    /// A higher ceiling when voice reports CPU, subject to the tier budget.
+    pub cpu_share_mb: Option<u64>,
     /// Lower is shed first when memory runs short (Q31: images 1, voice 2, forge 3, search 4).
     pub shed_rank: u32,
     pub start_small: StartMode,
@@ -291,6 +293,7 @@ pub struct Plan {
     pub enabled: bool,
     pub start: StartMode,
     pub share_bytes: u64,
+    pub cpu_share_bytes: Option<u64>,
     pub shed_rank: u32,
     /// `ProgramData\Ragon\logs\<id>.log` (Q81).
     pub log_path: PathBuf,
@@ -526,6 +529,7 @@ impl Descriptor {
             enabled: choice.enabled.unwrap_or(rule.enabled),
             start: rule.start(tier),
             share_bytes: choice.share_mb.unwrap_or(rule.share_mb) << 20,
+            cpu_share_bytes: rule.cpu_share_mb.map(|mb| mb << 20),
             shed_rank: rule.shed_rank,
             log_path: folders.logs().join(format!("{}.log", self.id)),
             node_dir: folders.data_root.clone(),
@@ -634,6 +638,7 @@ fn rule(v: &Value, base: Option<&Rule>, what: &str) -> Result<Rule, String> {
     };
     Ok(Rule {
         share_mb: need(opt_u64(v, "share_mb", what)?, "share_mb")?,
+        cpu_share_mb: opt_u64(v, "cpu_share_mb", what)?,
         shed_rank: u32::try_from(need(opt_u64(v, "shed_rank", what)?, "shed_rank")?).map_err(|_| format!("{what}: shed_rank too large"))?,
         start_small: small.or(base.map(|b| b.start_small)).unwrap_or(StartMode::Always),
         start_large: large.or(base.map(|b| b.start_large)).unwrap_or(StartMode::Always),

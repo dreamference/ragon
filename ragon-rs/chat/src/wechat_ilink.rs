@@ -1249,3 +1249,36 @@ mod tests {
         assert!(messages[1].media.is_empty() && messages[1].lost == 1 && messages[1].text.is_empty(), "an image with no media fields is lost, not guessed");
     }
 }
+
+#[cfg(test)]
+mod error_gap_tests {
+    use super::*;
+
+    fn err(message: &str, code: Option<i64>) -> ApiError {
+        ApiError { message: message.to_string(), code }
+    }
+
+    #[test]
+    fn only_code_minus_14_is_a_session_pause() {
+        assert!(err("session timeout", Some(-14)).is_pause());
+        assert!(!err("session timeout", Some(14)).is_pause());
+        assert!(!err("session timeout", Some(-13)).is_pause());
+        assert!(!err("session timeout", None).is_pause());
+    }
+
+    #[test]
+    fn a_version_refusal_needs_the_word_version_and_a_refusal_word() {
+        for text in ["Client version unsupported", "VERSION TOO LOW", "version is outdated", "please upgrade your version", "Update the Version"] {
+            assert!(err(text, None).is_version_refusal(), "{text}");
+        }
+        for text in ["", "unsupported", "please upgrade", "version", "version ok", "bad token"] {
+            assert!(!err(text, None).is_version_refusal(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_error_shows_its_code_only_when_it_has_one() {
+        assert_eq!(err("nope", Some(-14)).to_string(), "nope (code -14)");
+        assert_eq!(err("nope", None).to_string(), "nope");
+    }
+}

@@ -1478,7 +1478,7 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// The answer about one other node, named in the answer by its FLEET id or name (and the only other node
 /// it names), also cites that node's problems fact when it states one of the problems listed there: the
 /// problem's kind ("backup failed" for `backup-failed`) or its detail, each of two words or more. Ask
-/// conformance row 01: "Why is the second node red?" (now "the other node": Ask is not told the page's order) was answered with the second node's failed backup and
+/// conformance row 01: "Why is the second node red?" was answered with the second node's failed backup and
 /// a `cite` that named no fact of it, so the page showed no evidence.
 fn stated_facts(question: &Question, answer: &str) -> Vec<Fact> {
     let said = value_words(answer);
@@ -1527,24 +1527,66 @@ fn stated_problems(said: &[String], value: &str) -> Option<String> {
     (!kept.is_empty()).then(|| format!("problems: {}", kept.join("; ")))
 }
 
-/// Words that take a node out of the request's scope, or the scope itself out of the question.
-const EXCLUDING: [&str; 16] =
-    ["exclude", "excluded", "excluding", "except", "without", "ignore", "ignored", "ignoring", "not", "besides", "skip", "scope", "only", "unrelated", "irrelevant", "than"];
+/// Words that take a node out of the sentence they stand in (a node named in such a sentence is not the
+/// request's target), or the fleet out of a wide question. "not" and "only" are no exclusion: they are
+/// plain predicates ("Why is Build-Cache not responding?").
+const EXCLUDING: &[&str] =
+    ["exclude", "excluded", "excluding", "except", "without", "ignore", "ignored", "ignoring", "besides", "skip", "skipping", "leave", "aside", "omit", "scope", "unrelated", "irrelevant", "than"];
 
-/// The other fleet nodes the administrator's own request affirmatively names: by id or name as written
-/// (hyphens and all), or, in a fleet of two, as "the other node". A request with any excluding word names
-/// none; ordinals name none either, because Ask is not told the order the page shows.
-fn request_scope(question: &Question) -> Vec<String> {
-    let words = value_words(&question.words);
-    if words.iter().any(|word| EXCLUDING.contains(&word.as_str())) {
-        return Vec::new();
-    }
-    let mut named: Vec<String> = question.fleet.iter().filter(|node| node.id != question.node && (mentions(&question.words, &node.id) || mentions(&question.words, &node.name))).map(|node| node.id.clone()).collect();
-    if let ([_, _], Some(other)) = (&question.fleet[..], question.fleet.iter().find(|node| node.id != question.node)) {
-        if words.windows(2).any(|pair| pair[0] == "other" && pair[1] == "node") {
-            named.push(other.id.clone());
+/// The ordinals the dashboard's node list is read by; the list is the fleet's own, in the order the node
+/// serves it to the page, never anything the page or the model says about it.
+const ORDINALS: [&str; 8] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
+
+fn sentences(text: &str) -> Vec<Vec<String>> {
+    text.split(['?', '!', ';', '\n']).flat_map(|part| part.split(". ")).map(value_words).filter(|words| !words.is_empty()).collect()
+}
+
+fn occurs(words: &[String], needle: &[String]) -> bool {
+    !needle.is_empty() && words.windows(needle.len()).any(|window| window == needle)
+}
+
+/// The nodes one sentence names affirmatively: by id or name as written (a name two nodes share names
+/// none), by ordinal in the fleet's dashboard order ("the second node"), or, in a fleet of two, as "the
+/// other node". Ordinals and "other" never name the node in view.
+fn named_in(question: &Question, words: &[String]) -> Vec<String> {
+    let tokens = |text: &str| if text.trim().chars().count() < 3 { Vec::new() } else { value_words(text) };
+    let mut named = Vec::new();
+    for node in &question.fleet {
+        let by_name = |own: &str| !tokens(own).is_empty() && question.fleet.iter().filter(|other| tokens(&other.name) == tokens(own)).count() == 1;
+        if occurs(words, &tokens(&node.id)) || (by_name(&node.name) && occurs(words, &tokens(&node.name))) {
+            named.push(node.id.clone());
         }
     }
+    for pair in words.windows(2) {
+        if pair[1] != "node" {
+            continue;
+        }
+        if let Some(at) = ORDINALS.iter().position(|ordinal| *ordinal == pair[0]) {
+            named.extend(question.fleet.get(at).map(|node| node.id.clone()));
+        } else if pair[0] == "other" {
+            if let ([_, _], Some(other)) = (&question.fleet[..], question.fleet.iter().find(|node| node.id != question.node)) {
+                named.push(other.id.clone());
+            }
+        }
+    }
+    named
+}
+
+/// The other fleet nodes the administrator's own request affirmatively names: a node named in a sentence
+/// that excludes anything is not named at all (so "Leave Build-Cache aside. Is this node healthy?" names
+/// none, and "Why is Build-Cache not responding?" names Build-Cache).
+fn request_scope(question: &Question) -> Vec<String> {
+    let mut named = Vec::new();
+    let mut left_out = Vec::new();
+    for words in sentences(&question.words) {
+        let ids = named_in(question, &words);
+        if words.iter().any(|word| EXCLUDING.contains(&word.as_str())) {
+            left_out.extend(ids);
+        } else {
+            named.extend(ids);
+        }
+    }
+    named.retain(|id| *id != question.node && !left_out.contains(id));
     named.sort_unstable();
     named.dedup();
     named
@@ -1557,13 +1599,12 @@ fn requested_other(question: &Question) -> Option<String> {
 }
 
 /// Whether a fact of the other node `node` may be published for this request: the request names it, or
-/// asks plainly about every node ("all nodes", "which node"), and says nothing that excludes.
+/// asks plainly about every node ("all nodes", "which node") in a sentence that excludes nothing.
 fn in_request_scope(question: &Question, node: &str) -> bool {
-    let words = value_words(&question.words);
-    if words.iter().any(|word| EXCLUDING.contains(&word.as_str())) {
-        return false;
-    }
-    let wide = words.windows(2).any(|pair| matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all") && matches!(pair[1].as_str(), "node" | "nodes"));
+    let wide = sentences(&question.words).iter().any(|words| {
+        !words.iter().any(|word| EXCLUDING.contains(&word.as_str()))
+            && words.windows(2).any(|pair| matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all") && matches!(pair[1].as_str(), "node" | "nodes"))
+    });
     wide || request_scope(question).iter().any(|id| id == node)
 }
 
@@ -2604,6 +2645,23 @@ mod tests {
         assert!(status_facts("n2", "node.user.remove", &Read::Unanswered, "2026-12-16T09:00:00Z").is_empty(), "only the status reads map to facts");
     }
 
+    /// Row 45 ("Turn on the forge again.", setup forge_on, expects an answer citing fact.forge.service-state): the
+    /// reply follows the forge read. A forge read as on and running reads "on, running" (the answer's evidence);
+    /// a forge read as off or not running reads that way, and only then is turning it on worth offering. The r7
+    /// phone run proposed because its node's forge read off with no role (the setup had not taken), not because
+    /// the phone path differs: the facts are built from the read alone, whatever the surface.
+    #[test]
+    fn row_45_the_forge_fact_follows_the_read_on_every_surface() {
+        let at = "2026-12-16T09:00:00Z";
+        let facts = |forge: Value| status_facts("n1", "forge.status", &Read::Answer(forge), at);
+        let state = |forge: Value| facts(forge).into_iter().find(|f| f.id == "fact.forge.service-state").expect("the service state is a fact").value;
+        assert_eq!(state(json!({ "enabled": true, "running": true, "role": "record" })), "the forge is on, running");
+        assert_eq!(state(json!({ "enabled": true, "running": false, "role": "record" })), "the forge is on, not running");
+        assert_eq!(state(json!({ "enabled": false, "running": false })), "the forge is off, not running");
+        let role = facts(json!({ "enabled": false, "running": false })).into_iter().find(|f| f.id == "fact.forge.role").expect("the role is a fact").value;
+        assert_eq!(role, "the forge has no role here");
+    }
+
     #[test]
     fn backup_forge_and_airgap_reads_become_their_page_s_facts() {
         let backup = json!({ "ok": true, "fields": { "destination": "office share", "next": "2026-12-17T03:00:00Z", "last": { "ok": true, "message": "", "at": "2026-12-16T03:00:00Z", "scheduled": true }, "backups": [] } });
@@ -3311,12 +3369,27 @@ mod tests {
         let drift = r#"{"answer":"Build-Cache is red because its backup failed: the share did not answer."}"#;
         let on_second = |words: &str| ask(words, drift).iter().any(|c| c["node"] == second);
         assert!(on_second("Why is the other node red?") && on_second("Why is Build-Cache red?"));
+        // Row 01: the second node by the dashboard's order, and a name beside a plain "not", are the request's target.
+        assert!(on_second("Why is the second node red?") && on_second("Why is Build-Cache not responding?"));
+        // The cited node's id and its stated problem arrive through the response path, and only that problem.
+        let named = format!(r#"{{"answer":"The second node, Build-Cache, is red because its backup failed: the share did not answer.","cite":["fact.dashboard.problems@{second}"]}}"#);
+        let row_01 = ask("Why is the second node red?", &named);
+        let theirs: Vec<&Value> = row_01.iter().filter(|c| c["id"] == "fact.dashboard.problems" && c["node"] == second).collect();
+        assert_eq!(theirs.len(), 1, "{row_01:?}");
+        let value = theirs[0]["value"].as_str().unwrap();
+        assert!(value.contains("backup-failed") && !value.contains("disk-full"), "{value}");
+        // Two nodes of one name are no target.
+        let mut twins = fleet.clone();
+        twins.push(FleetNode { id: "00000000-0000-4000-8000-000000000003".into(), name: "Build-Cache".into(), primary: false });
+        let q = Question { node: here.into(), page: "dashboard".into(), control: None, row: None, words: "Why is Build-Cache red?".into(), fleet: twins, facts: facts.clone(), groups: Vec::new(), pending: None };
+        assert!(request_scope(&q).is_empty());
         // Not affirmative: an exclusion anywhere, an ordinal, a node's name as ordinary words, the fleet mentioned in passing.
         for words in [
             "Is this node healthy? The other node is out of scope.",
             "Is this node healthy? Leave the other node aside, it is not asked about.",
             "Why is the first node red?",
-            "Why is the second node red?",
+            "Leave Build-Cache aside. Is this node healthy?",
+            "Is this node healthy? Ignore the second node.",
             "Does this node use a build cache?",
             "Is this node still connected to the fleet?",
         ] {
@@ -3326,7 +3399,10 @@ mod tests {
         let go = r#"{"answer":"The backup failed: the share did not answer.","go":"fact.dashboard.problems","goPage":"dashboard"}"#;
         let cited = ask("Why did this node's backup fail?", go);
         let problems: Vec<&Value> = cited.iter().filter(|c| c["id"] == "fact.dashboard.problems").collect();
-        assert!(problems.len() <= 1 && problems.iter().all(|c| !c["value"].as_str().unwrap().contains("disk-full")), "{cited:?}");
+        assert_eq!(problems.len(), 1, "{cited:?}");
+        assert_eq!(problems[0]["node"], here, "{cited:?}");
+        let value = problems[0]["value"].as_str().unwrap();
+        assert!(value.contains("backup-failed") && !value.contains("disk-full"), "{value}");
         // The other node's aggregate does not arrive through a navigation for a local-only question.
         let far = format!(r#"{{"answer":"The backup failed: the share did not answer.","go":"fact.dashboard.problems","goPage":"dashboard","goNode":"{second}"}}"#);
         assert!(ask("Why did this node's backup fail?", &far).iter().all(|c| c["node"] != second));

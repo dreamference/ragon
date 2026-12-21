@@ -44,6 +44,7 @@ from pathlib import Path
 ASSET_PREFIX = "ragon-engine-macos-arm64-"
 SERVE = "bin/ragon-serve"
 LIB_DIR = "lib"
+SIDECARS_DIR = "sidecars"  # the packed sidecar runtime install.sh hands to `mac_sidecars install`
 # Libraries every macOS has: never bundled.
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
 # What the serve links but Homebrew provides; for the hint when cmake cannot find them.
@@ -160,13 +161,27 @@ def bad_member(name: str) -> bool:
     return name.startswith("/") or ".." in name.split("/")
 
 
+def stage_sidecars(runtime: Path, stage: Path) -> None:
+    """Copies the sidecar runtime (a Python runtime and its `platform.json`) to `stage/sidecars`.
+
+    Links are copied as the files they name (a venv's `bin/python3` is a link, and install.sh refuses
+    any link member); AppleDouble files are left out.
+    """
+    shutil.copytree(
+        runtime,
+        stage / SIDECARS_DIR,
+        symlinks=False,
+        ignore=shutil.ignore_patterns("._*"),
+    )
+
+
 def pack(stage: Path, tarball: Path) -> list[str]:
-    """Writes the stage's bin/ and lib/ as a gzip tarball with root-relative members (sorted, owner
+    """Writes the stage's bin/, lib/ and sidecars/ as a gzip tarball with root-relative members (sorted, owner
     0, no extended attributes or AppleDouble files) and returns the member names.
     """
     members = []
     with tarfile.open(tarball, "w:gz", format=tarfile.PAX_FORMAT) as tar:
-        for top in ("bin", LIB_DIR):
+        for top in ("bin", LIB_DIR, SIDECARS_DIR):
             root = stage / top
             if not root.is_dir():
                 continue
@@ -194,9 +209,9 @@ def check_members(names: list[str]) -> None:
         raise SystemExit(f"members outside the tarball's folder: {bad[:3]}")
     if SERVE not in names:
         raise SystemExit(f"the tarball has no {SERVE}")
-    stray = [n for n in names if n.split("/")[0] not in ("bin", LIB_DIR)]
+    stray = [n for n in names if n.split("/")[0] not in ("bin", LIB_DIR, SIDECARS_DIR)]
     if stray:
-        raise SystemExit(f"members outside bin/ and lib/: {stray[:3]}")
+        raise SystemExit(f"members outside bin/, lib/ and sidecars/: {stray[:3]}")
 
 
 def sums_line(tarball: Path) -> str:
@@ -300,8 +315,8 @@ def verify(tarball: Path, sums_text: str | None = None) -> None:
             roots = (str(root), os.path.realpath(root))
             for name in names:
                 path = root / name
-                if not path.is_file():
-                    continue
+                if not path.is_file() or name.startswith(SIDECARS_DIR + "/"):
+                    continue  # the sidecar runtime is Python, not Mach-O the dyld check covers
                 for dep in otool_deps(path, name.startswith(LIB_DIR + "/")):
                     if is_system(dep):
                         continue
@@ -356,13 +371,20 @@ def build(engine_src: Path, build_dir: Path, jobs: int) -> Path:
 
 
 def pack_serve(
-    serve: Path, version: str, out: Path, identity: str = "-", keychain: str | None = None
+    serve: Path,
+    version: str,
+    out: Path,
+    identity: str = "-",
+    keychain: str | None = None,
+    sidecars: Path | None = None,
 ) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     tarball = out / asset_name(version)
     with tempfile.TemporaryDirectory(prefix="ragon-engine-stage-") as tmp:
         stage = Path(tmp) / "stage"
         stage_serve(serve, stage, identity, keychain)
+        if sidecars is not None:
+            stage_sidecars(sidecars, stage)
         check_members(pack(stage, tarball))
     line = sums_line(tarball)
     (out / f"{tarball.name}.sha256").write_text(line)
@@ -389,6 +411,9 @@ def main(argv: list[str] | None = None) -> int:
             help="codesign identity (default: MAC_SIGN_IDENTITY, else ad hoc)",
         )
         s.add_argument("--keychain", default=os.environ.get("MAC_SIGN_KEYCHAIN"))
+        s.add_argument(
+            "--sidecars", type=Path, help="the sidecar runtime folder to pack as sidecars/"
+        )
     v = sub.add_parser("verify", help="check a tarball as install.sh and dyld will")
     v.add_argument("tarball", type=Path)
     v.add_argument("--sums", type=Path, help="SHA256SUMS (default: <tarball>.sha256)")
@@ -403,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         serve = build(args.engine_src, build_dir, args.jobs)
     else:
         serve = args.serve
-    pack_serve(serve, args.version, args.out, args.identity, args.keychain)
+    pack_serve(serve, args.version, args.out, args.identity, args.keychain, args.sidecars)
     return 0
 
 

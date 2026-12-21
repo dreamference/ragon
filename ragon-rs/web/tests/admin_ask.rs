@@ -1016,11 +1016,7 @@ async fn only_an_administrator_reaches_the_box_actions() {
 #[tokio::test]
 async fn with_accounts_off_the_owner_at_the_node_confirms_and_types_the_node_name() {
     let env = env("owner", false).await;
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let host = host_authority();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, &host).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let cookie = format!("{}={}", auth::SESSION_COOKIE, env.server.mint_internal_session());
     let own = |mut spec: Spec| {
         spec.token = None;
         spec.headers.push(("cookie", cookie.clone()));

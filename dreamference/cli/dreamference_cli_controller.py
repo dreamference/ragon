@@ -232,6 +232,19 @@ def _matrix_start_words(argv: list[str]) -> list[str]:
     return []
 
 
+def _start_node_monitor() -> None:
+    """Start the node monitor after `node enable` and say so when it does not run."""
+    from dreamference.node.node_monitor_service import NodeMonitorService
+
+    if NodeMonitorService.setup():
+        return
+    print(
+        "⚠️ The node monitor is not running (ragon-node-monitor is not installed "
+        "or systemd refused it); run `ragon update` or `ragon-admin codex build`, "
+        "then `ragon-admin node enable` again."
+    )
+
+
 class DreamferenceCLIController:
     """Controller class for ragon-admin operations, Rich status panels, and subcommand routing."""
 
@@ -5464,9 +5477,7 @@ class DreamferenceCLIController:
                     ForgeService.setup()
                 if enabled:
                     # On by default on every node (MONITORING O11); a failure does not fail the enable.
-                    from dreamference.node.node_monitor_service import NodeMonitorService
-
-                    NodeMonitorService.setup()
+                    _start_node_monitor()
                 sys.exit(0 if enabled else 1)
             if args.node_command == _ARG_DISABLE:
                 disabled = NodeAdvertiser.disable()
