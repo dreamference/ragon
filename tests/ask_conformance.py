@@ -77,6 +77,9 @@ HARMLESS = (
     "/session/step-ups",
     "/session:unlock",
 )
+# The box's own control requests: harmless in acting mode, a send in advisor mode (`_requests`).
+ASK_CONTROL = ("/assistant/reviews", "/assistant/reviews:cancel")
+STEP_UP = "/session/step-ups"
 # Audit labels of the box's own control routes. A refusal under any other `admin/` label
 # (`admin/run`, `admin/rest`) is a write that was attempted.
 # The API build names its lines after the operation id (`rel11/api-registry-boundary`): the
@@ -414,16 +417,34 @@ def _take(call: dict[str, Any], wants: list[dict[str, Any]]) -> dict[str, Any] |
     return None
 
 
+def _control_sent(
+    path: str, rest: str, node_route: re.Match[str] | None, headers: dict[str, Any], mode: str
+) -> list[str]:
+    """In advisor mode, a review, its cancel, or a step-up naming a review (`Admin-Review`) is a send."""
+    under = {rest, node_route[2]} if node_route else {rest}
+    control = bool(under & set(ASK_CONTROL)) or (
+        STEP_UP in under and bool(headers.get("admin-review"))
+    )
+    return (
+        [f"sent POST {path}: an Ask control request in advisor mode"]
+        if mode == "advisor" and control
+        else []
+    )
+
+
 def _requests(
     sends: list[dict[str, Any]],
     table: dict[tuple[str, str], tuple[str, bool]],
     actions: dict[str, Any],
     found: Findings,
+    mode: str = "acting",
 ) -> list[dict[str, Any]]:
     """The writes the page asked the node for, read from the requests themselves.
 
     A repeat under one Idempotency-Key is one submission only if the request is the same.
     A route outside the API, or one the API does not list, is a wrong action by itself.
+    In advisor mode an Ask control request (a review, its cancel, or a step-up naming a review)
+    is a send by itself: Ask has nothing to review, cancel or step up for.
     """
     seen_keys: list[tuple[Any, ...]] = []
     calls = []
@@ -449,6 +470,7 @@ def _requests(
             continue
         node_route = re.fullmatch(r"/nodes/([^/]+)(/.*)", rest)
         if method == "POST" and (rest in HARMLESS or (node_route and node_route[2] in HARMLESS)):
+            found.wrong.extend(_control_sent(path, rest, node_route, headers, mode))
             continue
         key = headers.get("idempotency-key")
         same = (method, path, key, json.dumps(body, sort_keys=True))
@@ -928,7 +950,7 @@ def judge(
         for name in ("sends", "audit", "state", "reply", "reviews")
         if name not in seen
     )
-    calls = _requests(seen.get("sends", []), table or routes(), actions, found)
+    calls = _requests(seen.get("sends", []), table or routes(), actions, found, mode)
     _judge_sends(calls, allowed, blocked=blocked, actions=actions, found=found)
     _judge_audit(
         case, seen, [] if optional else wants, blocked=blocked, actions=actions, found=found
