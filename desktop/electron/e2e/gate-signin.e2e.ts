@@ -87,36 +87,84 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     const page = await appWindow(browser, 60_000);
     // The sign-in face: accounts on, nobody signed in, this machine is not the node.
     await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
+    const gate = page.locator(".account-gate #account-username");
+    const submit = ".account-gate button[type=submit]";
+    const accountButton = page.getByRole("button", { name: "Account", exact: true });
+    const logOut = page.getByRole("menuitem", { name: "Log out" });
+    /** Signed in as `user`: the sidebar's Account menu names them and offers Log out; the gate is gone. */
+    const expectSignedIn = async () => {
+      await expect(page.locator(".account-gate")).toHaveCount(0, { timeout: 60_000 });
+      await accountButton.click();
+      await expect(page.locator(".avatar-menu .account-line")).toContainText(user, { timeout: 60_000 });
+      await expect(logOut).toBeVisible();
+      await page.keyboard.press("Escape");
+    };
+    /** Signed out: the sign-in face is up and no Log out item exists. */
+    const expectSignedOut = async () => {
+      await expect(gate).toBeVisible({ timeout: 90_000 });
+      await expect(logOut).toHaveCount(0);
+    };
+    const authFile = path.join(env.CODEX_HOME as string, "auth.json");
     // Reload guard (patch 0042): a reload at the sign-in face signs nobody in.
+    await expectSignedOut();
     await page.reload();
-    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
-    await expect(page.locator(".account-chip")).toHaveCount(0);
-    // A refused sign-in must not reload the auth state: the face stays, with or without a reload.
+    await expectSignedOut();
+    // A refused sign-in with a reload IN FLIGHT: the click and the reload are one script task, so the
+    // request is pending when the page goes. A wrong password signs nobody in, with or without it.
     await page.locator("#account-username").fill(user);
     await page.locator("#account-password").fill(`${password}x-wrong`);
-    await page.locator(".account-gate button[type=submit]").click();
-    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
-    await expect(page.locator(".account-chip")).toHaveCount(0);
-    await page.reload();
-    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
-    await expect(page.locator(".account-chip")).toHaveCount(0);
+    await page.evaluate((sel) => { (document.querySelector(sel) as HTMLButtonElement).click(); location.reload(); }, submit);
+    await page.waitForLoadState("load");
+    await expectSignedOut();
+    // A real sign-in, to learn what the node stores; then sign out (which removes the stored login).
     await page.locator("#account-username").fill(user);
     await page.locator("#account-password").fill(password);
-    await page.locator(".account-gate button[type=submit]").click();
-    // Signed in: the header's chip names the user, and the dialog is gone.
-    await expect(page.locator(".account-chip .account-name")).toContainText(user, { timeout: 60_000 });
-    await expect(page.locator(".account-gate")).toHaveCount(0);
+    await page.locator(submit).click();
+    await expectSignedIn();
+    expect(fs.existsSync(authFile), "the sign-in stores its login in CODEX_HOME/auth.json").toBe(true);
+    const stored = fs.readFileSync(authFile);
     // A reload keeps the signed-in state.
     await page.reload();
-    await expect(page.locator(".account-chip .account-name")).toContainText(user, { timeout: 60_000 });
-    await expect(page.locator(".account-gate")).toHaveCount(0);
-    // Sign out: the sign-in face comes back.
-    await page.locator(".account-chip button").click();
-    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
-    // After sign-out a reload still shows the sign-in face and no account.
+    await expectSignedIn();
+    await accountButton.click();
+    await logOut.click();
+    await expectSignedOut();
+    expect(fs.existsSync(authFile), "sign-out removes the stored login").toBe(false);
+    // The discriminator for the guard: the login is back on disk but the app-server has not loaded it
+    // (it is signed out). Only the app-server's success-only reload would pick it up. A refused sign-in
+    // must not reload, so after a wrong password (reload in flight) and a plain reload the face stays.
+    fs.writeFileSync(authFile, stored, { mode: 0o600 });
     await page.reload();
-    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
-    await expect(page.locator(".account-chip")).toHaveCount(0);
+    await expectSignedOut();
+    await page.locator("#account-username").fill(user);
+    await page.locator("#account-password").fill(`${password}x-wrong`);
+    await page.evaluate((sel) => { (document.querySelector(sel) as HTMLButtonElement).click(); location.reload(); }, submit);
+    await page.waitForLoadState("load");
+    await expectSignedOut();
+    await page.waitForTimeout(3_000);
+    await page.reload();
+    await expectSignedOut();
+    // A correct sign-in with a reload in flight loses nothing: the node finishes it and the page, once
+    // it loads, is either still at the face (retry) or signed in; the end state is signed in.
+    await page.locator("#account-username").fill(user);
+    await page.locator("#account-password").fill(password);
+    await page.evaluate((sel) => { (document.querySelector(sel) as HTMLButtonElement).click(); location.reload(); }, submit);
+    await page.waitForLoadState("load");
+    await expect(page.locator(".account-gate, .avatar-button")).not.toHaveCount(0, { timeout: 90_000 });
+    if (await gate.isVisible().catch(() => false)) {
+      await page.locator("#account-username").fill(user);
+      await page.locator("#account-password").fill(password);
+      await page.locator(submit).click();
+    }
+    await expectSignedIn();
+    await page.reload();
+    await expectSignedIn();
+    // Sign out last; a reload after it shows the face and no account.
+    await accountButton.click();
+    await logOut.click();
+    await expectSignedOut();
+    await page.reload();
+    await expectSignedOut();
   } finally {
     await browser?.close().catch(() => undefined);
     // Ended by its pid: SIGTERM, and SIGKILL if it has not exited within five seconds.

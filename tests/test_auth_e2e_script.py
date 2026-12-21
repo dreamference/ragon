@@ -811,14 +811,28 @@ def test_e15_fails_when_the_turn_is_refused_or_silent(
 # --- E7 reload guard (patch 0042, tracker #67) ----------------------------------------------------
 
 
-def test_e7_spec_reloads_at_every_sign_in_state_and_refuses_a_wrong_password() -> None:
-    """The packaged-app E7 run reloads signed out, after a refused sign-in, signed in and after sign-out.
+def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> None:
+    """The packaged-app E7 reloads while a sign-in is pending and restores a stale login to catch the guard.
 
     The behaviour is proved by the gate's run (xvfb, packaged app); this keeps the steps from being dropped
     from the spec the gate runs, and the gate's E7 command from losing the spec.
     """
     spec = (SCRIPT.parent.parent / "desktop/electron/e2e/gate-signin.e2e.ts").read_text()
-    assert spec.count("page.reload()") >= 4
-    order = [spec.index(m) for m in ("x-wrong", "A reload keeps the signed-in state", "After sign-out a reload")]
+    # The sidebar's Account menu, not the retired header chip.
+    assert "account-chip" not in spec
+    assert 'name: "Account"' in spec and 'name: "Log out"' in spec and ".avatar-menu .account-line" in spec
+    # A reload in the same script task as the submit click: the request is pending when the page goes.
+    assert spec.count("click(); location.reload();") >= 3
+    # The stale login on disk is what only a (reverted, unconditional) app-server reload would pick up.
+    assert "auth.json" in spec and "fs.writeFileSync(authFile, stored" in spec
+    order = [
+        spec.index("fs.writeFileSync(authFile, stored"),
+        spec.rindex("x-wrong"),
+        spec.index("A correct sign-in with a reload in flight"),
+        spec.index("Sign out last"),
+    ]
     assert order == sorted(order)
+    # After the stale login is restored the refused attempt is followed by a plain reload that must stay out.
+    tail = spec[spec.index("fs.writeFileSync(authFile, stored") : spec.index("A correct sign-in with a reload")]
+    assert tail.count("expectSignedOut()") >= 3 and "page.reload()" in tail
     assert "gate-signin" in SCRIPT.read_text()
