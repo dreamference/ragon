@@ -108,10 +108,10 @@ def test_retarget_makes_a_windows_expiry_close_the_wrapper(monkeypatch) -> None:
 def test_retarget_after_expiry_shuts_the_wrapper_at_once(monkeypatch) -> None:
     monkeypatch.setattr(request_deadline, "os", types.SimpleNamespace(name="nt"))
     a, b = socket.socketpair()
-    with RequestDeadline(0.01) as deadline:
+    with RequestDeadline(30) as deadline:
         deadline.attach(a)
-        deadline.expired.wait(5)
         wrapper = socket.socket(fileno=a.detach())
+        deadline.expired.set()  # the deadline passes between wrapping and retargeting
         deadline.retarget(a, wrapper)
         assert wrapper.fileno() == -1
         assert b.recv(10) == b""
