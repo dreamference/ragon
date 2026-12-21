@@ -1067,6 +1067,20 @@ class EgressAudit:
         )
 
     @classmethod
+    def _telegram_exceptions(cls) -> list[str]:
+        """Telegram lines, each bridge judged by its own configuration.
+
+        The user unit by the chat folder, the supervised sidecar by the node's secret and its
+        running state.
+        """
+        lines: list[str] = []
+        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured(include_node=False):
+            lines.append(cls._telegram_line())
+        if cls.supervised_telegram_running():
+            lines.append(cls._telegram_line(supervised=True))
+        return lines
+
+    @classmethod
     def _bridge_exceptions(cls) -> list[str]:
         """Declared exceptions for phone bridges enabled on a primary or single node."""
         from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
@@ -1087,12 +1101,7 @@ class EgressAudit:
                     f"outside this trace. "
                     f"`ragon signal remove --name {name}` turns it off."
                 )
-        # Each Telegram bridge is judged by its own configuration: the user unit by the chat folder,
-        # the supervised sidecar by the node's secret and running state.
-        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured(include_node=False):
-            lines.append(cls._telegram_line())
-        if cls.supervised_telegram_running():
-            lines.append(cls._telegram_line(supervised=True))
+        lines.extend(cls._telegram_exceptions())
         if cls._unit_enabled(CHAT_UNIT, user=True) and cls._chat_file("discord.json").get("token"):
             lines.append(
                 f"Discord bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to "
@@ -1170,7 +1179,9 @@ class EgressAudit:
         """
         if shutil.which("systemctl") is None:
             # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
-            return [cls._telegram_line(supervised=True)] if cls.supervised_telegram_running() else []
+            return (
+                [cls._telegram_line(supervised=True)] if cls.supervised_telegram_running() else []
+            )
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings

@@ -110,7 +110,7 @@ def test_chat_telegram_setup_users_remove_and_off(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/" + name)
     monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
-    monkeypatch.setattr(EgressAudit, "_signal_instances", lambda: [])
+    monkeypatch.setattr(EgressAudit, "_signal_instances", list)
     assert AdminRunner._read_bridges()["telegram"] is True
     assert any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
     assert AdminLocalReads.choices("chat.telegram.users") == ["101", "202"]
@@ -276,8 +276,10 @@ def test_supervised_telegram_bridge_is_seen_without_systemd(
 def test_shared_chat_unit_does_not_take_the_supervised_telegram_line(
     chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Audit row 25: with the chat unit enabled and Telegram set up only in the supervised node,
-    the Telegram egress is the sidecar, not `ragon-chat.service`."""
+    """Audit row 25: Telegram set up only in the supervised node is the sidecar's egress.
+
+    This holds even with the chat unit enabled: the audit does not name `ragon-chat.service`.
+    """
     import shutil
     import sys
 
@@ -293,7 +295,7 @@ def test_shared_chat_unit_does_not_take_the_supervised_telegram_line(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/" + name)
     monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
-    monkeypatch.setattr(EgressAudit, "_signal_instances", lambda: [])
+    monkeypatch.setattr(EgressAudit, "_signal_instances", list)
     assert _run("chat.telegram.setup", {"botToken": "123456:ABCDEF-test-token"})["ok"] is True
     (node / "node" / "sidecars-state.json").write_text(
         json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
