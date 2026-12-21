@@ -252,7 +252,7 @@ class AdminChatActions:
     def _edit_bindings(cls, chat_dir: Path, drop: Callable[[str], bool]) -> int:
         """Removes the bindings whose key `drop` accepts, under the bridge's own lock; returns how many."""
         path = chat_dir / "bindings.json"
-        if not path.is_file():
+        if not path.exists():
             return 0
         lock_path = chat_dir / "bindings.lock"
         with lock_path.open("a+") as lock:
@@ -260,7 +260,10 @@ class AdminChatActions:
                 import fcntl
 
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            data = cls._read_json(path)
+            # A present but unreadable or malformed store raises: it is not an empty one.
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("bindings store is not an object")
             bindings = data.get("bindings")
             if not isinstance(bindings, dict):
                 return 0
@@ -270,6 +273,13 @@ class AdminChatActions:
                 data["bindings"] = kept
                 cls._write_private(path, json.dumps(data, indent=2) + "\n")
             return removed
+
+    @classmethod
+    def _bindings_busy(cls) -> dict[str, Any]:
+        return cls._refused(
+            "The pairings store could not be read or locked; nothing was changed. Try again.",
+            code="busy",
+        )
 
     @classmethod
     def _unbind(cls, chat_dir: Path, kind: str, identity: str) -> bool:
@@ -495,6 +505,11 @@ class AdminChatActions:
         del inputs
         cdir = cls.chat_dir()
         removed = False
+        try:
+            if cls._drop_kind(cdir, "telegram"):
+                removed = True
+        except (OSError, ValueError):
+            return cls._bindings_busy()
         for target in [cdir / "telegram.json", *cls._telegram_secret_paths(cdir)]:
             if target.is_file():
                 with contextlib.suppress(OSError):
@@ -503,8 +518,6 @@ class AdminChatActions:
         pairing_dir = cdir / "pairing"
         if pairing_dir.is_dir():
             shutil.rmtree(pairing_dir, ignore_errors=True)
-            removed = True
-        if cls._drop_kind(cdir, "telegram"):
             removed = True
         return {
             "ok": True,
@@ -547,7 +560,11 @@ class AdminChatActions:
             return cls._refused("That Telegram user is not paired.")
         remaining = [uid for uid in users if uid != user_id]
         if cls._accounts_mode(cdir):
-            if not cls._unbind(cdir, "telegram", str(user_id)):
+            try:
+                unbound = cls._unbind(cdir, "telegram", str(user_id))
+            except (OSError, ValueError):
+                return cls._bindings_busy()
+            if not unbound:
                 return cls._refused("That Telegram user is not paired.")
             return {
                 "ok": True,
@@ -640,10 +657,12 @@ class AdminChatActions:
         if verify_err is not None:
             return cls._refused(verify_err)
         cdir = cls.chat_dir()
-        previous = cls._load_discord(cdir)
+        legacy = cls._read_json(cdir / "discord.json")
+        raw_users = legacy.get("users")
         users = (
-            previous["users"]
-            if previous is not None and previous["applicationId"] == app_id_str
+            {k: v for k, v in raw_users.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(raw_users, dict)
+            and str(legacy.get("application_id") or "").strip() == app_id_str
             else {}
         )
         stored = {
@@ -670,6 +689,12 @@ class AdminChatActions:
         """`chat.discord.off`: removes Discord bot configuration, state and pending pairing codes."""
         del inputs
         cdir = cls.chat_dir()
+        removed = False
+        try:
+            if cls._drop_kind(cdir, "discord"):
+                removed = True
+        except (OSError, ValueError):
+            return cls._bindings_busy()
         existing = cls._load_discord(cdir)
         if existing is not None and cls._is_snowflake(existing["applicationId"]):
             with contextlib.suppress(ValueError):
@@ -679,7 +704,6 @@ class AdminChatActions:
                     f"/applications/{existing['applicationId']}/commands",
                     [],
                 )
-        removed = False
         for fname in ("discord.json", "discord-state.json", "discord-gateway.json"):
             target = cdir / fname
             if target.is_file():
@@ -689,8 +713,6 @@ class AdminChatActions:
         pairing_dir = cdir / "discord" / "pairing"
         if pairing_dir.is_dir():
             shutil.rmtree(pairing_dir, ignore_errors=True)
-            removed = True
-        if cls._drop_kind(cdir, "discord"):
             removed = True
         return {
             "ok": True,
