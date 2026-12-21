@@ -1,7 +1,7 @@
 // The PACKAGED app against the REAL `ragon` (audit row 47). The other specs in this folder run the
 // unpackaged main process against stand-in.ts, which answers any unknown JSON-RPC method with an empty
 // list and ignores unknown flags, so a renamed app-server method, a flag `ragon` no longer takes, a
-// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These five start
+// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These six start
 // what `npm run package` leaves in out/Ragon-linux-<arch>/ (fuses flipped, asar integrity on, the
 // `ragon` of the release build inside resources/) and drive it over the debug port (debug-port.ts):
 // the real `ragon app-server` talks to a model server of ours (real-stub.ts) through
@@ -15,11 +15,11 @@
 // the same packaged app against a real node; this build has no accounts service to sign in to.
 import { expect, test } from "@playwright/test";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import readline from "node:readline";
 import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
+import { readConfigFromRealAppServer } from "./node-bin";
 import { startStub, type Stub } from "./real-stub";
 
 const out = path.join(__dirname, "..", "out");
@@ -39,44 +39,6 @@ function packaged(): string | null {
 
 const exe = packaged();
 test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
-
-/** Start the real `ragon app-server` under a fresh CODEX_HOME, read the config back over JSON-RPC and return it. */
-async function readConfigFromRealAppServer(ragon: string, codexHome: string): Promise<Record<string, unknown>> {
-  const child = spawn(ragon, ["app-server"], {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, CODEX_HOME: codexHome, HOME: path.dirname(codexHome) },
-  });
-  const reader = readline.createInterface({ input: child.stdout });
-  try {
-    const send = (line: object) => child.stdin.write(JSON.stringify(line) + "\n");
-    send({ id: 1, method: "initialize", params: { clientInfo: { name: "settings-e2e", title: null, version: "0" }, capabilities: { experimentalApi: true, requestAttestation: false } } });
-    send({ method: "initialized" });
-    send({ id: 2, method: "config/read", params: { includeLayers: false } });
-    return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`app-server did not answer config/read within 60 s`)), 60_000);
-      reader.on("line", (line) => {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("{")) return;
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(trimmed);
-        } catch {
-          return;
-        }
-        const message = parsed as { id?: number; result?: { config?: Record<string, unknown> }; error?: unknown };
-        if (message.id !== 2) return;
-        clearTimeout(timer);
-        if (message.error !== undefined) {
-          reject(new Error(`config/read failed: ${typeof message.error === "string" ? message.error : JSON.stringify(message.error)}`));
-          return;
-        }
-        resolve(message.result?.config ?? {});
-      });
-    });
-  } finally {
-    child.kill();
-  }
-}
 
 test("the packaged binary has the fuses forge.config.js flips, so the stand-in specs' unpackaged Electron is not what ships", async () => {
   expect(exe, "no packaged app: run `npm run package` first").not.toBeNull();
@@ -305,7 +267,7 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
         return /^approval_policy\s*=\s*"never"/m.test(fs.readFileSync(file, "utf8"));
       }, { timeout: 30_000 })
       .toBe(true);
-    const config = await readConfigFromRealAppServer(path.join(path.dirname(exe!), "resources", "ragon"), path.join(home, ".ragon"));
+    const config = await readConfigFromRealAppServer(path.join(path.dirname(exe!), "resources", "ragon"), home, stub.url);
     expect(config.approval_policy).toBe("never");
   });
 });
