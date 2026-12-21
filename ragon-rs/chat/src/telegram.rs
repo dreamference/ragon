@@ -524,7 +524,12 @@ impl Poller {
             let key = topic_key(chat_id, query.get("message").and_then(topic_of_message));
             let data = query.get("data").and_then(Value::as_str).unwrap_or_default();
             let Some((approval, choice)) = approval_callback(data) else { return };
-            let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
+            if crate::hub::is_node_pair_nonce(&approval)
+                && (chat_id != user || query.pointer("/message/chat/type").and_then(Value::as_str) != Some("private"))
+            {
+                return;
+            }
+            let _ = self.hub.send(Inbound::answer_from(key, user.to_string(), approval, choice));
         } else if let Some(stopped) = update.get("stopped_message_generation") {
             let Some(chat_id) = stopped.pointer("/chat/id").and_then(Value::as_i64) else { return };
             // A private chat's id is its user's id.
@@ -652,7 +657,7 @@ fn approval_keyboard(id: &str, options: &[String]) -> Value {
         .enumerate()
         .map(|(n, label)| {
             let mut button = json!({ "text": label, "callback_data": format!("a:{id}:{n}") });
-            if n == 0 && options.len() > 1 && label.starts_with("Approve") {
+            if n == 0 && (options.len() > 1 || crate::hub::is_node_pair_nonce(id)) && label.starts_with("Approve") {
                 button["style"] = json!("success");
             } else if n == last && label == "Decline" {
                 button["style"] = json!("danger");
@@ -824,6 +829,12 @@ impl Renderer {
     }
 
     pub async fn render(&self, out: Outbound) {
+        if let Outbound::NodePairApproval { chat, identity, .. } = &out
+            && chat != &format!("telegram:{identity}")
+        {
+            return;
+        }
+        let out = out.as_node_pair_button();
         let key = out.chat().to_string();
         let Some((chat_id, topic)) = target(&key) else { return };
         match out {
@@ -885,6 +896,7 @@ impl Renderer {
                 }
                 let _ = self.api.call("sendMessage", params).await;
             }
+            Outbound::NodePairApproval { .. } => {}
             Outbound::Approval { id, text, options, .. } => {
                 let keyboard = approval_keyboard(&id, &options);
                 let params = in_topic(json!({ "chat_id": chat_id, "text": render::to_html(&text), "parse_mode": "HTML", "reply_markup": keyboard }), topic);

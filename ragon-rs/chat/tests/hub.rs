@@ -1609,3 +1609,86 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
 }
+
+#[tokio::test]
+async fn node_pairing_routes_only_the_prompted_request_from_its_bound_sender() {
+    use ragon_chat::bindings::{Binding, Bindings};
+    use ragon_web_server::account::PAIRING_MESSENGER_PATH;
+
+    let dir = scratch("node-pair-message");
+    let chat = "telegram:701";
+    let mut bindings = Bindings::default();
+    bindings.bind("telegram", "701", Binding {
+        username: "fixture-admin".into(), key: "fixture-key".into(), chat: chat.into(),
+    });
+    bindings.save(&dir).unwrap();
+    let (agent, mut commands) = AgentHandle::channel();
+    let enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switch = enabled.clone();
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = decisions.clone();
+    let server = tokio::spawn(async move {
+        while let Some(AgentCommand::Web { path, body, reply }) = commands.recv().await {
+            assert_eq!(path, PAIRING_MESSENGER_PATH);
+            let body = body.unwrap();
+            assert_eq!(body["kind"], "telegram");
+            assert_eq!(body["identity"], "701");
+            let result = if !switch.load(std::sync::atomic::Ordering::Relaxed) {
+                Err("HTTP 404".to_string())
+            } else if body.get("id").is_some() {
+                recorded.lock().unwrap().push(body["id"].clone());
+                Ok(json!({ "status": "approved" }))
+            } else {
+                Ok(json!({ "requests": [
+                    {"id": "request-a", "node_id": "node-a", "code": "123 456"},
+                    {"id": "request-b", "node_id": "node-b", "code": "654 321"}
+                ] }))
+            };
+            let _ = reply.send(result);
+        }
+    });
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_user_links(Box::new(move |key| {
+            assert_eq!(key, "fixture-key");
+            agent.clone()
+        }));
+    let (output, mut notices) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", output);
+    hub.push_node_pairs().await;
+    assert!(notices.try_recv().is_err());
+
+    enabled.store(true, std::sync::atomic::Ordering::Relaxed);
+    hub.push_node_pairs().await;
+    let Outbound::NodePairApproval { chat: recipient, identity, id: first, text } =
+        notices.try_recv().expect("comparison prompt")
+    else { panic!("expected comparison prompt") };
+    assert_eq!(recipient, chat);
+    assert_eq!(identity, "701");
+    assert!(text.contains("node-a") && text.contains("123 456"));
+    let Outbound::NodePairApproval { id: second, text, .. } = notices.try_recv().unwrap()
+    else { panic!("expected second comparison prompt") };
+    assert!(text.contains("node-b") && text.contains("654 321"));
+    assert_ne!(first, second);
+    hub.push_node_pairs().await;
+    assert!(notices.try_recv().is_err());
+
+    let action = |room: &str, sender: &str, id: &str| Inbound::NodePairAnswer {
+        chat: room.to_string(), identity: sender.to_string(), approval: id.to_string(), choice: 0,
+    };
+    hub.on_inbound(action(chat, "702", &second)).await;
+    hub.on_inbound(action("telegram:702", "701", &second)).await;
+    hub.on_inbound(action(chat, "701", "unknown")).await;
+    hub.on_inbound(Inbound::Answer { chat: chat.into(), approval: second.clone(), choice: 0 }).await;
+    assert!(decisions.lock().unwrap().is_empty());
+    hub.on_inbound(action(chat, "701", &second)).await;
+    hub.on_inbound(action(chat, "701", &second)).await;
+    assert_eq!(*decisions.lock().unwrap(), vec![json!("request-b")]);
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        Outbound::ApprovalClosed { chat: chat.into(), id: second, outcome: "Node pairing approved.".into() },
+    );
+    assert!(notices.try_recv().is_err());
+    drop(hub);
+    server.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

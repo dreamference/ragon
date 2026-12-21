@@ -48,6 +48,26 @@ pub enum Inbound {
     /// A button pressed or a reaction on an approval: `choice` indexes its options.
     /// `approval` is the nonce the hub gave the request (never a counter, MOONSHOT §3.2).
     Answer { chat: String, approval: String, choice: usize },
+    /// A node-pairing approval includes the messenger's authenticated sender.
+    NodePairAnswer { chat: String, identity: String, approval: String, choice: usize },
+}
+
+// Existing app and agent approvals use shorter hex nonces. The distinct length and
+// prefix let adapters retain their existing button protocol.
+const NODE_PAIR_NONCE_PREFIX: &str = "f041";
+
+pub(crate) fn is_node_pair_nonce(nonce: &str) -> bool {
+    nonce.len() == 20 && nonce.starts_with(NODE_PAIR_NONCE_PREFIX) && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl Inbound {
+    pub(crate) fn answer_from(chat: String, identity: String, approval: String, choice: usize) -> Self {
+        if is_node_pair_nonce(&approval) {
+            Self::NodePairAnswer { chat, identity, approval, choice }
+        } else {
+            Self::Answer { chat, approval, choice }
+        }
+    }
 }
 
 /// What the hub asks an adapter to show.
@@ -67,6 +87,8 @@ pub enum Outbound {
     RepoTypedRefusal { chat: String, repo: RepoName },
     /// A request from the agent, with its options; the last option always declines.
     Approval { chat: String, id: String, text: String, options: Vec<String> },
+    /// A private message carrying a node's comparison code and one approval action.
+    NodePairApproval { chat: String, identity: String, id: String, text: String },
     /// An approval was answered, declined for lack of an answer, or resolved elsewhere.
     ApprovalClosed { chat: String, id: String, outcome: String },
     /// A topic's thread got its name (from the first message): the topic is renamed after it.
@@ -78,6 +100,15 @@ pub enum Outbound {
 }
 
 impl Outbound {
+    pub(crate) fn as_node_pair_button(self) -> Self {
+        match self {
+            Self::NodePairApproval { chat, id, text, .. } => Self::Approval {
+                chat, id, text, options: vec!["Approve".to_string()],
+            },
+            other => other,
+        }
+    }
+
     pub fn chat(&self) -> &str {
         match self {
             Outbound::Draft { chat, .. }
@@ -86,6 +117,7 @@ impl Outbound {
             | Outbound::RepoNotice { chat, .. }
             | Outbound::RepoTypedRefusal { chat, .. }
             | Outbound::Approval { chat, .. }
+            | Outbound::NodePairApproval { chat, .. }
             | Outbound::ApprovalClosed { chat, .. }
             | Outbound::ThreadNamed { chat, .. }
             | Outbound::File { chat, .. }
@@ -574,6 +606,14 @@ enum Local {
     RepoConfirm { action: RefusedAction, thread: String, confirm: String, repo: RepoName, notified: bool },
 }
 
+struct NodePairPrompt {
+    request: String,
+    chat: String,
+    identity: String,
+    key: String,
+    answered: bool,
+}
+
 pub struct Hub {
     config: HubConfig,
     agent: AgentHandle,
@@ -602,6 +642,7 @@ pub struct Hub {
     closed: std::collections::VecDeque<String>,
     /// Pending Mini App launch-pair request ids already prompted to Telegram.
     seen_pairs: HashSet<String>,
+    node_pair_prompts: HashMap<String, NodePairPrompt>,
     /// 2-second cache of `/api/repos/current` per chat key, refreshed on Switched / RepoOff notices.
     current_repo_cache: HashMap<String, (Instant, Option<RepoName>)>,
     /// Threads this connection is subscribed to (started or resumed since it was made).
@@ -685,6 +726,7 @@ impl Hub {
             uploaded: HashMap::new(),
             closed: std::collections::VecDeque::new(),
             seen_pairs: HashSet::new(),
+            node_pair_prompts: HashMap::new(),
             current_repo_cache: HashMap::new(),
             subscribed: HashSet::new(),
             airgap,
@@ -725,8 +767,12 @@ impl Hub {
         let Some(factory) = &self.factory else { return self.agent.clone() };
         let bindings = crate::bindings::Bindings::load(&self.config.dir);
         let Some(binding) = bindings.for_chat(base_of(chat)) else { return AgentHandle::channel().0 };
+        self.agent_for_key(factory, &binding.key)
+    }
+
+    fn agent_for_key(&self, factory: &dyn Fn(&str) -> AgentHandle, key: &str) -> AgentHandle {
         let mut agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        agents.entry(binding.key.clone()).or_insert_with(|| factory(&binding.key)).clone()
+        agents.entry(key.to_string()).or_insert_with(|| factory(key)).clone()
     }
 
     /// The link of the chat that owns `thread`.
@@ -785,6 +831,8 @@ impl Hub {
         reports.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut pairs = tokio::time::interval_at(tokio::time::Instant::now() + self.config.pair_interval, self.config.pair_interval);
         pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut node_pairs = tokio::time::interval(Duration::from_secs(30));
+        node_pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut repo_notices = tokio::time::interval_at(
             tokio::time::Instant::now() + self.config.repo_notice_interval,
             self.config.repo_notice_interval,
@@ -802,6 +850,7 @@ impl Hub {
                 },
                 _ = tick.tick() => self.on_tick(),
                 _ = pairs.tick() => self.push_pending_pairs().await,
+                _ = node_pairs.tick() => self.push_node_pairs().await,
                 _ = repo_notices.tick() => self.push_repo_notices().await,
                 _ = reports.tick() => {
                     self.push_reports().await;
@@ -875,6 +924,9 @@ impl Hub {
             }
             Inbound::Stop { chat } => self.stop(&chat).await,
             Inbound::Answer { chat, approval, choice } => self.answer(&chat, &approval, choice),
+            Inbound::NodePairAnswer { chat, identity, approval, choice } => {
+                self.answer_node_pair(&chat, &identity, &approval, choice).await;
+            }
         }
     }
 
@@ -1952,6 +2004,100 @@ impl Hub {
             };
             let _ = adapter.send(Outbound::Notice { chat, text });
         });
+    }
+
+    /// Polls the primary as each live messenger binding and forwards its pending requests.
+    pub async fn push_node_pairs(&mut self) {
+        use ragon_web_server::account::PAIRING_MESSENGER_PATH;
+
+        let Some(factory) = &self.factory else { return };
+        if (self.airgap)() {
+            return;
+        }
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        self.node_pair_prompts.retain(|_, prompt| {
+            let kind = adapter_of(&prompt.chat);
+            self.adapters.contains_key(kind) && bindings.get(kind, &prompt.identity)
+                .is_some_and(|binding| binding.chat == prompt.chat && binding.key == prompt.key)
+        });
+        for kind in crate::bindings::KINDS {
+            let Some(adapter) = self.adapters.get(kind).cloned() else { continue };
+            for (identity, binding) in bindings.for_kind(kind) {
+                if binding.chat.is_empty() || adapter_of(&binding.chat) != kind {
+                    continue;
+                }
+                // A shared room has no unambiguous recipient; a Telegram notification is a DM.
+                if bindings.for_kind(kind).filter(|(_, other)| other.chat == binding.chat).count() != 1
+                    || (kind == "telegram" && binding.chat != format!("telegram:{identity}"))
+                {
+                    continue;
+                }
+                let body = json!({ "kind": kind, "identity": identity });
+                let agent = self.agent_for_key(factory.as_ref(), &binding.key);
+                let result = agent.web(PAIRING_MESSENGER_PATH, Some(body)).await;
+                let requests = result.as_ref().ok().and_then(|value| value.get("requests")).and_then(Value::as_array);
+                let Some(requests) = requests else { continue };
+                self.node_pair_prompts.retain(|nonce, prompt| {
+                    if prompt.chat != binding.chat || requests.iter().any(|entry| entry["id"] == prompt.request) {
+                        return true;
+                    }
+                    if !prompt.answered {
+                        let _ = adapter.send(Outbound::ApprovalClosed {
+                            chat: prompt.chat.clone(), id: nonce.clone(),
+                            outcome: "Node pairing request is no longer pending.".to_string(),
+                        });
+                    }
+                    false
+                });
+                for entry in requests {
+                    let (Some(id), Some(node), Some(code)) = (
+                        entry["id"].as_str(), entry["node_id"].as_str(), entry["code"].as_str()
+                    ) else { continue };
+                    if self.node_pair_prompts.values().any(|prompt| prompt.request == id && prompt.chat == binding.chat) {
+                        continue;
+                    }
+                    let nonce = format!("{NODE_PAIR_NONCE_PREFIX}{}", ragon_web_server::auth::random_hex(8));
+                    let output = Outbound::NodePairApproval {
+                        chat: binding.chat.clone(), identity: identity.to_string(), id: nonce.clone(),
+                        text: format!("Node {node} requests pairing. Compare {code} with the code on the secondary before approving."),
+                    };
+                    if adapter.send(output).is_ok() {
+                        self.node_pair_prompts.insert(nonce, NodePairPrompt {
+                            request: id.to_string(), chat: binding.chat.clone(), identity: identity.to_string(),
+                            key: binding.key.clone(), answered: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    async fn answer_node_pair(&mut self, chat: &str, identity: &str, nonce: &str, choice: usize) {
+        use ragon_web_server::account::PAIRING_MESSENGER_PATH;
+
+        if (self.airgap)() || choice != 0 {
+            return;
+        }
+        let Some(prompt) = self.node_pair_prompts.get_mut(nonce) else { return };
+        if prompt.answered || prompt.chat != chat || prompt.identity != identity {
+            return;
+        }
+        let kind = adapter_of(chat);
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        if !bindings.get(kind, identity).is_some_and(|binding| binding.chat == chat && binding.key == prompt.key) {
+            return;
+        }
+        let Some(factory) = &self.factory else { return };
+        let body = json!({ "kind": kind, "identity": identity, "id": prompt.request });
+        let key = prompt.key.clone();
+        prompt.answered = true;
+        let result = self.agent_for_key(factory.as_ref(), &key).web(PAIRING_MESSENGER_PATH, Some(body)).await;
+        let outcome = if result.is_ok_and(|value| value["status"] == "approved") {
+            "Node pairing approved."
+        } else {
+            "Node pairing could not be approved. Check the pending requests on the primary."
+        };
+        self.close(chat.to_string(), nonce.to_string(), outcome);
     }
 
     /// Pending Telegram Mini App first-launch device pairing requests (`GET /api/telegram/pending-pairs`,

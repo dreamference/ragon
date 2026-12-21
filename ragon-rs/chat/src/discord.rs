@@ -654,7 +654,9 @@ impl Events {
                 return;
             }
             if let Some((approval, choice)) = approval_callback(&text) {
-                let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
+                if !crate::hub::is_node_pair_nonce(&approval) {
+                    let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
+                }
                 return;
             }
         }
@@ -761,7 +763,7 @@ impl Events {
                 if custom_id == STOP_ID {
                     let _ = self.hub.send(Inbound::Stop { chat: key });
                 } else if let Some((approval, choice)) = approval_callback(custom_id) {
-                    let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
+                    let _ = self.hub.send(Inbound::answer_from(key, user.to_string(), approval, choice));
                 }
             }
             _ => {}
@@ -984,6 +986,14 @@ impl Renderer {
     pub async fn render(&mut self, out: Outbound) {
         let chat = out.chat().to_string();
         let Some(channel) = chat.strip_prefix("discord:").filter(|channel| is_snowflake(channel)).map(str::to_string) else { return };
+        if let Outbound::NodePairApproval { identity, .. } = &out {
+            let Ok(dm) = self.api.request(Method::GET, &format!("/channels/{channel}"), None).await else { return };
+            let Some(recipients) = dm["recipients"].as_array() else { return };
+            if dm["type"] != 1 || recipients.len() != 1 || recipients[0]["id"] != *identity {
+                return;
+            }
+        }
+        let out = out.as_node_pair_button();
         match out {
             Outbound::Draft { .. } => {
                 if self.turns.contains_key(&chat) {
@@ -1015,6 +1025,7 @@ impl Renderer {
                 let buttons = self.open_url(&repo, None, false).map(|url| vec![link_button("Open", &url)]).unwrap_or_default();
                 let _ = self.send(&chat, &channel, with_buttons("Repo work happens in the app.", buttons)).await;
             }
+            Outbound::NodePairApproval { .. } => {}
             Outbound::Approval { id, text, options, .. } => {
                 let mut body = message(&to_discord(&cut(&text, APPROVAL_TEXT_LIMIT)));
                 body["components"] = approval_rows(&id, &options);

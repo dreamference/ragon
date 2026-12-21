@@ -2,7 +2,7 @@
 //! signal-cli as a child, keeps one connection to `ragon web`, and carries out what the conversation
 //! (`bridge.rs`) decides. Nothing here decides anything: every rule is in `gate.rs` and `bridge.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -40,6 +40,14 @@ use crate::state::Conversation;
 use crate::bridge::Delivery;
 use crate::timing;
 use crate::timing::Timing;
+
+const PAIRING_MESSENGER_PATH: &str = "/ragon/v1/nodes/pairing/messenger";
+
+struct NodePairPrompt {
+    request: String,
+    binding_key: String,
+    answered: bool,
+}
 
 /// Waits between attempts to reach `ragon web`.
 const BACKOFF_S: [u64; 5] = [1, 2, 5, 10, 30];
@@ -114,6 +122,7 @@ struct Daemon {
     /// the first look after a start only notes the newest.
     sync_seen: Option<u64>,
     sync_notices: bool,
+    node_pair_prompts: HashMap<u64, NodePairPrompt>,
     status: Option<OpenStatus>,
     /// The question in hand's timing, for the journal (§19.8).
     timing: Option<Timing>,
@@ -259,6 +268,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         automation_reports: true,
         sync_seen: None,
         sync_notices: true,
+        node_pair_prompts: HashMap::new(),
         status: None,
         timing: None,
     };
@@ -268,6 +278,8 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
     eprintln!("ragon-signal {}: started ({} mode)", env!("CARGO_PKG_VERSION"), match daemon.config.mode { Mode::Dedicated => "dedicated", Mode::Linked { .. } => "linked" });
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut airgap = tokio::time::interval(AIRGAP_EVERY);
+    let mut node_pairs = tokio::time::interval(Duration::from_secs(30));
+    node_pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|err| Stop::Failed(err.to_string()))?;
     loop {
         tokio::select! {
@@ -320,6 +332,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 }
             }
             _ = airgap.tick() => daemon.poll_airgap().await,
+            _ = node_pairs.tick() => daemon.push_node_pairs().await,
             _ = stop.recv() => {
                 daemon.save_conversation();
                 daemon.flush_conversation().await;
@@ -436,6 +449,63 @@ impl Daemon {
             let reply = crate::format::reply(&format!("{text} (open Other devices in Ragon)"));
             self.carry_out(vec![Action::Reply(reply)]).await;
             self.sync_seen = Some(seq);
+        }
+    }
+
+    fn node_pair_binding(&self) -> Option<state::AccountBinding> {
+        if !self.airgap_known || self.bridge.airgapped() || self.config.owner.is_none() {
+            return None;
+        }
+        state::load_binding(&self.state_dir).filter(|binding| binding.identity == self.config.account)
+    }
+
+    async fn push_node_pairs(&mut self) {
+        let Some(binding) = self.node_pair_binding() else { return };
+        let body = json!({ "kind": "signal", "identity": binding.identity });
+        let Ok(value) = agent::web_json(self.config.port, &binding.credential(), PAIRING_MESSENGER_PATH, Some(&body)).await else { return };
+        let Some(requests) = value["requests"].as_array() else { return };
+        self.node_pair_prompts.retain(|_, prompt| {
+            prompt.binding_key == binding.key && requests.iter().any(|entry| entry["id"] == prompt.request)
+        });
+        if !self.linked() {
+            let Some(owner) = &self.config.owner else { return };
+            if self.fingerprint(&owner.aci).await.as_deref() != Some(&owner.fingerprint) {
+                return;
+            }
+        }
+        for entry in requests {
+            let (Some(id), Some(node), Some(code)) = (entry["id"].as_str(), entry["node_id"].as_str(), entry["code"].as_str()) else { continue };
+            if self.node_pair_prompts.values().any(|prompt| prompt.request == id) {
+                continue;
+            }
+            let message = Styled::plain(&format!("Node {node} requests pairing. Compare {code} with the code on the secondary, then react ✅ to approve."));
+            let Some(params) = self.send_params(&message, &[]) else { continue };
+            if let Ok(result) = self.signal.call("send", params).await
+                && let Some(timestamp) = rpc::sent_timestamp(&result)
+            {
+                self.node_pair_prompts.insert(timestamp, NodePairPrompt {
+                    request: id.to_string(), binding_key: binding.key.clone(), answered: false,
+                });
+            }
+        }
+    }
+
+    async fn approve_node_pair(&mut self, timestamp: u64) {
+        let Some(binding) = self.node_pair_binding() else { return };
+        let Some(prompt) = self.node_pair_prompts.get_mut(&timestamp) else { return };
+        if prompt.answered || prompt.binding_key != binding.key {
+            return;
+        }
+        prompt.answered = true;
+        let body = json!({ "kind": "signal", "identity": binding.identity, "id": prompt.request });
+        let result = agent::web_json(self.config.port, &binding.credential(), PAIRING_MESSENGER_PATH, Some(&body)).await;
+        let outcome = if result.is_ok_and(|value| value["status"] == "approved") {
+            "Node pairing approved."
+        } else {
+            "Node pairing could not be approved. Check the pending requests on the primary."
+        };
+        if let Some(params) = self.send_params(&Styled::plain(outcome), &[]) {
+            let _ = self.signal.call("send", params).await;
         }
     }
 
@@ -559,7 +629,7 @@ impl Daemon {
         let own = envelope::OwnAccount { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
         // Every attachment signal-cli downloaded for this message; only the owner's are kept.
         let downloaded = envelope::attachment_ids(&params);
-        let Some(envelope) = envelope::parse(&params, own) else {
+        let Some((envelope, approval_target)) = envelope::parse_with_approval(&params, own) else {
             self.forget(&downloaded);
             return;
         };
@@ -570,6 +640,11 @@ impl Daemon {
         let now = now_ms();
         match self.gate.check(&envelope, &self.config.mode, fingerprint.as_deref(), now) {
             Verdict::Accept(message) => {
+                if let Some(target) = approval_target {
+                    self.approve_node_pair(target).await;
+                    self.forget(&downloaded);
+                    return;
+                }
                 self.last_owner_message_ms = Some(now);
                 let (server_received, server_delivered) = envelope::server_times(&params);
                 eprintln!("{}", timing::received_line(message.timestamp, server_received, server_delivered, now));
@@ -1194,6 +1269,7 @@ mod tests {
             automation_reports: true,
             sync_seen: None,
             sync_notices: true,
+            node_pair_prompts: HashMap::new(),
             status: None,
             timing: None,
         };

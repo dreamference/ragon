@@ -492,8 +492,9 @@ impl Syncer {
                         let found = self.posted.lock().await.get(target).cloned();
                         if let Some((approval, options)) = found
                             && let Some(choice) = reaction_choice(key, options)
+                            && (!crate::hub::is_node_pair_nonce(&approval) || key == "✅")
                         {
-                            let _ = self.hub.send(Inbound::Answer { chat: chat_key(room), approval, choice });
+                            let _ = self.hub.send(Inbound::answer_from(chat_key(room), sender.to_string(), approval, choice));
                         }
                     }
                     _ => {}
@@ -522,6 +523,7 @@ struct Typing {
 pub struct Renderer {
     pub api: MatrixApi,
     pub user_id: String,
+    dir: PathBuf,
     posted: Posted,
     typing: Mutex<Typing>,
 }
@@ -535,6 +537,21 @@ impl Renderer {
 
     fn formatted(markdown: &str, msgtype: &str) -> Value {
         json!({ "msgtype": msgtype, "body": markdown, "format": "org.matrix.custom.html", "formatted_body": render::to_html(markdown) })
+    }
+
+    async fn private_pairing_room(&self, room: &str, expected: Option<&str>) -> bool {
+        let bindings = crate::bindings::Bindings::load(&self.dir);
+        let chat = chat_key(room);
+        let mut recipients = bindings.for_kind("matrix").filter(|(_, binding)| binding.chat == chat);
+        let Some((identity, _)) = recipients.next() else { return false };
+        if recipients.next().is_some() || expected.is_some_and(|expected| identity != expected) {
+            return false;
+        }
+        let room_path = format!("/_matrix/client/v3/rooms/{}", encode(room));
+        let Ok(value) = self.api.request(reqwest::Method::GET, &format!("{room_path}/joined_members"), None, Duration::from_secs(10)).await else { return false };
+        value["joined"].as_object().is_some_and(|members| {
+            members.len() == 2 && members.contains_key(&self.user_id) && members.contains_key(identity)
+        })
     }
 
     pub async fn render(&self, out: Outbound) {
@@ -561,6 +578,14 @@ impl Renderer {
             Outbound::Notice { text, .. } => {
                 let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": text })).await;
             }
+            Outbound::NodePairApproval { identity, id, text, .. } => {
+                if self.private_pairing_room(&room, Some(&identity)).await {
+                    let body = format!("{text}\n\nReact ✅ to approve.");
+                    if let Ok(event) = self.api.send(&room, Self::formatted(&body, "m.text")).await {
+                        self.posted.lock().await.insert(event, (id, 1));
+                    }
+                }
+            }
             Outbound::Approval { id, text, options, .. } => {
                 let mut body = text;
                 if options.len() == 2 {
@@ -575,7 +600,9 @@ impl Renderer {
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
                 self.posted.lock().await.retain(|_, (approval, _)| *approval != id);
-                let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": outcome })).await;
+                if !crate::hub::is_node_pair_nonce(&id) || self.private_pairing_room(&room, None).await {
+                    let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": outcome })).await;
+                }
             }
             // Matrix rooms here are not split into threads (MOONSHOT §6): nothing to rename.
             Outbound::ThreadNamed { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => {}
@@ -605,7 +632,7 @@ pub async fn start(
     let api = MatrixApi::trusted(&config.homeserver, &config.access_token, ca)?;
     api.request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(30)).await?;
     let posted: Posted = Arc::default();
-    let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), posted: posted.clone(), typing: Mutex::default() };
+    let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default() };
     tokio::spawn(renderer.run(outbound));
     tokio::spawn(Syncer { api, dir, hub, posted, accounts }.run());
     Ok(())
@@ -614,7 +641,7 @@ pub async fn start(
 /// For tests: a syncer and a renderer sharing their approval map.
 pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::UnboundedSender<Inbound>) -> (Syncer, Renderer) {
     let posted: Posted = Arc::default();
-    let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), posted: posted.clone(), typing: Mutex::default() };
+    let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default() };
     (Syncer { api, dir, hub, posted, accounts: true }, renderer)
 }
 
