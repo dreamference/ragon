@@ -64,6 +64,14 @@ pub struct Env {
     /// The launcher creates this file when the user presses the skip key.
     pub skip_file: PathBuf,
     pub cap_chars: usize,
+    pub stream: bool,
+}
+
+pub fn advisor_home(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
+        codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
+    })
 }
 
 impl Env {
@@ -82,6 +90,7 @@ impl Env {
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
             cap_chars: packet::DEFAULT_CAP_CHARS,
+            stream: false,
         }
     }
 
@@ -96,10 +105,7 @@ impl Env {
     /// the consult uses come from the launcher's one trusted record, never from the variables.
     pub fn from_vars(setup: Option<crate::setup::Setup>, lookup: &dyn Fn(&str) -> Option<String>) -> Env {
         let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
-        let home = var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
-            let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
-            codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
-        });
+        let home = advisor_home(&var);
         let mut env = Env::new(&home);
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
@@ -148,7 +154,7 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
 
 /// The probe, then one worker thread that waits its turn, calls and validates (one retry on an
 /// invalid answer); this thread watches the deadline and the skip file.
-fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
+fn consult(env: &Env, system: &str, user: &str, display: &mut (impl FnMut(&str) -> std::io::Result<()> + Send)) -> Result<Answer, Ended> {
     if !env.set_up {
         return Err(ended("skipped", "advisor is not set up"));
     }
@@ -161,11 +167,23 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
     }
+    if env.stream { let _ = std::fs::remove_file(&env.skip_file); }
     let model = match client::probe(&endpoint, env.probe_timeout) {
         Probe::Ready(model) => model,
         Probe::NotReady(state) => return Err(ended("skipped", format!("advisor model not ready ({state})"))),
         Probe::Down(why) => return Err(ended("skipped", format!("advisor not answering the probe: {why}"))),
     };
+    if env.stream {
+        let result = crate::stream::consult(&endpoint, &model, user, env, display);
+        return result.map_err(|error| match error {
+            crate::stream::Error::Cancelled => {
+                let _ = std::fs::remove_file(&env.skip_file);
+                ended("skipped", "skipped by the user")
+            }
+            crate::stream::Error::Busy => ended("skipped", "advisor busy: queue wait limit reached"),
+            crate::stream::Error::Failed => ended("error", crate::stream::NO_ANSWER),
+        });
+    }
     let _ = std::fs::remove_file(&env.skip_file);
     let deadline = Instant::now() + env.wait;
     let (tx, rx) = mpsc::channel();
@@ -340,7 +358,12 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     let ledger_text = ledger(&rollout_text, &cwd);
     let user = packet::build(&Inputs { items: &items, ledger: &ledger_text, diff: &current_diff, question: &question, cap_chars: env.cap_chars });
     let started = Instant::now();
-    let result = consult(env, packet::SYSTEM_PROMPT, &user);
+    let mut preview = env.stream.then(|| store.preview(&session)).flatten();
+    let mut display = |text: &str| {
+        if let Some(preview) = &mut preview { preview.append(text)?; }
+        Ok(())
+    };
+    let result = consult(env, packet::SYSTEM_PROMPT, &user, &mut display);
     let millis = started.elapsed().as_millis();
 
     // The consult counts as asked even when it failed: the same gate does not fire again at once.
@@ -351,7 +374,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
         Err(Ended { outcome, reason }) => {
             store.log(&session, kind, outcome, &reason);
             store.record_call(&session, kind, round, outcome, millis);
-            None
+            (env.stream && reason == crate::stream::NO_ANSWER).then(|| json!({"systemMessage": reason}).to_string())
         }
         Ok(mut answer) => {
             related(&mut answer, &items, &current_diff);
@@ -394,16 +417,20 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
 /// `ragon advise "<question>"`: one manual consult about the current directory; returns the advice
 /// text or the reason there is none.
 pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
+    ask_answer(env, question, cwd, |_| Ok(())).map(|answer| answer.render())
+}
+
+pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut(&str) -> std::io::Result<()> + Send) -> Result<Answer, String> {
     let store = Store::new(&env.home);
     let diff = git(cwd, &["diff", "HEAD"]);
     let user = packet::build(&Inputs { items: &[Item::User(question.to_string())], ledger: "", diff: &diff, question, cap_chars: env.cap_chars });
     let started = Instant::now();
-    let result = consult(env, packet::SYSTEM_PROMPT, &user);
+    let result = consult(env, packet::SYSTEM_PROMPT, &user, &mut display);
     let millis = started.elapsed().as_millis();
     match result {
         Ok(answer) => {
             store.record_call("manual", "manual", 1, "answered", millis);
-            Ok(answer.render())
+            Ok(answer)
         }
         Err(Ended { outcome, reason }) => {
             store.log("manual", "manual", outcome, &reason);

@@ -1,0 +1,236 @@
+use super::*;
+use ragon_advise::stub::{Mode, Stub};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+enum Case {
+    Complete,
+    Cancel,
+    Break,
+}
+
+fn request(socket: &mut TcpStream) -> Vec<u8> {
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    let mut length = 0;
+    loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    body
+}
+
+fn accept(listener: &TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match listener.accept() {
+            Ok((socket, _)) => {
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                return socket;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("missing advisor request: {e}"),
+        }
+    }
+}
+
+fn pair(listener: TcpListener, case: Case, first_word: Receiver<()>) {
+    let mut probe = accept(&listener);
+    request(&mut probe);
+    let models = r#"{"data":[{"id":"fixture","state":"ready"}]}"#;
+    write!(
+        probe,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models}",
+        models.len()
+    )
+    .unwrap();
+    drop(probe);
+    let mut socket = accept(&listener);
+    socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let body: Value = serde_json::from_slice(&request(&mut socket)).unwrap();
+    assert_eq!(body["stream"], true);
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    fn send(socket: &mut TcpStream, word: &str) {
+        let data = json!({"choices":[{"delta":{"content": word}}]});
+        write!(socket, "data: {data}\r\n\r\n").unwrap();
+        socket.flush().unwrap();
+    }
+    send(&mut socket, "first");
+    first_word
+        .recv_timeout(Duration::from_secs(3))
+        .expect("terminal flush must precede the rest of the answer");
+    match case {
+        Case::Complete => {
+            send(&mut socket, " word\n{\"verdict\":\"accept\",\"findings\":[],\"next_step\":\"\"}");
+            socket.write_all(b"data: [DONE]\n\n").unwrap();
+        }
+        Case::Cancel => {
+            // A late frame races the skip; the terminal must suppress it.
+            let _ = socket.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n");
+            let mut byte = [0];
+            match socket.read(&mut byte) {
+                Ok(0) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("the pair never received the stop: {other:?}"),
+            }
+        }
+        Case::Break => {} // EOF before the completion marker.
+    }
+}
+
+struct Terminal {
+    bytes: Vec<u8>,
+    flushed: Option<Sender<()>>,
+    skip: Option<std::path::PathBuf>,
+}
+
+impl Write for Terminal {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(signal) = self.flushed.take() {
+            assert_eq!(self.bytes, b"first");
+            if let Some(skip) = &self.skip {
+                std::fs::write(skip, [])?;
+            }
+            signal.send(()).unwrap();
+        }
+        Ok(())
+    }
+}
+
+fn settings(enabled: bool) {
+    let path = std::path::PathBuf::from(std::env::var_os("RAGON_TEST_CONFIG_FILE").unwrap());
+    // The test-home macro runs each case in a fresh process.
+    std::env::set_current_dir(std::env::var_os("HOME").unwrap()).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("[features]\nadvisor_stream = {enabled}\n")).unwrap();
+}
+
+fn streamed(case: Case) -> (String, Result<(), String>) {
+    settings(true);
+    let home = tempfile::tempdir().unwrap();
+    let mut env = ragon_advise::Env::new(home.path());
+    env.stream = stream_enabled();
+    assert!(env.stream);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    env.url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    env.wait = Duration::from_secs(4);
+    let (tx, rx) = mpsc::channel();
+    let skip = matches!(case, Case::Cancel).then(|| env.skip_file.clone());
+    let mut terminal = Terminal {
+        bytes: Vec::new(),
+        flushed: Some(tx),
+        skip,
+    };
+    let worker = std::thread::spawn(move || pair(listener, case, rx));
+    let result = manual(&env, "fixture", home.path(), &mut terminal);
+    worker.join().unwrap();
+    (String::from_utf8(terminal.bytes).unwrap(), result)
+}
+
+#[test]
+fn displays_the_first_word_before_the_pair_finishes() {
+    assert_eq!(streamed(Case::Complete), ("first word\n".into(), Ok(())));
+}
+
+#[test]
+fn cancel_disconnects_the_pair_and_discards_late_text() {
+    assert_eq!(streamed(Case::Cancel), ("first\n".into(), Err("skipped by the user".into())));
+}
+
+#[test]
+fn broken_stream_reports_the_no_answer_fallback() {
+    assert_eq!(streamed(Case::Break), ("first\n".into(), Err("the advisor did not answer".into())));
+}
+
+#[test]
+fn stream_disabled_preserves_the_complete_terminal_answer() {
+    assert!(!stream_enabled());
+    settings(false);
+    let stub = Stub::start(
+        Mode::Normal,
+        vec![json!({"verdict":"accept","findings":[],"next_step":"whole answer"}).to_string()],
+    );
+    let home = tempfile::tempdir().unwrap();
+    let mut env = ragon_advise::Env::new(home.path());
+    env.stream = stream_enabled();
+    env.url = Some(stub.url());
+    let mut out = Vec::new();
+    manual(&env, "fixture", home.path(), &mut out).unwrap();
+    assert_eq!(out, b"Next step: whole answer\n");
+    let requests = stub.requests();
+    let body: Value = serde_json::from_str(&requests.last().unwrap().body).unwrap();
+    assert_eq!(body["stream"], false);
+}
+
+#[test]
+fn the_terminal_reads_only_its_active_hooks_words_before_the_final_json() {
+    settings(true);
+    let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("advisor");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut env = ragon_advise::Env::new(&home);
+    env.stream = stream_enabled();
+    env.wait = Duration::from_secs(4);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    env.url = Some(format!("http://{}", listener.local_addr().unwrap()));
+
+    let path = home.join("fixture.jsonl");
+    let mut items = Vec::new();
+    for round in 0..3 {
+        let id = round.to_string();
+        items.push(json!({"type":"function_call","call_id":id,"name":"exec_command","arguments":"{\"cmd\":\"make check\"}"}));
+        items.push(json!({"type":"function_call_output","call_id":id,"output":"Process exited with code 1\nOutput:\nfailed"}));
+        if round < 2 {
+            items.push(json!({"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch\n*** Update File: fixture\n@@\n-a\n+b\n*** End Patch"}));
+        }
+    }
+    let rollout = items
+        .into_iter()
+        .map(|payload| json!({"type":"response_item","payload":payload}).to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, rollout).unwrap();
+    let input = json!({"session_id":"fixture","transcript_path":path,"cwd":home}).to_string();
+    let (release, rx) = mpsc::channel();
+    let server = std::thread::spawn(move || pair(listener, Case::Complete, rx));
+    let hook = std::thread::spawn(move || ragon_advise::run_hook(ragon_advise::Event::PostToolUse, &input, &env, &|_, _| String::new()));
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while hook_preview(Some("fixture")).as_deref() != Some("first") {
+        assert!(std::time::Instant::now() < deadline, "the terminal never saw the first word");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(hook_preview(Some("another-session")).is_none());
+    release.send(()).unwrap();
+    let result: Value = serde_json::from_str(&hook.join().unwrap().unwrap()).unwrap();
+    assert!(
+        result["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("first word")
+    );
+    assert!(hook_preview(Some("fixture")).is_none());
+    server.join().unwrap();
+}

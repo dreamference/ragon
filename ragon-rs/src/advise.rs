@@ -5,7 +5,7 @@
 //! `ragon advise --hook <PostToolUse|Stop>` is a hook command: JSON on stdin, JSON on stdout, exit 0
 //! always, so a failing advisor never shows up in a session. `ragon advise "<question>"` asks once.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
@@ -23,6 +23,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         None => false,
     };
     if consults {
+        env.stream = stream_enabled();
         bind_trusted_record(&mut env);
     }
     match args.first().map(String::as_str) {
@@ -50,11 +51,8 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         Some(question) if !question.starts_with("--") => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-            match ragon_advise::ask(&env, &args.join(" "), &cwd) {
-                Ok(advice) => {
-                    println!("{advice}");
-                    0
-                }
+            match manual(&env, &args.join(" "), &cwd, &mut std::io::stdout()) {
+                Ok(()) => 0,
                 Err(reason) => {
                     eprintln!("ragon advise: no advice: {reason}");
                     1
@@ -66,6 +64,40 @@ pub fn run_cli(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: &mut (impl Write + Send)) -> Result<(), String> {
+    let mut shown = false;
+    let answer = ragon_advise::hook::ask_answer(env, question, cwd, |text| {
+        out.write_all(text.as_bytes())?;
+        out.flush()?;
+        shown = true;
+        Ok(())
+    });
+    if shown { writeln!(out).map_err(|e| e.to_string())?; }
+    let mut answer = answer?;
+    if shown { answer.next_step.clear(); }
+    let remaining = answer.render();
+    if !shown || !remaining.is_empty() { writeln!(out, "{remaining}").map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
+pub fn session_stream_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(stream_enabled)
+}
+
+fn stream_enabled() -> bool {
+    crate::compaction::dreamference_settings().get("features")
+        .and_then(|features| features.get("advisor_stream")).and_then(toml::Value::as_bool) == Some(true)
+}
+
+/// The hook protocol reserves stdout for its final JSON. While the hook runs, the
+/// terminal reads the in-progress advice belonging to its own session.
+pub fn hook_preview<T: std::fmt::Display>(thread: Option<T>) -> Option<String> {
+    let session = thread?.to_string();
+    let home = ragon_advise::hook::advisor_home(&|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
+    ragon_advise::store::Store::new(&home).current_preview(&session)
 }
 
 /// Whether air-gap is on for this process, from the canonical reader of a command's level.
@@ -183,3 +215,6 @@ pub fn export_setup_env() {
         unsafe { std::env::set_var(name, value) };
     }
 }
+
+#[cfg(test)]
+mod stream_tests;

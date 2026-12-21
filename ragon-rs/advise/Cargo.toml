@@ -18,6 +18,7 @@ name = "ragon-advise-stub"
 path = "src/bin/stub.rs"
 
 [dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time", "net"] }
 serde_json = { workspace = true }
 # https to a paired node, trusting only that node's pinned CA (AD1 F2); the same client the launcher uses.
 reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }
