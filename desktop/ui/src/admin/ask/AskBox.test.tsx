@@ -28,7 +28,7 @@ it("carries no Preview label on desktop and phone and shows the notice once per 
   const render = (phone: boolean, user: string) => act(() => root.render(<Harness key={user} {...{ phone, user }} />));
   const click = (id: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
   const notice = () => host.querySelector(".ask-first-use")?.textContent;
-  const exactNotice = "Ask can be wrong. It never acts without your confirmation. Check what it proposes before you confirm. Ask was tested in English.";
+  const exactNotice = "Ask explains and takes you to the right page; it does not change settings itself. It can be wrong: check what it says. Ask was tested in English.";
 
   try {
     render(false, "sample-account");
