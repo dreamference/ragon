@@ -166,11 +166,12 @@ RP_CODEX="$codex"
 export RP_PRIMARY RP_SECONDARY RP_PADDR RP_SADDR RP_PORT RP_ACCOUNTS RP_DRY RP_LOCAL RP_CODEX
 
 key_minted=0
+staged=0  # set once this run starts to write ~/$WORK: before that, the folder and gate there are not ours
 cleanup() {
   [ -n "$codex" ] && [ "$RP_DRY" = 0 ] && tmux kill-session -t router-proof-tui 2>/dev/null
   [ -s "$RP_LOCAL/tunnel.pid" ] && kill "$(cat "$RP_LOCAL/tunnel.pid")" 2>/dev/null
   if [ "$RP_DRY" = 1 ]; then echo "[dry-run] P, S: stop the proof gate (by its pid), remove ~/$WORK"
-  else for role in P S; do gate_down "$role" >/dev/null 2>&1; on "$role" "rm -rf $WORK" >/dev/null 2>&1; done; fi
+  elif [ "$staged" = 1 ]; then for role in P S; do gate_down "$role" >/dev/null 2>&1; on "$role" "rm -rf $WORK" >/dev/null 2>&1; done; fi
   if [ "$key_minted" = 1 ]; then
     local out
     if out=$(on A "PATH=\$HOME/.local/bin:\$PATH ragon-admin node user key '$user' --revoke router-proof" 2>&1); then
@@ -191,6 +192,7 @@ done
 [ "$phase" != reboot ] || on S "sudo -n true" || die "S: the reboot needs sudo without a password"
 
 # Stage the branch's gate modules and fresh test certificates on both nodes.
+staged=1
 for role in P S; do
   name="router-proof-$(echo "$role" | tr PS ps)"
   names="'$name'"; [ "$role" = P ] && names="'$name', '$RP_PADDR'"

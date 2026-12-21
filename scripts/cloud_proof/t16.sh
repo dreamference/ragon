@@ -242,8 +242,11 @@ sleep_or_dry() { [ "$dry" = 1 ] || sleep "$1"; }
 phase_cleanup() {
   local role
   if [ -n "${T16_ENV:-}" ]; then
-    on primary "ragon-admin cloud environments remove $(printf %q "$T16_ENV") --json" >/dev/null
-    record PASS environment-removed
+    if on primary "ragon-admin cloud environments remove $(printf %q "$T16_ENV") --json" >/dev/null; then
+      record PASS environment-removed
+    else
+      record FAIL environment-removed "the remove command failed"
+    fi
   fi
   for role in primary secondary; do
     on "$role" "ragon-admin cloud off --json" >/dev/null

@@ -477,3 +477,14 @@ def test_ragon_update_refuses_a_latest_answer_that_is_a_pre_release():
     guard = source.index("if !offered_as_update(&release)", fetch)
     use = source.index("let latest = tag.trim_start_matches('v');", fetch)
     assert fetch < guard < use
+
+
+def test_a_quality_file_that_is_not_a_verdict_object_is_bad_input_not_a_crash(
+    weekly, tmp_path, capsys
+):
+    path = tmp_path / "verdict.json"
+    path.write_text("[]", encoding="utf-8")
+    github = FakeGitHub({})
+    assert weekly.main(["--quality", str(path), "--quality-sha", HEAD], github) == 2
+    assert "ERROR" in capsys.readouterr().out
+    assert github.calls == []

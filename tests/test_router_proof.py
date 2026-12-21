@@ -246,3 +246,33 @@ def test_run_sh_stages_every_module_the_gate_itself_stages():
     expected = {path.name for path in [*sources, *mg.CONTROL_SOURCES]}
     expected = {name for name in expected if name.startswith("model_gate_")}
     assert staged == expected
+
+
+def test_run_sh_leaves_the_nodes_alone_when_its_preflight_fails(tmp_path):
+    """A refused start (its port busy: another run's gate) must not stop that gate or delete its folder."""
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None:
+        return
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "ssh.log"
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        f'#!/bin/bash\necho "$*" >> {log}\ncase "$*" in *"sys.version_info"*) exit 1 ;; esac\nexit 0\n'
+    )
+    ssh.chmod(0o755)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "router_proof" / "run.sh"
+    done = subprocess.run(
+        ["bash", str(script), "--primary", "p.example", "--secondary", "s.example", "--model", "m"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    calls = log.read_text()
+    assert "rm -rf" not in calls
+    assert "kill" not in calls
