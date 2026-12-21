@@ -51,6 +51,9 @@ CHAT_REPOS_TABLE: Final[str] = "chat_repos"
 FULL_ACCESS_KEY: Final[str] = "full_access"
 
 
+ACCOUNTS_MARKER = "accounts"
+
+
 class AdminChatActions:
     """Structured local handlers for `chat.*` catalogue actions."""
 
@@ -233,7 +236,7 @@ class AdminChatActions:
         """Whether pairings live in `bindings.json` (the accounts marker is there or a chat is bound)."""
         marker = chat_dir / "bindings.v2"
         with contextlib.suppress(OSError):
-            if marker.read_text(encoding="utf-8").strip() == "accounts":
+            if marker.read_text(encoding="utf-8").strip() == ACCOUNTS_MARKER:
                 return True
         return bool(cls._bindings(chat_dir))
 
@@ -282,7 +285,7 @@ class AdminChatActions:
         """`_accounts_mode`, but a malformed present store raises instead of reading as empty."""
         marker = chat_dir / "bindings.v2"
         with contextlib.suppress(OSError):
-            if marker.read_text(encoding="utf-8").strip() == "accounts":
+            if marker.read_text(encoding="utf-8").strip() == ACCOUNTS_MARKER:
                 return True
         path = chat_dir / "bindings.json"
         if not path.exists():
@@ -349,7 +352,7 @@ class AdminChatActions:
             else {}
         )
         if cls._accounts_mode(chat_dir):
-            users = {i: "" for i in cls._bound_ids(chat_dir, "discord")}
+            users = dict.fromkeys(cls._bound_ids(chat_dir, "discord"), "")
         consented = data.get("consented")
         gw = cls._read_json(chat_dir / "discord-gateway.json")
         gw_state = str(gw.get("state") or "idle")

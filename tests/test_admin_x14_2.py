@@ -454,7 +454,9 @@ def test_telegram_remove_fails_retryably_when_the_bindings_store_is_malformed(
 def test_telegram_remove_malformed_store_without_marker_is_busy(chat_home: Path) -> None:
     cdir = chat_home / ".ragon" / "chat"
     cdir.mkdir(parents=True)
-    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": [5]}))
+    (cdir / "telegram.json").write_text(
+        json.dumps({"token": "1:tok", "consented": 1, "users": [5]})
+    )
     (cdir / "bindings.json").write_text("{not json")
     res = AdminChatActions.chat_telegram_remove({"id": "5"})
     assert res["ok"] is False and res.get("refused") == "busy", res
