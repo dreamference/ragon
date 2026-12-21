@@ -332,4 +332,88 @@ mod tests {
         );
         assert!(HttpFetcher.fetch("http://example.com/a", &mut Vec::new(), 4).is_err());
     }
+
+    /// A loopback server that answers every request with `reply(base, path)` verbatim.
+    fn raw_server(reply: impl Fn(&str, &str) -> String + Send + 'static) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let served = base.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) <= 2 {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let _ = stream.write_all(reply(&served, &path).as_bytes());
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn a_server_error_is_an_error_not_a_missing_asset() {
+        let base = raw_server(|_, _| "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+        let mut out = Vec::new();
+        let error = HttpFetcher.fetch(&format!("{base}/a"), &mut out, 100).unwrap_err();
+        assert!(error.contains("500"), "{error}");
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_redirect_off_https_is_refused_and_a_loopback_one_is_followed() {
+        let base = raw_server(|base, path| match path {
+            "/down" => "HTTP/1.1 302 Found\r\nLocation: http://example.com/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            "/hop" => format!("HTTP/1.1 302 Found\r\nLocation: {base}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            "/loop" => format!("HTTP/1.1 302 Found\r\nLocation: {base}/loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            _ => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string(),
+        });
+        let fetch = |path: &str| HttpFetcher.fetch(&format!("{base}{path}"), &mut Vec::new(), 100);
+        assert!(fetch("/down").is_err());
+        assert_eq!(fetch("/hop").unwrap(), Fetched::Done { sha256: sha256_hex(b"ok"), bytes: 2 });
+        assert!(fetch("/loop").is_err(), "a redirect loop must stop");
+    }
+
+    #[test]
+    fn fetch_bytes_maps_missing_to_none_and_errors_through() {
+        let mut routes = HashMap::new();
+        routes.insert("/a".to_string(), b"data".to_vec());
+        let server = testserver::serve(routes);
+        assert_eq!(fetch_bytes(&HttpFetcher, &format!("{}/a", server.base), 100).unwrap(), Some(b"data".to_vec()));
+        assert_eq!(fetch_bytes(&HttpFetcher, &format!("{}/b", server.base), 100).unwrap(), None);
+        assert!(fetch_bytes(&HttpFetcher, &format!("{}/a", server.base), 3).is_err());
+    }
+
+    #[test]
+    fn file_hashing_matches_the_in_memory_digest_across_chunk_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = vec![7u8; (1 << 16) * 2 + 5];
+        std::fs::write(dir.path().join("big"), &big).unwrap();
+        std::fs::write(dir.path().join("empty"), b"").unwrap();
+        assert_eq!(sha256_file(&dir.path().join("big")).unwrap(), sha256_hex(&big));
+        assert_eq!(sha256_file(&dir.path().join("empty")).unwrap(), sha256_hex(b""));
+        assert!(sha256_file(&dir.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn sha256_shape_and_sums_edge_cases() {
+        assert!(is_sha256(&format!("{}1", "aF0".repeat(21))));
+        assert!(!is_sha256(&"a".repeat(63)));
+        assert!(!is_sha256(&"a".repeat(65)));
+        assert!(!is_sha256(&format!("{}g", "a".repeat(63))));
+        assert!(parse_sums("").is_empty());
+        let digest = "c".repeat(64);
+        // a digest with no file name is dropped; a later line for the same name wins
+        let text = format!("{digest}\n{}  dup\n{digest}  dup\n", "d".repeat(64));
+        let sums = parse_sums(&text);
+        assert_eq!(sums.len(), 1);
+        assert_eq!(sums.get("dup"), Some(&digest));
+    }
 }
