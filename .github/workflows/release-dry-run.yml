@@ -109,6 +109,7 @@ jobs:
       # Scheduled and pushed runs have no inputs: the variable decides.
       windows_x64_runner: ${{ inputs.windows_x64_runner || 'box' }}
       macos_runner: ${{ inputs.macos_runner || 'mac' }}
+      check_sandbox_host_sockets: true
 
   # The Remote / nodes surface against the real binary just built: `ragon --remote` on a pseudo-terminal
   # against the real `ragon app-server`, and `ragon node pair` against a real sshd (tests/test_e2e_*.py;
