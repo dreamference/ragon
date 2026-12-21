@@ -34,7 +34,7 @@ relay's.
 
 Three options change what `setup` does: `--ca-scope <domain>` names the domain the node's new certificate
 authority may sign under (by default the parent of the box's name); `--narrow-ca` remakes a wide authority
-from before 0.9.11, limited to the box's and the relay's names, and reissues the certificates, so every
+from an earlier release, limited to the box's and the relay's names, and reissues the certificates, so every
 enrolled client must join again; `--box-only` deploys the box and stops, running nothing on this node (no
 container, tunnel or `sudo`).
 

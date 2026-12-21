@@ -1,6 +1,6 @@
 # Sidecars on every node
 
-<p><strong>Planned for 0.9.11</strong> Sidecars and the forge on Windows and macOS nodes are not part of 0.9.10. This page describes the design for 0.9.11 and is not a statement of what 0.9.10 does.</p>
+<p><strong>Planned</strong> Sidecars and the forge on Windows and macOS nodes are not shipped yet. This page describes the design and is not a statement of what those nodes do today.</p>
 
 A node runs four sidecars next to the model server. A client cannot tell which platform answers: the ports on loopback, the paths and the JSON are the same everywhere.
 
