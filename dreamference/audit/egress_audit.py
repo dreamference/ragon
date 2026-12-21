@@ -846,8 +846,11 @@ class EgressAudit:
         return subprocess.run(command, capture_output=True).returncode == 0
 
     @classmethod
-    def telegram_configured(cls) -> bool:
+    def telegram_configured(cls, include_node: bool = True) -> bool:
         """Whether a Telegram bot token is set: inline in `telegram.json` or in the secret store.
+
+        `include_node=False` looks only where `ragon chat serve` (the user unit) reads it: the chat
+        folder, not the supervised node's secret store.
 
         `ragon chat telegram setup` (supervised) and Admin's `chat.telegram.setup` keep the token in
         `secrets/telegram-bot-token` (under the chat folder or `$RAGON_NODE_DIR`) and leave it out of
@@ -859,7 +862,7 @@ class EgressAudit:
             return True
         roots = [Path(CodexInstaller.home_dir(), "chat")]
         node_dir = os.environ.get("RAGON_NODE_DIR", "").strip()
-        if node_dir:
+        if node_dir and include_node:
             roots.append(Path(node_dir))
         for root in roots:
             with contextlib.suppress(OSError):
@@ -1084,9 +1087,11 @@ class EgressAudit:
                     f"outside this trace. "
                     f"`ragon signal remove --name {name}` turns it off."
                 )
-        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured():
+        # Each Telegram bridge is judged by its own configuration: the user unit by the chat folder,
+        # the supervised sidecar by the node's secret and running state.
+        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured(include_node=False):
             lines.append(cls._telegram_line())
-        elif cls.supervised_telegram_running():
+        if cls.supervised_telegram_running():
             lines.append(cls._telegram_line(supervised=True))
         if cls._unit_enabled(CHAT_UNIT, user=True) and cls._chat_file("discord.json").get("token"):
             lines.append(
