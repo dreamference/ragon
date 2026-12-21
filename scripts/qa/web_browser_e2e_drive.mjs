@@ -5,7 +5,7 @@
 // Nothing here answers for the product: every judgment reads the accounts service itself (a
 // token grant, a refresh, a device grant) or asks the Rust test for the server's own state.
 //
-//   stdin  first line: {url, accounts, modules, codes: [one-time login codes], ann, cat}
+//   stdin  first line: {url, accounts, modules, codes: [one-time login codes], ann, cat, dan}
 //          then one line per answer to a probe.
 //   stdout one JSON line per observation: {check, ok, detail?} or {probe: name} (the Rust test
 //          answers {"value": ...} on stdin).
@@ -45,7 +45,7 @@ async function accounts(path, fields) {
   });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 }
-const grant = (user, password) => accounts("/oauth/token", { grant_type: "password", username: user, password, client_id: "ragon-web" });
+const grant = (user, password, machine = "") => accounts("/oauth/token", { grant_type: "password", username: user, password, client_id: "ragon-web", ...(machine ? { machine } : {}) });
 const refreshGrant = token => accounts("/oauth/token", { grant_type: "refresh_token", refresh_token: token, client_id: "ragon-web" });
 const stored = (page, key) => page.evaluate(k => localStorage.getItem(k), key);
 const hidden = (page, id) => page.evaluate(i => document.getElementById(i).hidden, id);
@@ -223,40 +223,64 @@ const scenarios = {
   async sessions() {
     const { context, page } = await owner();
     const dan = cfg.dan;
-    const other = [(await grant(dan.name, dan.password)).body.refresh_token, (await grant(dan.name, dan.password)).body.refresh_token];
-    check("67 two more sessions of the account exist at the service", other.every(Boolean));
+    const bearer = access => fetch(cfg.accounts + "/ragon/v1/users/me/sessions", { headers: { Authorization: "Bearer " + access } })
+      .then(async r => ({ status: r.status, list: (await r.json().catch(() => ({}))).sessions || [] }));
+    const refused = r => r.status === 400 && r.body.error === "invalid_grant";
+    const open = async machine => {
+      const g = await grant(dan.name, dan.password, machine);
+      const mine = (await bearer(g.body.access_token)).list.find(s => s.current);
+      return { refresh: g.body.refresh_token, access: g.body.access_token, id: mine && mine.id, machine };
+    };
+    const a = await open("box-a");
+    const b = await open("box-b");
+    check("67 two more sessions of the account exist at the service, with distinct ids", a.refresh && b.refresh && a.id && b.id && a.id !== b.id, `${a.id} ${b.id}`);
     await page.goto("/account");
     await page.waitForSelector("#signin:not([hidden])");
     await page.fill("#username", dan.name);
     await page.fill("#password", dan.password);
     await page.click("#signin button[type=submit], #signin input[type=submit]");
     await page.waitForSelector("#signed-in:not([hidden])");
+    const browserRefresh = await stored(page, "ragon.account.refresh");
+    const browserAccess = await stored(page, "ragon.account.token");
+    const mineAtService = browserAccess ? (await bearer(browserAccess)).list.find(s => s.current) : null;
+    check("67 the browser holds a real credential for its own session", browserRefresh && browserAccess && mineAtService && ![a.id, b.id].includes(mineAtService.id), JSON.stringify(mineAtService));
     const rows = () => page.locator("#sessions tr");
     await page.waitForFunction(() => document.querySelectorAll("#sessions tr").length >= 3);
     const before = await rows().count();
-    // Revoke one: a row that is not this browser's.
-    await page.locator("#sessions tr", { hasNotText: "this browser" }).first().locator("button").click();
+    // Revoke one: the row of box-b (not the first noncurrent row, not this browser's).
+    const delete1 = page.waitForRequest(r => r.method() === "DELETE" && /\/account\/sessions\/\d+$/.test(new URL(r.url()).pathname));
+    await page.locator("#sessions tr", { hasText: "box-b" }).locator("button").click();
+    const sentId = Number((await delete1).url().match(/(\d+)$/)[1]);
     await page.waitForFunction(n => document.querySelectorAll("#sessions tr").length === n - 1, before);
-    const alive = [];
-    for (const t of other) { const r = await refreshGrant(t); alive.push(r.status === 200 ? r.body.refresh_token : null); }
-    check("67 revoking one session ends exactly that session at the service", alive.filter(Boolean).length === other.length - 1, JSON.stringify(alive.map(Boolean)));
+    check("67 the page's Revoke on the box-b row asked for exactly the service's session id of box-b", sentId === b.id, `${sentId} vs ${b.id}`);
+    const bGone = await refreshGrant(b.refresh);
+    check("67 the revoked session's credential is refused with invalid_grant", refused(bGone), JSON.stringify(bGone));
+    const aStill = await refreshGrant(a.refresh);
+    check("67 the other session's credential is still honoured", aStill.status === 200 && aStill.body.refresh_token, aStill.status);
+    const left = aStill.status === 200 ? (await bearer(aStill.body.access_token)).list.map(s => s.id) : [];
+    check("67 the service lists this browser's session and box-a, not box-b", left.includes(mineAtService && mineAtService.id) && left.includes(a.id) && !left.includes(b.id), JSON.stringify(left));
     check("67 this browser's own session is still signed in", !(await hidden(page, "signed-in")));
     // Revoke all, through the confirmation dialog.
     await page.click("#revoke-all");
     await page.click("#revoke-all-confirm");
     await page.waitForSelector("#signin:not([hidden])");
-    const survivor = alive.find(Boolean);
-    check("67 revoking all ends the remaining session at the service", (await refreshGrant(survivor)).status >= 400);
-    check("67 revoking all ends this browser's session too", (await refreshGrant(await stored(page, "ragon.account.refresh") || "none")).status >= 400);
+    const aGone = await refreshGrant(aStill.body.refresh_token || "none");
+    const browserGone = await refreshGrant(browserRefresh || "none");
+    check("67 revoking all: the remaining session is refused with invalid_grant", refused(aGone), JSON.stringify(aGone));
+    check("67 revoking all: this browser's own credential is refused with invalid_grant", Boolean(browserRefresh) && refused(browserGone), JSON.stringify(browserGone));
     // Delete the disposable account.
     await page.fill("#username", dan.name);
     await page.fill("#password", dan.password);
     await page.click("#signin button[type=submit], #signin input[type=submit]");
     await page.waitForSelector("#signed-in:not([hidden])");
+    const lastRefresh = await stored(page, "ragon.account.refresh");
     await page.fill("#delete-confirm", dan.name);
     await page.click("#delete-form button[type=submit], #delete-form input[type=submit]");
     await page.waitForSelector("#signin:not([hidden])");
-    check("67 the deleted account can no longer sign in", (await grant(dan.name, dan.password)).status >= 400);
+    const deadGrant = await grant(dan.name, dan.password);
+    check("67 the deleted account can no longer sign in (invalid_grant)", refused(deadGrant), JSON.stringify(deadGrant));
+    const deadRefresh = await refreshGrant(lastRefresh || "none");
+    check("67 the credential that signed in just before the deletion is refused with invalid_grant", Boolean(lastRefresh) && refused(deadRefresh), JSON.stringify(deadRefresh));
     await context.close();
   },
 };
