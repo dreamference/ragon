@@ -7,6 +7,7 @@ the checkers read fake tool output laid out as Windows prints it.
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -248,3 +249,17 @@ def test_a_port_or_pid_of_thousands_of_ascii_digits_is_unreadable_not_a_crash() 
     ):
         with pytest.raises(WindowsServiceError, match="unreadable netstat line"):
             Service.listening_sockets(line)
+
+
+def test_the_command_line_names_an_operation_the_supervisor_has() -> None:
+    """The row-17 fault: the install script named a `ragon web` subcommand that does not exist.
+
+    The word after `server` must be the one `ragon-supervisor` dispatches (its `COMMAND`), so a
+    rename on either side (or `bogus-subcommand`) goes red here; windows-qa.yml runs the real exe.
+    """
+    source = (Path(__file__).parent.parent / "ragon-rs/supervisor/src/public_service.rs").read_text()
+    match = re.search(r'pub const COMMAND: &str = "([a-z-]+)";', source)
+    assert match, "public_service.rs defines no COMMAND"
+    command = Service.command_line("C:\\Program Files\\Ragon\\ragon.exe", DIR)
+    assert command == f'"C:\\Program Files\\Ragon\\ragon.exe" server {match.group(1)} --config "{DIR}\\service.json"'
+    assert " web " not in command

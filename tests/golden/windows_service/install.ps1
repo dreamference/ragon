@@ -60,7 +60,7 @@ $config = @'
 '@
 Set-Content -LiteralPath (Join-Path $dir 'service.json') -Value $config -Encoding ascii
 # The service: automatic start (boot), the virtual account, no extra privileges.
-$bin = '"C:\Program Files\Ragon\ragon.exe" web public-service --config "C:\ProgramData\Ragon\public-web\service.json"'
+$bin = '"C:\Program Files\Ragon\ragon.exe" server public-service --config "C:\ProgramData\Ragon\public-web\service.json"'
 $empty = New-Object System.Security.SecureString
 $credential = New-Object System.Management.Automation.PSCredential($account, $empty)
 New-Service -Name $name -BinaryPathName $bin -DisplayName 'Ragon public web page' -StartupType Automatic -Credential $credential | Out-Null

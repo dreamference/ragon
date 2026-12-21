@@ -191,7 +191,7 @@ class RemoteWindowsService:
         """
         _path(ragon, "ragon.exe")
         _path(state_dir, "the state directory")
-        return f'"{ragon}" web public-service --config "{state_dir}\\service.json"'
+        return f'"{ragon}" server public-service --config "{state_dir}\\service.json"'
 
     @classmethod
     def install_script(

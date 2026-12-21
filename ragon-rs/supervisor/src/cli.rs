@@ -236,6 +236,9 @@ pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
         return crate::job_cli::run(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some(crate::public_service::COMMAND) {
+        return crate::public_service::run_cli(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("sidecar") {
         return crate::sidecar_run::request_cli(&args[1..], default_state_dir());
     }

@@ -30,6 +30,7 @@ pub mod macos_launchd;
 pub mod macos_power;
 pub mod model_inbox;
 pub mod probe;
+pub mod public_service;
 pub mod process;
 pub mod sidecar;
 pub mod sidecar_log;
