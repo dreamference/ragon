@@ -420,7 +420,7 @@ def test_a_corrupt_or_incomplete_node_record_is_skipped(tmp_path):
     assert [record["node"] for record in NodePairing.paired()] == [NODE]
 
 
-def test_removing_a_pairing_forgets_the_node_even_when_it_does_not_confirm(monkeypatch, capsys):
+def test_removing_a_pairing_keeps_the_node_when_it_does_not_confirm(monkeypatch, capsys):
     record = {"node": NODE, "name": "spark-1", "address": "192.0.2.7", "user": "owner"}
     NodePairing._save(record)
     monkeypatch.setattr(
@@ -432,14 +432,12 @@ def test_removing_a_pairing_forgets_the_node_even_when_it_does_not_confirm(monke
     monkeypatch.setattr(
         NodePairing, "resolve", classmethod(lambda cls, record, *_, **__: browsed.append(record))
     )
-    assert NodePairing.remove("spark-1")
+    assert not NodePairing.remove("spark-1")
     assert browsed == []
     out = capsys.readouterr().out
-    assert "did not confirm" in out and "no longer paired" in out
-    assert not NodePairing.record_path(NODE).exists()
-    assert calls == [
-        ["ssh-keygen", "-q", "-R", f"ragon-node-{NODE}", "-f", str(NodePairing.known_hosts())]
-    ]
+    assert "did not confirm" in out and "Retry" in out
+    assert NodePairing.record_path(NODE).exists()
+    assert calls == []
 
 
 def test_removing_a_node_that_is_not_paired_is_refused(capsys):

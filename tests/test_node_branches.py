@@ -632,6 +632,7 @@ def test_pairing_over_a_session_stops_when_ssh_keygen_cannot_make_the_key(monkey
 def test_a_confirmed_unpairing_forgets_the_node_without_a_warning(monkeypatch, capsys):
     record = {"node": PAIRING_NODE, "name": "spark-1", "address": "192.0.2.7", "user": "owner"}
     NodePairing._save(record)
+    NodePairing.known_hosts().touch()
     monkeypatch.setattr(
         NodePairing, "run", classmethod(lambda cls, record, request, **_: pairing_answer(0))
     )
