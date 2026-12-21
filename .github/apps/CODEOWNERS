@@ -444,6 +444,7 @@
 /tests/test_admin_job_units.py                  @dreamference/nodes
 /tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
+/tests/test_service_key_windows_acl.py          @dreamference/nodes
 /tests/test_accounts_limiter.py               @dreamference/nodes @dreamference/security
 /tests/test_web_signin_throttle.py              @dreamference/nodes @dreamference/security
 /tests/test_web_signin_real.py                 @dreamference/nodes @dreamference/security
