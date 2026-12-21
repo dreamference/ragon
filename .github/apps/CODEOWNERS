@@ -934,3 +934,9 @@
 /tests/coverage/components.toml             @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+
+# Queue proof for the release line
+/.github/rulesets/release-queue-proof.json       @dreamference/release
+/.github/workflows/release-queue.yml             @dreamference/release
+/scripts/release_queue.py                       @dreamference/release
+/tests/test_release_queue.py                    @dreamference/release
