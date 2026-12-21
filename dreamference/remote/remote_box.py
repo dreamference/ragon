@@ -485,6 +485,7 @@ class RemoteBox:
         relay_key: Path,
         tunnel_public_key: str,
         ssh_to: str | None = None,
+        hooks_name: str | None = None,
     ) -> bool:
         """Installs the relay, haproxy and the tunnel account on the box.
 
@@ -497,6 +498,8 @@ class RemoteBox:
             relay_key: Its key.
             tunnel_public_key: The node's tunnel key.
             ssh_to: The user's SSH destination for the box, when not the DNS name.
+            hooks_name: The hooks name when `remote hooks on` is in force, so a redeploy keeps its
+                haproxy rule and the tunnel account's second `permitlisten`.
 
         Returns:
             bool: True when the box reported itself ready.
@@ -513,10 +516,11 @@ class RemoteBox:
                 "relay.crt": relay_certificate.read_bytes(),
                 "relay.key": relay_key.read_bytes(),
                 "relay.env": f"NB_AUTH_SECRET={secret}\n".encode(),
-                "haproxy.cfg": cls.haproxy_config(dns_name).encode(),
+                "haproxy.cfg": cls.haproxy_config(dns_name, hooks_name).encode(),
                 RELAY_UNIT: cls.relay_unit(dns_name).encode(),
                 "authorized_keys": (
-                    RemoteTunnel.authorized_line(tunnel_public_key) + "\n"
+                    RemoteTunnel.authorized_line(tunnel_public_key, hooks=hooks_name is not None)
+                    + "\n"
                 ).encode(),
                 "sshd-tunnel.conf": cls.sshd_drop_in().encode(),
             }
