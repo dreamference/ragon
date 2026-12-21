@@ -919,9 +919,11 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   const sourceListeners = new Set<() => void>();
   const sourceInFlight = new Map<string, Promise<SourceCapability | null>>();
 
+  // The nodes read: the inventory at connect, and Ask's mode at connect, at unlock and before a card sends.
+  const nodesRead = (): AdminMessage => ({ type: "admin/nodes" });
   const loadBootstrap = async (): Promise<"ok" | "locked"> => {
     const [nodesReply, catalogueReply] = await Promise.all([
-      send({ type: "admin/nodes" }),
+      send(nodesRead()),
       send({ type: "admin/catalogue" }),
     ]);
     if (nodesReply.status === 423 || catalogueReply.status === 423) {
@@ -1010,7 +1012,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   // The node's answer sets the mode (a 2xx without `acting` is an advisor); no answer leaves it as it was.
   const readAskMode = async (via: (message: AdminMessage) => Promise<Answer>): Promise<AskMode | "unknown"> => {
     try {
-      const reply = await via({ type: "admin/nodes" });
+      const reply = await via(nodesRead());
       if (reply.status < 200 || reply.status >= 300) return "unknown";
       setAskMode(object(reply.body).askMode === "acting" ? "acting" : "advisor");
       return askMode;
