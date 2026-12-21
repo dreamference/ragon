@@ -2,14 +2,20 @@
 
 import asyncio
 import json
+import os
+import shutil
+import socket
 import stat
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
 from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_node_job import NodeJob
+from dreamference.remote.cloud_task_egress import TaskEgress
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_result import Result
 from dreamference.remote.cloud_task_rules import repo_url_ok
@@ -833,3 +839,123 @@ def test_a_folder_that_cannot_be_removed_still_reports_the_finished_task(tmp_pat
     outcome = jobs.run(job(), lambda document: sent.append(document) or True)
     assert sent == [outcome.document()]
     assert outcome.document()["status"] == "completed"
+
+
+# -- the real `ip netns` fence (TG160-1) ---------------------------------------------------------
+# Runs only where the namespace can really be made (Linux, root, ip and nft, forwarding on); every
+# other runner skips with the reason. Names and addresses are synthetic; the namespace, veth and the
+# host table are removed again in `finally`.
+
+FENCE_NAME = "ragon-task-fence296"
+PROBE = (
+    "import socket,sys\n"
+    "try:\n"
+    "    s=socket.create_connection((sys.argv[1],int(sys.argv[2])),timeout=3)\n"
+    "    print(s.recv(16).decode())\n"
+    "except OSError:\n"
+    "    sys.exit(3)\n"
+)
+
+
+def _fence_capable() -> str:
+    """The reason the real fence cannot run here, or an empty string."""
+    if not sys.platform.startswith("linux"):
+        return "needs Linux"
+    if os.geteuid() != 0:
+        return "needs root for ip netns"
+    if not (shutil.which("ip") and shutil.which("nft")):
+        return "needs ip and nft"
+    try:
+        with Path("/proc/sys/net/ipv4/ip_forward").open(encoding="ascii") as forward:
+            if forward.read().strip() != "1":
+                return "needs net.ipv4.ip_forward=1"
+    except OSError:
+        return "needs /proc/sys/net/ipv4/ip_forward"
+    return ""
+
+
+needs_netns = pytest.mark.skipif(bool(_fence_capable()), reason=_fence_capable() or "ok")
+
+
+def _host_ip() -> str:
+    out = subprocess.run(
+        ["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True, check=True
+    ).stdout.split()
+    return out[out.index("src") + 1]
+
+
+def _listener(host: str, banner: bytes) -> tuple[socket.socket, int]:
+    server = socket.socket()
+    server.bind((host, 0))
+    server.listen(8)
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                conn.sendall(banner)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server, server.getsockname()[1]
+
+
+def _probe(name: str, address: str, port: int) -> tuple[int, str]:
+    run = subprocess.run(
+        ["ip", "netns", "exec", name, sys.executable, "-c", PROBE, address, str(port)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    return run.returncode, run.stdout.strip()
+
+
+def _assert_fenced(name: str, host: str, gate_port: int, other_port: int) -> None:
+    seen = {
+        "gate": _probe(name, host, gate_port),
+        "non-gate": _probe(name, host, other_port),
+        "internet": _probe(name, "1.1.1.1", 443),
+    }
+    assert seen["gate"] == (0, "gate"), seen
+    assert seen["non-gate"][0] == 3, seen
+    assert seen["internet"][0] == 3, seen
+
+
+def _with_fence(check) -> None:
+    host = _host_ip()
+    gate, gate_port = _listener(host, b"gate")
+    other, other_port = _listener(host, b"other")
+    egress = TaskEgress(host, gate_port)
+    try:
+        assert egress.make(FENCE_NAME)
+        check(egress, host, gate_port, other_port)
+    finally:
+        egress.drop(FENCE_NAME)
+        gate.close()
+        other.close()
+    assert (
+        FENCE_NAME
+        not in subprocess.run(
+            ["ip", "netns", "list"], capture_output=True, text=True, check=True
+        ).stdout
+    )
+
+
+@needs_netns
+def test_task_runs_under_the_real_netns_fence() -> None:
+    _with_fence(lambda egress, host, gate, other: _assert_fenced(FENCE_NAME, host, gate, other))
+
+
+@needs_netns
+def test_the_fence_probe_fails_when_the_fence_is_not_applied() -> None:
+    def unfenced(egress: TaskEgress, host: str, gate: int, other: int) -> None:
+        slot = egress.slots[FENCE_NAME]
+        subprocess.run(["ip", "netns", "exec", FENCE_NAME, "nft", "flush", "ruleset"], check=True)
+        subprocess.run(["nft", "delete", "table", "ip", f"ragon_task_{slot}"], check=True)
+        with pytest.raises(AssertionError):
+            _assert_fenced(FENCE_NAME, host, gate, other)
+
+    _with_fence(unfenced)
