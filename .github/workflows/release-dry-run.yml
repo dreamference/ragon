@@ -103,6 +103,7 @@ jobs:
       # Scheduled and pushed runs have no inputs: the variable decides.
       windows_x64_runner: ${{ inputs.windows_x64_runner || 'box' }}
       macos_runner: ${{ inputs.macos_runner || 'mac' }}
+      check_sandbox_host_sockets: true
 
   rust-lint:
     needs: gate
