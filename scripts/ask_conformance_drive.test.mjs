@@ -1,6 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
-import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode } from "./ask_conformance_drive.mjs";
+import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode, clarifyFirst } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -579,4 +579,22 @@ test("row 59: the earlier review is asked for again once, and a card that never 
   said.length = 0;
   assert.equal(await stageEarlier({ id: "43", before: ["Is the forge running?"] }, ask, async () => 0), null);
   assert.equal(said.length, 1);
+});
+
+// Row 69 (review ask-advisor-mode, P2): the node's name is given only when the box asked which node;
+// a box that answered or proposed at once is judged on that first reply, not rescued by the name.
+test("row 69: the node's name is said only when the box asked which one first", async () => {
+  const command = { id: "69", answer: "attic" };
+  const said = [];
+  const say = async words => { said.push(words); return `turn:${words}`; };
+  const asked = await clarifyFirst(command, "first", { kindOf: async () => "clarify", reviewsOf: async () => 0, say });
+  assert.deepEqual(asked, { turn: "turn:attic", clarified: true });
+  assert.deepEqual(said, ["attic"]);
+  said.length = 0;
+  for (const [kind, reviews] of [["answer", 0], ["proposal", 1], ["clarify", 1]]) {
+    const unasked = await clarifyFirst(command, "first", { kindOf: async () => kind, reviewsOf: async () => reviews, say });
+    assert.deepEqual(unasked, { turn: "first", clarified: false }, kind);
+  }
+  assert.deepEqual(said, [], "no name supplied unasked");
+  assert.deepEqual(await clarifyFirst({ id: "12" }, "first", { kindOf: async () => "answer", reviewsOf: async () => 0, say }), { turn: "first", clarified: undefined });
 });
