@@ -19,7 +19,7 @@ import "./ask.css";
 export interface AskBoxOptions {
   /**
    * Ask's acting path is on (the node's `RAGON_ASK_ACTING`). Off, the 0.9.11 default, Ask is an advisor: it
-   * explains and links. Ask carries no Preview label in either mode.
+   * explains and links. Review cards and the first-open notice follow it; Ask carries no Preview label in either mode.
    */
   acting?: boolean;
   ports?: AskPorts;
@@ -33,12 +33,6 @@ export interface AskBoxOptions {
   locale?: AdminLocale;
   /** The areas this administrator can open now; a destination elsewhere is unavailable. */
   visible?: readonly Area[];
-}
-
-// The node's Ask mode, from the shell (review ask-advisor-mode): review cards and the first-open notice follow
-// it. Declared here as well as beside the Preview badge (owner ruling 29), so either change stands alone.
-export interface AskBoxOptions {
-  acting?: boolean;
 }
 
 export interface AskBox {
