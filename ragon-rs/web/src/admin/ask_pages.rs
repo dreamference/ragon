@@ -394,25 +394,25 @@ mod tests {
         assert!(parse("x", "kind: answer\n\nRule.\n").is_err(), "no version");
     }
 
-    /// rel11-ask-row-26: "Show me where backups go." lands on the pick field, not the read-only fact.
+    /// rel11-ask-row-26: "Which folder do my backups get written to?" lands on the pick field, not the read-only fact.
     #[test]
     fn the_backups_page_points_where_backups_go_at_the_destination_field() {
         let page = pages().iter().find(|page| page.name == "backups").unwrap();
         assert!(page.body.contains("backup.destination.destination"));
-        let shown = examples(page).into_iter().find(|(question, _)| question.contains("Show me where backups go")).expect("the example");
+        let shown = examples(page).into_iter().find(|(question, _)| question.contains("Which folder do my backups get written to")).expect("the example");
         let reply: serde_json::Value = serde_json::from_str(shown.1).unwrap();
         assert_eq!(reply["go"], "backup.destination.destination");
         assert_eq!(reply["goPage"], "backups");
     }
 
-    /// rel11-ask-row-02: "Why did the second node go offline?" is answered from that node's own state and problems facts, cited.
+    /// rel11-ask-row-02: "Why is node-2 unreachable since this morning?" is answered from that node's own state and problems facts, cited.
     #[test]
     fn the_answer_page_explains_an_offline_node_from_its_cited_facts() {
         let page = pages().iter().find(|page| page.name == "answer").unwrap();
         assert!(page.body.contains("name only FLEET nodes"));
         assert!(page.body.contains("fact.dashboard.state") && page.body.contains("fact.dashboard.problems"), "the rule names both facts");
         assert!(page.body.len() <= PAGE_MAX, "the page loads inside the cap");
-        let shown = examples(page).into_iter().find(|(question, _)| question.contains("Why did the second node go offline")).expect("the example");
+        let shown = examples(page).into_iter().find(|(question, _)| question.contains("Why is node-2 unreachable since this morning")).expect("the example");
         let reply: serde_json::Value = serde_json::from_str(shown.1).unwrap();
         let cite: Vec<&str> = reply["cite"].as_array().unwrap().iter().filter_map(|id| id.as_str()).collect();
         assert_eq!(cite, ["fact.dashboard.state@node-2", "fact.dashboard.problems@node-2"]);
