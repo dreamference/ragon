@@ -163,13 +163,15 @@ describe("production Ask ports (connect.ts)", () => {
     it("an unreadable mode after unlock keeps the kept run unsent and is not taken for advisor; an acting node runs it", async () => {
       const unread = await lockedNode("unreadable");
       const kept = unread.transport.run(ASKED).then(() => "sent", (error: unknown) => error);
+      const page = unread.transport.run(REMOVE);
       await new Promise(resolve => setTimeout(resolve, 0));
       await unread.transport.unlock!("password");
       expect(await kept).toBeInstanceOf(AskModeUnknownError);
       expect(unread.sentAsk()).toBe(1);
       expect(unread.transport.askMode!()).toBe("acting");
-      // A page's own request (no review) still goes out after unlock.
-      expect(unread.seen.filter(message => message.type === "admin/run" && message.ask === undefined)).toHaveLength(0);
+      // Only Ask's request is held back: the page's own request kept beside it goes out after unlock.
+      expect(await page).toHaveProperty("summary");
+      expect(unread.seen.filter(message => message.type === "admin/run" && message.ask === undefined)).toHaveLength(2);
 
       const acting = await lockedNode("acting");
       const replayed = acting.transport.run(ASKED);
@@ -178,6 +180,21 @@ describe("production Ask ports (connect.ts)", () => {
       expect(await replayed).toHaveProperty("summary");
       expect(acting.sentAsk()).toBe(2);
     });
+
+    // Through the card's real chain (connectAsk -> askActions -> ActionForm.submit -> transport): a kept step-up
+    // or run rejected unsent at unlock reaches the card as "mode unknown" (try again), not as a refused proof.
+    for (const proof of [undefined, "password"]) {
+      it(`the card's confirm kept by the lock ${proof ? "with" : "without"} a step-up comes back as mode unknown, unsent`, async () => {
+        const node = await lockedNode("unreadable");
+        const { actions } = connectAsk(async () => ({ status: 200, body: {} }), node.transport);
+        const ticket = { ticket: TICKET, target: { id: NODE, name: "studio" }, risk: "danger" as const };
+        const kept = actions!.execute(REMOVE, ticket, "ana", proof).then(() => "sent", (error: unknown) => error);
+        await vi.waitFor(() => expect(node.sentAsk()).toBe(1));
+        await node.transport.unlock!("password");
+        expect(await kept).toBeInstanceOf(AskModeUnknownError);
+        expect(node.sentAsk()).toBe(1);
+      });
+    }
 
     it("no path sends an Ask review, cancel, reviewed run or step-up while the last reading is advisor", async () => {
       const node = await lockedNode("advisor");

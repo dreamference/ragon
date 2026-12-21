@@ -5,7 +5,7 @@ import { en } from "./english";
 import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
 import { Help } from "./help/Help";
-import { AdminAnswerError, InsecureOriginError, inputRisk, needsStepUp, typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
+import { AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, inputRisk, needsStepUp, typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 // The last control focused at all and the last one outside a dialog: a dialog that appears after a wait
 // opens with nothing focused.
@@ -100,7 +100,11 @@ function refusal(error: unknown, exchange: boolean): Refusal | undefined {
 export async function submit(transport: AdminTransport, request: Request, proof?: string): Promise<Result | StepUpRequired> {
   let token: string | undefined;
   if (proof !== undefined) {
-    try { token = await transport.stepUp(request, proof); } catch (error) { throw new StepUpRefused(refusal(error, true)!); }
+    try { token = await transport.stepUp(request, proof); } catch (error) {
+      // Ask's step-up held back unsent (an advisor node, or its mode unread) is not a refused proof: the card says so.
+      if (error instanceof AskAdvisorError || error instanceof AskModeUnknownError) throw error;
+      throw new StepUpRefused(refusal(error, true)!);
+    }
   }
   try {
     return await transport.run(request, token);
