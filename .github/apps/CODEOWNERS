@@ -837,3 +837,4 @@
 /tests/test_accounts_cli_binary.py  @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_browser.py  @dreamference/nodes @dreamference/security
 /tests/enterprise_signin_driver.js  @dreamference/nodes @dreamference/security
+/tests/test_mac_platform_caps_parse.py            @dreamference/quality
