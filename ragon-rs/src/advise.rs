@@ -11,6 +11,7 @@ use std::path::Path;
 const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
 pub fn run_cli(args: &[String]) -> i32 {
+    let started = std::time::Instant::now();
     let mut env = ragon_advise::Env::from_process();
     // Air-gap `on` limits a consult to the paired local node. The level is read by the canonical
     // command reader (the thread's own policy, then the root session's, and the seal), exactly as
@@ -23,6 +24,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         None => false,
     };
     if consults {
+        env.set_time_limit(&crate::compaction::dreamference_settings(), started);
         bind_trusted_record(&mut env);
     }
     match args.first().map(String::as_str) {

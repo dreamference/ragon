@@ -1,6 +1,5 @@
 //! `ragon advise --hook <event>`: the gate, the packet, one bounded call, the answer as hook output.
-//! Every path ends in "no output, exit 0" when anything is wrong (fail-open): a consult may add
-//! advice, never an error and never a wait beyond the limit.
+//! A failed consult lets the turn continue. With the time limit enabled it also shows a notice.
 use crate::client::{self, CallError, Endpoint, Probe};
 use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
@@ -12,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+const TIME_LIMIT: Duration = Duration::from_secs(90);
+const NO_ANSWER: &str = "The advisor did not answer. Continuing without advice.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -54,6 +56,7 @@ pub struct Env {
     pub paired: bool,
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
+    deadline: Option<Instant>,
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
     pub probe_timeout: Duration,
@@ -73,6 +76,7 @@ impl Env {
             airgap: false,
             paired: false,
             wait: Duration::from_secs(180),
+            deadline: None,
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
@@ -108,24 +112,41 @@ impl Env {
         env
     }
 
+    /// Account for discovery and setup in the same budget as the network call.
+    pub fn set_time_limit(&mut self, settings: &toml::Table, started: Instant) {
+        let enabled = settings.get("features").and_then(|f| f.get("advisor_time_limit")).and_then(toml::Value::as_bool) == Some(true);
+        self.deadline = enabled.then(|| started + self.wait.min(TIME_LIMIT));
+    }
+
+    fn wait_limit(&self) -> Duration {
+        if self.deadline.is_some() { self.wait.min(TIME_LIMIT) } else { self.wait }
+    }
+
     /// The hook's `timeout_sec`: the wait limit plus the probe and the slack of ADV-T1.
     pub fn hook_timeout_secs(&self) -> u64 {
-        self.wait.as_secs() + 30
+        self.wait_limit().as_secs() + 30
     }
 }
 
 /// How a consult ended when it gave no answer.
+#[derive(Debug)]
 struct Ended {
     outcome: &'static str,
     reason: String,
+    user_skipped: bool,
+}
+
+impl Ended {
+    fn notice(&self, env: &Env) -> Option<&'static str> {
+        (env.deadline.is_some() && !self.user_skipped).then_some(NO_ANSWER)
+    }
 }
 
 fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
-    Ended { outcome, reason: reason.into() }
+    Ended { outcome, reason: reason.into(), user_skipped: false }
 }
 
-/// The probe, then one worker thread that waits its turn, calls and validates (one retry on an
-/// invalid answer); this thread watches the deadline and the skip file.
+/// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
 fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
@@ -136,62 +157,87 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
     }
-    let model = match client::probe(&endpoint, env.probe_timeout) {
-        Probe::Ready(model) => model,
-        Probe::NotReady(state) => return Err(ended("skipped", format!("advisor model not ready ({state})"))),
-        Probe::Down(why) => return Err(ended("skipped", format!("advisor not answering the probe: {why}"))),
+    let probe_model = |endpoint: &Endpoint, timeout| match client::probe(endpoint, timeout) {
+        Probe::Ready(model) => Ok(model),
+        Probe::NotReady(state) => Err(ended("skipped", format!("advisor model not ready ({state})"))),
+        Probe::Down(why) => Err(ended("skipped", format!("advisor not answering the probe: {why}"))),
+    };
+    // Without the switch the completion budget starts after the probe.
+    let limit = env.deadline;
+    let probe_timeout = env.probe_timeout;
+    let model = if limit.is_none() { Some(probe_model(&endpoint, probe_timeout)?) } else { None };
+    let deadline = limit.unwrap_or_else(|| Instant::now() + env.wait);
+    let remaining = move || match limit {
+        Some(end) => end.checked_duration_since(Instant::now()).filter(|t| !t.is_zero()).map(Some)
+            .ok_or_else(|| ended("timeout", "advisor wait limit reached")),
+        None => Ok(None),
     };
     let _ = std::fs::remove_file(&env.skip_file);
-    let deadline = Instant::now() + env.wait;
     let (tx, rx) = mpsc::channel();
-    let (system_owned, user_owned, queue_wait) = (system.to_string(), user.to_string(), env.queue_wait);
-    std::thread::spawn(move || {
+    let (system_owned, mut user_text, queue_wait) = (system.to_string(), user.to_string(), env.queue_wait);
+    let work = move || {
+        let model = match model {
+            Some(model) => model,
+            None => probe_model(&endpoint, probe_timeout.min(remaining()?.unwrap_or(probe_timeout)))?,
+        };
         let poll = (queue_wait / 10).clamp(Duration::from_millis(10), Duration::from_secs(1));
         let queue_deadline = Instant::now() + queue_wait;
-        let mut user_text = user_owned;
-        let mut last_raw = String::new();
-        for attempt in 0..2 {
-            let content = loop {
-                match client::complete(&endpoint, &model, &system_owned, &user_text, 700) {
-                    Ok(content) => break content,
-                    Err(CallError::Busy) if Instant::now() < queue_deadline => std::thread::sleep(poll),
-                    Err(CallError::Busy) => {
-                        let _ = tx.send(Err(ended("skipped", "advisor busy: queue wait limit reached")));
-                        return;
-                    }
-                    Err(CallError::Failed(why)) => {
-                        let _ = tx.send(Err(ended("error", format!("engine error: {why}"))));
-                        return;
-                    }
+        let mut retry = false;
+        loop {
+            let content = match client::complete_with_timeout(&endpoint, &model, &system_owned, &user_text, 700, remaining()?) {
+                Ok(content) => content,
+                Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
+                Err(CallError::Busy) if Instant::now() < queue_deadline => {
+                    std::thread::sleep(poll);
+                    continue;
                 }
+                Err(CallError::Busy) => return Err(ended("skipped", "advisor busy: queue wait limit reached")),
+                Err(CallError::Failed(why)) => return Err(ended("error", format!("engine error: {why}"))),
             };
             match schema::parse(&content) {
-                Ok(answer) => {
-                    let _ = tx.send(Ok(answer));
-                    return;
-                }
+                Ok(answer) => return Ok(answer),
+                Err(_) if retry => return Err(ended("invalid", format!("invalid answer after one retry: {content}"))),
                 Err(why) => {
-                    last_raw = content;
-                    if attempt == 0 {
-                        user_text.push_str(&format!("\n\nYour last answer was invalid ({why}). Reply with the JSON object only."));
-                    }
+                    user_text.push_str(&format!("\n\nYour last answer was invalid ({why}). Reply with the JSON object only."));
+                    retry = true;
                 }
             }
         }
-        let _ = tx.send(Err(ended("invalid", format!("invalid answer after one retry: {last_raw}"))));
-    });
+    };
+    std::thread::spawn(move || { let _ = tx.send(work()); });
+    wait_for_answer(deadline, env, Instant::now, |wait| rx.recv_timeout(wait))
+}
+
+fn wait_for_answer(
+    deadline: Instant,
+    env: &Env,
+    now: impl Fn() -> Instant,
+    mut receive: impl FnMut(Duration) -> Result<Result<Answer, Ended>, mpsc::RecvTimeoutError>,
+) -> Result<Answer, Ended> {
+    let timeout = || ended("timeout", format!("no answer within the wait limit of {} s", env.wait_limit().as_secs()));
     loop {
-        match rx.recv_timeout(Duration::from_millis(25)) {
+        let poll = Duration::from_millis(25);
+        let wait = if env.deadline.is_some() {
+            let left = deadline.saturating_duration_since(now());
+            if left.is_zero() {
+                return Err(timeout());
+            }
+            poll.min(left)
+        } else {
+            poll
+        };
+        match receive(wait) {
+            Ok(_) if env.deadline.is_some() && now() >= deadline => return Err(timeout()),
             Ok(result) => return result,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ended("error", "consult worker ended without an answer")),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if env.skip_file.exists() {
             let _ = std::fs::remove_file(&env.skip_file);
-            return Err(ended("skipped", "skipped by the user"));
+            return Err(Ended { user_skipped: true, ..ended("skipped", "skipped by the user") });
         }
-        if Instant::now() >= deadline {
-            return Err(ended("timeout", format!("no answer within the wait limit of {} s", env.wait.as_secs())));
+        if now() >= deadline {
+            return Err(timeout());
         }
     }
 }
@@ -240,8 +286,10 @@ fn framed(advice: &str) -> String {
 /// Answers a hook. `input` is the JSON Codex writes to stdin; `ledger` renders the compaction ledger
 /// for the rollout text and the working directory. Returns the hook's stdout, or `None`.
 pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
-    // No node, or the user turned it off: nothing is read, nothing is spawned (ADV-N2).
-    env.url.as_ref()?;
+    // With no switch and no node, keep the silent fast path (ADV-N2).
+    if env.deadline.is_none() {
+        env.url.as_ref()?;
+    }
     if env.level == Level::Off || (env.level == Level::Verdict && event == Event::PostToolUse) {
         return None;
     }
@@ -320,10 +368,10 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     state.diff_hash = fnv(&current_diff);
     let key = if let Consult::Stuck { key, .. } = &consult_kind { Some(key.clone()) } else { None };
     let output = match result {
-        Err(Ended { outcome, reason }) => {
-            store.log(&session, kind, outcome, &reason);
-            store.record_call(&session, kind, round, outcome, millis);
-            None
+        Err(failure) => {
+            store.log(&session, kind, failure.outcome, &failure.reason);
+            store.record_call(&session, kind, round, failure.outcome, millis);
+            failure.notice(env).map(|message| json!({"systemMessage": message}).to_string())
         }
         Ok(mut answer) => {
             related(&mut answer, &items, &current_diff);
@@ -377,10 +425,41 @@ pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
             store.record_call("manual", "manual", 1, "answered", millis);
             Ok(answer.render())
         }
-        Err(Ended { outcome, reason }) => {
-            store.log("manual", "manual", outcome, &reason);
-            store.record_call("manual", "manual", 1, outcome, millis);
-            Err(reason)
+        Err(failure) => {
+            store.log("manual", "manual", failure.outcome, &failure.reason);
+            store.record_call("manual", "manual", 1, failure.outcome, millis);
+            Err(failure.notice(env).map(str::to_owned).unwrap_or(failure.reason))
+        }
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn advisor_time_limit_shares_ninety_seconds_and_rejects_late_answers() {
+        let start = Instant::now();
+        let mut env = Env::new(Path::new("."));
+        env.skip_file = env.home.join("unused-test-skip-file");
+        env.wait = Duration::from_secs(1200);
+        env.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), start);
+        let deadline = env.deadline.unwrap();
+        // Discovery and the probe have already spent part of a virtual second.
+        // Leave a non-integral number of poll intervals, so oversleep is observable.
+        for reply_at_deadline in [false, true] {
+            let time = Cell::new(start + Duration::from_millis(413));
+            let result = wait_for_answer(deadline, &env, || time.get(), |wait| {
+                time.set(time.get() + wait);
+                if reply_at_deadline && time.get() >= start + Duration::from_secs(90) {
+                    Ok(Ok(schema::parse(crate::stub::ACCEPT).unwrap()))
+                } else {
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                }
+            });
+            assert_eq!(result.unwrap_err().outcome, "timeout");
+            assert_eq!(time.get() - start, Duration::from_secs(90));
         }
     }
 }
