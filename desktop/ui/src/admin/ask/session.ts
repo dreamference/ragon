@@ -316,6 +316,21 @@ export class AskSession {
     if (any) this.changed();
   }
 
+  /**
+   * The node is an advisor: every proposal still open is discarded, so no later question names its review
+   * (`pendingReview`) and nothing can confirm it.
+   */
+  discardOpen(): void {
+    let any = false;
+    for (const turn of this.turns) {
+      if (turn.proposal === "open") {
+        turn.proposal = "discarded";
+        any = true;
+      }
+    }
+    if (any) this.changed();
+  }
+
   setProposal(id: number, state: Exclude<ProposalState, "open">, outcome?: string): void {
     const turn = this.turns.find(item => item.id === id);
     if (!turn || turn.proposal === undefined || turn.proposal === "done") return;
