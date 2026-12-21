@@ -582,18 +582,22 @@ class AdminChatActions:
             return cls._refused("That Telegram user is not paired.")
         remaining = [uid for uid in users if uid != user_id]
         if accounts:
-            try:
-                unbound = cls._unbind(cdir, "telegram", str(user_id))
-            except (OSError, ValueError):
-                return cls._bindings_busy()
-            if not unbound:
-                return cls._refused("That Telegram user is not paired.")
-            return cls._removed_ok(user_id, len(remaining))
+            return cls._remove_bound_telegram(cdir, user_id, len(remaining))
         payload: dict[str, Any] = {"consented": loaded["consented"], "users": remaining}
         if loaded["inline"]:
             payload["token"] = loaded["token"]
         cls._write_private(cdir / "telegram.json", json.dumps(payload, indent=2) + "\n")
         return cls._removed_ok(user_id, len(remaining))
+
+    @classmethod
+    def _remove_bound_telegram(cls, cdir: Path, user_id: int, remaining: int) -> dict[str, Any]:
+        try:
+            unbound = cls._unbind(cdir, "telegram", str(user_id))
+        except (OSError, ValueError):
+            return cls._bindings_busy()
+        if not unbound:
+            return cls._refused("That Telegram user is not paired.")
+        return cls._removed_ok(user_id, remaining)
 
     @staticmethod
     def _removed_ok(user_id: int, remaining: int) -> dict[str, Any]:
