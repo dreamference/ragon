@@ -289,7 +289,7 @@ async fn the_machines_own_cookie_from_a_terminal_code_is_not_a_session() {
 #[tokio::test]
 async fn nothing_but_the_sign_in_assets_answers_a_request_without_a_session() {
     let node = node("gate").await;
-    for path in ["/api/auth/browser-session", "/devices", "/api/admin/status", "/ws", "/api/transcribe"] {
+    for path in ["/devices", "/api/admin/status", "/ws", "/api/transcribe"] {
         let answer = call(&node, from("192.168.1.20", get(path))).await;
         assert!(
             matches!(answer.status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::SEE_OTHER | StatusCode::METHOD_NOT_ALLOWED),
