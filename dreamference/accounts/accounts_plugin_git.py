@@ -13,6 +13,7 @@ from typing import Any, Final
 
 GIT_PREFIX: Final[str] = "/ragon/v1/plugins.git"
 GIT_TIMEOUT_S: Final[float] = 30.0
+GIT_CONFIG_TRUE: Final[bytes] = b"true"
 BUNDLE_MEMBER_CAP: Final[int] = 4096
 BUNDLE_BYTES_CAP: Final[int] = 64 * 1024 * 1024
 LOOSE_DIR_LEN: Final[int] = 2
@@ -152,15 +153,24 @@ class AccountsPluginGit:
     @classmethod
     def _stage_executable_modes(cls, worktree: Path, executables: list[Path]) -> None:
         """Restore executable bits for bundle files that Git added to the index."""
-        executable_paths = {
-            os.fsencode(path.relative_to(worktree).as_posix()) for path in executables
-        }
+        ignore_case = (
+            cls._run_git(
+                ["config", "--type=bool", "--default=false", "--get", "core.ignorecase"], worktree
+            ).strip()
+            == GIT_CONFIG_TRUE
+        )
+        executable_paths = {path.relative_to(worktree).as_posix() for path in executables}
+        if ignore_case:
+            executable_paths = {path.casefold() for path in executable_paths}
         staged = cls._run_git(["ls-files", "--stage", "-z"], worktree)
         paths = []
         # Git can omit files under nested metadata even when add uses -f.
         for entry in staged.split(b"\0")[:-1]:
             metadata, path = entry.split(b"\t", 1)
-            if metadata.startswith((b"100644 ", b"100755 ")) and path in executable_paths:
+            name = os.fsdecode(path)
+            if ignore_case:
+                name = name.casefold()
+            if metadata.startswith((b"100644 ", b"100755 ")) and name in executable_paths:
                 paths.append(path + b"\0")
         if paths:
             cls._run_git(
