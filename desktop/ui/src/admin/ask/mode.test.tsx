@@ -104,7 +104,8 @@ describe("Ask's mode through the Admin shell", () => {
       const catalogue = fleet.transport.catalogue.bind(fleet.transport);
       vi.spyOn(fleet.transport, "catalogue").mockImplementation(nodeId => [
         ...catalogue(nodeId),
-        { id: "node.user.list", area: "accounts", label: "Accounts", risk: "read", inputs: {} },
+        { id: "node.user.list", area: "accounts", label: "Accounts", risk: "read", inputs: {},
+          effect: () => "Read accounts", command: () => "" },
       ]);
       const read = fleet.transport.read.bind(fleet.transport);
       vi.spyOn(fleet.transport, "read").mockImplementation(async (nodeId, action, inputs) => {
