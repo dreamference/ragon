@@ -34,6 +34,10 @@ The install checks the Mac first: the chip (0.9.10 supports the Apple M5 Max and
 - the node service: the LaunchDaemon `ai.dreamference.ragon-node`, run as `_ragon` and started at every boot, so the node comes back by itself after a restart. With FileVault on, it waits until someone unlocks the disk.
 - the node's id, written once in `/Library/Application Support/Ragon/.config/dreamference/node-id` and kept when you install again, so the node announces itself on your local network; `--no-advertise` leaves it out and the node unannounced.
 
+The node pairing preview is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml`. The installer uses Python 3.11 or newer on your PATH to read this setting. On an interactive Mac node install, it can ask to start macOS Remote Login (SSH) using the Mac's existing account permissions.
+
+If you enabled Remote Login through the installer, run `bash install.sh --role node --undo-remote-login` from the Mac's local terminal to restore it to off. You can also use **System Settings > General > Sharing > Remote Login**, including when macOS denies the installer permission to change the setting.
+
 ## On your local network
 
 Once the node runs, the model listens on port 8000 on your local network, not only on the Mac itself, and the node announces itself there with Bonjour: `ragon` on your other computers finds it with no setup, or you name it as `http://<mac-name>.local:8000`. The node keeps checking its own model on the Mac itself.
