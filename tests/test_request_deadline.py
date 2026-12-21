@@ -3,6 +3,7 @@
 import socket
 import threading
 import time
+import types
 from collections.abc import Iterator
 
 import pytest
@@ -89,6 +90,50 @@ def test_shut_ignores_an_already_closed_socket() -> None:
     a.close()
     RequestDeadline._shut(a)
     b.close()
+
+
+def test_retarget_makes_a_windows_expiry_close_the_wrapper(monkeypatch) -> None:
+    monkeypatch.setattr(request_deadline, "os", types.SimpleNamespace(name="nt"))
+    a, b = socket.socketpair()
+    with RequestDeadline(0.05) as deadline:
+        deadline.attach(a)
+        wrapper = socket.socket(fileno=a.detach())  # what TLS wrapping does to the raw socket
+        deadline.retarget(a, wrapper)
+        assert deadline.expired.wait(5)
+        assert b.recv(10) == b""
+    assert wrapper.fileno() == -1
+    b.close()
+
+
+def test_retarget_after_expiry_shuts_the_wrapper_at_once(monkeypatch) -> None:
+    monkeypatch.setattr(request_deadline, "os", types.SimpleNamespace(name="nt"))
+    a, b = socket.socketpair()
+    with RequestDeadline(0.01) as deadline:
+        deadline.attach(a)
+        deadline.expired.wait(5)
+        wrapper = socket.socket(fileno=a.detach())
+        deadline.retarget(a, wrapper)
+        assert wrapper.fileno() == -1
+        assert b.recv(10) == b""
+    b.close()
+
+
+def test_connect_retargets_to_the_socket_that_replaced_the_raw_one(server, monkeypatch) -> None:
+    port, _ = server
+    conn = _pool(port)._new_conn()
+    wrappers: list[socket.socket] = []
+    original = urllib3.connection.HTTPConnection.connect
+
+    def wrapping_connect(self) -> None:
+        original(self)
+        self.sock = socket.socket(fileno=self.sock.dup().detach())
+        wrappers.append(self.sock)
+
+    monkeypatch.setattr(urllib3.connection.HTTPConnection, "connect", wrapping_connect)
+    with RequestDeadline(30) as deadline:
+        conn.connect()
+        assert deadline._targets == wrappers
+    conn.close()
 
 
 def test_new_conn_registers_with_the_thread_deadline(server) -> None:
