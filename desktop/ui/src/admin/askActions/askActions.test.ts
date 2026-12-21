@@ -18,6 +18,9 @@ import type {
   Result,
   StepUpRequired,
 } from "../transport";
+
+// The acting paths stay covered: these tests run with the app's Ask action switch on (askSwitch.test.ts has it off).
+vi.mock("../askSwitch", () => ({ ASK_ACTIONS_IN_APP: true, ASK_IN_APP: true }));
 import { AskConfirm } from "./AskConfirm";
 import {
   askReady,

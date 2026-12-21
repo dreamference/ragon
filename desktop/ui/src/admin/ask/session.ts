@@ -154,6 +154,8 @@ export interface Turn {
   withheld?: boolean;
   cut?: boolean;
   proposal?: ProposalState;
+  /** Its confirmation was submitted and has not answered yet. */
+  submitting?: boolean;
   outcome?: string;
   /** Where the question was asked: a proposal is valid only for this area and node. */
   area: string;
@@ -329,6 +331,18 @@ export class AskSession {
       }
     }
     if (any) this.changed();
+  }
+
+  /** The confirmation of a turn's card is on its way to the node (or came back unsent): its outcome is not known here. */
+  setSubmitting(id: number, submitting: boolean): void {
+    const turn = this.turns.find(item => item.id === id);
+    if (turn) turn.submitting = submitting;
+  }
+
+  /** The card still waiting for the administrator: open, and nothing of it submitted. */
+  waitingCard(): AskProposal | undefined {
+    const turn = this.turns.find(item => item.proposal === "open" && !item.submitting);
+    return turn && this.openProposal(turn.id);
   }
 
   setProposal(id: number, state: Exclude<ProposalState, "open">, outcome?: string): void {

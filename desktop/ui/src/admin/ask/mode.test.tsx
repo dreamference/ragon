@@ -11,6 +11,9 @@ import { mockPrimary, type AdminTransport, type AskMode, type Session } from "..
 import { actingOnly, AskAdvisorError, AskModeUnknownError } from "./connect";
 import type { AskActionPort, AskPorts, AskProposal } from "./port";
 
+// The acting paths stay covered: these tests run with the app's Ask action switch on (askSwitch.test.ts has it off).
+vi.mock("../askSwitch", () => ({ ASK_ACTIONS_IN_APP: true, ASK_IN_APP: true }));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "mode-account", role: "admin", apiKey: false };
@@ -107,7 +110,8 @@ describe("Ask's mode through the Admin shell", () => {
       await act(async () => { fleet.restart("advisor"); });
       await settle();
       expect(box.find('[data-testid="ask-review"]')).toBeNull();
-      expect(box.find('[data-testid="ask-review-dropped"]')?.textContent).toContain("make the change on its page");
+      expect(box.find('[data-testid="ask-review-dropped"]')?.textContent).toBe(
+        "The change was not applied: Ask does not apply changes from the app. To make the change yourself, open its page.");
       // A newer question after the drop ends the old proposal: still nothing goes out for the dropped card.
       await box.question("Invite a user.");
       expect(box.find('[data-testid="ask-review"]')).toBeNull();

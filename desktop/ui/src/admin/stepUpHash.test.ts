@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { StepUpRefused, submit } from "./ActionForm";
 import { connectAdmin, webAdminMessage } from "./production";
 
+// The acting paths stay covered: these tests run with the app's Ask action switch on (askSwitch.test.ts has it off).
+vi.mock("./askSwitch", () => ({ ASK_ACTIONS_IN_APP: true, ASK_IN_APP: true }));
+
 // The node hashes its own serialization of the inputs: sorted keys, every omitted boolean false,
 // non-ASCII unescaped (`hash_of` in ragon-rs/web/tests/admin.rs, `canonical_inputs` in rest.rs).
 const WIRE = '{"noForge":false,"noWeb":true}';

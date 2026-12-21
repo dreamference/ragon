@@ -310,9 +310,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     let active = true;
     setConnectedAdmin(previous => previous?.principal === principal
       ? { ...previous, attempt: connectAttempt, transport: undefined } : undefined);
-    const send = HOST === "electron" ? bridge.adminMessage : webAdminMessage;
-    void connectAdmin(send, adminAccounts === true)
-      .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(send, transport), lastSuccess: Date.now() }); })
+    // The host's send goes to connectAdmin alone: its gate is then on every Admin message, Ask's included.
+    void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
+      .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(transport), lastSuccess: Date.now() }); })
       .catch(() => {
         if (active) setConnectedAdmin(previous => ({
           principal, attempt: connectAttempt, transport: null,
