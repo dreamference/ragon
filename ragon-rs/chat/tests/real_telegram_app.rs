@@ -14,7 +14,8 @@ mod real;
 
 use ragon_chat::bindings::Binding;
 use ragon_chat::bindings::Bindings;
-use ragon_web_server::telegram_app;
+use ragon_chat::agent::AgentHandle;
+use ragon_chat::agent::WebTarget;
 use real::Fixture;
 use real::enabled;
 use real::fixture_with;
@@ -151,8 +152,17 @@ async fn a_first_launch_waits_for_the_bots_approval_and_then_gets_one_device_cre
     let other = poll(init_data(TOKEN, 42, now() + 1)).await;
     assert_eq!(other.status, 403, "{}", other.body);
 
-    // The bot's Approve callback.
-    assert!(telegram_app::approve_pending_pair(&fx.state, &pending, now()).unwrap(), "the request was not pending");
+    // The bot's Approve callback: the bridge's authenticated call to the web route (what the hub's
+    // `launch_pair_decide` sends), not the storage helper. A made-up key is refused and leaves the
+    // request pending; the bound account's key approves it.
+    let (forged, commands) = AgentHandle::channel();
+    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: fx.state.clone(), ragon: None, key: Some("sk-ragon-not-a-key".into()) }, commands, events));
+    assert!(forged.web("/api/telegram/pending-pairs/approve", Some(json!({ "id": pending }))).await.is_err(), "a made-up key approved the pairing");
+    assert_eq!(json_of(&poll(good.clone()).await)["status"], "pending", "the request left pending without a valid approval");
+    let bridge = fx.link("alice");
+    let answer = bridge.web("/api/telegram/pending-pairs/approve", Some(json!({ "id": pending }))).await;
+    assert!(answer.is_ok(), "the bridge's approval was refused: {answer:?}");
     let approved = poll(good.clone()).await;
     assert_eq!(json_of(&approved)["status"], "approved", "{}", approved.body);
     let cookie = approved

@@ -32,7 +32,7 @@ fn now_ms() -> u64 {
 
 /// Starts the bridge in `fx`'s directory with `key` as its account binding, and a signal-cli that
 /// receives one message from the owner.
-fn start_bridge(fx: &Fixture, key: &str) -> (PathBuf, tokio::task::JoinHandle<()>) {
+fn start_bridge(fx: &Fixture, key: &str) -> (PathBuf, tokio::task::JoinHandle<Result<(), String>>) {
     let dir = fx.dir.join("signal");
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -66,7 +66,7 @@ fn start_bridge(fx: &Fixture, key: &str) -> (PathBuf, tokio::task::JoinHandle<()
     let daemon = {
         let (state, runtime) = (state.clone(), dir.join("run"));
         tokio::spawn(async move {
-            let _ = ragon_signal::serve::serve(&state, Some(&runtime)).await;
+            ragon_signal::serve::serve(&state, Some(&runtime)).await.map_err(|err| format!("{err:?}"))
         })
     };
     (log, daemon)
@@ -129,6 +129,17 @@ async fn a_made_up_binding_key_gets_the_owner_no_turn() {
     let (log, daemon) = start_bridge(&fx, "sk-ragon-not-a-key");
     let heard = tokio::time::timeout(Duration::from_secs(12), fx.frames.recv()).await;
     assert!(heard.is_err(), "the app-server heard {:?} from a bridge with a made-up key", heard.ok().flatten().map(|(f, _)| f["method"].clone()));
-    assert!(!std::fs::read_to_string(&log).unwrap_or_default().contains("The answer is"), "an answer went out");
+    // Evidence that the bridge ran and was refused, not that it died or never saw the message: the
+    // daemon is still serving, signal-cli received its requests (so the owner's message was
+    // handled), and the same web server answers a made-up key with its 403 refusal.
+    assert!(!daemon.is_finished(), "the bridge daemon exited before it processed the message: {:?}", daemon.await);
+    let log_text = std::fs::read_to_string(&log).expect("signal-cli never received a request: the bridge did not run");
+    assert!(!log_text.trim().is_empty(), "signal-cli received nothing from the bridge");
+    assert!(!log_text.contains("The answer is"), "an answer went out");
+    let (forged, commands) = ragon_chat::agent::AgentHandle::channel();
+    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(ragon_chat::agent::run_link(ragon_chat::agent::WebTarget { state: fx.state.clone(), ragon: None, key: Some("sk-ragon-not-a-key".into()) }, commands, events));
+    let refused = forged.web_request("GET", "/api/chat/settings", None).await;
+    assert!(refused.is_err(), "the web server accepted the made-up key: {refused:?}");
     daemon.abort();
 }
