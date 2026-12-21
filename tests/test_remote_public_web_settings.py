@@ -1,6 +1,7 @@
 """The public page's settings file: read refusals, the restart permission and the atomic write."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,11 @@ from dreamference.remote.remote_public_web_settings import MAX_BYTES, PublicWebS
 NAME = "node.example.org"
 
 POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="needs POSIX file modes, links or flock")
+
+REQUIRES_RESTART_PERMIT = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the public listener cannot start on Windows without a POSIX restart permit",
+)
 
 
 def _settings(tmp_path: Path) -> PublicWebSettings:
@@ -27,6 +33,7 @@ def test_no_file_means_the_page_is_off(tmp_path):
     assert _settings(tmp_path).read() is None
 
 
+@REQUIRES_RESTART_PERMIT
 def test_write_then_read_round_trips_with_a_private_file_and_a_grant(tmp_path):
     settings = _settings(tmp_path)
     settings.write(NAME, staging=True)
@@ -36,6 +43,7 @@ def test_write_then_read_round_trips_with_a_private_file_and_a_grant(tmp_path):
     assert not [p for p in settings.path.parent.iterdir() if p.name.startswith(".web-public-")]
 
 
+@REQUIRES_RESTART_PERMIT
 def test_a_disabled_write_turns_the_page_off_and_clears_the_grant(tmp_path):
     settings = _settings(tmp_path)
     settings.write(NAME, staging=False)
@@ -52,6 +60,7 @@ def test_a_name_that_is_not_a_host_name_is_refused_before_any_file_exists(tmp_pa
     assert not settings.path.parent.exists()
 
 
+@REQUIRES_RESTART_PERMIT
 def test_a_spent_grant_means_off_until_the_next_enable(tmp_path):
     settings = _settings(tmp_path)
     settings.write(NAME, staging=False)
