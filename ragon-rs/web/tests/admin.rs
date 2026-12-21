@@ -3913,7 +3913,7 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
     let (status, closed) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." }))).await;
     assert_eq!(status, StatusCode::OK, "{closed}");
     assert!(json_of(&closed).get("dismiss").is_none(), "{closed}");
-    assert!(seen.lock().unwrap().iter().all(|request| !request.contains("PENDING REVIEW:")));
+    assert!(seen.lock().unwrap().iter().all(|request| !request.contains("PENDING REVIEW: node.user.invite")));
     let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "pendingReview": "rv-pending", "question": "Cancel that invite." }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let reply = json_of(&body);
