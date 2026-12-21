@@ -55,9 +55,11 @@ def test_an_admin_can_recover_a_damaged_switch_file(tmp_path):
 def test_a_damaged_registry_is_never_overwritten_by_a_write(tmp_path, raw):
     registry = SiteRegistry(tmp_path)
     registry.path.write_text(raw)
-    with pytest.raises(AccountsError):
+    damaged = "The stored state is damaged; nothing was changed."
+    with pytest.raises(AccountsError, match=damaged):
         registry.set_primary("acct", "node-1")
-    with pytest.raises(AccountsError):
+    assert registry.path.read_text() == raw
+    with pytest.raises(AccountsError, match=damaged):
         registry.join("acct", "node-2", "site", over_overlay=True)
     assert registry.path.read_text() == raw
 
