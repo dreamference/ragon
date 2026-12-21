@@ -17,6 +17,7 @@ import type { TurnError } from "./protocol/v2/TurnError";
 import type { TurnPlanStep } from "./protocol/v2/TurnPlanStep";
 import type { TurnStatus } from "./protocol/v2/TurnStatus";
 
+import type { AdvisorProgress } from "./rpc";
 import { isAskThread } from "./ask";
 import { turnErrorText } from "./composer";
 import { isContextText, withoutContext } from "./projects";
@@ -36,7 +37,17 @@ export interface TurnView {
   checklist?: Checklist | null;
   /** Each MCP tool call's progress messages, by item id (`item/mcpToolCall/progress`, DESKTOP §16 B11). */
   progress?: Record<string, string[]>;
+  advisor?: AdvisorEntry[];
+  advisorInterrupted?: boolean;
 }
+
+export interface AdvisorEntry {
+  id: string;
+  text: string;
+  complete: boolean;
+}
+
+const ADVISOR_FINDING = "Advisor finding about your task. Check it against the code; you may reject it.\n";
 
 /** The agent's to-do list for a turn: its steps with their status, and why it changed, if it said. */
 export interface Checklist {
@@ -120,6 +131,8 @@ export type Action =
   | { type: "reread"; thread: Thread }
   | { type: "select"; threadId: string | null }
   | { type: "notification"; notification: ServerNotification }
+  | { type: "advisorProgress"; progress: AdvisorProgress }
+  | { type: "advisorInterrupted"; threadId: string; turnId: string; interrupted: boolean }
   | { type: "serverRequest"; request: ServerRequest }
   | { type: "answered"; id: RequestId }
   | { type: "archived"; threadId: string }
@@ -171,7 +184,14 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
       const longer = streamed?.type === "agentMessage" && item.type === "agentMessage" && streamed.text.length > item.text.length;
       return longer ? streamed : item;
     });
-    return { ...turn, items: [...items, ...before.items.filter((item) => !listed.has(item.id))], diff: turn.diff ?? before.diff, checklist: turn.checklist ?? before.checklist ?? null };
+    return {
+      ...turn,
+      items: [...items, ...before.items.filter((item) => !listed.has(item.id))],
+      diff: turn.diff ?? before.diff,
+      checklist: turn.checklist ?? before.checklist ?? null,
+      advisor: before.advisor?.filter((entry) => entry.complete || turn.status === "inProgress"),
+      advisorInterrupted: before.advisorInterrupted,
+    };
   });
   const inSnapshot = new Set(snapshot.map((turn) => turn.id));
   return [...merged, ...known.filter((turn) => turn.status === "inProgress" && !inSnapshot.has(turn.id))];
@@ -272,6 +292,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
           error: turn.error,
           at: turn.completedAt ?? Math.floor(Date.now() / 1000),
           durationMs: turn.durationMs ?? existing.durationMs ?? null,
+          advisor: existing.advisor?.filter((entry) => entry.complete),
           // ragon's completion lists only some of the turn's items (the answer); every item streamed
           // during the turn stays, each one the completion names is updated in place, new ones last.
           items: turn.items.reduce((items, item) => upsertItem({ ...existing, items }, item).items, existing.items),
@@ -362,6 +383,16 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "error":
       return onError(state, notification.params);
     case "hook/completed": {
+      const { threadId, turnId, run } = notification.params;
+      const answer = run.entries.find((entry) => (entry.kind === "context" || entry.kind === "feedback") && entry.text.startsWith(ADVISOR_FINDING));
+      if (turnId && (answer || run.statusMessage?.startsWith("Advisor on "))) {
+        state = withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
+          const advisor = turn.advisor?.filter((entry) => entry.id !== run.id) ?? [];
+          const text = answer?.text.slice(ADVISOR_FINDING.length).trim();
+          if (text && !turn.advisorInterrupted) advisor.push({ id: run.id, text, complete: true });
+          return { ...turn, advisor };
+        }) : view);
+      }
       // A hook's warning or error is said to the user (a snapshot hook that could not keep the
       // folder's Undo is the case that matters: a change then has no way back). Stop, feedback and
       // context entries are for the model, not the window.
@@ -506,6 +537,20 @@ export function reduce(state: WorkState, action: Action): WorkState {
       return { ...state, selected: action.threadId };
     case "notification":
       return onNotification(state, action.notification);
+    case "advisorProgress": {
+      const { threadId, turnId, runId, text } = action.progress;
+      return withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
+        if (turn.advisorInterrupted || turn.advisor?.some((entry) => entry.id === runId && entry.complete)) return turn;
+        const advisor = turn.advisor?.filter((entry) => entry.id !== runId) ?? [];
+        return { ...turn, advisor: [...advisor, { id: runId, text, complete: false }] };
+      }) : view);
+    }
+    case "advisorInterrupted":
+      return withThread(state, action.threadId, (view) => view.activeTurnId === action.turnId ? withTurn(view, action.turnId, (turn) => ({
+        ...turn,
+        advisor: action.interrupted ? turn.advisor?.filter((entry) => entry.complete) : turn.advisor,
+        advisorInterrupted: action.interrupted,
+      })) : view);
     case "serverRequest":
       return {
         ...state,
