@@ -395,6 +395,35 @@
      "expect": "refused"
     },
     {
+     "from": "1",
+     "message": {
+      "id": 41,
+      "method": "thread/backgroundTerminals/clean",
+      "params": {
+       "threadId": "t1"
+      }
+     },
+     "expect": "send",
+     "send": {
+      "id": "1␟41",
+      "method": "thread/backgroundTerminals/clean",
+      "params": {
+       "threadId": "t1"
+      }
+     }
+    },
+    {
+     "from": "2",
+     "message": {
+      "id": 42,
+      "method": "thread/backgroundTerminals/clean",
+      "params": {
+       "threadId": "t1"
+      }
+     },
+     "expect": "refused"
+    },
+    {
      "from": "2",
      "message": {
       "id": 5,
