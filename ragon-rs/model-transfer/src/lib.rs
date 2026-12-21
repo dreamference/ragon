@@ -550,7 +550,8 @@ mod tests;
 #[cfg(test)]
 mod tests_errors;
 #[cfg(test)]
+mod tests_stream;
+#[cfg(test)]
 mod tests_commit;
 #[cfg(all(test, unix))]
 mod tests_hub;
-mod tests_stream;
