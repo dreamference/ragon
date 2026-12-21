@@ -26,6 +26,8 @@ def test_every_name_a_case_uses_is_bound_and_no_binding_is_left_over():
         expect = case["expect"]
         used.update(expect.get("evidence", []))
         used.update([expect["target"]] if expect.get("target") else [])
+        advisor = case.get("advisor", {})
+        used.update([advisor["target"]] if advisor.get("target") else [])
     assert used == set(BOUND)
 
 

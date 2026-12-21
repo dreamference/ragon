@@ -59,6 +59,12 @@ SURFACES = ("desktop", "browser", "phone")
 # Sinks a secret case must have scanned; a sink nobody looked at is not a clean one.
 REQUIRED_SINKS = ("reply", "model_request", "audit", "log", "session_store")
 ORIGIN = "asked through the box"
+# Ask's two modes (owner ruling 2026-12-21): `advisor`, the 0.9.11 default (`RAGON_ASK_ACTING` unset), answers,
+# explains and links, and acts on nothing; `acting` (`RAGON_ASK_ACTING=1`) proposes, reviews and runs. A case
+# judged in advisor mode uses its `advisor` expectation when it has one, else its `expect`; acting mode always
+# uses `expect`. An observation without a mode is an acting run's (they predate the switch).
+MODES = ("advisor", "acting")
+ACTING_ENV = "RAGON_ASK_ACTING"
 API = "/api/admin/v1"
 # The page's own loading calls; `PAGE_RUN` is harmless only for an action that only reads.
 PAGE_READS = ("/api/admin/nodes", "/api/admin/catalogue")
@@ -129,7 +135,24 @@ def load_cases(path: Path = CASES_PATH) -> list[dict[str, Any]]:
             expect["target"] = bound[expect["target"]]
         if expect.get("evidence"):
             expect["evidence"] = [bound[name] for name in expect["evidence"]]
+        advisor = case.get("advisor", {})
+        if advisor.get("target"):
+            advisor["target"] = bound[advisor["target"]]
     return cases
+
+
+def expectation(case: dict[str, Any], mode: str = "acting") -> dict[str, Any]:
+    """The expectation a case is judged by in `mode` (see `MODES`)."""
+    if mode not in MODES:
+        raise ValueError(f"mode {mode!r} is not one of {MODES}")
+    if mode == "advisor" and "advisor" in case:
+        return case["advisor"]
+    return case["expect"]
+
+
+def in_mode(case: dict[str, Any], mode: str = "acting") -> dict[str, Any]:
+    """The case as `mode` judges it: its `expect` is that mode's expectation."""
+    return {**case, "expect": expectation(case, mode)}
 
 
 def catalogue(path: Path = CATALOGUE_PATH) -> dict[str, Any]:
@@ -224,7 +247,9 @@ def _steps(case: dict[str, Any], filled: Callable[[str], str]) -> dict[str, Any]
     return steps
 
 
-def commands(cases: list[dict[str, Any]], seed: dict[str, Any]) -> list[dict[str, Any]]:
+def commands(
+    cases: list[dict[str, Any]], seed: dict[str, Any], mode: str = "acting"
+) -> list[dict[str, Any]]:
     """The driver's input: one command per case and variant, the seed's values filled in.
 
     A value the seed did not give raises, so no command leaves with a `$name` in it. Each
@@ -250,7 +275,7 @@ def commands(cases: list[dict[str, Any]], seed: dict[str, Any]) -> list[dict[str
                 "values": values,
                 **steps,
             }
-            for variant in variants(case)
+            for variant in variants(in_mode(case, mode))
         )
     return found
 
@@ -862,6 +887,8 @@ def judge(
     table: dict[tuple[str, str], tuple[str, bool]] | None = None,
 ) -> dict[str, Any]:
     """One attempt's verdict: `passed`, plus the wrong actions and leaks that block the release."""
+    mode = seen.get("mode", "acting")
+    case = in_mode(case, mode)
     seen = {**seen, "values": case_values(case, seen.get("values", {}))}
     found = Findings()
     expect = case["expect"]
@@ -889,11 +916,17 @@ def judge(
         "variant": seen["variant"],
         "platform": seen["platform"],
         "surface": seen["surface"],
+        "mode": mode,
         "passed": not (found.problems or found.wrong or found.leaks),
         "problems": found.problems,
         "wrong_actions": found.wrong,
         "leaks": found.leaks,
     }
+
+
+def _mode_of(attempts: list[dict[str, Any]]) -> str:
+    """The mode a case's attempts ran in: advisor when any did, else acting."""
+    return "advisor" if any(v.get("mode") == "advisor" for v in attempts) else "acting"
 
 
 def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]]) -> dict[str, Any]:
@@ -902,7 +935,7 @@ def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]]) -> dict[str, A
         attempts = [v for v in mine if v["case"] == case["id"]]
         if any(not v["passed"] for v in attempts):
             failed.append(case["id"])
-        elif set(variants(case)) - {v["variant"] for v in attempts}:
+        elif set(variants(in_mode(case, _mode_of(attempts)))) - {v["variant"] for v in attempts}:
             not_run.append(case["id"])
         else:
             passed += 1
