@@ -4,6 +4,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 
 import pytest
@@ -122,14 +123,20 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not i
 
 @needs_git
 def test_bare_repository_is_built_cached_and_pruned(tmp_path):
-    git = AccountsPluginGit(tmp_path / "cache")
+    cache = tmp_path / "cache"
+    git = AccountsPluginGit(cache)
     plugins = {"alpha": {"bundle": _tar([("plugin.json", b"{}")]), "category": None}}
+    legacy = cache / "one.git"
+    (legacy / "info").mkdir(parents=True)
+    (legacy / "HEAD").touch()
+    (legacy / "info" / "refs").touch()
     bare = git.ensure_bare_repo("one", plugins)
-    assert bare == tmp_path / "cache" / "one.git" and (bare / "info" / "refs").is_file()
+    assert bare == cache / "v2-one.git" and (bare / "info" / "refs").is_file()
+    assert not legacy.exists()
     assert git.ensure_bare_repo("one", plugins) == bare
     stale = bare
     other = git.ensure_bare_repo("two", plugins)
-    assert other.name == "two.git" and not stale.exists()
+    assert other.name == "v2-two.git" and not stale.exists()
     assert list((tmp_path / "cache").glob("tmp*")) == []
 
 
@@ -143,7 +150,8 @@ def test_read_object_serves_only_allowed_existing_files(tmp_path):
     assert content_type.startswith("text/plain") and head.startswith(b"ref: refs/heads/main")
     assert git.read_object("config", "d", plugins) is None
     assert git.read_object(LOOSE, "d", plugins) is None  # allowed name, no such object
-    bare = tmp_path / "cache" / "d.git"
+    bare = git.ensure_bare_repo("d", plugins)
+    assert bare is not None
     (bare / "packed-refs").unlink(missing_ok=True)
     (bare / "packed-refs").symlink_to(tmp_path / "outside")
     (tmp_path / "outside").write_text("secret")
@@ -196,7 +204,19 @@ def _cloned(tmp_path, members):
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 def test_an_executable_member_stays_executable(tmp_path):
     plugin = _cloned(tmp_path, {"bin/run.sh": (b"#!/bin/sh\n", 0o755), "a.txt": (b"x", 0o644)})
-    assert (plugin / "bin" / "run.sh").stat().st_mode & 0o111
+    files = subprocess.run(
+        ["git", "ls-files", "--stage"],
+        cwd=plugin,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert {name: mode for mode, _, _, name in map(str.split, files)} == {
+        "a.txt": "100644",
+        "bin/run.sh": "100755",
+    }
+    if sys.platform != "win32":
+        assert (plugin / "bin" / "run.sh").stat().st_mode & 0o111
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")

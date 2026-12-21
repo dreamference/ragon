@@ -88,9 +88,10 @@ class AccountsPluginGit:
         return False
 
     @classmethod
-    def _unpack_bundle_into(cls, bundle_bytes: bytes, dest: Path) -> None:
-        """Extract one verified plugin ``.tar.gz`` bundle into ``dest`` with strict bounds."""
+    def _unpack_bundle_into(cls, bundle_bytes: bytes, dest: Path) -> list[Path]:
+        """Extract a verified plugin bundle with strict bounds and return its executable paths."""
         dest.mkdir(parents=True, exist_ok=True)
+        executables: list[Path] = []
         seen = 0
         total = 0
         with tarfile.open(fileobj=io.BytesIO(bundle_bytes), mode="r:gz") as tar:
@@ -120,9 +121,11 @@ class AccountsPluginGit:
                 target.write_bytes(extracted.read())
                 if member.mode & EXEC_BITS:
                     target.chmod(target.stat().st_mode | EXEC_BITS)
+                    executables.append(target)
+        return executables
 
     @classmethod
-    def _run_git(cls, args: list[str], cwd: Path) -> None:
+    def _run_git(cls, args: list[str], cwd: Path, *, stdin: bytes | None = None) -> None:
         """Run one local ``git`` command with a clean, prompt-free environment."""
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -140,6 +143,7 @@ class AccountsPluginGit:
             ["git", *args],
             cwd=cwd,
             env=env,
+            input=stdin,
             check=True,
             capture_output=True,
             timeout=GIT_TIMEOUT_S,
@@ -160,7 +164,8 @@ class AccountsPluginGit:
         if not plugins or shutil.which("git") is None:
             return None
         self.cache_root.mkdir(parents=True, exist_ok=True)
-        target = self.cache_root / f"{snapshot_digest}.git"
+        # Older cached trees may have lost the executable modes from their bundles.
+        target = self.cache_root / f"v2-{snapshot_digest}.git"
         if (target / "HEAD").is_file() and (target / "info" / "refs").is_file():
             return target
 
@@ -169,9 +174,12 @@ class AccountsPluginGit:
             worktree = work_root / "tree"
             worktree.mkdir()
             mp_entries = []
+            executables: list[Path] = []
             for name in sorted(plugins):
                 entry = plugins[name]
-                self._unpack_bundle_into(entry["bundle"], worktree / "plugins" / name)
+                executables.extend(
+                    self._unpack_bundle_into(entry["bundle"], worktree / "plugins" / name)
+                )
                 mp_entries.append(
                     {
                         "name": name,
@@ -200,6 +208,15 @@ class AccountsPluginGit:
             )
             self._run_git(["init", "-q", "-b", "main"], worktree)
             self._run_git(["add", "-f", "."], worktree)
+            if executables:
+                # Windows working trees cannot convey POSIX execute bits to Git.
+                paths = b"".join(
+                    os.fsencode(path.relative_to(worktree).as_posix()) + b"\0"
+                    for path in executables
+                )
+                self._run_git(
+                    ["update-index", "--chmod=+x", "-z", "--stdin"], worktree, stdin=paths
+                )
             self._run_git(["commit", "-q", "-m", "Plugin mirror snapshot"], worktree)
             staged_bare = work_root / "bare.git"
             self._run_git(["clone", "--bare", "-q", str(worktree), str(staged_bare)], work_root)
