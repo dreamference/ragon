@@ -227,6 +227,9 @@ def test_local_image_requires_no_pull_and_must_exist(box):
     assert out.returncode != 0 and "pull=FAIL ctest=skip smoke=skip" in out.stdout
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="scripts/amd_linux_release_check.sh is a Linux bash script"
+)
 def test_default_image_is_the_registry_pinned_digest(box):
     env, ids, tmp = box
     registry = (
