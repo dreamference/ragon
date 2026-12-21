@@ -862,3 +862,4 @@
 /tests/test_mac_engine_stage_cli_pin.py        @dreamference/quality
 /tests/test_fit_embed_main.py                  @dreamference/quality
 /tests/test_cloud_store_write_failure_sync.py @dreamference/models @dreamference/nodes
+/tests/test_config_storage_gaps_0911_c.py     @dreamference/quality
