@@ -175,4 +175,20 @@ if (process.argv[4] === "list") {
     expect(tasks[1]).toMatchObject({ cadence: "every", every: 3, test: "pytest", lastQueued: "2015-10-27" });
     expect(tasks[2]).toMatchObject({ cadence: "monthly", day: 31, days: null });
   });
+
+  it("reads the night-shift automation `ragon-admin night enable` writes now, not only the old timer", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-auto-"));
+    const codex = path.join(home, ".ragon");
+    fs.mkdirSync(path.join(codex, "automations", "night-shift"), { recursive: true });
+    fs.mkdirSync(path.join(codex, "ragon-automations", "night-shift"), { recursive: true });
+    const write = (status: string) => {
+      fs.writeFileSync(path.join(codex, "automations", "night-shift", "automation.toml"), `id = "night-shift"\nkind = "cron"\nstatus = "${status}"\nrrule = "RRULE:FREQ=DAILY;BYHOUR=1;BYMINUTE=30"\n`);
+      fs.writeFileSync(path.join(codex, "ragon-automations", "night-shift", "ragon.toml"), 'kind = "night"\nrole = "window"\nwindow_end = "06:15"\n');
+    };
+    // The file the scheduler writes today (tests/test_night_shift_timer.py asserts it); no timer unit exists.
+    write("ACTIVE");
+    expect(await nightStatus(home, "linux", codex)).toEqual({ timer: "on", window: "01:30-06:15" });
+    write("PAUSED");
+    expect(await nightStatus(home, "linux", codex)).toEqual({ timer: "off", window: null });
+  });
 });

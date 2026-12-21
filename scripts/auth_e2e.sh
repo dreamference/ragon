@@ -177,7 +177,7 @@ if [ "$DRY" = 0 ]; then
   done
   if [ -n "$CLIENT" ]; then
     on "$CLIENT" 'true' >/dev/null 2>&1 < /dev/null || { echo "blocked: $CLIENT unreachable over ssh" >&2; exit 3; }
-    on "$CLIENT" "command -v xvfb-run && command -v npx && test -d $DESKTOP/node_modules/@playwright/test && test -f $DESKTOP/e2e/gate-signin.e2e.ts && { test -n \"\${RAGON_GATE_APP:-}\" || command -v ragon-app; }" >/dev/null 2>&1 < /dev/null \
+    on "$CLIENT" "command -v xvfb-run && command -v npx && test -d $DESKTOP/node_modules/@playwright/test && test -f $DESKTOP/e2e/gate-signin.e2e.ts && test -f $DESKTOP/e2e/gate-forge.e2e.ts && { test -n \"\${RAGON_GATE_APP:-}\" || command -v ragon-app; }" >/dev/null 2>&1 < /dev/null \
       || { echo "blocked: $CLIENT lacks xvfb-run, npx, the packaged app or $DESKTOP with its node_modules" >&2; exit 3; }
   fi
   # The version the packaged app must report: given, or the primary's ragon-admin's.
@@ -186,7 +186,7 @@ if [ "$DRY" = 0 ]; then
   mkdir -p "$EVIDENCE"
   # A stale pass must not carry over: the driven steps' files and every log are written afresh.
   rm -f "$EVIDENCE/E1.env" "$EVIDENCE/E8.env" "$EVIDENCE/summary.txt" "$EVIDENCE"/*.log
-  [ -z "$CLIENT" ] || rm -f "$EVIDENCE/E7.env"
+  [ -z "$CLIENT" ] || rm -f "$EVIDENCE/E7.env" "$EVIDENCE/E9b.env"
   # A set-up E11 is driven, so a person's file does not count then.
   python3 -I "$DISCORD_HARNESS" --check >/dev/null 2>&1 < /dev/null && rm -f "$EVIDENCE/E11.env"
   # Stage the run folder and the secrets on both nodes; the password never leaves this shell.
@@ -233,7 +233,11 @@ e11() {
     if grep -qx 'RESULT=pass' "$EVIDENCE/E11.env" 2>/dev/null; then
       record E11 pass "$text (by a person: E11.env)"
     else
-      record E11 "not run" "$text (the owner's scripts/discord_gate_setup.sh is not done; a person checks after the release)"
+      if [ "${AUTH_E2E_REQUIRE_E11:-0}" = 1 ]; then
+        record E11 FAIL "$text (required by AUTH_E2E_REQUIRE_E11=1 and not run: scripts/discord_gate_setup.sh is not done)"
+      else
+        record E11 "not run" "$text (the owner's scripts/discord_gate_setup.sh is not done; a person checks after the release)"
+      fi
     fi
     return
   fi
@@ -251,7 +255,13 @@ else
 fi
 driven E8 "ragon web over HTTP (WEAK: page script not executed): login page, login API, Account page and its API" "$PRIMARY" "$H web $RUN"
 step E9 "Forgejo sign-in through the accounts service; Forgejo's API names the user" "$PRIMARY" "$H forgejo $RUN"
-step E10 "a Night Shift task is queued as the user; its record names the owner (WEAK: queued in the run's queue, not run)" "$PRIMARY" "$H night $RUN"
+if [ -n "$CLIENT" ]; then
+  driven E9b "Forgejo Allow and sign-in in a real browser on $CLIENT through $PRIMARY's ragon web at /forge/ (the dashboard names the user; the session survives a reload)" "$CLIENT" \
+    "cd $DESKTOP && RAGON_GATE_E7_DIR=$RUN RAGON_GATE_NODE=$PRIMARY xvfb-run -a npx playwright test -c e2e/playwright.config.ts gate-forge --reporter=line > $RUN/e9b.out 2>&1; rc=\$?; cat $RUN/e9b.out; test \$rc = 0 && grep -q \"1 passed\" $RUN/e9b.out"
+else
+  evidence E9b "Forgejo Allow and sign-in in a real browser through /forge/"
+fi
+step E10 "a Night Shift task is queued as the user; its record names the owner (queued, then run once by the real ragon night run -> ragon exec)" "$PRIMARY" "$H night $RUN"
 e11
 
 # --- E14: a bad credential refused on both nodes (and no credential, per auth_enforce); the gates'

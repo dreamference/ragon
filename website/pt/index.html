@@ -489,25 +489,13 @@ ragon</code></pre>
 <div class="fit-cmd"><span class="fit-cmd-os">macOS e Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
 <div class="fit-cmd"><span class="fit-cmd-os">Windows pelo PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
 </div>
+<p class="fit-intro">Estes comandos apenas verificam a sua máquina e não instalam nada. Para instalar, use o comando da página de instalação: <a href="/docs/get-started/installation/">Instalar</a></p>
 <div class="fit-scroll">
 <table class="fit-table">
 <thead><tr><th scope="col">Chip e memória</th><th scope="col">Nível</th><th scope="col">Leitura</th><th scope="col">Escrita</th><th scope="col">Conversas</th><th scope="col">Data da medição</th></tr></thead>
 <tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nó completo</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">10</span> <span class="fit-kind">medido</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">Novo na 0.9.10: com projeções Q4 ativas por predefinição, a escrita de respostas curtas atinge 103.1 tok/s (medido a 6 de dezembro de 2026). Sem entrada de imagem na 0.9.10 (chega na 0.9.11).</p></th><td class="fit-tier">Nó completo</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Nó de entrada</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Novo na 0.9.10 (o motor; o nó Windows é novo na 0.9.10.1): lê e escreve 1.6 a 2.0 vezes mais depressa que um executor local geral na mesma máquina; carregamento quente em 5.63 s e memória em repouso a 32K de 24.74 GiB (medido a 6 de dezembro de 2026).</p></th><td class="fit-tier">Nó completo</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-na">ainda não medido</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nó completo</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Nó de entrada</td><td><span class="fit-na">ainda não medido</span></td><td><span class="fit-na">ainda não medido</span></td><td><span class="fit-na">ainda não medido</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Nó de entrada</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">estimado</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">estimado</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M1 to M4 (slower)</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Nó completo</td><td><span class="fit-na">ainda não medido</span></td><td><span class="fit-na">ainda não medido</span></td><td><span class="fit-na">ainda não medido</span></td><td class="fit-source">2026-11-30</td></tr></tbody>
 </table>
 </div>
-</section>
-<!-- Data: docs/rbrb.json -->
-<section id="rbrb" class="rbrb">
-<h2 class="rbrb-headline">Quanto do desenvolvimento do próprio Ragon o Ragon gera</h2>
-<div class="rbrb-text">
-<p class="rbrb-latest"><!-- rbrb:latest --><span class="rbrb-value">10.15 %</span></p>
-<p class="rbrb-sentence">Esta é a parcela dos tokens de desenvolvimento por trás dos nossos commits que o próprio Ragon gerou, na semana fechada mais recente.</p>
-<p class="rbrb-week">Última semana fechada: 2026-W47</p>
-</div>
-<figure class="rbrb-figure">
-<table class="rbrb-table" aria-label="Parcela de tokens de desenvolvimento do Ragon por semana ISO"><tbody><tr><th scope="row">2026-W45</th><td>0.00 %</td></tr><tr><th scope="row">2026-W46</th><td>11.72 %</td></tr><tr><th scope="row">2026-W47</th><td>10.15 %</td></tr><tr><th scope="row">2026-W48 ○</th><td>14.49 %</td></tr><tr><th scope="row">2026-W49 ○</th><td>0.81 %</td></tr><tr><th scope="row">2026-W50 ○</th><td>0.01 %</td></tr><tr><th scope="row">2026-W51 ○</th><td>2.22 %</td></tr></tbody></table>
-<figcaption class="rbrb-caption">Parcela dos tokens de desenvolvimento gerados pelo Ragon, por semana ISO. Um ponto vazio é uma semana ainda em andamento.</figcaption>
-</figure>
 </section>
 <section id="proof" class="proof">
 <h2 class="proof-headline">Seu código fica na sua mesa.</h2>
@@ -710,7 +698,6 @@ ragon</code></pre>
 <li><a href="https://github.com/dreamference/ragon/discussions">Discussões</a></li>
 <li><a href="/docs/reference/architecture/">Arquitetura</a></li>
 <li><a href="/docs/reference/swe-bench-history/">Histórico do SWE-bench</a></li>
-<li><a href="#rbrb">Parte do desenvolvimento</a></li>
 </ul>
 </div>
 <div class="footer-col">

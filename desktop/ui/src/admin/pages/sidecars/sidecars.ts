@@ -103,7 +103,8 @@ export const sidecarsActions: Action[] = [
     area: "sidecars",
     get label() { return text.airgapSetLabel; },
     risk: "change",
-    when: inputs => (inputs.level === "off" ? "risky" : undefined),
+    // Switching the protection off is danger (owner Q76b), as the catalogue's when rule says.
+    when: inputs => (inputs.level === "off" ? "danger" : undefined),
     inputs: {
       level: { get label() { return text.airgapLevelField; }, kind: ["off", "on"] },
     },

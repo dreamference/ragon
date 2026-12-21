@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "O Ragon ainda não foi verificado nesta geração de chips ({chip}); no momento ela pode usar o Ragon como cliente de um nó.",
   "fc.next_node": "Instale o nó usando install.sh --role node (no Windows, install.ps1 -Role node).",
   "fc.next_client": "Instale o cliente usando install.sh (ou install.ps1 no Windows) e conecte-se a um nó na sua rede.",
-  "fc.next_free_disk": "Libere cerca de {disk_short_gb} GB adicionais em disco antes de instalar o nó."
+  "fc.next_free_disk": "Libere cerca de {disk_short_gb} GB adicionais em disco antes de instalar o nó.",
+  "fc.cmd.install_note": "Estes comandos apenas verificam a sua máquina e não instalam nada. Para instalar, use o comando da página de instalação:"
 }

@@ -591,21 +591,30 @@ def test_the_nightly_units_run_the_checkout_at_six_utc():
     assert "OnCalendar=*:0/15" in units["ragon-messenger-live-after-merge.timer"]
 
 
-def test_the_unlinked_signal_device_is_a_known_failure():
+def test_an_unlinked_signal_device_blocks_the_gate_instead_of_passing(tmp_path):
+    """run_all with no bridge device: nothing ran, so exit 3 (the owner must re-link), never 0."""
+
+    class _NoDevice:
+        def find_bridge(self):
+            return None
+
     run = report.Run(started=0)
-    row = run.add(
-        report.Result(
-            "signal",
-            "bridge device found",
-            "bridge",
-            "fail",
-            1.0,
-            0.5,
-            "no linked device named Ragon on the account",
-        )
-    )
-    assert row.severity == "known" and "ragon signal setup" in row.detail
-    assert run.exit_code() == 0 and not run.alerts() and run.known() == [row]
+    from mlive import signal_suite
+
+    signal_suite.SignalSuite(_NoDevice(), tmp_path, tmp_path, run, False).run_all()
+    assert run.exit_code() == 3 and "signal" in run.blocked
+    assert [r.check for r in run.results] == ["bridge device found"]
+    assert report.KNOWN_FAILING == {}
+
+
+def test_a_run_that_only_needs_the_owner_keeps_the_release_marker(tmp_path, monkeypatch):
+    from mlive import gate
+
+    monkeypatch.setattr(gate, "state_dir", lambda: tmp_path / "state")
+    md = tmp_path / "r.md"
+    assert gate.update_marker(1, md, ["telegram: /new"], {}) == "set"
+    assert gate.update_marker(3, md, [], {}) == "kept" and gate.marker_path().exists()
+    assert gate.update_marker(0, md, [], {}) == "cleared"
 
 
 def test_a_known_failure_is_reported_but_never_alerts(tmp_path, monkeypatch):
@@ -634,7 +643,7 @@ def test_the_release_marker_is_set_by_a_bridge_failure_and_cleared_by_a_green_ru
     assert gate.update_marker(1, md, ["signal: /new"], {"build-key": "k"}) == "set"
     text = gate.marker_path().read_text()
     assert f"report: {md}" in text and "signal: /new" in text and "build-key: k" in text
-    assert gate.update_marker(3, md, [], {}) == "cleared" and not gate.marker_path().exists()
+    assert gate.update_marker(0, md, [], {}) == "cleared" and not gate.marker_path().exists()
     assert gate.update_marker(1, md, ["signal: /new"], {}) == "set"
     assert gate.update_marker(0, md, [], {}) == "cleared" and not gate.marker_path().exists()
 
