@@ -87,15 +87,36 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     const page = await appWindow(browser, 60_000);
     // The sign-in face: accounts on, nobody signed in, this machine is not the node.
     await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
+    // Reload guard (patch 0042): a reload at the sign-in face signs nobody in.
+    await page.reload();
+    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
+    await expect(page.locator(".account-chip")).toHaveCount(0);
+    // A refused sign-in must not reload the auth state: the face stays, with or without a reload.
+    await page.locator("#account-username").fill(user);
+    await page.locator("#account-password").fill(`${password}x-wrong`);
+    await page.locator(".account-gate button[type=submit]").click();
+    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator(".account-chip")).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
+    await expect(page.locator(".account-chip")).toHaveCount(0);
     await page.locator("#account-username").fill(user);
     await page.locator("#account-password").fill(password);
     await page.locator(".account-gate button[type=submit]").click();
     // Signed in: the header's chip names the user, and the dialog is gone.
     await expect(page.locator(".account-chip .account-name")).toContainText(user, { timeout: 60_000 });
     await expect(page.locator(".account-gate")).toHaveCount(0);
+    // A reload keeps the signed-in state.
+    await page.reload();
+    await expect(page.locator(".account-chip .account-name")).toContainText(user, { timeout: 60_000 });
+    await expect(page.locator(".account-gate")).toHaveCount(0);
     // Sign out: the sign-in face comes back.
     await page.locator(".account-chip button").click();
     await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
+    // After sign-out a reload still shows the sign-in face and no account.
+    await page.reload();
+    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
+    await expect(page.locator(".account-chip")).toHaveCount(0);
   } finally {
     await browser?.close().catch(() => undefined);
     // Ended by its pid: SIGTERM, and SIGKILL if it has not exited within five seconds.

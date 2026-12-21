@@ -806,3 +806,19 @@ def test_e15_fails_when_the_turn_is_refused_or_silent(
     with pytest.raises(Exception) as caught:
         _local_read(tmp_path, monkeypatch, code, text, stderr)
     assert type(caught.value).__name__ == helper.Failed.__name__
+
+
+# --- E7 reload guard (patch 0042, tracker #67) ----------------------------------------------------
+
+
+def test_e7_spec_reloads_at_every_sign_in_state_and_refuses_a_wrong_password() -> None:
+    """The packaged-app E7 run reloads signed out, after a refused sign-in, signed in and after sign-out.
+
+    The behaviour is proved by the gate's run (xvfb, packaged app); this keeps the steps from being dropped
+    from the spec the gate runs, and the gate's E7 command from losing the spec.
+    """
+    spec = (SCRIPT.parent.parent / "desktop/electron/e2e/gate-signin.e2e.ts").read_text()
+    assert spec.count("page.reload()") >= 4
+    order = [spec.index(m) for m in ("x-wrong", "A reload keeps the signed-in state", "After sign-out a reload")]
+    assert order == sorted(order)
+    assert "gate-signin" in SCRIPT.read_text()
