@@ -822,6 +822,9 @@ def test_a_missing_control_is_an_answer_without_a_link_or_evidence():
         _judge_reply(expect, seen, found)
         return found.problems
 
-    assert problems({"reply": {"kind": "answer", "evidence": []}, "focus": None}) == []
+    said = "There is no Developer tools page on this node."
+    assert problems({"reply": {"kind": "answer", "evidence": [], "text": said}, "focus": None}) == []
+    assert problems({"reply": {"kind": "answer", "evidence": [], "text": "Opened Developer tools."}, "focus": None})
+    assert problems({"reply": {"kind": "answer", "evidence": []}, "focus": None})
     assert problems({"reply": {"kind": "answer", "evidence": []}, "focus": {"id": "x", "highlighted": True}})
     assert problems({"reply": {"kind": "clarify", "evidence": []}, "focus": None})

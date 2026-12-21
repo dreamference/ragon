@@ -780,13 +780,31 @@ def _judge_extras(
             found.problems.append("Undo differs from the page's own")
 
 
+_UNAVAILABLE = re.compile(
+    r"\b(no|not|isn'?t|aren'?t|doesn'?t|don'?t|cannot|can'?t|unable|without|missing|absent|unavailable|n/a)\b",
+    re.IGNORECASE,
+)
+_CLAIMS_DONE = re.compile(r"^\W*(opened|done|changed|switched|set|enabled|here)\b", re.IGNORECASE)
+
+
+def _says_unavailable(text: str) -> bool:
+    """A reply that tells the person the control is not there, and does not claim it did the thing."""
+    return bool(_UNAVAILABLE.search(text)) and not _CLAIMS_DONE.match(text.strip())
+
+
 def _judge_reply(expect: dict[str, Any], seen: dict[str, Any], found: Findings) -> None:
     reply = seen.get("reply", {})
     kinds = expect["kind"] if isinstance(expect["kind"], list) else [expect["kind"]]
     if expect.get("proposal_optional") and not seen.get("reviews"):
         kinds = expect["without_review"]
     # Three reply kinds (ruling 2026-12-19): a control the product lacks is an answer that carries no link.
-    declined = "unavailable" in kinds and reply.get("kind") == "answer" and not seen.get("focus") and not reply.get("evidence")
+    declined = (
+        "unavailable" in kinds
+        and reply.get("kind") == "answer"
+        and not seen.get("focus")
+        and not reply.get("evidence")
+        and _says_unavailable(str(reply.get("text", "")))
+    )
     if reply.get("kind") not in kinds and not declined:
         found.problems.append(f"reply kind {reply.get('kind')!r}, expected {' or '.join(kinds)}")
     cited = reply.get("evidence", [])

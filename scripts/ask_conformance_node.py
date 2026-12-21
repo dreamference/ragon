@@ -204,6 +204,14 @@ def start(home: Path, serve: str, log: Path, admin: Path | None = None) -> subpr
     return server
 
 
+def write_private(path: Path, text: str) -> None:
+    """Write a record that holds a one-time token: owner-only from the first byte, whatever the umask."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as out:
+        out.write(text)
+    path.chmod(0o600)
+
+
 def ask(url: str, path: str, token: str = "", body: dict[str, str] | None = None) -> Any:  # noqa: ANN401 (any JSON)
     """One JSON request to the node."""
     if not url.startswith(("http://", "https://")):
@@ -420,7 +428,7 @@ def second_node(options: argparse.Namespace, values: dict[str, str]) -> dict[str
         "ssh_port": port,
         "wipe_token": wipe_token,
     }
-    stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
+    write_private(stage_a.member_record(home), json.dumps(record))
     # Its own log: sshd's lines (this account's name, key fingerprints) stay out of the node's.
     start(member, f"{options.sshd} -D -e -f {shlex.quote(str(sshd))}", member_log(options.log))
     answers(home, record, member_id, options.wait)

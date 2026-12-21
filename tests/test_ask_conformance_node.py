@@ -196,6 +196,7 @@ def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet
     assert record["address_fixed"] and record["address"] == "127.0.0.1"
     # The one-time wipe token the member printed is kept, as `node add` keeps it.
     assert record["wipe_token"]
+    assert NODE["stage_a"].member_record(home).stat().st_mode & 0o777 == 0o600
     # Not in the fleet until a row names it.
     assert not (home / ".config" / "dreamference" / "nodes" / f"{record['node']}.json").exists()
     # The member pinned the primary, and its one key line runs serve-job in its own home.
