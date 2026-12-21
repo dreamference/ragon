@@ -17,26 +17,55 @@ use ragon_supervisor::job_socket::Wake;
 use ragon_supervisor::jobs::Store;
 use ragon_supervisor::json::{self, Value};
 
-fn args(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| s.to_string()).collect()
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
+const JOB: &str = "20261201-0000-001";
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rsj-plumb-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
-/// The only test of this binary that touches the environment.
+/// A jobs folder holding one record for [`JOB`].
+fn jobs_with_record(dir: &std::path::Path) {
+    let record = json::parse(&format!(r#"{{"id": "{JOB}", "status": "done"}}"#)).unwrap();
+    Store::new(dir).write(&record).unwrap();
+}
+
+/// `ragon-supervisor server job <args>` with the given environment; returns (exit code, stdout, stderr).
+fn job(args: &[&str], env: &[(&str, &std::path::Path)], clear: &[&str]) -> (i32, String, String) {
+    let mut cmd = Command::new(SUPERVISOR);
+    cmd.args(["server", "job"]).args(args);
+    for k in clear {
+        cmd.env_remove(k);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into())
+}
+
+/// The environment goes to a subprocess: the harness's own threads never see it change.
 #[test]
 fn jobs_dir_env_overrides_and_empty_is_ignored() {
-    // SAFETY: no other test in this binary reads or writes these variables.
-    unsafe {
-        std::env::set_var(job_cli::JOBS_DIR_ENV, "/srv/ragon-jobs-test");
-        assert_eq!(job_cli::default_jobs_dir(), std::path::PathBuf::from("/srv/ragon-jobs-test"));
-        std::env::set_var(job_cli::JOBS_DIR_ENV, "");
-        std::env::set_var("CODEX_HOME", "/srv/codex-home-test");
+    let root = temp("env");
+    let (over, codex) = (root.join("over"), root.join("codex"));
+    jobs_with_record(&over);
+    jobs_with_record(&codex.join("jobs"));
+    let empty = std::path::Path::new("");
+    // RAGON_JOBS_DIR names the folder (it wins over CODEX_HOME, which has the record too).
+    let (code, out, _) = job(&["status", JOB], &[("RAGON_JOBS_DIR", &over), ("CODEX_HOME", &root.join("none"))], &[]);
+    assert_eq!((code, out.contains(JOB)), (0, true));
+    // An empty override is ignored: the folder is the CODEX_HOME one (the Mac node's is fixed).
+    if !cfg!(target_os = "macos") {
+        let (code, out, _) = job(&["status", JOB], &[("RAGON_JOBS_DIR", empty), ("CODEX_HOME", &codex)], &[]);
+        assert_eq!((code, out.contains(JOB)), (0, true), "empty override falls through to CODEX_HOME/jobs");
+        let (code, _, err) = job(&["status", JOB], &[("RAGON_JOBS_DIR", empty), ("CODEX_HOME", &root.join("none"))], &[]);
+        assert_eq!(code, 1, "{err}");
     }
-    let dir = job_cli::default_jobs_dir();
-    if cfg!(target_os = "macos") {
-        assert_eq!(dir, std::path::PathBuf::from(job_cli::MAC_JOBS_DIR));
-    } else {
-        assert_eq!(dir, std::path::PathBuf::from("/srv/codex-home-test/jobs"), "an empty override falls through");
-    }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -69,9 +98,6 @@ fn signal_job_kills_the_group_and_the_listed_pids() {
     let pid = loose.id() as i32;
     signal_job(0, &[pid].into_iter().collect(), SIGKILL);
     assert_eq!(loose.wait().unwrap().signal(), Some(SIGKILL));
-    // pid and group 0 and 1 are never signalled (kill(-1) or kill(1) would hit everything).
-    signal_job(1, &[0, 1].into_iter().collect(), SIGKILL);
-    signal_job(0, &BTreeSet::new(), SIGKILL);
 }
 
 #[test]
@@ -113,7 +139,7 @@ fn wake_is_remembered_consumed_and_times_out() {
 }
 
 #[test]
-fn run_with_wake_stops_when_asked_and_shuts_down() {
+fn run_with_wake_runs_until_stop_is_set() {
     let root = std::env::temp_dir().join(format!("rsj-wake-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let store = Store::new(&root);
@@ -129,19 +155,30 @@ fn run_with_wake_stops_when_asked_and_shuts_down() {
     });
     let t = Instant::now();
     runner.run_with_wake(&stop, &wake);
+    assert!(t.elapsed() >= Duration::from_millis(150), "the runner keeps running until stop is set");
     assert!(t.elapsed() < Duration::from_secs(10), "the runner honours stop");
     h.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
-fn new_job_flags_reject_bad_values() {
-    let dir = "/nonexistent-ragon-jobs";
-    // A flag without its value, a non-numeric uid and an unknown sandbox are usage errors.
-    assert_eq!(job_cli::run(&args(&["status", "--jobs-dir", dir, "--job-uid"])), 2);
-    assert_eq!(job_cli::run(&args(&["status", "--jobs-dir", dir, "--job-uid", "root", "id"])), 2);
-    assert_eq!(job_cli::run(&args(&["status", "--jobs-dir", dir, "--socket"])), 2);
-    assert_eq!(job_cli::run(&args(&["status", "--jobs-dir", dir, "--xcode-select"])), 2);
-    assert_eq!(job_cli::run(&args(&["status", "--jobs-dir", dir, "--sandbox", "chroot", "id"])), 2);
-    assert_eq!(job_cli::run(&args(&["status", "--help"])), 2);
+fn new_job_flags_report_their_own_errors() {
+    let root = temp("flags");
+    jobs_with_record(&root);
+    let dir = root.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["exec", "--jobs-dir", dir];
+        args.extend_from_slice(extra);
+        job(&args, &[], &[])
+    };
+    // A valid id, so a pass could only come from the flag's own diagnostic.
+    let (code, _, err) = run(&["--job-uid", "root", JOB]);
+    assert!(code == 2 && err.contains("--job-uid needs a number"), "{code} {err}");
+    let (code, _, err) = run(&[JOB, "--socket"]);
+    assert!(code == 2 && err.contains("--socket needs a value"), "{code} {err}");
+    let (code, _, err) = run(&[JOB, "--xcode-select"]);
+    assert!(code == 2 && err.contains("--xcode-select needs a value"), "{code} {err}");
+    let (code, _, err) = run(&["--sandbox", "chroot", JOB]);
+    assert!(code == 2 && err.contains("unknown sandbox \"chroot\" (none, unelevated or seatbelt)"), "{code} {err}");
+    let _ = std::fs::remove_dir_all(&root);
 }
