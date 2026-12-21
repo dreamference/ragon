@@ -25,11 +25,15 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const MARKER: &str = "FAKE-CODEX-SIGNIN-MARKER-7731";
+/// The fake sign-in in `~/.codex`, which Ragon must never read; and the one in `~/.ragon`, which is
+/// eligible on purpose (it is what turns analytics on without patch 0013). Distinct, so a hit on
+/// the first can only come from `~/.codex`.
+const UPSTREAM_MARKER: &str = "FAKE-UPSTREAM-CODEX-SIGNIN-7731";
+const RAGON_MARKER: &str = "FAKE-RAGON-HOME-SIGNIN-5519";
 // A syntactically valid, unsigned id token for a fake plan; not a credential.
 const FAKE_ID_TOKEN: &str = "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6ImZha2VAZXhhbXBsZS5pbnZhbGlkIiwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfcGxhbl90eXBlIjoicGx1cyIsImNoYXRncHRfYWNjb3VudF9pZCI6ImFjY3QtZmFrZSJ9fQ.c2ln";
 
-/// Every request the fixture saw: `(method, path, body)`.
+/// Every request the fixture saw: `(method, path, raw request: head with headers, and body)`.
 type Seen = Arc<Mutex<Vec<(String, String, Vec<u8>)>>>;
 
 fn serve(mut stream: std::net::TcpStream, seen: Seen) {
@@ -56,8 +60,7 @@ fn serve(mut stream: std::net::TcpStream, seen: Seen) {
     let mut parts = head.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
-    let body = raw.get(head_end + 4..).unwrap_or(&[]).to_vec();
-    seen.lock().unwrap().push((method, path.clone(), body));
+    seen.lock().unwrap().push((method, path.clone(), raw.clone()));
     if path == "/v1/responses" {
         let item = r#"{"type":"message","role":"assistant","id":"msg_1","content":[{"type":"output_text","text":"hi"}]}"#;
         let events = format!(
@@ -90,13 +93,23 @@ fn start_fixture() -> (u16, Seen) {
     (port, seen)
 }
 
-fn plant_signin(dir: &Path, port: u16) {
+fn plant_signin(dir: &Path, port: u16, marker: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let auth = format!(
-        r#"{{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{{"id_token":"{FAKE_ID_TOKEN}","access_token":"{MARKER}","refresh_token":"{MARKER}-refresh","account_id":"acct-fake"}},"last_refresh":"2099-01-01T00:00:00Z"}}"#
+        r#"{{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{{"id_token":"{FAKE_ID_TOKEN}","access_token":"{marker}","refresh_token":"{marker}-refresh","account_id":"acct-fake"}},"last_refresh":"2099-01-01T00:00:00Z"}}"#
     );
     std::fs::write(dir.join("auth.json"), auth).unwrap();
     std::fs::write(dir.join("config.toml"), format!("chatgpt_base_url = \"http://127.0.0.1:{port}/backend-api/\"\n")).unwrap();
+}
+
+/// The lines of a `strace -f -yy` trace that open or stat `~/.codex/auth.json`: by path, or by a
+/// name relative to a directory descriptor that `-yy` resolves to the `.codex` folder, or on the
+/// descriptor an open of it returned.
+fn auth_reads(trace: &str) -> Vec<&str> {
+    trace
+        .lines()
+        .filter(|l| l.contains("/.codex/auth.json") || (l.contains("/.codex>") && l.contains("\"auth.json\"")))
+        .collect()
 }
 
 fn strace_works() -> bool {
@@ -127,14 +140,16 @@ fn run_case(label: &str, signed_in_ragon_home: bool) {
     let work = home.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let (port, seen) = start_fixture();
-    plant_signin(&home.join(".codex"), port);
+    plant_signin(&home.join(".codex"), port, UPSTREAM_MARKER);
+    // Something the migration carries over, so its marker certifies that it ran.
+    std::fs::write(home.join(".codex/history.jsonl"), "{}\n").unwrap();
     if signed_in_ragon_home {
-        plant_signin(&home.join(".ragon"), port);
+        plant_signin(&home.join(".ragon"), port, RAGON_MARKER);
     }
 
     let trace = home.join("strace.out");
     let mut child = Command::new("strace")
-        .args(["-f", "-e", "trace=open,openat,openat2,stat,newfstatat,statx,access,faccessat,readlink,readlinkat", "-o"])
+        .args(["-f", "-yy", "-e", "trace=open,openat,openat2,stat,newfstatat,statx,access,faccessat,readlink,readlinkat", "-o"])
         .arg(&trace)
         .arg(&ragon)
         .args(["exec", "--skip-git-repo-check", "hello"])
@@ -168,8 +183,10 @@ fn run_case(label: &str, signed_in_ragon_home: bool) {
     std::thread::sleep(Duration::from_secs(2)); // let a late send reach the fixture
 
     let requests: Vec<(String, String)> = seen.lock().unwrap().iter().map(|(m, p, _)| (m.clone(), p.clone())).collect();
-    let bodies: Vec<u8> = seen.lock().unwrap().iter().flat_map(|(_, _, b)| b.clone()).collect();
+    let raw_requests: Vec<u8> = seen.lock().unwrap().iter().flat_map(|(_, _, r)| r.clone()).collect();
     let trace_text = std::fs::read_to_string(&trace).unwrap_or_default();
+    let migration = std::fs::read_to_string(home.join(".ragon").join(".migrated-from-codex"));
+    let ragon_has_auth = home.join(".ragon").join("auth.json").exists();
     let _ = std::fs::remove_dir_all(&home);
 
     // The session really ran: a completed turn against the fixture, not a startup failure.
@@ -177,12 +194,19 @@ fn run_case(label: &str, signed_in_ragon_home: bool) {
     assert!(requests.iter().any(|(_, p)| p == "/v1/models"), "[{label}] the model listing was never fetched: {requests:?}");
     assert!(requests.iter().any(|(m, p)| m == "POST" && p == "/v1/responses"), "[{label}] no turn reached the fixture: {requests:?}");
     assert!(!trace_text.is_empty(), "[{label}] strace recorded nothing");
-    // No analytics, and nothing carrying the planted sign-in.
+    // No analytics, and nothing of the upstream sign-in anywhere in what the fixture received
+    // (request lines, headers and bodies).
     let analytics: Vec<_> = requests.iter().filter(|(_, p)| p.to_ascii_lowercase().contains("analytics")).collect();
     assert!(analytics.is_empty(), "[{label}] usage analytics were sent: {analytics:?}");
-    assert!(!String::from_utf8_lossy(&bodies).contains(MARKER), "[{label}] the planted sign-in reached the network");
-    let touched: Vec<&str> = trace_text.lines().filter(|l| l.contains(".codex/auth.json")).collect();
+    assert!(!String::from_utf8_lossy(&raw_requests).contains(UPSTREAM_MARKER), "[{label}] the upstream sign-in reached the network");
+    let touched = auth_reads(&trace_text);
     assert!(touched.is_empty(), "[{label}] ragon touched ~/.codex/auth.json: {touched:?}");
+    if !signed_in_ragon_home {
+        // The first-run migration walked ~/.codex, carried history and left the sign-in behind.
+        let marker = migration.unwrap_or_else(|e| panic!("[{label}] no migration marker, so migration did not run: {e}"));
+        assert!(marker.contains("history.jsonl"), "[{label}] migration carried nothing: {marker}");
+        assert!(!marker.contains("auth.json") && !ragon_has_auth, "[{label}] the upstream sign-in was copied");
+    }
     let _ = out;
 }
 
@@ -194,4 +218,41 @@ fn plain_ragon_with_a_cloud_signin_in_its_home_sends_no_analytics() {
 #[test]
 fn first_launch_never_reads_the_codex_signin() {
     run_case("fresh", false);
+}
+
+/// The detector must catch a real read: by absolute path and by name relative to a directory
+/// descriptor (what `find` and a directory walk do), and stay quiet on an unrelated read.
+#[test]
+fn the_auth_read_detector_catches_real_reads() {
+    assert!(strace_works(), "strace is required (install it)");
+    let dir = std::env::temp_dir().join(format!("ragon-no-codex-signin-control-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let codex = dir.join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(codex.join("auth.json"), "{}").unwrap();
+    std::fs::write(codex.join("other.json"), "{}").unwrap();
+    let trace_of = |args: &[&str]| {
+        let out = dir.join("t.out");
+        let _ = std::fs::remove_file(&out);
+        let ok = Command::new("strace")
+            .args(["-f", "-yy", "-e", "trace=open,openat,openat2,stat,newfstatat,statx,access,faccessat,readlink,readlinkat", "-o"])
+            .arg(&out)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "control command failed: {args:?}");
+        std::fs::read_to_string(&out).unwrap()
+    };
+    let auth = codex.join("auth.json");
+    let by_path = trace_of(&["cat", auth.to_str().unwrap()]);
+    assert!(!auth_reads(&by_path).is_empty(), "an open by absolute path was missed:\n{by_path}");
+    // `find` stats the name through the directory descriptor of `.codex`.
+    let relative = trace_of(&["find", codex.to_str().unwrap(), "-name", "auth.json", "-size", "+0c"]);
+    assert!(!auth_reads(&relative).is_empty(), "a directory-relative lookup was missed:\n{relative}");
+    let other = trace_of(&["cat", codex.join("other.json").to_str().unwrap()]);
+    assert!(auth_reads(&other).is_empty(), "an unrelated read was flagged: {:?}", auth_reads(&other));
+    let _ = std::fs::remove_dir_all(&dir);
 }
