@@ -1,6 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
-import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode } from "./ask_conformance_drive.mjs";
+import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode, freshSession } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -563,4 +563,31 @@ test("row 59: the earlier review is asked for again once, and a card that never 
   said.length = 0;
   assert.equal(await stageEarlier({ id: "43", before: ["Is the forge running?"] }, ask, async () => 0), null);
   assert.equal(said.length, 1);
+});
+
+test("each fresh-login attempt logs the page admin in and gets a distinct session", async () => {
+  let count = 0;
+  const seen = [];
+  const server = createServer((request, reply) => {
+    let body = "";
+    request.on("data", chunk => { body += chunk; });
+    request.on("end", () => {
+      seen.push([request.url, JSON.parse(body)]);
+      const ok = JSON.parse(body).password === "pw";
+      reply.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+      reply.end(JSON.stringify(ok ? { access_token: `session-${++count}` } : {}));
+    });
+  });
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const first = await freshSession(url, "askconf-admin", "pw");
+    const second = await freshSession(url, "askconf-admin", "pw");
+    assert.notEqual(first, second);
+    assert.deepEqual(seen[0], ["/api/auth/login", { username: "askconf-admin", password: "pw" }]);
+    await assert.rejects(freshSession(url, "askconf-admin", "bad"), /refused \(401\)/);
+    await assert.rejects(freshSession(url, "", "pw"), /needs RAGON_ASK_ADMIN/);
+  } finally {
+    server.close();
+  }
 });
