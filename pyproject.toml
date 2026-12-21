@@ -87,5 +87,6 @@ warn_unused_configs = true
 [tool.pytest.ini_options]
 markers = [
     "installed_binary: the test runs the built `ragon` (and may reach the model server); everything else is offline by construction (tests/conftest.py)",
+    "update_container: the test runs `ragon update` in a throwaway `docker run --rm` container (tests/test_release_install.py); skipped unless RAGON_E2E_UPDATE_BIN is set",
     "forge_container: the test runs a throwaway Forgejo in Docker (tests/test_forge_private.py); skipped unless RAGON_FORGE_CONTAINER_TESTS=1",
 ]

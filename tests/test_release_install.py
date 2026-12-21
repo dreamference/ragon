@@ -11,6 +11,7 @@ import gzip
 import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -3367,3 +3368,171 @@ def test_a_release_without_signed_fit_sh_refuses_node_install(tmp_path, release_
     assert logged(tmp_path, "sudo.log") == ""
     assert logged(tmp_path, "apt.log") == ""
     assert nothing_installed(tmp_path)
+
+
+# -- `ragon update` on a node, for real, in a throwaway container (test-gap TG95-2, #95) -------------
+#
+# The real `ragon` binary, built with the test release key (swap ragon-rs/release-signing.pub for
+# the public half of the key in RAGON_E2E_UPDATE_KEY before the Codex export build), runs `ragon
+# update` inside a container. api.github.com is mapped to a TLS server in the container (a throwaway
+# CA, passed as SSL_CERT_FILE) that serves a signed candidate; the old node's ragon-admin is a
+# stand-in that reports its version and, on `night migrate --from-update`, bumps it and writes the
+# canary a web server then serves. Nothing here touches the host. Opt in with:
+#   RAGON_E2E_UPDATE_BIN=<ragon built with the test key>  RAGON_E2E_UPDATE_KEY=<its private key>
+#   RAGON_E2E_UPDATE_BIN_NO_MIGRATION=<same build with run_night_migration skipped> (negative control)
+#   RAGON_E2E_IMAGE=<image with python3 and a glibc the binary runs on> (default python:3.12-slim)
+
+E2E_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN")
+E2E_KEY = os.environ.get("RAGON_E2E_UPDATE_KEY")
+E2E_SKIPPED_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
+E2E_IMAGE = os.environ.get("RAGON_E2E_IMAGE", "python:3.12-slim")
+
+needs_container = pytest.mark.skipif(
+    not (E2E_BIN and E2E_KEY and shutil.which("docker") and shutil.which("openssl")),
+    reason="set RAGON_E2E_UPDATE_BIN and RAGON_E2E_UPDATE_KEY (and have docker and openssl)",
+)
+
+E2E_SERVER = r"""
+import json, ssl, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+names = json.load(open("/fixture/index.json"))
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        base = "https://api.github.com/repos/test/ragon"
+        if self.path.endswith("/releases/latest"):
+            body = json.dumps({"url": base + "/releases/1", "tag_name": "v9.9.9", "draft": False,
+                "assets": [{"url": f"{base}/releases/assets/{i}", "id": i, "name": n, "size": 0}
+                           for i, n in enumerate(names)]}).encode()
+        elif "/releases/assets/" in self.path:
+            body = open("/fixture/assets/" + names[int(self.path.rsplit("/", 1)[1])], "rb").read()
+        else:
+            self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+server = HTTPServer(("127.0.0.1", 443), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain("/fixture/cert.pem", "/fixture/key.pem")
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+"""
+
+E2E_ADMIN = r"""#!/bin/sh
+# The old node's ragon-admin: a version, and a night migration that moves it forward.
+echo "$*" >> "$HOME/admin.log"
+case "$1 $2" in
+    "night migrate")
+        echo 9.9.9 > "$HOME/admin.version"
+        mkdir -p "$HOME/canary"; echo migrated-9.9.9 > "$HOME/canary/index.html"; exit 0;;
+esac
+[ "$1" = version ] && { cat "$HOME/admin.version"; exit 0; }
+exit 2
+"""
+
+E2E_SCENARIO = r"""set -u
+export HOME=/home/node SSL_CERT_FILE=/fixture/cert.pem RAGON_RELEASE_REPO=test/ragon
+mkdir -p $HOME/.local/bin $HOME/.local/share/dreamference/ragon/bin
+cp /ragon-under-test $HOME/.local/share/dreamference/ragon/bin/ragon
+chmod +x $HOME/.local/share/dreamference/ragon/bin/ragon
+cp /fixture/admin.sh $HOME/.local/bin/ragon-admin; chmod +x $HOME/.local/bin/ragon-admin
+echo 9.9.8 > $HOME/admin.version
+python3 /fixture/server.py & sleep 1
+echo "before: $($HOME/.local/bin/ragon-admin version)"
+$HOME/.local/share/dreamference/ragon/bin/ragon update; echo "update exit: $?"
+echo "after: $($HOME/.local/bin/ragon-admin version)"
+echo "ragon: $($HOME/.local/share/dreamference/ragon/bin/ragon)"
+if [ -d $HOME/canary ]; then
+    (cd $HOME/canary && python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1 &)
+    sleep 1
+    echo "canary: $(python3 -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8099/').read().decode().strip())")"
+fi
+echo "admin log: $(tr '\n' '|' < $HOME/admin.log)"
+"""
+
+
+def run_update_in_container(tmp_path, binary):
+    """Runs the scenario with `binary` as the node's installed ragon; returns its output."""
+    fixture = tmp_path / "fixture"
+    (fixture / "assets").mkdir(parents=True)
+    target = "x86_64-unknown-linux-gnu" if platform.machine() == "x86_64" else TARGET
+    assets = binaries(signed=False, target=target)
+    assets["dreamference-9.9.9-py3-none-any.whl"] = b"a wheel"
+    saved = KEYS["release"]
+    KEYS["release"] = Path(E2E_KEY)  # the key the binary under test trusts
+    try:
+        assets = sign(assets)
+    finally:
+        KEYS["release"] = saved
+    for name, body in assets.items():
+        (fixture / "assets" / name).write_bytes(body)
+    (fixture / "index.json").write_text(json.dumps(list(assets)))
+    (fixture / "server.py").write_text(E2E_SERVER)
+    (fixture / "admin.sh").write_text(E2E_ADMIN)
+    (fixture / "scenario.sh").write_text(E2E_SCENARIO)
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=api.github.com",
+            "-addext",
+            "subjectAltName=DNS:api.github.com",
+            "-keyout",
+            str(fixture / "key.pem"),
+            "-out",
+            str(fixture / "cert.pem"),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--platform",
+            "linux/amd64" if target.startswith("x86_64") else "linux/arm64",
+            "--add-host",
+            "api.github.com:127.0.0.1",
+            "-v",
+            f"{fixture}:/fixture:ro",
+            "-v",
+            f"{binary}:/ragon-under-test:ro",
+            E2E_IMAGE,
+            "sh",
+            "/fixture/scenario.sh",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    return result.stdout + result.stderr
+
+
+@needs_container
+@pytest.mark.update_container
+def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration(tmp_path):
+    out = run_update_in_container(tmp_path, E2E_BIN)
+    assert "before: 9.9.8" in out, out
+    assert "update exit: 0" in out, out
+    assert "ragon: ragon from the release" in out, out
+    assert "night migrate --from-update" in out, out
+    assert "after: 9.9.9" in out, out
+    assert "canary: migrated-9.9.9" in out, out
+
+
+@needs_container
+@pytest.mark.update_container
+@pytest.mark.skipif(not E2E_SKIPPED_BIN, reason="set RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
+def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(tmp_path):
+    out = run_update_in_container(tmp_path, E2E_SKIPPED_BIN)
+    assert "update exit: 0" in out and "ragon: ragon from the release" in out, out
+    assert "night migrate" not in out and "after: 9.9.8" in out, out
+    assert "canary:" not in out, out

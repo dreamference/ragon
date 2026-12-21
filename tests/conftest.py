@@ -302,6 +302,7 @@ def _refuse_real_docker(monkeypatch, request):
                 Path(str(program)).name == "docker"
                 and _changes_something(argv)
                 and not _throwaway_forge(request, argv)
+                and not _throwaway_update_container(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -388,6 +389,23 @@ def _refuse_real_dockerd_socket(monkeypatch):
 # name its own container, network or image pin, never the node's forge (`ragon-forge`).
 FORGE_CONTAINER_MARK: str = "forge_container"
 THROWAWAY_FORGE_PREFIX: str = "ragon-forge-test-"
+
+
+UPDATE_CONTAINER_MARK: str = "update_container"
+
+
+def _throwaway_update_container(request, argv) -> bool:
+    """`docker run --rm` of the `ragon update` scenario (tests/test_release_install.py).
+
+    One container that is removed at exit: no published port, no host network, no privileges.
+    """
+    if not request.node.get_closest_marker(UPDATE_CONTAINER_MARK) or not isinstance(
+        argv, (list, tuple)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    banned = ("--privileged", "--network", "--net", "-p", "--publish", "--pid", "--cap-add")
+    return words[1:3] == ["run", "--rm"] and not any(w in banned for w in words)
 
 
 def _throwaway_forge(request, argv) -> bool:
