@@ -6,10 +6,11 @@ import json
 import os
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final, TextIO
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -48,10 +49,17 @@ class NodeAdminRuntime:
         primary = NodeIdentity.read()
         if not primary or primary == member:
             return key
-        der = cls.signer().public.public_bytes(
+        return f"{key.strip()} {PIN_COMMENT}:{primary}:{member}:{cls._encoded_signer()}"
+
+    @classmethod
+    def _encoded_signer(cls) -> str:
+        key = cls.signer().public
+        if not isinstance(key, rsa.RSAPublicKey) or key.key_size < KEY_BITS:
+            raise ValueError("Invalid Admin pairing key.")
+        der = key.public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
         )
-        return f"{key.strip()} {PIN_COMMENT}:{primary}:{member}:{base64.b64encode(der).decode()}"
+        return base64.b64encode(der).decode("ascii")
 
     @staticmethod
     def pin_bytes(primary: str, pem: bytes) -> bytes:
@@ -146,24 +154,35 @@ class NodeAdminRuntime:
         return primary, pem
 
     @classmethod
-    def push_payload(cls, public_key: str, member: str) -> str | None:
-        """Packages public trust material from this primary for the bootstrap SSH session."""
+    def prepare_push(cls, primary: str) -> Callable[[str], str]:
+        """Initializes and validates public trust before bootstrap, then binds it to a member."""
         from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
+        if NodeIdentity.read() != primary or primary != str(uuid.UUID(primary)):
+            raise ValueError("Invalid Admin primary id.")
+        key = cls._encoded_signer()
+        ca = (ModelGateTls.ensure() / CA_CERT).read_bytes()
+        if not cls._is_ca(ca):
+            raise ValueError("Invalid primary CA.")
+        ca_text = ca.decode("ascii")
+
+        def payload(member: str) -> str:
+            pin = f"{PIN_COMMENT}:{primary}:{member}:{key}"
+            return json.dumps({"pin": pin, "ca": ca_text}) + "\n"
+
+        return payload
+
+    @staticmethod
+    def _is_ca(pem: bytes) -> bool:
         try:
-            key = cls.pairing_key(public_key, member)
-            comment = key.split()[-1]
-            cls.decode_pairing_pin(comment, member)
-            ca = (ModelGateTls.directory() / CA_CERT).read_text(encoding="ascii")
-            return json.dumps({"pin": comment, "ca": ca}) + "\n"
-        except (OSError, ValueError):
-            return None
+            cert = x509.load_pem_x509_certificate(pem)
+            return cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+        except (ValueError, x509.ExtensionNotFound):
+            return False
 
     @classmethod
     def push_follow(cls, source: TextIO, *, check_only: bool = False) -> bool:
         """Checks or installs the primary trust delivered over the bootstrap SSH login."""
-        from cryptography import x509
-
         try:
             data = json.loads(source.read(REQUEST_LIMIT))
             if not isinstance(data, dict) or not all(
@@ -174,12 +193,11 @@ class NodeAdminRuntime:
             if primary != str(uuid.UUID(primary)):
                 return False
             ca = data["ca"].encode("ascii")
-            cert = x509.load_pem_x509_certificate(ca)
-            if not cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            if not cls._is_ca(ca):
                 return False
             with cls.pin_lock() as pin:
                 return cls._follow_push_trust(primary, pem, ca, pin, check_only=check_only)
-        except (OSError, ValueError, x509.ExtensionNotFound):
+        except (OSError, ValueError):
             return False
 
     @classmethod

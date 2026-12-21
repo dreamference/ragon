@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
@@ -880,6 +881,7 @@ class NodePairing:
     def _push_locked(
         cls, address: str, user: str, ssh_port: int, identity: Path | None, primary_id: str
     ) -> bool:
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.node.node_push_session import NodePushSession
 
         for record in cls.paired():
@@ -894,6 +896,15 @@ class NodePairing:
                     return True
                 _say("❌ Could not verify the existing locked pairing.")
                 return False
+        try:
+            public_key = cls.ensure_key()
+            if not public_key:
+                raise ValueError("Missing pairing key.")
+            cls.authorized_line(public_key, "ragon node serve-job")
+            follow = NodeAdminRuntime.prepare_push(primary_id)
+        except (OSError, ValueError):
+            _say("❌ Could not prepare the primary's pairing key or trust.")
+            return False
         run_dir = NodePushSession.new_run_dir()
         session = NodePushSession(address, user, run_dir, ssh_port=ssh_port, identity=identity)
         try:
@@ -901,7 +912,8 @@ class NodePairing:
                 _say("❌ SSH login failed. Check the credentials and the enrolled SSH host key.")
                 return False
             return (
-                session.deploy(primary_id) and cls.pair_over_session(session, push=True) is not None
+                session.deploy(primary_id)
+                and cls.pair_over_session(session, push=(public_key, follow)) is not None
             )
         finally:
             try:
@@ -948,7 +960,7 @@ class NodePairing:
 
     @classmethod
     def pair_over_session(
-        cls, session: "FleetSession", *, push: bool = False
+        cls, session: "FleetSession", *, push: tuple[str, Callable[[str], str]] | None = None
     ) -> dict[str, Any] | None:
         """Pairs through an open provisioning session (`FleetSession`).
 
@@ -957,7 +969,7 @@ class NodePairing:
 
         Args:
             session: An open `FleetSession`.
-            push: Keep the explicit address and verify the forced command before saving.
+            push: The prepared SSH key and trust payload builder for a push pairing.
 
         Returns:
             Optional[Dict[str, Any]]: The node's record once it answers through the new key; None
@@ -993,12 +1005,12 @@ class NodePairing:
             )
         if cls.is_overlay_name(session.host):
             record["overlay_name"] = session.host
-        public_key = cls.ensure_key()
+        public_key = push[0] if push else cls.ensure_key()
         if public_key is None:
             print("❌ ssh-keygen could not create the pairing key.")
             return None
         paired = (
-            cls._enroll_push(session, admin, record, public_key)
+            cls._enroll_push(session, admin, record, public_key, push[1](record["node"]))
             if push
             else cls._authorize_legacy_pairing(session, admin, record, public_key)
         )
@@ -1028,21 +1040,20 @@ class NodePairing:
 
     @classmethod
     def _enroll_push(
-        cls, session: "FleetSession", admin: str, record: dict[str, Any], public_key: str
+        cls,
+        session: "FleetSession",
+        admin: str,
+        record: dict[str, Any],
+        public_key: str,
+        follow: str,
     ) -> bool:
         from dreamference.config.file_lock import FileLock
-        from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
         node = record["node"]
         keys = session.host_key_lines()
         probe = session.run_dir / "verify_known_hosts"
         if not cls._append_host_keys(probe, node, keys):
             return False
-        follow = NodeAdminRuntime.push_payload(public_key, node)
-        if follow is None:
-            _say("❌ Could not prepare the primary's pairing trust.")
-            return False
-
         hosts = cls.known_hosts()
         hosts.parent.mkdir(parents=True, exist_ok=True)
         with hosts.with_suffix(".lock").open("a+b") as lock:
