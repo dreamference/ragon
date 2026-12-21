@@ -87,7 +87,7 @@ def test_unknown_package_fails(tmp_path):
 
 
 def test_empty_and_duplicate_inputs_fail(tmp_path):
-    ui = "/work/x/desktop/ui/src/a.ts"
+    ui = "C:/work/x/desktop/ui/src/a.ts"
     cases = {
         "null total": {"total": None},
         "fileless positive total": {"total": entry((3, 5), (0, 0))},
@@ -177,3 +177,159 @@ def test_absolute_path_under_an_ancestor_named_like_the_package(tmp_path):
     assert result.returncode == 2
     assert "duplicate file path" in result.stderr
     assert not result.stdout
+
+
+def test_distinct_nested_package_marker_files_are_preserved(tmp_path):
+    nested_src = "/work/repo/desktop/ui/src/desktop/ui/src/a.ts"
+    sibling = "/work/repo/desktop/ui/src/a.ts"
+    data = {
+        "total": entry((2, 2), (1, 2)),
+        nested_src: entry((1, 1), (1, 1)),
+        sibling: entry((1, 1), (0, 1)),
+    }
+    table = run("ts:desktop-ui", data, tmp_path)
+    assert table.returncode == 0, table.stderr
+    assert "ts:desktop-ui\t2\t2/2 (100.0%)\t1/2 (50.0%)\tunknown" in table.stdout
+    detail = run("ts:desktop-ui", data, tmp_path, "--json")
+    assert detail.returncode == 0, detail.stderr
+    files = json.loads(detail.stdout)["components"][0]["files"]
+    assert [f["path"] for f in files] == [
+        "desktop/ui/src/desktop/ui/src/a.ts",
+        "desktop/ui/src/a.ts",
+    ]
+    non_src_nested = "/work/repo/desktop/ui/src/desktop/ui/a.ts"
+    single = {"total": entry((1, 1), (0, 0)), non_src_nested: entry((1, 1), (0, 0))}
+    single_detail = run("ts:desktop-ui", single, tmp_path, "--json")
+    assert single_detail.returncode == 0, single_detail.stderr
+    assert [f["path"] for f in json.loads(single_detail.stdout)["components"][0]["files"]] == [
+        "desktop/ui/src/desktop/ui/a.ts"
+    ]
+
+
+def test_duplicate_spellings_of_nested_file_fail(tmp_path):
+    nested_abs = "/work/repo/desktop/ui/src/desktop/ui/src/a.ts"
+    nested_rel = "desktop/ui/src/desktop/ui/src/a.ts"
+    disambiguated = {
+        "total": entry((3, 3), (0, 0)),
+        nested_abs: entry((1, 1), (0, 0)),
+        "/work/repo/desktop/ui/src/b.ts": entry((1, 1), (0, 0)),
+        nested_rel: entry((1, 1), (0, 0)),
+    }
+    result = run("ts:desktop-ui", disambiguated, tmp_path)
+    assert result.returncode == 2
+    assert "duplicate file path" in result.stderr
+    assert not result.stdout
+
+    pair = {
+        "total": entry((2, 2), (0, 0)),
+        nested_abs: entry((1, 1), (0, 0)),
+        nested_rel: entry((1, 1), (0, 0)),
+    }
+    with_root = run(
+        "ts:desktop-ui",
+        pair,
+        tmp_path,
+        "--ts-package-root",
+        "ts:desktop-ui=/work/repo/desktop/ui",
+    )
+    assert with_root.returncode == 2
+    assert "duplicate file path" in with_root.stderr
+    assert not with_root.stdout
+
+    without_root = run("ts:desktop-ui", pair, tmp_path)
+    assert without_root.returncode == 2
+    assert "ambiguous package directory" in without_root.stderr
+    assert not without_root.stdout
+
+
+def test_ambiguous_package_directory_fails_unless_explicit_root_is_given(tmp_path):
+    nested_abs = "/work/repo/desktop/ui/src/desktop/ui/src/a.ts"
+    data = {"total": entry((1, 1), (0, 0)), nested_abs: entry((1, 1), (0, 0))}
+    ambiguous = run("ts:desktop-ui", data, tmp_path)
+    assert ambiguous.returncode == 2
+    assert "ambiguous package directory" in ambiguous.stderr
+    assert not ambiguous.stdout
+
+    outer = run(
+        "ts:desktop-ui",
+        data,
+        tmp_path,
+        "--ts-package-root",
+        "ts:desktop-ui=/work/repo/desktop/ui",
+        "--json",
+    )
+    assert outer.returncode == 0, outer.stderr
+    assert [f["path"] for f in json.loads(outer.stdout)["components"][0]["files"]] == [
+        "desktop/ui/src/desktop/ui/src/a.ts"
+    ]
+
+    inner = run(
+        "ts:desktop-ui",
+        data,
+        tmp_path,
+        "--ts-package-root",
+        "ts:desktop-ui=/work/repo/desktop/ui/src/desktop/ui",
+        "--json",
+    )
+    assert inner.returncode == 0, inner.stderr
+    assert [f["path"] for f in json.loads(inner.stdout)["components"][0]["files"]] == [
+        "desktop/ui/src/a.ts"
+    ]
+
+    bad_roots = [
+        "ts:desktop-ui=desktop/ui",
+        "ts:desktop-ui=/work/repo/desktop/electron",
+        "ts:desktop-ui=/other/repo/desktop/ui",
+        "ts:desktop-electron=/work/repo/desktop/electron",
+    ]
+    for bad in bad_roots:
+        failed = run("ts:desktop-ui", data, tmp_path, "--ts-package-root", bad)
+        assert failed.returncode == 2, bad
+        assert "invalid coverage input" in failed.stderr, bad
+        assert not failed.stdout, bad
+
+
+def test_directory_keys_and_conflicting_package_roots_fail(tmp_path):
+    cases = {
+        "package directory key": {
+            "total": entry((1, 1), (0, 0)),
+            "/work/repo/desktop/ui": entry((1, 1), (0, 0)),
+        },
+        "source directory key": {
+            "total": entry((1, 1), (0, 0)),
+            "/work/repo/desktop/ui/src": entry((1, 1), (0, 0)),
+        },
+        "relative package directory": {
+            "total": entry((1, 1), (0, 0)),
+            "desktop/ui": entry((1, 1), (0, 0)),
+        },
+        "relative source directory": {
+            "total": entry((1, 1), (0, 0)),
+            "desktop/ui/src": entry((1, 1), (0, 0)),
+        },
+        "trailing slash": {
+            "total": entry((1, 1), (0, 0)),
+            "/work/repo/desktop/ui/src/a.ts/": entry((1, 1), (0, 0)),
+        },
+        "drive relative": {
+            "total": entry((1, 1), (0, 0)),
+            "C:work/desktop/ui/src/a.ts": entry((1, 1), (0, 0)),
+        },
+    }
+    for name, data in cases.items():
+        result = run("ts:desktop-ui", data, tmp_path)
+        assert result.returncode == 2, name
+        assert "invalid coverage input" in result.stderr, name
+        assert not result.stdout, name
+    conflicting = run(
+        "ts:desktop-ui",
+        {
+            "total": entry((2, 2), (0, 0)),
+            "/work/a/desktop/ui/src/a.ts": entry((1, 1), (0, 0)),
+            "/work/b/desktop/ui/src/b.ts": entry((1, 1), (0, 0)),
+        },
+        tmp_path,
+    )
+    assert conflicting.returncode == 2
+    assert "conflicting package directories" in conflicting.stderr
+    assert not conflicting.stdout
