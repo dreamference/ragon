@@ -321,14 +321,24 @@ paths = ["ragon-rs/web/src/"]
 # TypeScript packages measured by vitest (json-summary reporter). `root` is the package directory
 # and `source` is its covered source tree (`coverage.include` in vitest).
 
+# TypeScript packages measured by vitest (json-summary reporter). `root` is the package directory,
+# `source` and `extensions` match `coverage.include`, and `exclude_dirs` / `exclude_suffixes`
+# match `coverage.exclude` in each package's vitest config.
+
 [typescript."ts:desktop-electron"]
 class = "P"
 teams = ["desktop"]
 root = "desktop/electron"
 source = "src"
+extensions = [".ts"]
+exclude_suffixes = [".test.ts"]
+exclude_dirs = []
 
 [typescript."ts:desktop-ui"]
 class = "P"
 teams = ["desktop"]
 root = "desktop/ui"
 source = "src"
+extensions = [".ts", ".tsx"]
+exclude_suffixes = [".test.ts", ".test.tsx"]
+exclude_dirs = ["src/protocol"]

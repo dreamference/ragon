@@ -333,3 +333,142 @@ def test_directory_keys_and_conflicting_package_roots_fail(tmp_path):
     assert conflicting.returncode == 2
     assert "conflicting package directories" in conflicting.stderr
     assert not conflicting.stdout
+
+
+def test_source_subdirectories_and_out_of_scope_keys_fail(tmp_path):
+    full = entry((100, 100), (1, 1))
+    ui_cases = {
+        "relative source subdirectory": ("desktop/ui/src/admin", "outside TypeScript file scope"),
+        "absolute source subdirectory": (
+            "/work/repo/desktop/ui/src/admin",
+            "outside TypeScript file scope",
+        ),
+        "nested package directory": (
+            "/work/repo/desktop/ui/src/desktop/ui",
+            "outside TypeScript file scope",
+        ),
+        "relative nested package directory": (
+            "desktop/ui/src/desktop/ui",
+            "outside TypeScript file scope",
+        ),
+        "nested source directory": (
+            "/work/repo/desktop/ui/src/desktop/ui/src",
+            "outside TypeScript file scope",
+        ),
+        "relative nested source directory": (
+            "desktop/ui/src/desktop/ui/src",
+            "outside TypeScript file scope",
+        ),
+        "package root ts config outside src": (
+            "desktop/ui/vite.config.ts",
+            "outside desktop/ui/src",
+        ),
+        "absolute package root ts config outside src": (
+            "/work/repo/desktop/ui/vite.config.ts",
+            "outside desktop/ui/src",
+        ),
+        "non-ts file in source tree": (
+            "/work/repo/desktop/ui/src/admin/admin.css",
+            "outside TypeScript file scope",
+        ),
+        "dotfile named like ts suffix": ("desktop/ui/src/.ts", "outside TypeScript file scope"),
+        "excluded generated protocol file": (
+            "/work/repo/desktop/ui/src/protocol/v2/Thread.ts",
+            "excluded from TypeScript coverage",
+        ),
+        "excluded ui test file": (
+            "/work/repo/desktop/ui/src/App.test.tsx",
+            "excluded from TypeScript coverage",
+        ),
+    }
+    for name, (key, reason) in ui_cases.items():
+        result = run("ts:desktop-ui", {"total": full, key: full}, tmp_path)
+        assert result.returncode == 2, name
+        assert "invalid coverage input" in result.stderr, name
+        assert reason in result.stderr, (name, result.stderr)
+        assert not result.stdout, name
+
+    electron_cases = {
+        "electron source subdirectory": (
+            "desktop/electron/src/fixtures",
+            "outside TypeScript file scope",
+        ),
+        "electron tsx outside ts-only scope": (
+            "/work/repo/desktop/electron/src/View.tsx",
+            "outside TypeScript file scope",
+        ),
+        "electron excluded test file": (
+            "/work/repo/desktop/electron/src/main.test.ts",
+            "excluded from TypeScript coverage",
+        ),
+    }
+    for name, (key, reason) in electron_cases.items():
+        result = run("ts:desktop-electron", {"total": full, key: full}, tmp_path)
+        assert result.returncode == 2, name
+        assert "invalid coverage input" in result.stderr, name
+        assert reason in result.stderr, (name, result.stderr)
+        assert not result.stdout, name
+
+    valid_ui = {
+        "total": entry((2, 2), (2, 2)),
+        "/work/repo/desktop/ui/src/admin/AdminRoot.tsx": entry((1, 1), (1, 1)),
+        "/work/repo/desktop/ui/src/protocol.ts": entry((1, 1), (1, 1)),
+    }
+    ok_ui = run("ts:desktop-ui", valid_ui, tmp_path, "--json")
+    assert ok_ui.returncode == 0, ok_ui.stderr
+    assert [f["path"] for f in json.loads(ok_ui.stdout)["components"][0]["files"]] == [
+        "desktop/ui/src/admin/AdminRoot.tsx",
+        "desktop/ui/src/protocol.ts",
+    ]
+    valid_electron = {
+        "total": entry((1, 1), (1, 1)),
+        "/work/repo/desktop/electron/src/fixtures/helper.ts": entry((1, 1), (1, 1)),
+    }
+    assert run("ts:desktop-electron", valid_electron, tmp_path).returncode == 0
+
+
+def test_file_and_ancestor_directory_collisions_fail(tmp_path):
+    parent = entry((100, 100), (1, 1))
+    child = entry((1, 1), (1, 1))
+    combined = entry((101, 101), (2, 2))
+    cases = {
+        "absolute direct parent and child": {
+            "total": combined,
+            "/work/repo/desktop/ui/src/components.ts": parent,
+            "/work/repo/desktop/ui/src/components.ts/a.ts": child,
+        },
+        "relative direct parent and child": {
+            "total": combined,
+            "desktop/ui/src/components.ts": parent,
+            "desktop/ui/src/components.ts/a.ts": child,
+        },
+        "deep descendant before absolute ancestor": {
+            "total": combined,
+            "desktop/ui/src/components.ts/sub/a.ts": child,
+            "/work/repo/desktop/ui/src/components.ts": parent,
+        },
+        "windows mixed-slash parent and child": {
+            "total": combined,
+            "C:\\work\\repo\\desktop\\ui\\src\\components.tsx": parent,
+            "C:/work/repo/desktop/ui/src/components.tsx/a.ts": child,
+        },
+    }
+    for name, data in cases.items():
+        result = run("ts:desktop-ui", data, tmp_path)
+        assert result.returncode == 2, name
+        assert "ancestor directory" in result.stderr, name
+        assert not result.stdout, name
+
+    siblings = {
+        "total": entry((3, 3), (3, 3)),
+        "/work/repo/desktop/ui/src/admin.ts": entry((1, 1), (1, 1)),
+        "/work/repo/desktop/ui/src/admin/a.ts": entry((1, 1), (1, 1)),
+        "/work/repo/desktop/ui/src/admin.tsx": entry((1, 1), (1, 1)),
+    }
+    ok = run("ts:desktop-ui", siblings, tmp_path, "--json")
+    assert ok.returncode == 0, ok.stderr
+    assert [f["path"] for f in json.loads(ok.stdout)["components"][0]["files"]] == [
+        "desktop/ui/src/admin.ts",
+        "desktop/ui/src/admin/a.ts",
+        "desktop/ui/src/admin.tsx",
+    ]
