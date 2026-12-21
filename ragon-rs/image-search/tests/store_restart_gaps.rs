@@ -91,3 +91,24 @@ fn a_zero_byte_cap_removes_everything_and_an_empty_store_removes_nothing() {
     assert_eq!(store.collect_garbage(now(), GC_MAX_AGE_SECONDS, 0), 3);
     assert!(ids.iter().all(|id| !store.path(id).exists() && store.lookup_id(id).is_none()));
 }
+
+#[test]
+fn garbage_collection_keeps_an_image_at_exactly_the_age_limit_and_removes_it_just_past() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let id = store.persist("https://example.test/exact", &png(7), "", None).unwrap();
+    // Seed an exact creation time so the comparison has no clock or rounding noise.
+    let created = 1_000_000.0_f64;
+    rusqlite::Connection::open(dir.path().join("db.sqlite"))
+        .unwrap()
+        .execute("UPDATE images SET created = ?1 WHERE file_id = ?2", rusqlite::params![created, id])
+        .unwrap();
+    // Age equal to the limit: "older than" is strict, so the image stays.
+    assert_eq!(store.collect_garbage(created + GC_MAX_AGE_SECONDS, GC_MAX_AGE_SECONDS, GC_MAX_VOLUME_BYTES), 0);
+    assert!(store.path(&id).exists());
+    assert!(store.lookup_id(&id).is_some());
+    // A hair past the limit it goes.
+    assert_eq!(store.collect_garbage(created + GC_MAX_AGE_SECONDS + 0.5, GC_MAX_AGE_SECONDS, GC_MAX_VOLUME_BYTES), 1);
+    assert!(!store.path(&id).exists());
+    assert!(store.lookup_id(&id).is_none());
+}
