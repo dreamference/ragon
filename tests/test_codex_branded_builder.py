@@ -2494,7 +2494,7 @@ def test_the_export_has_one_workspace_root(stand_in_codex):
     for name in ("desk", "safegit", "other"):
         (crate / name).mkdir()
         (crate / name / "Cargo.toml").write_text(
-            f"# note\n[workspace]\n\n[package]\nname = \"{name}\"\n", encoding="utf-8"
+            f'# note\n[workspace]\n\n[package]\nname = "{name}"\n', encoding="utf-8"
         )
     export = stand_in_codex / "export"
     assert CodexBrandedBuilder.prepare_source(str(export))

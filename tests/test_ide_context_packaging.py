@@ -25,6 +25,8 @@ def test_the_bundle_resolves_smol_toml_from_the_extension_install():
     reason="needs ide/vscode installed and desktop/electron NOT installed (a clean checkout)",
 )
 def test_npm_run_build_works_in_a_clean_checkout():
-    r = subprocess.run(["npm", "run", "build"], cwd=VSCODE, capture_output=True, text=True, timeout=300)
+    r = subprocess.run(
+        ["npm", "run", "build"], cwd=VSCODE, capture_output=True, text=True, timeout=300
+    )
     assert r.returncode == 0, r.stdout[-800:] + r.stderr[-800:]
     assert (VSCODE / "dist" / "extension.js").is_file()

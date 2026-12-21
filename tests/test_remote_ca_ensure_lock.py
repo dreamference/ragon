@@ -24,7 +24,9 @@ def test_ensure_waits_for_a_rotation_in_progress(
         FileLock.lock(lock)  # a rotation holds the lock while its new pair is half made
         new_key.write_text("half")
         new_certificate.write_text("half")
-        worker = threading.Thread(target=RemoteCertificateAuthority.ensure, args=("box.example.test",))
+        worker = threading.Thread(
+            target=RemoteCertificateAuthority.ensure, args=("box.example.test",)
+        )
         worker.start()
         time.sleep(0.5)
         survived = new_key.exists() and new_certificate.exists()

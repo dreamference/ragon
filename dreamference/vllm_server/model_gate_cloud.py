@@ -427,6 +427,10 @@ class CloudTasks:
             "error": None,
             "secret": secret,  # handed to the node once, then dropped by `placed`
         }
+        return self.stored(state, identifier)
+
+    def stored(self, state: dict[str, Any], identifier: str) -> tuple[int, dict[str, Any]]:
+        """The `create` answer once the new task is saved; 503 when the store cannot be written."""
         try:
             self.save(state)
         except OSError:

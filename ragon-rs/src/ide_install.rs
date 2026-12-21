@@ -770,7 +770,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn ide_install_stages_downloads_in_exclusive_0700_dir_and_leaves_temp_untouched_for_vsix() {
         use std::os::unix::fs::PermissionsExt;
         let staging = staging_tempdir().unwrap();
@@ -844,7 +844,7 @@ mod tests {
         verified_vsix(&assets, &download, "v0.9.11", asset, trusted).await
     }
 
-    #[tokio::test]
+    #[test]
     async fn ide_install_takes_the_vsix_only_when_the_signed_sums_list_it() {
         let key = SigningKey::from_bytes(&[1; 32]);
         let trusted = release_signature::parse_keys(&key_line(&key)).unwrap();

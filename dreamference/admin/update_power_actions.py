@@ -326,7 +326,6 @@ class AdminUpdatePowerActions:
                 failed.append(str(name))
         return failed
 
-
     @classmethod
     def _set_aside_backup(cls, binary_path: Path) -> tuple[Path, Path, dict[str, Any]] | None:
         """Moves the recorded rollback backup aside while an update may replace it."""
