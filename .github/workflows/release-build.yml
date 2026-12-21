@@ -559,8 +559,8 @@ jobs:
       # b-desktop-11: the packaged app, started the way a user starts it, never reaches off the
       # machine (no crash reporting, update check or telemetry). `audit egress --app` traces it under
       # strace on a virtual display against the stand-in model server and must find zero
-      # non-loopback connects; the second run starts the same app through a wrapper that fetches an
-      # external URL first, and the audit must fail on it, so a pass above means something.
+      # non-loopback connects; the second run configures the packaged app's preview tab to fetch an
+      # external URL and checks that the audit fails specifically on that app-originated destination.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -570,13 +570,13 @@ jobs:
           ELECTRON_DISABLE_SANDBOX: "1"
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends strace xvfb curl
+          sudo apt-get install -y --no-install-recommends strace xvfb xauth
           pip install -e .
           deb=$(ls desktop/electron/out/make/deb/*/*.deb | head -1)
           fresh=$(mktemp -d)
           dpkg-deb -x "$deb" "$fresh"
           app="$fresh/usr/lib/ragon/Ragon"
-          ragon="$PWD/desktop/electron/resources/ragon"
+          ragon="$fresh/usr/lib/ragon/resources/ragon"
           xvfb-run -a python .github/scripts/app_egress_ci.py clean "$app" "$ragon"
           xvfb-run -a python .github/scripts/app_egress_ci.py fetch "$app" "$ragon"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
