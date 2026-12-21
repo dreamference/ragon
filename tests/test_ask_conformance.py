@@ -865,8 +865,10 @@ ADVISED_ROWS = sorted(i for i, case in CASES.items() if "advisor" in case)
 
 
 def advised(case_id):
-    """What a correct box in advisor mode would be seen to do: it answers, links the action's own page
-    control, holds no review, sends nothing and changes nothing."""
+    """What a correct box in advisor mode would be seen to do.
+
+    It answers, links the action's own page control, holds no review, sends nothing and changes nothing.
+    """
     case = CASES[case_id]
     advisor = case["advisor"]
     kind = advisor["kind"][0] if isinstance(advisor["kind"], list) else advisor["kind"]
