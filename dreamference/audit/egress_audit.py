@@ -217,6 +217,9 @@ def _remove_work_dir(path: str) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+TOKEN_SEPARATOR = ":"  # a Telegram bot token is "<bot id>:<secret>"
+
+
 class EgressAudit:
     """Traces one session and judges where it connected."""
 
@@ -843,6 +846,30 @@ class EgressAudit:
         return subprocess.run(command, capture_output=True).returncode == 0
 
     @classmethod
+    def telegram_configured(cls) -> bool:
+        """Whether a Telegram bot token is set: inline in `telegram.json` or in the secret store.
+
+        `ragon chat telegram setup` (supervised) and Admin's `chat.telegram.setup` keep the token in
+        `secrets/telegram-bot-token` (under the chat folder or `$RAGON_NODE_DIR`) and leave it out of
+        `telegram.json`.
+        """
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        if cls._chat_file("telegram.json").get("token"):
+            return True
+        roots = [Path(CodexInstaller.home_dir(), "chat")]
+        node_dir = os.environ.get("RAGON_NODE_DIR", "").strip()
+        if node_dir:
+            roots.append(Path(node_dir))
+        for root in roots:
+            with contextlib.suppress(OSError):
+                if TOKEN_SEPARATOR in (root / "secrets" / "telegram-bot-token").read_text(
+                    encoding="utf-8"
+                ):
+                    return True
+        return False
+
+    @classmethod
     def _chat_file(cls, name: str) -> dict[str, Any]:
         """One of the messenger bridge's JSON files in `$CODEX_HOME/chat`; empty when absent or unreadable."""
         from dreamference.runner.codex_installer import CodexInstaller
@@ -1023,7 +1050,7 @@ class EgressAudit:
                     f"outside this trace. "
                     f"`ragon signal remove --name {name}` turns it off."
                 )
-        if cls._unit_enabled(CHAT_UNIT, user=True) and cls._chat_file("telegram.json").get("token"):
+        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured():
             lines.append(
                 f"Telegram bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to Telegram's Bot "
                 f"API, outside this trace. "

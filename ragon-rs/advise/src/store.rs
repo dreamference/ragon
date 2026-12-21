@@ -5,7 +5,50 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Session files older than this are removed when the advisor next saves (retention: 30 days; the
+/// call record, which holds no content, stays).
+pub const RETENTION: Duration = Duration::from_secs(30 * 86_400);
+
+/// The name a failing command goes by in the saved state: a hash, never the command text, which may
+/// carry a secret (AD1 F4). The text is kept in memory only, for the question to the advisor.
+pub fn slot(command: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in command.bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
+    format!("cmd-{hash:016x}")
+}
+
+/// Creates the folder 0700 and makes an existing one 0700 (the advisor's records are the user's own).
+fn private_dir(dir: &Path) {
+    let _ = fs::create_dir_all(dir);
+    set_mode(dir, 0o700);
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) {}
+
+/// Opens `path` for writing as a 0600 file, whatever the umask and whatever mode an older file had.
+fn private_file(path: &Path, append: bool) -> Option<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).write(true);
+    if append { options.append(true); } else { options.truncate(true); }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path).ok()?;
+    set_mode(path, 0o600);
+    Some(file)
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CommandState {
@@ -89,13 +132,31 @@ impl Store {
     }
 
     pub fn save(&self, session: &str, state: &State) {
-        let _ = fs::create_dir_all(&self.root);
-        let _ = fs::write(self.root.join(format!("{}.state.json", safe(session))), state.to_json().to_string());
+        private_dir(&self.root);
+        if let Some(mut file) = private_file(&self.root.join(format!("{}.state.json", safe(session))), false) {
+            let _ = file.write_all(state.to_json().to_string().as_bytes());
+        }
+        self.prune(RETENTION);
+    }
+
+    /// Removes session state and logs not touched for `age` (never `calls.jsonl`).
+    pub fn prune(&self, age: Duration) {
+        let Ok(entries) = fs::read_dir(&self.root) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !(name.ends_with(".state.json") || name.ends_with(".log")) {
+                continue;
+            }
+            let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > age);
+            if old {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn append(&self, name: &str, line: &str) {
-        let _ = fs::create_dir_all(&self.root);
-        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(self.root.join(name)) {
+        private_dir(&self.root);
+        if let Some(mut file) = private_file(&self.root.join(name), true) {
             let _ = writeln!(file, "{line}");
         }
     }

@@ -9,8 +9,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Query};
@@ -21,11 +19,11 @@ use serde_json::{Map, Value, json};
 
 use super::registry::{OPERATIONS, Operation, Parameters};
 use super::{
-    Caller, KeyRecord, Record, RunAnswer, RunRequest, Server, answer, audit, discovery, header_str,
+    Caller, KeyRecord, Record, RunAnswer, RunRequest, Server, answer, discovery, header_str,
     is_json, own_origin, project_forge_status, rest, rest_adapters, run_cert_list, scrub,
     wire_json,
 };
-use crate::{account, ask, auth, server, web_login};
+use crate::{account, auth, server, web_login};
 
 const PRE_ADMIT_OPS: &[&str] = &[
     "signIn",
@@ -452,7 +450,7 @@ pub(super) async fn pre_admit(
                 &head.headers,
                 &head.uri,
                 body,
-                &["username", "password", "create", "new_password"],
+                &["username", "password", "create", "new_password", "remember_device"],
             )
             .await
             {
@@ -493,6 +491,17 @@ pub(super) async fn pre_admit(
             if let Some(new_password) = fields.get("new_password").and_then(Value::as_str) {
                 form.push(("new_password", new_password));
             }
+            let home = server.served_account();
+            match fields.get("remember_device") {
+                None | Some(Value::Bool(false)) => {}
+                Some(Value::Bool(true)) => {
+                    let Some(home) = home.as_deref().filter(|_| !create) else {
+                        return err(StatusCode::FORBIDDEN, "wrong_account", server::WRONG_ACCOUNT.trim_end());
+                    };
+                    form.push(("browser_home", home));
+                }
+                _ => return err(StatusCode::BAD_REQUEST, "invalid_request", "remember_device must be a boolean."),
+            }
             let encoded = web_login::form_encode(&form);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
             match call_accounts(
@@ -506,7 +515,22 @@ pub(super) async fn pre_admit(
             )
             .await
             {
-                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
+                Ok((_, mut upstream)) => {
+                    let cookie = upstream.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+                    let mut response = no_store(answer(StatusCode::OK, credential_set(&upstream)));
+                    if let Some(cookie) = cookie.as_ref().and_then(Value::as_str)
+                        && cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    {
+                        let tls = head.extensions.get::<ConnectInfo<crate::tls::Peer>>().is_some_and(|p| p.0.tls);
+                        let front = server.public_host(header_str(&head.headers, header::HOST));
+                        let secure = if tls || front { "; Secure" } else { "" };
+                        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::BROWSER_DEVICE_COOKIE, server::DEVICE_COOKIE_MAX_AGE);
+                        if let Ok(value) = HeaderValue::from_str(&value) {
+                            response.headers_mut().insert(header::SET_COOKIE, value);
+                        }
+                    }
+                    response
+                }
                 Err(r) => r,
             }
         }
@@ -597,7 +621,7 @@ pub(super) async fn pre_admit(
                     }
                 },
             };
-            let told = server.login.set_session(token, refresh, identity.clone());
+            let told = server.attach_login(&head.headers, token, refresh, identity.clone());
             no_store(answer(
                 StatusCode::OK,
                 json!({
@@ -617,6 +641,9 @@ pub(super) async fn pre_admit(
                     "invalid_request",
                     "Unexpected query string.",
                 );
+            }
+            if let Some(response) = server::browser_logout(server, &head.headers).await {
+                return response;
             }
             let known = match web_login::bearer(header_str(&head.headers, header::AUTHORIZATION)) {
                 Some(token) => server.verify_served(token).await.is_some(),
@@ -824,6 +851,10 @@ pub(super) async fn pre_admit(
                     );
                 }
             };
+            // A one-time code signs in a phone bridge only; a person signs in with a password.
+            if !bridge {
+                return err(StatusCode::GONE, "use_sign_in", server::SIGN_IN_FIRST.trim_end());
+            }
             if !auth::take_login_code(&server.config.state_dir, code) {
                 return err(
                     StatusCode::UNAUTHORIZED,
@@ -831,7 +862,7 @@ pub(super) async fn pre_admit(
                     "That one-time link is invalid or has already been used.",
                 );
             }
-            let session_token = server.new_session_with(bridge);
+            let session_token = server.new_session_with(true);
             let cookie = format!(
                 "{}={session_token}; HttpOnly; SameSite=Strict; Path=/",
                 auth::SESSION_COOKIE
@@ -845,304 +876,9 @@ pub(super) async fn pre_admit(
             }
             resp
         }
-        "redeemPair" => {
-            let fields =
-                match parse_json_or_form(&head.headers, &head.uri, body, &["code", "name"]).await {
-                    Ok(f) => f,
-                    Err(r) => return r,
-                };
-            let Some(raw_code) = fields.get("code").and_then(Value::as_str) else {
-                return err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    "code is required.",
-                );
-            };
-            let code = raw_code.trim();
-            if code.is_empty() {
-                return err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    "code is required.",
-                );
-            }
-            let name = match fields.get("name") {
-                None => "",
-                Some(Value::String(s)) => s.as_str(),
-                Some(_) => {
-                    return err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_request",
-                        "name must be a string.",
-                    );
-                }
-            };
-            let state = &server.config.state_dir;
-            if ask::is_bridge_device(name) && server.served_account().is_some() {
-                return err(
-                    StatusCode::FORBIDDEN,
-                    "bridge_pairs_through_account",
-                    server::BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT.trim_end(),
-                );
-            }
-            if auth::take_pairing_code(state, code) {
-                server.pairing_failures.store(0, Ordering::Relaxed);
-                match auth::add_device(state, name) {
-                    Ok((device_id, device_token)) => {
-                        let cookie = format!(
-                            "{}={device_token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
-                            auth::DEVICE_COOKIE,
-                            server::DEVICE_COOKIE_MAX_AGE
-                        );
-                        let mut resp = no_store(answer(
-                            StatusCode::OK,
-                            json!({
-                                "state": "paired",
-                                "redirect": "/",
-                                "deviceId": device_id,
-                            }),
-                        ));
-                        if let Ok(hv) = HeaderValue::from_str(&cookie) {
-                            resp.headers_mut().insert(header::SET_COOKIE, hv);
-                        }
-                        resp
-                    }
-                    Err(io_err) => err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "unavailable",
-                        &format!("Could not record the device: {io_err}"),
-                    ),
-                }
-            } else {
-                server.pairing_failed();
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                err(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_pairing_code",
-                    "That code is wrong or has expired.",
-                )
-            }
-        }
-        "devices" => {
-            if let Err(r) = check_owner_device_session(server, &head.headers) {
-                return r;
-            }
-            let list = auth::load_devices(&server.config.state_dir);
-            let total = list.len();
-            let rows: Vec<Value> = list
-                .into_iter()
-                .map(|dev| {
-                    let mut m = Map::new();
-                    m.insert("name".into(), json!(dev.name));
-                    m.insert("scope".into(), json!(dev.scope.name()));
-                    m.insert("kind".into(), json!(dev.kind.name()));
-                    m.insert("created".into(), json!(audit::stamp(dev.created)));
-                    m.insert("lastUsed".into(), json!(audit::stamp(dev.last_used)));
-                    rest_adapters::entry_from_map(&dev.id, &m)
-                })
-                .collect();
-            let Some(mut paged) =
-                discovery::paginate(&head.uri, "owner:devices", head.uri.path(), rows, now)
-            else {
-                return err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_page_token",
-                    "Invalid pageSize or pageToken.",
-                );
-            };
-            paged["summary"] = json!(format!("{total} paired device(s)"));
-            paged["phoneAvailable"] = json!(server.config.phone_admin.is_some());
-            no_store(answer(StatusCode::OK, paged))
-        }
-        "newPair" => {
-            if let Err(r) = check_owner_device_session(server, &head.headers) {
-                return r;
-            }
-            if let Err(r) = parse_json_or_form(&head.headers, &head.uri, body, &[]).await {
-                return r;
-            }
-            match auth::issue_pairing_code(&server.config.state_dir) {
-                Ok(code) => no_store(answer(
-                    StatusCode::OK,
-                    json!({
-                        "state": "issued",
-                        "expiresIn": 600,
-                        "once": {
-                            "code": code,
-                            "port": server.config.port.to_string(),
-                        },
-                    }),
-                )),
-                Err(io_err) => err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "unavailable",
-                    &format!("Could not write a pairing code: {io_err}"),
-                ),
-            }
-        }
-        "newPhonePair" => {
-            if let Err(r) = check_owner_device_session(server, &head.headers) {
-                return r;
-            }
-            if let Err(r) = parse_json_or_form(&head.headers, &head.uri, body, &[]).await {
-                return r;
-            }
-            let Some(admin_bin) = server.config.phone_admin.clone() else {
-                return err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "phone_pair_unavailable",
-                    "Phone pairing is not configured on this node.",
-                );
-            };
-            let state = &server.config.state_dir;
-            let _ = std::fs::create_dir_all(state);
-            let file = state.join(format!("phone-bundle-v1-{}.json", super::hop::fresh_nonce()));
-            let outcome = server::mint_phone_bundle(&admin_bin, &file).await;
-            let _ = std::fs::remove_file(&file);
-            match outcome {
-                Ok(bundle) => {
-                    let mut once = Map::new();
-                    once.insert("managementUrl".into(), json!(bundle.management_url));
-                    once.insert("setupKey".into(), json!(bundle.setup_key));
-                    once.insert("overlayName".into(), json!(bundle.overlay_name));
-                    if let Some(ca) = bundle.ca {
-                        once.insert("ca".into(), json!(ca));
-                    }
-                    no_store(answer(
-                        StatusCode::OK,
-                        json!({
-                            "state": "issued",
-                            "once": Value::Object(once),
-                        }),
-                    ))
-                }
-                Err(reason) => err(StatusCode::BAD_GATEWAY, "target_unavailable", &reason),
-            }
-        }
-        "deviceScope" | "deviceScopeForm" => {
-            if let Err(r) = check_owner_device_session(server, &head.headers) {
-                return r;
-            }
-            let Some(id) = params.id else {
-                return super::not_found();
-            };
-            let fields = if op.id == "deviceScope" {
-                match parse_json_only(&head.headers, &head.uri, body, &["scope"]).await {
-                    Ok(f) => f,
-                    Err(r) => return r,
-                }
-            } else {
-                match parse_json_or_form(&head.headers, &head.uri, body, &["scope"]).await {
-                    Ok(f) => f,
-                    Err(r) => return r,
-                }
-            };
-            let Some(scope_str) = fields.get("scope").and_then(Value::as_str) else {
-                return err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    "scope is required.",
-                );
-            };
-            let Some(scope) = auth::Scope::parse(scope_str) else {
-                return err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    "scope must be watch or control.",
-                );
-            };
-            match auth::set_scope(&server.config.state_dir, id, scope) {
-                Ok(changed) if changed.is_empty() => err(
-                    StatusCode::BAD_REQUEST,
-                    "unknown_device",
-                    "No paired device has that id.",
-                ),
-                Ok(_) => no_store(answer(
-                    StatusCode::OK,
-                    json!({
-                        "summary": format!("Device {id} scope changed to {}.", scope.name()),
-                        "changed": true,
-                    }),
-                )),
-                Err(io_err) => err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "unavailable",
-                    &format!("Could not change scope: {io_err}"),
-                ),
-            }
-        }
-        "revokeDevice" | "deviceRevokeForm" => {
-            if let Err(r) = check_owner_device_session(server, &head.headers) {
-                return r;
-            }
-            let Some(id) = params.id else {
-                return super::not_found();
-            };
-            if op.id == "revokeDevice" {
-                if head.uri.query().is_some() {
-                    return err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_request",
-                        "Unexpected query string.",
-                    );
-                }
-                if let Err(r) = require_confirm_header(&head.headers, Some(id)) {
-                    return r;
-                }
-            } else {
-                let fields = match parse_json_or_form(
-                    &head.headers,
-                    &head.uri,
-                    body,
-                    &["confirmTarget"],
-                )
-                .await
-                {
-                    Ok(f) => f,
-                    Err(r) => return r,
-                };
-                match fields.get("confirmTarget").and_then(Value::as_str) {
-                    None | Some("") => {
-                        return err(
-                            StatusCode::PRECONDITION_REQUIRED,
-                            "confirmation_required",
-                            "confirmTarget is required.",
-                        );
-                    }
-                    Some(given) if given != id => {
-                        return err(
-                            StatusCode::BAD_REQUEST,
-                            "invalid_confirmation",
-                            "Confirmation target mismatch.",
-                        );
-                    }
-                    Some(_) => {}
-                }
-            }
-            let state = &server.config.state_dir;
-            let known = auth::load_devices(state).iter().any(|d| d.id == id);
-            if !known {
-                return err(
-                    StatusCode::BAD_REQUEST,
-                    "unknown_device",
-                    "No paired device has that id.",
-                );
-            }
-            match auth::revoke_device_by_id(state, id) {
-                Ok(_) => no_store(answer(
-                    StatusCode::OK,
-                    json!({
-                        "summary": format!("Device {id} revoked."),
-                        "changed": true,
-                    }),
-                )),
-                Err(io_err) => err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "unavailable",
-                    &format!("Could not revoke device: {io_err}"),
-                ),
-            }
-        }
+        // Pairing was replaced by the account's sign-in: these answer 410 and change nothing.
+        "redeemPair" | "devices" | "newPair" | "newPhonePair" | "deviceScope" | "deviceScopeForm" | "revokeDevice"
+        | "deviceRevokeForm" => err(StatusCode::GONE, "pairing_removed", server::PAIRING_REPLACED),
         "accessStatus" => {
             let admitted = if server.authenticated("/status", &head.headers) {
                 true
@@ -1157,7 +893,7 @@ pub(super) async fn pre_admit(
                 return err(
                     StatusCode::UNAUTHORIZED,
                     "unauthorized",
-                    "Sign in or pair this device first.",
+                    server::SIGN_IN_FIRST.trim_end(),
                 );
             }
             let Some(program) = server.config.monitor.as_deref() else {

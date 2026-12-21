@@ -298,8 +298,11 @@ jobs:
 
   # The env-gated conformance suites, switched on, on the release node: a suite that skips or a node
   # that is not armed fails the release (scripts/release_check_suites.py).
+  # They test the ragon-binaries artifact, which only the ragon build uploads: with build_ragon off
+  # there is nothing to test, the job is skipped and the release does not wait on it.
   suites:
     needs: [validate, build]
+    if: ${{ inputs.build_ragon }}
     permissions:
       contents: read
       actions: read
@@ -316,7 +319,7 @@ jobs:
       attestations: write
     # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
     # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && needs.suites.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || needs.suites.result == 'skipped') }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release
@@ -480,6 +483,10 @@ jobs:
           SKIP_RELEASE_NOTES: ${{ needs.validate.outputs.skip_release_notes }}
           PRERELEASE: ${{ inputs.prerelease }}
           BUILD_WINDOWS: ${{ inputs.build_windows }}
+          BUILD_DESKTOP: ${{ inputs.build_desktop }}
+          BUILD_RAGON: ${{ inputs.build_ragon }}
+          BUILD_CLIENTS: ${{ inputs.build_clients }}
+          DESKTOP_RUNNER: ${{ inputs.desktop_runner }}
         run: |
           prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
           if [[ -z "$prev" ]]; then
@@ -500,7 +507,32 @@ jobs:
             flags+=(--without-windows)
           else
             flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
+            # The node's sidecars (SearXNG, speech, image search): install.ps1 and `ragon update` fetch it.
+            flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
           fi
+          # install.sh and `ragon update` install the desktop app of the machine's architecture.
+          # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),
+          # and builds the amd64 deb only with build_clients; the required list follows the same inputs.
+          # The previous release's debs of an architecture this release builds no desktop leg for are not
+          # expected either (an x86-only matrix does not have to match v0.9.10's arm64 deb).
+          debs=()
+          if [[ "$BUILD_DESKTOP" == "true" && "$BUILD_RAGON" == "true" ]]; then
+            # The primary desktop leg takes its architecture from the runner (`-arm` is arm64); the x86-64
+            # client leg exists only with build_clients and only beside an arm64 primary leg.
+            if [[ "$DESKTOP_RUNNER" == *-arm ]]; then
+              debs+=(arm64)
+              [[ "$BUILD_CLIENTS" == "true" ]] && debs+=(amd64)
+            else
+              debs+=(amd64)
+            fi
+          fi
+          for arch in arm64 amd64; do
+            if [[ " ${debs[*]} " == *" $arch "* ]]; then
+              flags+=(--require "ragon_${VERSION}_${arch}.deb")
+            else
+              flags+=(--without-deb "$arch")
+            fi
+          done
           flags+=(--require "ragon-engine-macos-arm64-${VERSION}.tar.gz")
           python3 source/scripts/release_asset_check.py --version "$VERSION" --previous-version "${prev#v}" \
             --previous-assets previous-assets.txt --files artifacts --extra SHA256SUMS SHA256SUMS.sig "${flags[@]}"

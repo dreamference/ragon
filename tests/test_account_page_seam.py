@@ -32,13 +32,16 @@ V1 = "/api/admin/v1/account"
 NODE = shutil.which("node")
 
 
-def run_page(answers: dict, kind: str, click: str | None = None) -> dict:
+def run_page(
+    answers: dict, kind: str, click: str | None = None, remove_row: int | None = None
+) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
         "html": (PAGE / "account.html").read_text(),
         "answers": answers,
         "kind": kind,
         "click": click,
+        "removeRow": remove_row,
     }
     out = subprocess.run(
         [NODE, str(Path(__file__).parent / "account_page_harness.js")],
@@ -54,10 +57,9 @@ def run_page(answers: dict, kind: str, click: str | None = None) -> dict:
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
 def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, store, users):  # noqa: F811
     token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
-    service = store.ensure_service_account("0123abcd")
-    bridge = store.mint_key(
-        service["username"], "node"
-    )  # only a node's service key may redeem a code
+    bridge = post_json(
+        oauth, "/ragon/v1/nodes", {"node_id": "0f8e1c52-aaaa-bbbb-cccc-123456789abc"}
+    )[2]["key"]  # a node's service key redeems
     answers = {"GET /api/admin/v1/account": {"username": "t-alice", "role": "user"}}
     page = run_page(
         {**answers, "POST " + V1 + "/bindings": {"once": {"code": "ABC123"}}},
@@ -72,10 +74,28 @@ def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, s
     assert status == 200 and len(made["code"]) == 6, posts
     fields = {"code": made["code"], "chat_kind": "telegram", "chat_identity": "42"}
     redeemed = post_json(oauth, "/ragon/v1/bindings/redeem", fields, bridge)
+    assert redeemed[0] == 200, (
+        redeemed
+    )  # audit row 20: never skipped, the list below is a real binding
     listed = call(oauth, "GET", "/ragon/v1/bindings", token)[2]
-    assert redeemed[0] == 200, redeemed
+    assert listed["bindings"], listed
     shown = run_page({**answers, "GET " + V1 + "/bindings": listed}, "signal")["bindings"]
-    assert shown[0][0] == "telegram" and shown[0][1] == "42", shown
+    # The Kind and Bound cells show the chat kind and identity, not a blank and the opaque id.
+    assert shown[0][0] == "telegram" and shown[0][1] == "42"
+    # Removing it through the page: the Remove button the page rendered sends the DELETE for this binding.
+    bound_id = listed["bindings"][0]["id"]
+    delete = "DELETE " + V1 + "/bindings/" + bound_id
+    removal = run_page(
+        {**answers, "GET " + V1 + "/bindings": listed, delete: {}}, "signal", remove_row=0
+    )
+    sent = [s for s in removal["sent"] if s["method"] == "DELETE"]
+    assert [s["path"] for s in sent] == [V1 + "/bindings/" + bound_id], removal["sent"]
+    # The service accepts what the page sent (its path id), and the backing list is then empty.
+    status = call(
+        oauth, "DELETE", "/ragon/v1/bindings/" + sent[0]["path"].rsplit("/", 1)[1], token
+    )[0]
+    assert status == 200
+    assert call(oauth, "GET", "/ragon/v1/bindings", token)[2]["bindings"] == []
 
 
 def test_a_name_that_cannot_be_revoked_from_the_page_is_not_minted():

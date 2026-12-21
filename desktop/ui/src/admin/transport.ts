@@ -46,6 +46,12 @@ export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
 }
 
+// Installed by the web bridge on the node's page. Native sessions use their own transport.
+export async function accountToken(): Promise<string | null> {
+  const page = globalThis as typeof globalThis & { ragonDeviceSession?: { access(): Promise<string | null> } };
+  return page.ragonDeviceSession ? page.ragonDeviceSession.access() : localStorage.getItem("ragon.account.token");
+}
+
 async function ownBrowserToken(): Promise<string | null> {
   try {
     const reply = await fetch("/api/auth/browser-session", { cache: "no-store", credentials: "same-origin" });
@@ -62,10 +68,11 @@ async function ownBrowserToken(): Promise<string | null> {
 
 // The web Account page uses the same signed-in profile. A missing profile cannot attest locality.
 export async function webSession(): Promise<Session | null> {
-  let token = localStorage.getItem("ragon.account.token");
+  let token = await accountToken();
   // A browser signed in by this machine's own link holds a cookie and no token: the server hands it
   // the account session it holds, once (404 without one: the node has no accounts, or none is held).
-  if (!token) token = await ownBrowserToken();
+  let fromNode = false;
+  if (!token) { token = await ownBrowserToken(); fromNode = !!token; }
   if (!token) {
     // The web server does not serve /ragon/v1/info (it is the gate's own document): never probe it.
     const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
@@ -76,9 +83,17 @@ export async function webSession(): Promise<Session | null> {
     return { accounts: false, local: true, signedIn: false, reachable: true, apiKey: false, role: null, user: null };
   }
   if (token.startsWith("sk-ragon-")) return null;
-  const reply = await fetch("/ragon/v1/users/me", {
-    headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error",
+  const me = (t: string) => fetch("/ragon/v1/users/me", {
+    headers: { Authorization: `Bearer ${t}` }, cache: "no-store", redirect: "error",
   });
+  let reply = await me(token);
+  // A stored bearer the accounts service refuses (expired, revoked) is replaced once by the session
+  // the node holds for this browser; without one the page stays signed out (an explicit sign-in).
+  if ((reply.status === 401 || reply.status === 403) && !fromNode) {
+    localStorage.removeItem?.("ragon.account.token");
+    const renewed = await ownBrowserToken();
+    if (renewed && !renewed.startsWith("sk-ragon-")) reply = await me(renewed);
+  }
   if (!reply.ok) return null;
   const profile = await reply.json();
   if (typeof profile.username !== "string" || profile.service || profile.forwarder) return null;

@@ -260,8 +260,8 @@ async fn a_home_gets_a_code_and_a_cookie_and_takes_its_session_once() {
     let stranger = send(&server, post("/auth/enterprise/home/session", origin, &handle, json!({}))).await;
     assert_eq!(stranger.status(), StatusCode::FORBIDDEN);
     assert!(!text(stranger).await.contains("home-at"));
-    let (_, device) = ragon_web_server::auth::add_device(&server.config.state_dir, "fixture").unwrap();
-    let trusted = format!("{handle}; {}={device}", ragon_web_server::auth::DEVICE_COOKIE);
+    // The browser the machine trusts: the node's own session (a paired browser opens nothing now).
+    let trusted = format!("{handle}; {}={}", ragon_web_server::auth::SESSION_COOKIE, server.mint_internal_session());
     let got = send(&server, post("/auth/enterprise/home/session", origin, &trusted, json!({}))).await;
     assert_eq!(got.status(), StatusCode::OK);
     assert!(cookie_of(&got).contains("Max-Age=0"));
