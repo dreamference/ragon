@@ -397,7 +397,10 @@ mod tests {
         assert!(failing.request_start("a").unwrap_err().starts_with("ragon server sidecar start a"));
         let ok = NodeProbe::new(&dir, Path::new("/bin/true"));
         assert!(ok.request_start("a").is_ok());
+    }
 
+    #[cfg(unix)]
+    #[test]
     fn a_start_request_passes_the_id_and_state_dir_and_reports_a_refusal() {
         use std::os::unix::fs::PermissionsExt;
         let dir = state_dir();
