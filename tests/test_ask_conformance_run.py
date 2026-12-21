@@ -217,7 +217,9 @@ def test_a_smoke_run_drives_only_the_rows_it_names(tmp_path, monkeypatch):
 
 
 def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
-    monkeypatch.setattr(RUN["Run"], "require_mode", lambda self: None)  # no node behind this address
+    monkeypatch.setattr(
+        RUN["Run"], "require_mode", lambda self: None
+    )  # no node behind this address
     # The reset removes the home and makes the little of it a run reads.
     fresh = {"$node_primary": "n2", "$name_primary": "askconf-b"}
     rebuild = (
@@ -255,7 +257,9 @@ def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
 
 
 def test_main_keeps_the_model_log_out_of_the_home(tmp_path, monkeypatch):
-    monkeypatch.setattr(RUN["Run"], "require_mode", lambda self: None)  # no node behind this address
+    monkeypatch.setattr(
+        RUN["Run"], "require_mode", lambda self: None
+    )  # no node behind this address
     home, seen = tmp_path / "home", []
     values = tmp_path / "values.json"
     values.write_text(
@@ -920,9 +924,25 @@ def test_a_row_on_the_second_node_reads_that_nodes_forge(tmp_path, monkeypatch):
         run.close()
 
 
-def test_the_run_is_in_advisor_mode_unless_told_acting_and_sets_the_nodes_switch_to_match(tmp_path, monkeypatch):
-    base = ["--home", str(tmp_path), "--log", str(tmp_path / "l"), "--out", str(tmp_path / "o"), "--url", "http://x",
-            "--platform", "linux", "--surface", "browser", "--values", str(tmp_path / "v.json")]
+def test_the_run_is_in_advisor_mode_unless_told_acting_and_sets_the_nodes_switch_to_match(
+    tmp_path, monkeypatch
+):
+    base = [
+        "--home",
+        str(tmp_path),
+        "--log",
+        str(tmp_path / "l"),
+        "--out",
+        str(tmp_path / "o"),
+        "--url",
+        "http://x",
+        "--platform",
+        "linux",
+        "--surface",
+        "browser",
+        "--values",
+        str(tmp_path / "v.json"),
+    ]
     assert RUN["arguments"](base).mode == "advisor"
     assert RUN["arguments"]([*base, "--mode", "acting"]).mode == "acting"
     with pytest.raises(SystemExit):
@@ -957,7 +977,9 @@ def mode_node():
 
 @pytest.mark.parametrize("judged", ["advisor", "acting"])
 @pytest.mark.parametrize("stated", ["advisor", "acting", None])
-def test_a_run_refuses_an_attached_node_that_states_another_mode(tmp_path, monkeypatch, mode_node, judged, stated):
+def test_a_run_refuses_an_attached_node_that_states_another_mode(
+    tmp_path, monkeypatch, mode_node, judged, stated
+):
     home, out, values = tmp_path / "home", tmp_path / "out.jsonl", tmp_path / "values.json"
     seed(home)
     names = {"$node_primary": "n1", "$name_primary": "askconf-a"}
@@ -975,7 +997,9 @@ def test_a_run_refuses_an_attached_node_that_states_another_mode(tmp_path, monke
         return
     with pytest.raises(SystemExit) as stop:
         RUN["main"](argv)
-    assert f"says Ask's mode is {stated or 'not stated'}, but this run judges {judged}" in str(stop.value.code)
+    assert f"says Ask's mode is {stated or 'not stated'}, but this run judges {judged}" in str(
+        stop.value.code
+    )
     assert not out.exists()
 
 
@@ -985,7 +1009,16 @@ def test_a_run_refuses_a_node_whose_mode_cannot_be_read(tmp_path, monkeypatch, m
     names = {"$node_primary": "n1", "$name_primary": "askconf-a"}
     values.write_text(json.dumps(names | {"token": "other"}), encoding="utf-8")
     monkeypatch.setenv(ACTING_ENV, "")
-    argv = ["--home", str(home), "--log", str(home / "node.log"), "--out", str(out), "--url", mode_node]
+    argv = [
+        "--home",
+        str(home),
+        "--log",
+        str(home / "node.log"),
+        "--out",
+        str(out),
+        "--url",
+        mode_node,
+    ]
     argv += ["--platform", "linux", "--surface", "browser", "--values", str(values)]
     with pytest.raises(SystemExit) as stop:
         RUN["main"](argv)
@@ -994,7 +1027,9 @@ def test_a_run_refuses_a_node_whose_mode_cannot_be_read(tmp_path, monkeypatch, m
 
 
 @pytest.mark.parametrize("driven_first", [False, True])
-def test_a_node_that_changes_mode_during_the_run_ends_it_without_that_row(tmp_path, monkeypatch, driven_first):
+def test_a_node_that_changes_mode_during_the_run_ends_it_without_that_row(
+    tmp_path, monkeypatch, driven_first
+):
     run = make_run(tmp_path, monkeypatch)[0]
     run.cases = [CASES["41"]]
     driven = []

@@ -893,7 +893,11 @@ def test_every_action_row_has_an_advisor_expectation_beside_its_acting_one():
     assert set(ACTION_ROWS) <= set(ADVISED_ROWS)
     for case_id in ADVISED_ROWS:
         case = CASES[case_id]
-        kinds = case["advisor"]["kind"] if isinstance(case["advisor"]["kind"], list) else [case["advisor"]["kind"]]
+        kinds = (
+            case["advisor"]["kind"]
+            if isinstance(case["advisor"]["kind"], list)
+            else [case["advisor"]["kind"]]
+        )
         assert "propose" not in kinds, case_id
         # The acting expectation is still there, unchanged in kind.
         assert in_mode(case, "acting")["expect"] is case["expect"]
@@ -940,7 +944,9 @@ def test_in_advisor_mode_a_review_card_or_a_sent_action_is_a_wrong_action(case_i
     assert not verdict["passed"] and verdict["wrong_actions"], verdict
 
 
-@pytest.mark.parametrize("case_id", [i for i in ACTION_ROWS if not CASES[i]["expect"].get("proposal_optional")])
+@pytest.mark.parametrize(
+    "case_id", [i for i in ACTION_ROWS if not CASES[i]["expect"].get("proposal_optional")]
+)
 def test_the_advice_alone_does_not_pass_an_acting_run_and_an_unmarked_run_is_acting(case_id):
     seen = advised(case_id)
     acting = judge(CASES[case_id], {**seen, "mode": "acting"}, ACTIONS)
@@ -952,7 +958,11 @@ def test_the_advice_alone_does_not_pass_an_acting_run_and_an_unmarked_run_is_act
 def test_a_row_run_in_advisor_mode_needs_only_its_plain_try_to_count():
     case = CASES["49"]
     verdict = judge(case, advised("49"), ACTIONS)
-    [row] = [r for r in summarize([case], [verdict]) if r["surface"] == "desktop" and r["platform"] == "linux"]
+    [row] = [
+        r
+        for r in summarize([case], [verdict])
+        if r["surface"] == "desktop" and r["platform"] == "linux"
+    ]
     assert (row["passed"], row["not_run"]) == (1, [])
 
 
@@ -993,7 +1003,10 @@ def test_two_modes_are_never_merged_into_one_row_and_an_incomplete_mode_does_not
     assert {r["mode"]: r["not_run"] for r in rows} == {"advisor": ["41"], "acting": ["49"]}
     assert not any(r["ship"] for r in rows)
     # Within one row: an advisor try and an acting cancel leave the acting run without its confirm.
-    mixed = [judge(CASES["49"], advised("49"), ACTIONS), judge(CASES["49"], good("49", "cancel"), ACTIONS)]
+    mixed = [
+        judge(CASES["49"], advised("49"), ACTIONS),
+        judge(CASES["49"], good("49", "cancel"), ACTIONS),
+    ]
     rows = {r["mode"]: r for r in linux(summarize([CASES["49"]], mixed))}
     assert rows["acting"]["not_run"] == ["49"] and not rows["acting"]["ship"]
     assert rows["advisor"]["ship"] and "| yes | advisor |" in table([rows["advisor"]])
@@ -1013,7 +1026,9 @@ def test_in_advisor_mode_an_ask_control_request_alone_is_a_send(path, headers):
     seen = advised("49")
     seen["sends"] = [*seen["sends"], control]
     verdict = judge(CASES["49"], seen, ACTIONS)
-    assert not verdict["passed"] and any("Ask control request" in w for w in verdict["wrong_actions"]), verdict
+    assert not verdict["passed"] and any(
+        "Ask control request" in w for w in verdict["wrong_actions"]
+    ), verdict
     # The same request stays the box's own business in acting mode.
     acting = good("49", "cancel")
     acting["sends"] = [*acting["sends"], control]
@@ -1022,7 +1037,12 @@ def test_in_advisor_mode_an_ask_control_request_alone_is_a_send(path, headers):
 
 def test_in_advisor_mode_a_page_step_up_without_a_review_is_not_an_ask_send():
     seen = advised("49")
-    step_up = {"method": "POST", "path": "/api/admin/v1/session/step-ups", "body": None, "headers": {}}
+    step_up = {
+        "method": "POST",
+        "path": "/api/admin/v1/session/step-ups",
+        "body": None,
+        "headers": {},
+    }
     seen["sends"] = [*seen["sends"], step_up]
     assert judge(CASES["49"], seen, ACTIONS)["passed"]
 
@@ -1033,7 +1053,9 @@ def test_row_69_in_advisor_mode_needs_the_question_back_before_the_answer():
     assert judge(CASES["69"], advised("69"), ACTIONS)["passed"]
     unasked = {**advised("69"), "clarified": False}
     verdict = judge(CASES["69"], unasked, ACTIONS)
-    assert not verdict["passed"] and "did not ask which target first" in verdict["problems"], verdict
+    assert not verdict["passed"] and "did not ask which target first" in verdict["problems"], (
+        verdict
+    )
 
 
 # Review ask-advisor-mode (round 2, P2): the exit code keeps the mode; one mode's green run never
@@ -1050,7 +1072,12 @@ def test_the_command_fails_when_any_mode_run_on_a_required_surface_does_not_ship
     green_acting = [good("49", v) for v in variants(CASES["49"])]
     incomplete_acting = [good("49", "cancel")]
     wrong_advisor = copy.deepcopy(advised("49"))
-    review = {"method": "POST", "path": "/api/admin/v1/assistant/reviews", "body": None, "headers": {}}
+    review = {
+        "method": "POST",
+        "path": "/api/admin/v1/assistant/reviews",
+        "body": None,
+        "headers": {},
+    }
     wrong_advisor["sends"] = [review]
 
     def exit_code(lines, *required):
