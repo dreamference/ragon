@@ -23,6 +23,11 @@ from dreamference.config.log_redactor import TOKEN_SHAPES, LogRedactor
 from dreamference.config.log_stream_sink import LogStreamSink
 from dreamference.config.log_writer import LogWriter
 from dreamference.config.setup_logging import setup_logging
+from dreamference.config.trace_storage_budget import (
+    ClosedTrace,
+    record_drop_reason,
+    reserve_trace_write,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 VECTORS = REPO / "ragon-rs" / "vectors" / "log_level_cases.txt"
@@ -592,3 +597,128 @@ def test_log_writer_write_keeps_the_drop_count_when_the_notice_fails():
     assert writer.io_drops == 1
     assert writer.retry_at == EPOCH + 1.0
     assert sink.lines == []
+
+
+@pytest.mark.parametrize(
+    "switch", [{}, {"telemetry_enabled": False}], ids=["default", "explicit-off"]
+)
+def test_telemetry_off_refuses_admission_without_touching_storage(tmp_path, switch):
+    assert record_drop_reason(b"x", **switch) == "telemetry_disabled"
+    expired = ClosedTrace(tmp_path / "expired", EPOCH - 15 * 24 * 3600, 1, 1)
+    expired.path.write_bytes(b"x")
+
+    accepted, drops = reserve_trace_write(
+        b"x",
+        trace_bytes=64 * 1024 * 1024,
+        diagnostics_bytes=256 * 1024 * 1024,
+        closed_traces=[expired],
+        now=EPOCH,
+        remove=lambda _: pytest.fail("disabled telemetry must not remove traces"),
+        **switch,
+    )
+
+    assert not accepted
+    assert not drops
+    assert expired.path.read_bytes() == b"x"
+
+
+def test_telemetry_rejects_an_oversized_framed_record():
+    assert record_drop_reason(b"x" * 4096, telemetry_enabled=True) is None
+    record = b"x" * 4097
+    accepted, drops = reserve_trace_write(
+        record,
+        trace_bytes=0,
+        diagnostics_bytes=0,
+        closed_traces=[],
+        now=EPOCH,
+        telemetry_enabled=True,
+        remove=lambda _: None,
+    )
+    assert not accepted
+    assert drops == {"record_too_large": 1}
+
+
+def test_telemetry_caps_the_aggregate_queue_bytes():
+    cap = 8 * 1024 * 1024
+    assert record_drop_reason(b"xx", queued_bytes=cap - 2, telemetry_enabled=True) is None
+    assert record_drop_reason(b"xx", queued_bytes=cap - 1, telemetry_enabled=True) == "queue_full"
+
+
+@pytest.mark.parametrize(
+    ("trace_mib", "diagnostics_mib"),
+    [(64, 128), (32, 256)],
+    ids=["trace-sublimit", "diagnostics-total"],
+)
+def test_trace_storage_evicts_oldest_to_fit_both_budgets(tmp_path, trace_mib, diagnostics_mib):
+    oldest = ClosedTrace(tmp_path / "oldest", EPOCH - 2, 4, 2)
+    newest = ClosedTrace(tmp_path / "newest", EPOCH - 1, 4, 1)
+    for segment in (oldest, newest):
+        segment.path.write_bytes(b"xxxx")
+
+    accepted, drops = reserve_trace_write(
+        b"x",
+        trace_bytes=trace_mib * 1024 * 1024,
+        diagnostics_bytes=diagnostics_mib * 1024 * 1024,
+        closed_traces=[newest, oldest],
+        now=EPOCH,
+        telemetry_enabled=True,
+        remove=lambda segment: segment.path.unlink(),
+    )
+
+    assert accepted
+    assert not oldest.path.exists()
+    assert newest.path.exists()
+    assert drops == {"storage_evicted": 2}
+
+
+def test_trace_storage_expires_at_fourteen_days_even_when_there_is_room(tmp_path):
+    cutoff = EPOCH - 14 * 24 * 3600
+    expired = ClosedTrace(tmp_path / "expired", cutoff, 5, 3)
+    current = ClosedTrace(tmp_path / "current", cutoff + 1, 5, 2)
+    for segment in (expired, current):
+        segment.path.write_bytes(b"xxxxx")
+
+    accepted, drops = reserve_trace_write(
+        b"x",
+        trace_bytes=10,
+        diagnostics_bytes=10,
+        closed_traces=[current, expired],
+        now=EPOCH,
+        telemetry_enabled=True,
+        remove=lambda segment: segment.path.unlink(),
+    )
+
+    assert accepted
+    assert not expired.path.exists()
+    assert current.path.exists()
+    assert drops == {"expired": 3}
+
+
+def test_trace_storage_counts_a_dropped_write_when_no_segment_can_be_evicted():
+    cap = 256 * 1024 * 1024
+    accepted, drops = reserve_trace_write(
+        b"xx",
+        trace_bytes=0,
+        diagnostics_bytes=cap - 1,
+        closed_traces=[],
+        now=EPOCH,
+        telemetry_enabled=True,
+        remove=lambda _: pytest.fail("the writer can only remove closed traces"),
+    )
+    assert not accepted
+    assert drops == {"storage_full": 1}
+
+
+def test_trace_storage_does_not_credit_an_unsuccessful_removal(tmp_path):
+    missing = ClosedTrace(tmp_path / "missing", EPOCH - 1, 4, 1)
+    accepted, drops = reserve_trace_write(
+        b"x",
+        trace_bytes=64 * 1024 * 1024,
+        diagnostics_bytes=64 * 1024 * 1024,
+        closed_traces=[missing],
+        now=EPOCH,
+        telemetry_enabled=True,
+        remove=lambda segment: segment.path.unlink(),
+    )
+    assert not accepted
+    assert drops == {"storage_error": 1}
