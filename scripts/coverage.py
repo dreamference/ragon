@@ -183,6 +183,16 @@ def unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict:
+    """Json object hook that refuses repeated member names instead of keeping the last one."""
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"repeated member {key!r} in the report")
+        result[key] = value
+    return result
+
+
 def recorded_path(raw: str) -> PurePosixPath:
     """Compare recorded paths consistently across the recording and replay hosts."""
     path = PurePosixPath(raw.replace("\\", "/"))
@@ -261,7 +271,8 @@ def ts_path(raw: str, root: str) -> PurePosixPath:
             raise ValueError(f"{raw} is outside {root}")
         return path
     parts, marker = path.parts, tuple(root.split("/"))
-    for at in range(len(parts) - len(marker) + 1):
+    # The package directory is the LAST occurrence: a checkout may sit below an ancestor of that name.
+    for at in range(len(parts) - len(marker), -1, -1):
         if parts[at : at + len(marker)] == marker:
             return PurePosixPath(*parts[at:])
     raise ValueError(f"{raw} is outside {root}")
@@ -378,7 +389,8 @@ def main() -> None:
             package, _, report = spec.partition("=")
             if any(row["id"] == package for row in rows):
                 raise ValueError(f"package {package} given twice")
-            rows.append(ts_rows(package, json.loads(Path(report).read_text(encoding="utf-8"))))
+            text = Path(report).read_text(encoding="utf-8")
+            rows.append(ts_rows(package, json.loads(text, object_pairs_hook=unique_object)))
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(2, f"invalid coverage input: {error}\n")
     if args.json:
