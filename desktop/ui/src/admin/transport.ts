@@ -52,8 +52,8 @@ export type AskMode = "acting" | "advisor";
  * is sent one. Questions and the reference (`askAdmin`, `adminReference`) are not acting messages.
  */
 export function isAskActing(message: { type: string } & Record<string, unknown>): boolean {
-  if (message.type === "admin/v1/askReview" || message.type === "admin/v1/askCancel") return true;
-  return (message.type === "admin/run" || message.type === "admin/stepUp") && message.ask !== undefined;
+  // A run or step-up confirming a review carries its ticket as `ask`; any message that carries one is Ask's.
+  return message.type === "admin/v1/askReview" || message.type === "admin/v1/askCancel" || message.ask !== undefined;
 }
 
 /** An Ask request refused on the page because the node is an advisor (nothing was sent). */
