@@ -747,6 +747,9 @@ jobs:
       - name: Work window frontend
         working-directory: desktop/ui
         shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
         run: |
           set -euo pipefail
           npm ci
@@ -770,6 +773,9 @@ jobs:
       - name: Main process unit tests
         working-directory: desktop/electron
         shell: bash
+        env:
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
+          RAGON_RELEASE_GATE: "1"
         run: npm test
       # The installer, built with makensis (where it comes from: below).
       - name: Installer
