@@ -19,7 +19,7 @@ const METRICS_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Default)]
 pub struct Liveness {
     last_tokens: Option<f64>,
-    /// When the generation counter last rose (or was first seen).
+    /// When the generation counter last rose or started a new baseline.
     last_progress: u64,
     last_probe: Option<u64>,
     probe_failures: u32,
@@ -59,6 +59,24 @@ impl Liveness {
     }
 
     pub fn sample(&mut self, host: &dyn Host, config: &Config, now: u64) -> Item {
+        self.sample_with_completion(host, config, now, true)
+    }
+
+    /// Observe liveness without generating a completion or consuming a session slot.
+    /// Use a separate tracker from the monitor's active checks. Verified idle is
+    /// Ok, including on the first sample and after resets. Missing metrics and a
+    /// new baseline with work waiting are Unknown. A sustained wedge is Down.
+    pub fn sample_passive(&mut self, host: &dyn Host, config: &Config, now: u64) -> Item {
+        self.sample_with_completion(host, config, now, false)
+    }
+
+    fn sample_with_completion(
+        &mut self,
+        host: &dyn Host,
+        config: &Config,
+        now: u64,
+        allow_completion: bool,
+    ) -> Item {
         let item = |state, detail: &str| Item::new(NAME, state, Weight::Node, detail);
         let body = match host.http_get(config.engine_port, "/metrics", METRICS_TIMEOUT) {
             Ok(r) if r.status == 200 => r.body,
@@ -68,15 +86,28 @@ impl Liveness {
         let Some(tokens) = num(&m, "generation_tokens_total") else {
             return item(State::Unknown, "no generation counter exported");
         };
-        let rose = self.last_tokens.is_none_or(|last| tokens > last);
+        let running = num(&m, "num_running_reqs");
+        let queued = num(&m, "num_queue_reqs");
+        let baseline = self.last_tokens.is_none_or(|last| tokens < last);
+        let rose = self.last_tokens.is_some_and(|last| tokens > last);
         self.last_tokens = Some(tokens);
-        if rose {
+        if baseline || rose {
             self.last_progress = now;
             self.probe_failures = 0;
+        }
+        if rose {
             return item(State::Ok, "generation counter rising");
         }
-        let waiting =
-            num(&m, "num_running_reqs").unwrap_or(0.0) + num(&m, "num_queue_reqs").unwrap_or(0.0);
+        if baseline && allow_completion {
+            return item(State::Ok, "generation counter baseline");
+        }
+        if !allow_completion && (running.is_none() || queued.is_none()) {
+            return item(State::Unknown, "request counts unavailable");
+        }
+        let waiting = running.unwrap_or(0.0) + queued.unwrap_or(0.0);
+        if baseline && waiting > 0.0 {
+            return item(State::Unknown, "generation counter baseline");
+        }
         if waiting > 0.0 {
             return if now.saturating_sub(self.last_progress) >= WEDGE_S {
                 item(State::Down, "requests waiting, no tokens for 60 s")
@@ -86,6 +117,9 @@ impl Liveness {
                     "requests waiting, counter not yet stalled for 60 s",
                 )
             };
+        }
+        if !allow_completion {
+            return item(State::Ok, "idle, no requests waiting");
         }
         let holding = gate::read(host, config.public_port).holding;
         let refusal = self.probe_refusal(
@@ -149,6 +183,100 @@ mod tests {
             h = h.answer(8000, "/ragon-gate", 200, 5, g);
         }
         h
+    }
+
+    #[test]
+    fn passive_liveness_accounts_for_stalled_and_resumed_work_without_completions() {
+        let config = Config::default();
+        let mut liveness = Liveness::default();
+        let busy = host(metrics(1, 1, 0, 5, 0), None);
+        assert_eq!(
+            liveness.sample_passive(&busy, &config, 0).state,
+            State::Unknown
+        );
+        assert_eq!(
+            liveness.sample_passive(&busy, &config, WEDGE_S).state,
+            State::Down
+        );
+        let recovered = host(metrics(2, 0, 0, 5, 0), None);
+        assert_eq!(
+            liveness
+                .sample_passive(&recovered, &config, WEDGE_S + 1)
+                .state,
+            State::Ok
+        );
+        assert_eq!(
+            liveness
+                .sample_passive(&recovered, &config, WEDGE_S + PROBE_AFTER_S + 1)
+                .state,
+            State::Ok
+        );
+        assert_eq!(probes(&busy) + probes(&recovered), 0);
+    }
+
+    #[test]
+    fn passive_idle_baseline_and_reset_pass_with_request_counts() {
+        let config = Config::default();
+        let mut liveness = Liveness::default();
+        let idle = host(metrics(40, 0, 0, 5, 0), None);
+        let reset = host(metrics(1, 0, 0, 5, 0), None);
+        assert_eq!(liveness.sample_passive(&idle, &config, 0).state, State::Ok);
+        assert_eq!(
+            liveness.sample_passive(&idle, &config, WEDGE_S).state,
+            State::Ok
+        );
+        assert_eq!(
+            liveness.sample_passive(&reset, &config, WEDGE_S + 1).state,
+            State::Ok
+        );
+        assert_eq!(
+            liveness
+                .sample_passive(&FakeHost::default(), &config, WEDGE_S + 2)
+                .state,
+            State::Unknown
+        );
+        let incomplete = host("sglang:generation_tokens_total 1".into(), None);
+        assert_eq!(
+            liveness
+                .sample_passive(&incomplete, &config, WEDGE_S + 3)
+                .state,
+            State::Unknown
+        );
+        assert_eq!(probes(&idle) + probes(&reset) + probes(&incomplete), 0);
+    }
+
+    #[test]
+    fn counter_reset_restarts_the_wedge_deadline() {
+        let config = Config::default();
+        let old = host(metrics(40, 1, 0, 5, 0), None);
+        let restarted = host(metrics(1, 0, 1, 5, 0), None);
+        for passive in [false, true] {
+            let mut liveness = Liveness::default();
+            let sample = if passive {
+                Liveness::sample_passive
+            } else {
+                Liveness::sample
+            };
+            sample(&mut liveness, &old, &config, 0);
+            assert_eq!(
+                sample(&mut liveness, &old, &config, WEDGE_S).state,
+                State::Down
+            );
+            let reset_at = WEDGE_S + 1;
+            assert_eq!(
+                sample(&mut liveness, &restarted, &config, reset_at).state,
+                if passive { State::Unknown } else { State::Ok }
+            );
+            assert_eq!(
+                sample(&mut liveness, &restarted, &config, reset_at + WEDGE_S - 1).state,
+                State::Ok
+            );
+            assert_eq!(
+                sample(&mut liveness, &restarted, &config, reset_at + WEDGE_S).state,
+                State::Down
+            );
+        }
+        assert_eq!(probes(&old) + probes(&restarted), 0);
     }
 
     fn probes(h: &FakeHost) -> usize {
