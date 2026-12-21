@@ -244,7 +244,7 @@ export class AskSession {
     const controller = new AbortController();
     this.controller = controller;
     this.changed();
-    this.inflight = this.request(turn, words, { ...context, history, pendingReview: pendingReview ?? "none" }, controller);
+    this.inflight = this.request(turn, words, { ...context, history, pendingReview }, controller);
     return "sent";
   }
 
@@ -297,6 +297,7 @@ export class AskSession {
       sum + byteLength(turn.words) + byteLength(turn.reply && turn.reply.kind !== "failed" ? replyText(turn.reply) : ""), 0);
     while (this.turns.length > limits.historyPairs || (this.turns.length > 1 && size() > limits.historyBytes)) {
       const oldest = this.turns.findIndex(turn => turn.proposal !== "open");
+      if (oldest < 0) break;
       this.turns.splice(oldest, 1);
       trimmed = true;
     }
