@@ -48,7 +48,9 @@ def test_an_unreadable_avahi_conf_allows_and_denies_nothing(monkeypatch, tmp_pat
     assert ForgeBind.avahi_rules() == ([], [])
 
     conf = tmp_path / "avahi-daemon.conf"
-    conf.write_text("[server]\nallow-interfaces=eth0, wlan0\ndeny-interfaces=docker0\n")
+    conf.write_text(
+        "[server]\nallow-interfaces=eth0, wlan0\ndeny-interfaces=docker0\n", encoding="utf-8"
+    )
     monkeypatch.setattr(forge_bind, "AVAHI_CONF", conf)
     assert ForgeBind.avahi_rules() == (["eth0", "wlan0"], ["docker0"])
 

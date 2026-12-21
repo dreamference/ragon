@@ -218,7 +218,7 @@ def test_a_mirror_names_its_record_by_name_node_or_unknown_and_a_frozen_forge_sa
 
     assert header({"record_node": "n-1"}) == ["Forge of record: n-1"]
     assert header({}) == ["Forge of record: unknown"]
-    flag.write_text("")
+    flag.write_text("", encoding="utf-8")
     assert header({"record_name": "rec"}) == [
         "Forge of record: rec",
         "⚠️  Frozen: pushes are refused while the role moves.",

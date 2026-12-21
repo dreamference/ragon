@@ -389,7 +389,7 @@ def test_every_key_save_config_writes_is_one_it_removes_again(tmp_path):
     ).save_config()
     assert set(_saved(path)) == CONFIG_KEYS
     # A default configuration saved over it leaves only the keys another reader owns.
-    with path.open("a") as file:
+    with path.open("a", encoding="utf-8") as file:
         file.write("other_reader = 1\n")
     DreamferenceConfig(config_file=str(tmp_path / "none.toml")).save_config(path)
     assert _saved(path) == {"other_reader": 1}

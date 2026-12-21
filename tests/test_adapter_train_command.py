@@ -43,9 +43,9 @@ def build_repo(path: Path, commits: int = 60) -> None:
 
     git("init", "-q", "-b", "main")
     for i in range(commits):
-        (path / f"mod{i}.py").write_text(f"def f{i}():\n    return {i}\n")
+        (path / f"mod{i}.py").write_text(f"def f{i}():\n    return {i}\n", encoding="utf-8")
         (path / f"test_mod{i}.py").write_text(
-            f"from mod{i} import f{i}\n\ndef test():\n    assert f{i}() == {i}\n"
+            f"from mod{i} import f{i}\n\ndef test():\n    assert f{i}() == {i}\n", encoding="utf-8"
         )
         git("add", "-A")
         git(

@@ -166,7 +166,8 @@ def _mock_runner(path: Path, seen: Path) -> None:
         'eval "set -- ${2#bash -s -- }"\n'
         'while [ $# -gt 0 ]; do [ "$1" = --expect-ids ] && got="$2"; shift; done\n'
         'if [ "$got" = "$REFERENCE_IDS" ]; then echo \'AMD_LINUX_RELEASE_CHECK PASS\'; exit 0; fi\n'
-        "echo 'AMD_LINUX_RELEASE_CHECK FAIL smoke ids differ from the reference'; exit 1\n"
+        "echo 'AMD_LINUX_RELEASE_CHECK FAIL smoke ids differ from the reference'; exit 1\n",
+        encoding="utf-8",
     )
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
@@ -182,7 +183,7 @@ def test_wrong_ids_fail_non_zero_and_the_reference_passes(tmp_path):
     args = ("--host", "box", "--workdir", "/w", "--bare", str(tmp_path))
 
     wrong = tmp_path / "wrong.ids"
-    wrong.write_text("1,2,3")
+    wrong.write_text("1,2,3", encoding="utf-8")
     bad = _run_check(*args, "--expect", str(wrong), env=env)
     assert bad.returncode != 0
     assert "differ from the reference" in bad.stdout

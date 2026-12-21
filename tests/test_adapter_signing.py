@@ -163,7 +163,8 @@ def keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     trusted = folder / "release-signing.pub"
     trusted.write_text(
         "# The key list, as ragon-rs/release-signing.pub is written.\n"
-        + made["release"].with_suffix(".pub").read_text()
+        + made["release"].with_suffix(".pub").read_text(encoding="utf-8"),
+        encoding="utf-8",
     )
     made["trusted"] = trusted
     return made
@@ -228,9 +229,9 @@ def write_manifest(tmp_path: Path, **changes: object) -> Path:
             record[key] = value
     folder = tmp_path / "adapters" / "rust" / "1.0.0"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "source.json").write_text(json.dumps(source))
+    (folder / "source.json").write_text(json.dumps(source), encoding="utf-8")
     manifest = folder / "manifest.json"
-    manifest.write_text(json.dumps(record, indent=2) + "\n")
+    manifest.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
@@ -288,7 +289,7 @@ def sign(manifest: Path, key: Path, keys: dict[str, Path], out: Path) -> int:
 
 
 def workflow() -> dict[object, object]:
-    data = yaml.safe_load(WORKFLOW.read_text())
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -385,9 +386,9 @@ def test_the_workflow_uses_only_actions_release_yml_pins_and_interpolates_nothin
     None
 ):
     # release.yml's pins and those of release-build.yml, which holds the release's build jobs.
-    release_text = (
-        RELEASE_WORKFLOW.read_text() + RELEASE_WORKFLOW.with_name("release-build.yml").read_text()
-    )
+    release_text = RELEASE_WORKFLOW.read_text(encoding="utf-8") + RELEASE_WORKFLOW.with_name(
+        "release-build.yml"
+    ).read_text(encoding="utf-8")
     release_uses = set(re.findall(r"uses: (\S+@[0-9a-f]{40})", release_text))
     used = [str(s["uses"]) for s in steps() if "uses" in s]
     assert used
@@ -412,7 +413,9 @@ def test_a_dry_run_with_a_session_key_signs_and_verifies_and_never_uploads(
     assert (out / "manifest.json").read_bytes() == manifest.read_bytes()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
-            AdapterSignature, "keys", (keys["release"].with_suffix(".pub").read_text().strip(),)
+            AdapterSignature,
+            "keys",
+            (keys["release"].with_suffix(".pub").read_text(encoding="utf-8").strip(),),
         )
         assert (
             AdapterSignature.problem(
@@ -436,7 +439,7 @@ def test_publish_uploads_both_files_on_top_of_the_checked_commit_and_writes_the_
         "manifest.json": manifest.read_bytes(),
         "manifest.json.sig": signature.read_bytes(),
     }
-    entry = json.loads((tmp_path / "entry.json").read_text())
+    entry = json.loads((tmp_path / "entry.json").read_text(encoding="utf-8"))
     listed = (
         "adapter_model.safetensors",
         "adapter_config.json",
@@ -500,7 +503,7 @@ def test_a_wrong_base_digest_stops_it_before_signing_and_upload(
     section: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    record = json.loads(write_manifest(tmp_path).read_text())
+    record = json.loads(write_manifest(tmp_path).read_text(encoding="utf-8"))
     manifest = write_manifest(
         tmp_path, **{section: {**record[section], "digest": "sha256:" + "0" * 64}}
     )
@@ -532,7 +535,7 @@ def test_a_base_file_changed_on_the_hub_changes_the_digest(
 def test_a_base_that_is_not_the_registrys_pin_stops_it_before_the_hub_is_asked(
     tmp_path: Path, hub: FakeHub, keys: dict[str, Path], section: str, key: str, value: str
 ) -> None:
-    record = json.loads(write_manifest(tmp_path).read_text())
+    record = json.loads(write_manifest(tmp_path).read_text(encoding="utf-8"))
     manifest = write_manifest(tmp_path, **{section: {**record[section], key: value}})
     assert sign(manifest, keys["release"], keys, tmp_path / "out") == 1
     assert hub.listed == []
@@ -675,7 +678,7 @@ def test_the_entry_is_added_to_the_catalogue_and_a_version_resigned_replaces_its
     tmp_path: Path,
 ) -> None:
     module = ROOT / "dreamference" / "hardware" / "adapter_catalog.py"
-    original = module.read_text()
+    original = module.read_text(encoding="utf-8")
     first = signer.CatalogWriter.add(original, entry("1.0.0", PUBLISHED))
     assert catalogue(first) == {
         "rust": [{k: v for k, v in entry("1.0.0", PUBLISHED).items() if k != "name"}]
@@ -697,8 +700,8 @@ def test_the_entry_is_added_to_the_catalogue_and_a_version_resigned_replaces_its
     assert namespace["ADAPTER_CATALOG"] == catalogue(resigned)
     # The catalog subcommand writes the same into the file it is given.
     copy = tmp_path / "adapter_catalog.py"
-    copy.write_text(original)
-    (tmp_path / "entry.json").write_text(json.dumps(entry("1.0.0", PUBLISHED)))
+    copy.write_text(original, encoding="utf-8")
+    (tmp_path / "entry.json").write_text(json.dumps(entry("1.0.0", PUBLISHED)), encoding="utf-8")
     assert signer.main(["catalog", str(tmp_path / "entry.json"), "--catalog-file", str(copy)]) == 0
     assert copy.read_text() == first
 

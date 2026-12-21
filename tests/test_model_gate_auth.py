@@ -127,7 +127,7 @@ def call(live, headers=None, path="/v1/chat/completions", method="POST", read=Tr
 
 
 def enforce(live, value):
-    (live["state"] / "auth.json").write_text(json.dumps({"enforce": value}))
+    (live["state"] / "auth.json").write_text(json.dumps({"enforce": value}), encoding="utf-8")
     live["service"].auth.cache.clear()
 
 

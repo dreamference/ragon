@@ -32,7 +32,8 @@ def write(tmp_path: Path, relative: str, lines: list[Any]) -> None:
     path = tmp_path / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        "\n".join(line if isinstance(line, str) else json.dumps(line) for line in lines) + "\n"
+        "\n".join(line if isinstance(line, str) else json.dumps(line) for line in lines) + "\n",
+        encoding="utf-8",
     )
 
 
@@ -94,13 +95,19 @@ def test_loop_guard_record_counts_actions_and_capped_checks(tmp_path):
 def test_guard_record_skips_unreadable_sessions_and_takes_the_latest_stop(tmp_path):
     guards = f"codex-home/{module.GUARD_DIR}"
     (tmp_path / guards).mkdir(parents=True)
-    (tmp_path / guards / "a.json").write_text("{broken")
-    (tmp_path / guards / "b.json").write_text("[1]")
+    (tmp_path / guards / "a.json").write_text("{broken", encoding="utf-8")
+    (tmp_path / guards / "b.json").write_text("[1]", encoding="utf-8")
     (tmp_path / guards / "c.json").write_text(
-        json.dumps({"calls": 2, "updated": 5, "last_stop": "late", "holds": [{"kind": "untested"}]})
+        json.dumps(
+            {"calls": 2, "updated": 5, "last_stop": "late", "holds": [{"kind": "untested"}]}
+        ),
+        encoding="utf-8",
     )
     (tmp_path / guards / "d.json").write_text(
-        json.dumps({"calls": 1, "updated": 1, "last_stop": "early", "holds": ["x", {"kind": "no"}]})
+        json.dumps(
+            {"calls": 1, "updated": 1, "last_stop": "early", "holds": ["x", {"kind": "no"}]}
+        ),
+        encoding="utf-8",
     )
     record = bare(tmp_path).guard_record()
     assert record["sessions"] == 2 and record["calls"] == 3

@@ -42,8 +42,8 @@ def test_a_number_without_a_date_or_older_than_its_release_fails():
 
 
 def test_the_real_file_passes_and_the_stale_ratchet_only_names_real_numbers():
-    facts = json.loads((ROOT / "docs/facts.json").read_text())["facts"]
-    release = (ROOT / "website/src/release.txt").read_text()
+    facts = json.loads((ROOT / "docs/facts.json").read_text(encoding="utf-8"))["facts"]
+    release = (ROOT / "website/src/release.txt").read_text(encoding="utf-8")
     assert numbers.problems(facts, release) == []
     assert {f["id"] for f in facts} >= numbers.STALE_ALLOWED
 
@@ -57,7 +57,7 @@ def test_the_build_fails_on_a_number_without_a_source(tmp_path, monkeypatch):
     builder = importlib.util.module_from_spec(builder_spec)
     builder_spec.loader.exec_module(builder)
     bad = tmp_path / "facts.json"
-    bad.write_text(json.dumps({"facts": [fact(method="")]}))
+    bad.write_text(json.dumps({"facts": [fact(method="")]}), encoding="utf-8")
     monkeypatch.setattr(builder, "FACTS_FILE", bad)
     with pytest.raises(ValueError, match="need a source"):
         builder.WebsiteBuilder.check_numbers()

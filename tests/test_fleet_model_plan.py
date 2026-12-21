@@ -47,7 +47,7 @@ def test_the_embedding_model_is_added_once_and_only_when_this_machine_has_it(
 
 def test_only_folders_this_machine_has_are_copied_and_counted(hub, monkeypatch):
     (hub / "models--org--here").mkdir()
-    (hub / "models--org--file").write_text("not a folder")
+    (hub / "models--org--file").write_text("not a folder", encoding="utf-8")
     sized = []
     monkeypatch.setattr(
         NodeModelSync, "size", classmethod(lambda cls, paths: sized.append(paths) or 7)

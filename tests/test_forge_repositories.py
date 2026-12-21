@@ -224,7 +224,7 @@ def bundles(monkeypatch, tmp_path):
     init_bare_only(monkeypatch)
     files = [tmp_path / "one.bundle", tmp_path / "two.bundle"]
     for file in files:
-        file.write_text("bundle")
+        file.write_text("bundle", encoding="utf-8")
     return files
 
 

@@ -131,7 +131,7 @@ def docker(tmp_path, monkeypatch):
     """
     template = tmp_path / "image" / "testbed"
     template.mkdir(parents=True)
-    (template / "calc.py").write_text(CALC)
+    (template / "calc.py").write_text(CALC, encoding="utf-8")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run([*git, "init", "-q"], cwd=template, check=True)
     subprocess.run([*git, "add", "-A"], cwd=template, check=True)
@@ -212,17 +212,19 @@ def write_run(root, name, patches, results, reports=None):
                 "model_name_or_path": MODEL,
                 "images": {i: {"image": f"example/arm64:{i}"} for i in IDS},
             }
-        )
+        ),
+        encoding="utf-8",
     )
     (directory / "predictions.jsonl").write_text(
         "".join(
             json.dumps({"instance_id": i, "model_name_or_path": MODEL, "model_patch": patches[i]})
             + "\n"
             for i in IDS
-        )
+        ),
+        encoding="utf-8",
     )
     (directory / "eval" / "1" / "grading.json").write_text(
-        json.dumps({"grader": {}, "results": results})
+        json.dumps({"grader": {}, "results": results}), encoding="utf-8"
     )
 
 
@@ -315,7 +317,8 @@ def disk(tmp_path):
             )
             + "\n"
             for i in IDS
-        )
+        ),
+        encoding="utf-8",
     )
     v1_summary = tmp_path / "v1-summary.json"
     v1_summary.write_text(
@@ -329,7 +332,8 @@ def disk(tmp_path):
                     for i in IDS
                 },
             }
-        )
+        ),
+        encoding="utf-8",
     )
     return {"runs": runs, "dataset": dataset, "out": tmp_path / "out", "v1": v1_summary}
 
@@ -359,7 +363,7 @@ def test_the_four_stages_in_containers_scored_beside_v1_and_resumed(
     v2, disk, docker, server, capsys
 ):
     assert v2.run_test(args(v2, disk, "--server", server["url"], "--seed", "7")) == 0
-    summary = json.loads((disk["out"] / "summary.json").read_text())
+    summary = json.loads((disk["out"] / "summary.json").read_text(encoding="utf-8"))
     per_task = summary["per_task"]
     assert {i: per_task[i]["stage"] for i in IDS} == {
         "acme__calc-1": "reproduction tests",
@@ -375,7 +379,7 @@ def test_the_four_stages_in_containers_scored_beside_v1_and_resumed(
     ] == "judge"
 
     # calc-1: two tests kept (2+3 and 2+2 fail on a - b), the one passing there dropped, the bash block no test.
-    record = json.loads((disk["out"] / "tasks" / "acme__calc-1.json").read_text())
+    record = json.loads((disk["out"] / "tasks" / "acme__calc-1.json").read_text(encoding="utf-8"))
     assert record["kept"] == [0, 1] and len(record["tests"]) == 3
     assert per_task["acme__calc-1"]["vectors"] == {
         v2.v1.digest(GOOD): [1, 1],
@@ -398,7 +402,7 @@ def test_the_four_stages_in_containers_scored_beside_v1_and_resumed(
     assert len(calc4) == 2 and "none of them failed" in calc4[1]["messages"][1]["content"]
     assert [p["seed"] for p in calc4] == [7, 1007]
     # calc-3: a patch that does not apply is recorded as such.
-    record3 = json.loads((disk["out"] / "tasks" / "acme__calc-3.json").read_text())
+    record3 = json.loads((disk["out"] / "tasks" / "acme__calc-3.json").read_text(encoding="utf-8"))
     assert record3["candidates"][v2.v1.digest(NOT_APPLYING)]["applied"] is None
     assert record3["candidates"][v2.v1.digest(GOOD)]["applied"] == "git apply --verbose"
 
@@ -442,7 +446,7 @@ def test_the_time_cap_ends_a_task_cleans_up_and_falls_back_to_the_survivors(
         )
         == 0
     )
-    summary = json.loads((disk["out"] / "summary.json").read_text())
+    summary = json.loads((disk["out"] / "summary.json").read_text(encoding="utf-8"))
     # calc-2 had two survivors: a fair coin between them. calc-3: the filter still decides.
     assert summary["per_task"]["acme__calc-2"]["stage"] == "time cap"
     assert summary["per_task"]["acme__calc-2"]["chooser"] == 0.5
@@ -461,7 +465,7 @@ def test_a_dry_run_contacts_no_server_and_starts_no_container(v2, disk, docker, 
 
 def test_the_fake_model_needs_no_server(v2, disk, docker):
     assert v2.run_test(args(v2, disk, "--fake-model", "--only", "acme__calc-2")) == 0
-    summary = json.loads((disk["out"] / "summary.json").read_text())
+    summary = json.loads((disk["out"] / "summary.json").read_text(encoding="utf-8"))
     assert summary["server"] == "fake" and summary["per_task"]["acme__calc-2"]["kept_tests"] == 2
 
 

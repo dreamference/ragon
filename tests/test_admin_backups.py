@@ -497,7 +497,7 @@ def test_tick_and_schedule_change_preserve_result_and_loaded_calendar(
     assert fields["schedule"] == {"every": "week", "at": "04:00"}
     assert fields["next"] == schedule["fields"]["next"]
     assert timer_manager.active and timer_manager.enabled
-    assert timer_manager.loaded_timer == (backups.unit_dir / TIMER_UNIT).read_text()
+    assert timer_manager.loaded_timer == (backups.unit_dir / TIMER_UNIT).read_text(encoding="utf-8")
     assert "04:00:00 UTC" in timer_manager.loaded_timer
 
 
@@ -1135,7 +1135,7 @@ def test_runner_refuses_unknown_and_inactive_accounts_and_allows_accounts_off_ow
     assert not sent_hops
     assert AdminBackups(primary_home).status()["fields"]["last"] is None
     assert AdminBackups(primary_home).backups() == []
-    with AdminBackups(primary_home).settings_path.open("a") as settings:
+    with AdminBackups(primary_home).settings_path.open("a", encoding="utf-8") as settings:
         settings.write("\n[accounts]\nenabled = false\n")
     sent_hops.clear()
     owner_read = _call_runner_at(

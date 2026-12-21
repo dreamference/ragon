@@ -29,7 +29,7 @@ REPO_ID = 1
 def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment() -> None:
     unpinned = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             match = re.match(r"\s*(?:-\s+)?uses:\s*(\S+)(.*)$", line)
             if not match or match.group(1).startswith("./"):
                 continue
@@ -41,7 +41,7 @@ def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment() -> None:
 
 
 def another_run_step() -> str:
-    data = yaml.safe_load((WORKFLOWS / "mac-preview.yml").read_text())
+    data = yaml.safe_load((WORKFLOWS / "mac-preview.yml").read_text(encoding="utf-8"))
     step = next(
         s
         for s in data["jobs"]["build"]["steps"]
@@ -82,9 +82,9 @@ def take(
     """Runs the step with a `gh` that answers from the fixtures; returns the result and the run downloaded."""
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
-    (fixtures / "artifacts.json").write_text(json.dumps({"artifacts": artifacts}))
+    (fixtures / "artifacts.json").write_text(json.dumps({"artifacts": artifacts}), encoding="utf-8")
     for item in runs:
-        (fixtures / f"run-{item['id']}.json").write_text(json.dumps(item))
+        (fixtures / f"run-{item['id']}.json").write_text(json.dumps(item), encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
@@ -99,7 +99,8 @@ def take(
         "  *) exit 2 ;;\n"
         "esac\n"
         '[[ -f "$file" ]] || { echo "HTTP 404" >&2; exit 1; }\n'
-        'jq -r "$2" "$file"\n'
+        'jq -r "$2" "$file"\n',
+        encoding="utf-8",
     )
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     env = {
@@ -118,7 +119,7 @@ def take(
         timeout=30,
     )
     downloaded = fixtures / "downloaded"
-    return result, downloaded.read_text().strip() if downloaded.exists() else None
+    return result, downloaded.read_text(encoding="utf-8").strip() if downloaded.exists() else None
 
 
 needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="the stand-in gh filters with jq")

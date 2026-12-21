@@ -509,7 +509,7 @@ def test_a_throttle_seen_before_the_body_failed_is_kept_and_the_error_survives(
 def test_state_written_by_an_older_head_is_read_and_its_timestamp_kept(monkeypatch, tmp_path, old):
     monkeypatch.setenv("RAGON_SIDECAR_LIVE_SEARCH_OK", "1")
     state, waits = tmp_path / "pacer.json", []
-    state.write_text(old)
+    state.write_text(old, encoding="utf-8")
     pacer = sc.SearchPacer(clock=lambda: 1000.0, sleep=waits.append, state=state, run="B")
     pacer.before(SEARCH["cases"][1])  # no AttributeError; run B is not stopped
     assert waits == [pytest.approx(5.0)]

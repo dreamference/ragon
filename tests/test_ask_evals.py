@@ -285,7 +285,7 @@ def write_rollout(home: Path, turns: list[dict]) -> Path:
         lines.append(
             _record("event_msg", {"type": "task_complete"}, f"2020-10-21T10:{n:02d}:30.000Z")
         )
-    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     return path
 
 
@@ -595,7 +595,7 @@ def _session(tmp_path: Path, scenario: dict, ragon: str, *extra: str) -> tuple[i
     from askevals import session
 
     path = tmp_path / "scenario.json"
-    path.write_text(json.dumps(scenario))
+    path.write_text(json.dumps(scenario), encoding="utf-8")
     out = tmp_path / "out"
     status = session.main(
         [
@@ -788,10 +788,10 @@ def _night(tmp_path, **extra):
         pytest.skip("scripts/swe_bench_ab.sh is a Linux bash/systemd night runner")
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "python"
-    fake.write_text(f'#!/bin/bash\necho "$*" >> "{calls}"\n')
+    fake.write_text(f'#!/bin/bash\necho "$*" >> "{calls}"\n', encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("acme__widget-1\n")
+    task_list.write_text("acme__widget-1\n", encoding="utf-8")
     folder = tmp_path / "night"
     folder.mkdir()
     env = {
@@ -847,7 +847,8 @@ def test_a_slot_that_times_out_never_stops_the_night(tmp_path):
         "shift\n"
         '"$@"; rc=$?\n'
         '[[ "$*" == *ask_evals/run.py* ]] && exit 124\n'
-        "exit $rc\n"
+        "exit $rc\n",
+        encoding="utf-8",
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     calls = _night(tmp_path, ASK_EVALS="1", PATH=f"{bin_dir}:{os.environ['PATH']}")
@@ -884,7 +885,8 @@ def test_a_stopped_run_opens_the_gate_and_removes_its_socket(tmp_path, monkeypat
         "    else os.kill(os.getpid(), signal.SIGTERM)\n"
         ")\n"
         "sys.exit(run.main(['--only', 's8-', '--no-jail', '--no-model', '--hold-gate', 'x',\n"
-        f"    '--out', {str(tmp_path / 'o.jsonl')!r}, '--runs', {str(tmp_path / 'runs')!r}]))\n"
+        f"    '--out', {str(tmp_path / 'o.jsonl')!r}, '--runs', {str(tmp_path / 'runs')!r}]))\n",
+        encoding="utf-8",
     )
     result = subprocess.run(
         [sys.executable, str(script)], capture_output=True, text=True, timeout=60, check=False

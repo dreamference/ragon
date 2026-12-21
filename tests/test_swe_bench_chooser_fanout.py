@@ -265,7 +265,7 @@ class FakeResponse:
 def hosted(fanout, tmp_path, monkeypatch):
     """An OpenRouter judge with a throwaway key, its requests answered here; returns (server, sent bodies)."""
     key = tmp_path / "key"
-    key.write_text("test-key\n")
+    key.write_text("test-key\n", encoding="utf-8")
     sent = []
     answers = []
 

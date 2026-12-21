@@ -21,20 +21,22 @@ def _files(kind):
 
 @pytest.mark.parametrize("path", _files("good"), ids=lambda p: p.name)
 def test_good_fixtures_pass(path):
-    parsed, errors = FleetConfig.check_text(path.read_text(), NODES, CLIENTS)
+    parsed, errors = FleetConfig.check_text(path.read_text(encoding="utf-8"), NODES, CLIENTS)
     assert errors == [] and parsed is not None
 
 
 @pytest.mark.parametrize("path", _files("bad"), ids=lambda p: p.name)
 def test_bad_fixtures_are_refused_with_the_line(path):
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     want = int(re.match(r"# expect: line (\d+)", text).group(1))
     parsed, errors = FleetConfig.check_text(text, NODES, CLIENTS)
     assert parsed is None and errors[0][0] == want, errors
 
 
 def test_full_file_reads_into_records():
-    parsed, _ = FleetConfig.check_text((FIXTURES / "good/full.toml").read_text(), NODES, CLIENTS)
+    parsed, _ = FleetConfig.check_text(
+        (FIXTURES / "good/full.toml").read_text(encoding="utf-8"), NODES, CLIENTS
+    )
     assert parsed["backup"][0]["every"] == "1h" and parsed["mount"][0]["min_free"] == "50G"
     assert parsed["component"]["node-b/power"]["class"] == "critical"
 
@@ -67,13 +69,13 @@ def test_off_by_default(home, capsys):
 
 
 def test_check_names_the_line_and_keeps_the_last_good_copy(home, capsys):
-    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n")
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n", encoding="utf-8")
     target = home / "monitor/fleet.toml"
-    target.write_text('[defaults]\ndaily_hour = "09:30"\n')
+    target.write_text('[defaults]\ndaily_hour = "09:30"\n', encoding="utf-8")
     good = home / "monitor/fleet.last-good.toml"
-    good.write_text(target.read_text())
+    good.write_text(target.read_text(encoding="utf-8"), encoding="utf-8")
     assert _run("fleet", "check") == 0
-    target.write_text('[defaults]\ndaily_hour = "09:30"\ncolour = 1\n')
+    target.write_text('[defaults]\ndaily_hour = "09:30"\ncolour = 1\n', encoding="utf-8")
     assert _run("fleet", "check") == 1
     assert "fleet.toml:3:" in capsys.readouterr().err
     assert _run("fleet", "show") == 1
@@ -81,14 +83,16 @@ def test_check_names_the_line_and_keeps_the_last_good_copy(home, capsys):
 
 
 def test_no_file_means_defaults(home, capsys):
-    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n")
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n", encoding="utf-8")
     assert _run("fleet", "show") == 0
     assert "defaults" in capsys.readouterr().out
 
 
 def test_a_value_with_shell_characters_never_reaches_a_command(home, monkeypatch, capsys):
-    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n")
-    (home / "monitor/fleet.toml").write_text((FIXTURES / "good/shell_chars.toml").read_text())
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n", encoding="utf-8")
+    (home / "monitor/fleet.toml").write_text(
+        (FIXTURES / "good/shell_chars.toml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
 
     def forbidden(*args, **kwargs):
         raise AssertionError("a command was run")
@@ -124,13 +128,13 @@ def test_the_switch_reads_only_the_table_form():
 
 
 def test_a_good_file_is_kept_as_the_last_good_copy(home, capsys):
-    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n")
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n", encoding="utf-8")
     (home / "monitor/fleet.toml").write_bytes(b"\xff\xfe")
     assert _run("fleet", "check") == 1
     assert "fleet.toml:1:" in capsys.readouterr().err
-    (home / "monitor/fleet.toml").write_text('[defaults]\ndaily_hour = "07:15"\n')
+    (home / "monitor/fleet.toml").write_text('[defaults]\ndaily_hour = "07:15"\n', encoding="utf-8")
     assert _run("fleet", "check") == 0
-    assert "07:15" in (home / "monitor/fleet.last-good.toml").read_text()
+    assert "07:15" in (home / "monitor/fleet.last-good.toml").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

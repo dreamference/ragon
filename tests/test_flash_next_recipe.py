@@ -318,7 +318,7 @@ def test_the_probe_passes_identical_answers_and_finds_the_needle(fake_server, tm
         )
         == 0
     )
-    result = json.loads((tmp_path / "d.json").read_text())
+    result = json.loads((tmp_path / "d.json").read_text(encoding="utf-8"))
     assert (
         result["cases"]["long"]["prompt_tokens"]
         > 2048
@@ -339,7 +339,7 @@ def test_the_probe_fails_when_long_prompts_drift(fake_server, tmp_path):
         )
         == 1
     )
-    result = json.loads((tmp_path / "d.json").read_text())
+    result = json.loads((tmp_path / "d.json").read_text(encoding="utf-8"))
     assert result["cases"]["control"]["passed"] and not result["cases"]["long"]["identical"]
     assert (
         probe.corrupted("!" * 50) and probe.corrupted("") and probe.corrupted("fine text") is None

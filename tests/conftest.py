@@ -1350,6 +1350,43 @@ def _bind_without_reverse_lookup(self):
     self.server_name, self.server_port = self.server_address[:2]
 
 
+def _names_under(path: str) -> list[str]:
+    """Names directly under a folder, empty when it cannot be listed."""
+    try:
+        return [entry.name for entry in os.scandir(path)]
+    except OSError:
+        return []
+
+
+def _profile_listing() -> set[str]:
+    """Entries two levels under the real profile (Windows), the places a test would create state."""
+    found: set[str] = set()
+    for top in _names_under(os.fspath(REAL_HOME)):
+        found.add(top)
+        found.update(f"{top}/{sub}" for sub in _names_under(os.fspath(Path(REAL_HOME) / top)))
+    return found
+
+
+_PROFILE_AT_START: set[str] | None = None
+
+
+def pytest_sessionstart(session):
+    """Windows: remember the real profile's entries so the end of the run can compare."""
+    global _PROFILE_AT_START
+    if sys.platform == "win32" and not hasattr(session.config, "workerinput"):
+        _PROFILE_AT_START = _profile_listing()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Windows: fail the run if a test created anything in the real profile."""
+    if _PROFILE_AT_START is None or hasattr(session.config, "workerinput"):
+        return
+    gained = sorted(_profile_listing() - _PROFILE_AT_START)
+    if gained:
+        sys.stderr.write(f"\nthe run created entries in the real profile: {gained[:40]}\n")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 def pytest_configure(config):
     """macOS: a short temp folder for a Unix socket, and no reverse lookup when a test server binds.
 

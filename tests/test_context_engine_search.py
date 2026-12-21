@@ -94,9 +94,9 @@ def test_symbols_sizes_and_the_idf_table_survive_a_restart(
 ) -> None:
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_unavailable", True)
     (tmp_path / "auth.py").write_text(
-        "class Login:\n    def check(self, password):\n        pass\n"
+        "class Login:\n    def check(self, password):\n        pass\n", encoding="utf-8"
     )
-    (tmp_path / "notes.txt").write_text("login notes\n")
+    (tmp_path / "notes.txt").write_text("login notes\n", encoding="utf-8")
     built = ContextEngine(workspace_root=str(tmp_path))
     built.index_workspace(force_reindex=True)
 

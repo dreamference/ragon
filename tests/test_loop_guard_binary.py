@@ -242,7 +242,7 @@ def run_ragon(server, tmp_path, env_extra=None) -> tuple[subprocess.CompletedPro
         timeout=180,
         stdin=subprocess.DEVNULL,
     )
-    text = last.read_text() if last.exists() else ""
+    text = last.read_text(encoding="utf-8") if last.exists() else ""
     return result, text
 
 
@@ -266,7 +266,11 @@ def test_a_looping_reasoning_is_cut_and_the_turn_goes_on_to_an_answer(server, tm
     sent = texts_of(second)
     assert LOOP_NUDGE_START in sent
     assert "The user wants a word." in sent and sent.count("Wait, maybe the cache is stale") == 1
-    events = (tmp_path / "home" / ".ragon" / "loop-guard" / "events.jsonl").read_text().splitlines()
+    events = (
+        (tmp_path / "home" / ".ragon" / "loop-guard" / "events.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
     assert [json.loads(line)["action"] for line in events] == ["nudged"]
 
 

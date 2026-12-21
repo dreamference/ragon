@@ -35,9 +35,9 @@ def test_setup_writes_the_unit_and_enables_it_only_when_the_binary_exists(tmp_pa
     monkeypatch.setattr(NodeMonitorService, "unit_dir", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(NodeMonitorService, "executable", classmethod(lambda cls: tmp_path / "bin"))
     assert NodeMonitorService.setup() is False
-    assert (tmp_path / UNIT).read_text() == NodeMonitorService.unit_text()
+    assert (tmp_path / UNIT).read_text(encoding="utf-8") == NodeMonitorService.unit_text()
     assert ("enable", "--now", UNIT) not in calls
-    (tmp_path / "bin").write_text("")
+    (tmp_path / "bin").write_text("", encoding="utf-8")
     assert NodeMonitorService.setup() is True
     assert ("enable", "--now", UNIT) in calls
     assert NodeMonitorService.off() is True

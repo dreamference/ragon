@@ -14,7 +14,7 @@ def _engine(tmp_path) -> ContextEngine:
 
 def test_a_file_over_the_size_ceiling_is_never_read(tmp_path, monkeypatch):
     big = tmp_path / "big.py"
-    big.write_text("x = 1\n" * 10)
+    big.write_text("x = 1\n" * 10, encoding="utf-8")
     monkeypatch.setattr(module, "MAX_FILE_BYTES", 5)
     engine = _engine(tmp_path)
     engine.tokenize = MagicMock()
@@ -30,7 +30,7 @@ def test_a_binary_file_is_skipped_by_its_first_bytes(tmp_path):
 
 def test_a_text_file_is_indexed_with_its_symbols(tmp_path):
     source = tmp_path / "mod.py"
-    source.write_text("def alpha():\n    return 1\n")
+    source.write_text("def alpha():\n    return 1\n", encoding="utf-8")
     indexed, content = _engine(tmp_path)._process_single_file(source)
     assert indexed.rel_path == "mod.py" and "alpha" in content
 

@@ -73,8 +73,8 @@ def test_host_binary_is_none_when_no_ragon_is_installed(monkeypatch):
 def test_host_binary_is_the_ragon_code_beside_the_installed_ragon(monkeypatch, tmp_path):
     monkeypatch.delenv(RAGON_CODE_OVERRIDE_ENV, raising=False)
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "ragon").write_text("")
-    (tmp_path / "bin" / "ragon-code").write_text("")
+    (tmp_path / "bin" / "ragon").write_text("", encoding="utf-8")
+    (tmp_path / "bin" / "ragon-code").write_text("", encoding="utf-8")
     ragon = str(tmp_path / "bin" / "ragon")
     monkeypatch.setattr(SweBenchRuntime, "installed_ragon", classmethod(lambda cls: ragon))
 
@@ -83,7 +83,7 @@ def test_host_binary_is_the_ragon_code_beside_the_installed_ragon(monkeypatch, t
 
 def test_host_binary_is_none_when_no_ragon_code_sits_beside_the_ragon(monkeypatch, tmp_path):
     monkeypatch.delenv(RAGON_CODE_OVERRIDE_ENV, raising=False)
-    (tmp_path / "ragon").write_text("")
+    (tmp_path / "ragon").write_text("", encoding="utf-8")
     ragon = str(tmp_path / "ragon")
     monkeypatch.setattr(SweBenchRuntime, "installed_ragon", classmethod(lambda cls: ragon))
 
@@ -100,7 +100,7 @@ def test_ensure_runtime_without_a_binary_says_so_and_returns_none(monkeypatch, c
 def libraries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     loader = tmp_path / "libs" / "ld-linux.so"
     loader.parent.mkdir()
-    loader.write_text("loader")
+    loader.write_text("loader", encoding="utf-8")
     monkeypatch.setattr(
         SweBenchRuntime, "host_libraries", classmethod(lambda cls, binary: (str(loader), []))
     )
@@ -112,7 +112,7 @@ def test_ensure_runtime_rebuilds_when_the_stamp_does_not_match_the_binary(monkey
     libraries(monkeypatch, tmp_path)
     target = SweBenchCodeIndex.runtime_dir()
     target.mkdir(parents=True)
-    (target / "source-hash").write_text("stale\n")
+    (target / "source-hash").write_text("stale\n", encoding="utf-8")
     commands: list[list] = []
     monkeypatch.setattr(
         SweBenchCodeIndex,
@@ -123,7 +123,7 @@ def test_ensure_runtime_rebuilds_when_the_stamp_does_not_match_the_binary(monkey
     wanted = hashlib.sha256(binary.read_bytes()).hexdigest()
 
     assert SweBenchCodeIndex.ensure_runtime("patchelf") == wanted
-    assert (target / "source-hash").read_text().strip() == wanted
+    assert (target / "source-hash").read_text(encoding="utf-8").strip() == wanted
     assert (target / "bin" / "ragon-code").is_file()
     assert len(commands) == 1 and commands[0][0] == "patchelf"
 
@@ -136,7 +136,7 @@ def test_ensure_runtime_with_a_matching_stamp_returns_the_hash_without_building(
     wanted = hashlib.sha256(binary.read_bytes()).hexdigest()
     target = SweBenchCodeIndex.runtime_dir()
     target.mkdir(parents=True)
-    (target / "source-hash").write_text(wanted + "\n")
+    (target / "source-hash").write_text(wanted + "\n", encoding="utf-8")
 
     def refuse(command, **kwargs):
         raise AssertionError("nothing may run")
@@ -154,8 +154,8 @@ def test_ensure_runtime_failed_patchelf_returns_none_and_keeps_the_previous_runt
     libraries(monkeypatch, tmp_path)
     target = SweBenchCodeIndex.runtime_dir()
     (target / "bin").mkdir(parents=True)
-    (target / "bin" / "ragon-code").write_text("earlier build")
-    (target / "source-hash").write_text("earlier\n")
+    (target / "bin" / "ragon-code").write_text("earlier build", encoding="utf-8")
+    (target / "source-hash").write_text("earlier\n", encoding="utf-8")
     monkeypatch.setattr(
         SweBenchCodeIndex,
         "execute",
@@ -164,8 +164,8 @@ def test_ensure_runtime_failed_patchelf_returns_none_and_keeps_the_previous_runt
 
     assert SweBenchCodeIndex.ensure_runtime("patchelf") is None
 
-    assert (target / "bin" / "ragon-code").read_text() == "earlier build"
-    assert (target / "source-hash").read_text() == "earlier\n"
+    assert (target / "bin" / "ragon-code").read_text(encoding="utf-8") == "earlier build"
+    assert (target / "source-hash").read_text(encoding="utf-8") == "earlier\n"
     assert list(target.parent.glob(".runtime-code.*.tmp")) == []
     assert "cannot patch" in capsys.readouterr().out
 
@@ -173,7 +173,7 @@ def test_ensure_runtime_failed_patchelf_returns_none_and_keeps_the_previous_runt
 def test_record_of_a_json_that_is_not_an_object_is_none(monkeypatch):
     directory = SweBenchCodeIndex.index_dir(ROW)
     directory.mkdir(parents=True)
-    (directory / "index.json").write_text("[1, 2]")
+    (directory / "index.json").write_text("[1, 2]", encoding="utf-8")
 
     assert SweBenchCodeIndex.record(ROW) is None
 
@@ -181,11 +181,13 @@ def test_record_of_a_json_that_is_not_an_object_is_none(monkeypatch):
 def test_record_of_a_universal_index_whose_graph_file_is_missing_is_none():
     directory = SweBenchCodeIndex.index_dir(ROW)
     (directory / "cbm").mkdir(parents=True)
-    (directory / "index.json").write_text(json.dumps({"layers": ["universal"], "graph_db": "x.db"}))
+    (directory / "index.json").write_text(
+        json.dumps({"layers": ["universal"], "graph_db": "x.db"}), encoding="utf-8"
+    )
 
     assert SweBenchCodeIndex.record(ROW) is None
 
-    (directory / "cbm" / "x.db").write_text("graph")
+    (directory / "cbm" / "x.db").write_text("graph", encoding="utf-8")
 
     assert SweBenchCodeIndex.record(ROW)["graph_db"] == "x.db"
 
@@ -193,7 +195,7 @@ def test_record_of_a_universal_index_whose_graph_file_is_missing_is_none():
 def test_record_of_an_exact_index_whose_layers_are_not_exact_is_none():
     directory = SweBenchCodeIndex.index_dir(ROW, "exact")
     directory.mkdir(parents=True)
-    (directory / "index.json").write_text(json.dumps({"layers": ["universal"]}))
+    (directory / "index.json").write_text(json.dumps({"layers": ["universal"]}), encoding="utf-8")
 
     assert SweBenchCodeIndex.record(ROW, "exact") is None
 
@@ -244,7 +246,7 @@ def test_ensure_timeout_is_logged_and_the_testbed_copy_is_removed(monkeypatch, t
     assert SweBenchCodeIndex.ensure(ROW, "img") is None
 
     directory = SweBenchCodeIndex.index_dir(ROW)
-    assert (directory / "index.log").read_text() == "timed out"
+    assert (directory / "index.log").read_text(encoding="utf-8") == "timed out"
     assert not (directory / "testbed").exists()
 
 
@@ -261,7 +263,7 @@ def exact_execute(
         if manifest is not None:
             scip = Path(kwargs["env"]["RAGON_CODE_STATE_DIR"]) / "scip"
             scip.mkdir(parents=True, exist_ok=True)
-            (scip / "manifest.json").write_text(json.dumps(manifest))
+            (scip / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         return done(command, 0, "indexed\n")
 
     monkeypatch.setattr(SweBenchCodeIndex, "execute", staticmethod(execute))
@@ -287,18 +289,18 @@ def test_ensure_exact_logs_a_timed_out_attempt_and_goes_on(monkeypatch, tmp_path
         scip.mkdir(parents=True, exist_ok=True)
         if len(attempts) == 1:
             runs = {"scip-python:acme": {"status": "deferred: busy", "store": ""}}
-            (scip / "manifest.json").write_text(json.dumps({"runs": runs}))
+            (scip / "manifest.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
             raise subprocess.TimeoutExpired(command, 1)
-        (scip / "a.db").write_text("store")
+        (scip / "a.db").write_text("store", encoding="utf-8")
         runs = {"scip-python:acme": {"status": "ok", "store": "a.db", "peak_rss_mb": 5}}
-        (scip / "manifest.json").write_text(json.dumps({"runs": runs}))
+        (scip / "manifest.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
         return done(command, 0, "indexed\n")
 
     monkeypatch.setattr(SweBenchCodeIndex, "execute", staticmethod(execute))
 
     record = SweBenchCodeIndex.ensure_exact(ROW, "img", str(binary))
 
-    log = (SweBenchCodeIndex.index_dir(ROW, "exact") / "index.log").read_text()
+    log = (SweBenchCodeIndex.index_dir(ROW, "exact") / "index.log").read_text(encoding="utf-8")
     assert "--- attempt 1\ntimed out" in log and "--- attempt 2\nindexed" in log
     assert record["stores"] == ["scip-python:acme"] and record["failed"] == {}
 
@@ -363,11 +365,11 @@ def test_swe_bench_settings_read_table_of_a_missing_or_bad_config_is_empty(monke
     assert SweBenchSettings.read_table(missing) == {}
 
     broken = tmp_path / "broken.toml"
-    broken.write_text("[swe_bench\n")
+    broken.write_text("[swe_bench\n", encoding="utf-8")
 
     assert SweBenchSettings.read_table(broken) == {}
 
     not_a_table = tmp_path / "not-a-table.toml"
-    not_a_table.write_text("swe_bench = 1\n")
+    not_a_table.write_text("swe_bench = 1\n", encoding="utf-8")
 
     assert SweBenchSettings.read_table(not_a_table) == {}

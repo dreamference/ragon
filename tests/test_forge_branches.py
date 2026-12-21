@@ -123,7 +123,7 @@ def test_with_the_check_off_the_hook_scans_nothing_but_still_refuses_a_foreign_r
     commit(work, "e.txt", "old history\n")
     refused = push(work, bare, "old")
     assert refused.returncode != 0 and "root commit" in refused.stderr
-    (patterns / "frozen").write_text("1")
+    (patterns / "frozen").write_text("1", encoding="utf-8")
     subprocess.run(["git", "-C", str(work), "checkout", "-q", "main"], check=True)
     commit(work, "f.txt", "later\n")
     assert "frozen" in push(work, bare).stderr
@@ -309,7 +309,7 @@ def test_a_set_keeps_its_refs_and_private_secrets_bundles_small_repositories_and
 
     folder = ForgeBackup.take()
     assert folder is not None and folder.parent == local
-    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["refs"] == refs and manifest["node"] == "node-1"
     assert (folder / "dump.tar.gz").read_bytes() == b"dump"
     secrets = folder / "secrets.json"
@@ -462,7 +462,7 @@ def test_a_repositories_file_that_is_not_an_object_reads_as_no_repositories(text
 
     path = ForgeSettings.secret_path(CONFIG_NAME)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     assert ForgeRepositories.config() == {"default_scope": "off", "repositories": {}}
 
 

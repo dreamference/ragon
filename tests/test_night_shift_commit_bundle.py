@@ -42,7 +42,7 @@ def receiving(request, tmp_path):
 
 
 def _commit(clone, name: str) -> str:
-    (clone / name).write_text(f"{name}\n")
+    (clone / name).write_text(f"{name}\n", encoding="utf-8")
     git(clone, "add", name)
     git(clone, "commit", "-q", "-m", f"Add {name}")
     return git(clone, "rev-parse", "HEAD").stdout.strip()
