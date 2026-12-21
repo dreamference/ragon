@@ -1419,7 +1419,7 @@ Measure the link, fetch this box's half of the model, switch to text-only.
 
 | Option | Description |
 |---|---|
-| `--half` | One of: `0`, `1`. |
+| `--half` | Which half of the model this box fetches (0 or 1) One of: `0`, `1`. |
 | `--peer` | The other advisor box. |
 | `--keep-desktop` | Do not switch the box to text-only. |
 
@@ -1441,7 +1441,7 @@ Switch this box to text-only (on) or back to the desktop (off).
 
 | Option | Description |
 |---|---|
-| `state` | One of: `on`, `off`. |
+| `state` | on for text-only, off to return to the desktop. One of: `on`, `off`. |
 
 ### `ragon-admin google`
 
@@ -1804,7 +1804,7 @@ Bar an account from the internet sign-in (PW-6); it stays valid on the LAN.
 
 | Option | Description |
 |---|---|
-| `user` |  |
+| `user` | The account name. |
 
 #### `ragon-admin web public allow`
 
@@ -1812,7 +1812,7 @@ Lift an account's internet bar.
 
 | Option | Description |
 |---|---|
-| `user` |  |
+| `user` | The account name. |
 
 ### `ragon-admin cloud`
 
