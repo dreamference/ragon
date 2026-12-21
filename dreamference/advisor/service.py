@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.link import LinkMeasure
+from dreamference.advisor.link_binding import BIND_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.process_engine import KEY_NAME, PEERS_NAME
 from dreamference.advisor.state import AdvisorState
@@ -63,6 +64,11 @@ class AdvisorService:
         state.write(self.env.root)  # the engine reads the peer from here
         self.env.engine.load(self.store.dir, half)
         state.url, state.ca_file = self.env.engine.endpoint()
+        try:
+            LinkBinding.write(self.env.root, peer, state.url, state.ca_file)
+        except OSError as error:
+            self.say(f"❌ The endpoint could not be bound to the pairing: {error}.")
+            return 1
         state.installed = True
         state.write(self.env.root)
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
@@ -149,7 +155,7 @@ class AdvisorService:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
         state = AdvisorState.read(self.env.root)
         self.env.engine.unload()
-        for name in (KEY_NAME, PEERS_NAME):
+        for name in (KEY_NAME, PEERS_NAME, BIND_NAME):
             (self.env.root / name).unlink(missing_ok=True)
         if state.previous_target:
             self._text_only(state, on=False)

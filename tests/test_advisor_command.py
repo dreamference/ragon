@@ -104,6 +104,12 @@ def env(tmp_path):
     )
 
 
+def _digest(source) -> str:
+    from dreamference.advisor.store import ModelStore
+
+    return ModelStore.manifest_digest(list(source.manifest()))
+
+
 def run(env, *argv):
     return AdvisorCommand.run(list(argv), env=env)
 
@@ -357,8 +363,15 @@ def test_a_peer_without_a_key_fails_setup_before_the_switch(env, capsys):
 
 
 class _EndpointEngine(StubAdvisorEngine):
+    def __init__(self) -> None:
+        super().__init__()
+        import tempfile
+
+        self.ca = str(Path(tempfile.mkdtemp()) / "ca.pem")
+        Path(self.ca).write_text("CA-PEM", encoding="utf-8")
+
     def endpoint(self) -> tuple[str, str]:
-        return "https://10.0.0.2:8730", "/x/ca.pem"
+        return "https://10.0.0.2:8730", self.ca
 
 
 def _launcher_exports(root: Path) -> dict[str, str]:
@@ -370,6 +383,9 @@ def _launcher_exports(root: Path) -> dict[str, str]:
     except (OSError, ValueError):
         return {}
     if data.get("installed") is not True or not str(data.get("url", "")).strip():
+        return {}
+    # AD1 F1: only with a recorded peer and the pairing's key files beside the state.
+    if not data.get("peer") or not all((root / n).is_file() for n in ("link.key", "link.peers")):
         return {}
     out = {"RAGON_ADVISOR_URL": data["url"], "RAGON_ADVISOR_PAIRED": "1"}
     if str(data.get("ca_file", "")).strip():
@@ -391,11 +407,11 @@ def test_setup_records_the_address_and_the_ca_the_launcher_exports(tmp_path: Pat
     )
     assert AdvisorService(env, say=lambda _m: None).setup(0, "b") == 0
     state = AdvisorState.read(env.root)
-    assert (state.url, state.ca_file) == ("https://10.0.0.2:8730", "/x/ca.pem")
+    assert (state.url, state.ca_file) == ("https://10.0.0.2:8730", env.engine.ca)
     assert _launcher_exports(env.root) == {
         "RAGON_ADVISOR_URL": "https://10.0.0.2:8730",
         "RAGON_ADVISOR_PAIRED": "1",
-        "RAGON_ADVISOR_CA": "/x/ca.pem",
+        "RAGON_ADVISOR_CA": env.engine.ca,
     }
 
 
@@ -510,3 +526,130 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
     # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
     if os.name == "posix":
         assert set(seen) == {0o600}
+
+
+def test_the_live_environment_carries_the_release_manifest_digest() -> None:
+    """AD1 F6: default_env hands the compiled-in digest to the service's ModelStore."""
+    import re
+
+    from dreamference.advisor.release_manifest import RELEASE_MANIFEST_DIGEST
+
+    env = AdvisorCommand.default_env()
+    assert re.fullmatch(r"[0-9a-f]{64}", RELEASE_MANIFEST_DIGEST)
+    assert env.manifest_sha256 == RELEASE_MANIFEST_DIGEST
+
+
+def test_the_live_source_is_pinned_to_the_immutable_release_revision_and_a_digest_is_required() -> (
+    None
+):
+    """AD1 F6: the digest is bound to a commit (not `main`), and no unchecked mode exists."""
+    import re
+
+    from dreamference.advisor.hf_model_source import HuggingFaceSource
+    from dreamference.advisor.release_manifest import CHECKPOINT_REPO, RELEASE_REVISION
+
+    source = AdvisorCommand.default_env().source
+    assert isinstance(source, HuggingFaceSource)
+    assert (source.repo, source.revision) == (CHECKPOINT_REPO, RELEASE_REVISION)
+    assert re.fullmatch(r"[0-9a-f]{40}", RELEASE_REVISION)
+
+
+def test_the_pinned_source_reads_the_listing_and_every_file_at_its_revision() -> None:
+    """AD1 F6: no request goes to a moving branch."""
+    from dreamference.advisor.hf_model_source import HuggingFaceSource
+
+    urls: list[str] = []
+
+    class Response:
+        def __init__(self, body: bytes) -> None:
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self, _n: int = -1) -> bytes:
+            body, self.body = self.body, b""
+            return body
+
+    def get(url: str):
+        urls.append(url)
+        if "/api/" in url:
+            return Response(b'[{"type":"file","path":"config.json"}]')
+        return Response(b"{}")
+
+    revision = "a" * 40
+    source = HuggingFaceSource("r/m", get, revision=revision)
+    source.manifest()
+    b"".join(source.open("config.json"))
+    assert urls and all(revision in url and "/main" not in url for url in urls), urls
+
+
+def test_setup_refuses_a_source_whose_manifest_is_not_the_trusted_one(tmp_path: Path) -> None:
+    """AD1 F6: through setup, a missing or mismatched digest refuses before anything is kept or switched."""
+    from dreamference.advisor import AdvisorService
+    from dreamference.advisor.store import ModelStore
+
+    said: list[str] = []
+    for digest in ("0" * 64, "f" * 64):
+        env = AdvisorEnv(
+            root=tmp_path / f"adv{len(digest)}",
+            engine=_EndpointEngine(),
+            source=FakeSource(),
+            system=FakeSystem(),
+            probe=FakeProbe(),
+            keys=FakeKeys(tmp_path),
+            manifest_sha256=digest,
+        )
+        assert AdvisorService(env, say=said.append).setup(0, "b") == 1
+        assert not AdvisorState.read(env.root).installed
+        assert not (env.root / "model").exists() or not any((env.root / "model").iterdir())
+    assert any("pinned" in line for line in said)
+    good = ModelStore.manifest_digest(list(FakeSource().manifest()))
+    env = AdvisorEnv(
+        root=tmp_path / "adv-good",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=good,
+    )
+    assert AdvisorService(env, say=said.append).setup(0, "b") == 0
+
+
+def test_setup_records_the_endpoint_binding_and_remove_deletes_it(tmp_path: Path) -> None:
+    """AD1 F1: `link.bind` binds the peer, address, CA and the pairing's key files; Rust verifies it."""
+    from dreamference.advisor import AdvisorService
+    from dreamference.advisor.link_binding import BIND_NAME, LinkBinding
+
+    # The vector tests/setup.rs (the Rust reader) also asserts.
+    vector = LinkBinding.digest(
+        "b", "https://10.0.0.2:8730", "/x/ca.pem", b"CA-PEM", b"KEY", b"ssh-ed25519 AAAA"
+    )
+    assert vector == "6cb0e5ebc478aa86ae1aa5fa8f6619f01ac347eb2b6702557a210d0b13ef4de4"
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
+    )
+    service = AdvisorService(env, say=lambda _m: None)
+    assert service.setup(0, "b") == 0
+    state = AdvisorState.read(env.root)
+    expected = LinkBinding.digest(
+        "b",
+        state.url,
+        state.ca_file,
+        Path(state.ca_file).read_bytes() if state.ca_file else b"",
+        (env.root / "link.key").read_bytes(),
+        (env.root / "link.peers").read_bytes(),
+    )
+    assert (env.root / BIND_NAME).read_text().strip() == expected
+    assert service.remove() == 0
+    assert not (env.root / BIND_NAME).exists()

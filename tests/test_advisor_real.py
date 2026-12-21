@@ -34,6 +34,12 @@ class Response(io.BytesIO):
         return False
 
 
+def _digest(source) -> str:
+    from dreamference.advisor.store import ModelStore
+
+    return ModelStore.manifest_digest(source.manifest())
+
+
 def blob(name: str) -> bytes:
     return f"data:{name}".encode()
 

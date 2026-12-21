@@ -19,6 +19,11 @@ from dreamference.advisor import (
     SshLinkProbe,
     SystemdHost,
 )
+from dreamference.advisor.release_manifest import (
+    CHECKPOINT_REPO,
+    RELEASE_MANIFEST_DIGEST,
+    RELEASE_REVISION,
+)
 from dreamference.cli.advisor_parser import AdvisorParser
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
 
@@ -51,10 +56,11 @@ class AdvisorCommand:
         return AdvisorEnv(
             root=root,
             engine=engine,
-            source=HuggingFaceSource(),
+            source=HuggingFaceSource(CHECKPOINT_REPO, revision=RELEASE_REVISION),
             system=SystemdHost(),
             probe=SshLinkProbe(pair),
             keys=SshLinkKeys(pair),
+            manifest_sha256=RELEASE_MANIFEST_DIGEST,
         )
 
     @staticmethod
