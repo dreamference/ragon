@@ -433,4 +433,53 @@ mod tests {
         assert!(!dir.join("run/.status.json.tmp").exists(), "written under a temporary name, then renamed");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".signal-")).collect()
+    }
+
+    #[test]
+    fn write_private_replaces_the_file_and_leaves_no_temporary() {
+        let dir = scratch("wp-ok");
+        let path = dir.join("bridge.json");
+        write_private(&path, b"one").unwrap();
+        write_private(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert!(leftovers(&dir).is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn write_private_removes_its_temporary_when_the_rename_fails() {
+        let dir = scratch("wp-fail");
+        // A directory at the target makes the final rename fail.
+        let path = dir.join("target");
+        std::fs::create_dir_all(path.join("inner")).unwrap();
+        assert!(write_private(&path, b"x").is_err());
+        assert!(leftovers(&dir).is_empty());
+        assert!(path.join("inner").is_dir());
+    }
+
+    #[test]
+    fn signal_cli_args_round_trip_through_bridge_json() {
+        let mut config = sample();
+        config.signal_cli_args = vec!["-jar".to_string(), "signal cli.jar".to_string()];
+        let back = Config::from_json(&config.to_json()).unwrap();
+        assert_eq!(back.signal_cli_args, vec!["-jar".to_string(), "signal cli.jar".to_string()]);
+    }
+
+    #[test]
+    fn invalid_signal_cli_args_are_refused() {
+        for bad in [serde_json::json!("-jar"), serde_json::json!(["-jar", 7]), serde_json::json!({"a": 1})] {
+            let mut value = sample().to_json();
+            value.as_object_mut().unwrap().insert("signalCliArgs".to_string(), bad);
+            assert!(Config::from_json(&value).is_err());
+        }
+    }
 }
