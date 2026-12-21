@@ -1952,7 +1952,7 @@ mod tests {
         assert_eq!(matrix_node_home(&words(&["serve"])), Ok(None));
         assert_eq!(matrix_node_home(&words(&["telegram", "users"])), Ok(None));
         assert_eq!(
-            matrix_node_home(&words(&["serve", "--matrix-sidecar", "6168", "/n/data", "100.64.0.9"])),
+            matrix_node_home(&words(&["serve", "--matrix-sidecar", "6168", "/n/data", "100.64.0.1"])),
             Ok(Some(PathBuf::from("/n/web")))
         );
         assert_eq!(
