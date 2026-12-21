@@ -240,6 +240,95 @@ mod tests {
     }
 
     #[test]
+    fn text_and_settings_inputs_are_hidden_and_pick_lists_are_kept() {
+        let catalogue = &Policy::embedded().admin_actions;
+        assert_eq!(
+            redact(catalogue, "chat.group.allow", &json!({ "group": "private words" })),
+            json!({ "group": SECRET })
+        );
+        assert_eq!(
+            redact(catalogue, "node.user.invite", &json!({ "note": "for Sam" })),
+            json!({ "note": SECRET })
+        );
+        assert_eq!(
+            redact(catalogue, "settings.set", &json!({ "values": { "a": 1 } })),
+            json!({ "values": SECRET })
+        );
+        assert_eq!(
+            redact(catalogue, "night.every.add", &json!({ "days": ["mon", "tue"], "task": "secret plan" })),
+            json!({ "days": ["mon", "tue"], "task": SECRET })
+        );
+    }
+
+    #[test]
+    fn unknown_actions_unknown_fields_and_non_object_inputs_give_nothing() {
+        let catalogue = &Policy::embedded().admin_actions;
+        assert_eq!(redact(catalogue, "no.such.action", &json!({ "x": 1 })), json!({}));
+        assert_eq!(redact(catalogue, "settings.set", &json!("text")), json!({}));
+        assert_eq!(
+            redact(catalogue, "chat.group.allow", &json!({ "group": "g", "extra": "kept out" })),
+            json!({ "group": SECRET })
+        );
+    }
+
+    #[test]
+    fn an_upload_shaped_object_inside_a_plain_field_is_scrubbed() {
+        let file = json!({ "name": "n", "type": "t", "size": 1, "data": "AAAA" });
+        let nested = json!({ "a": [file.clone(), { "name": "n", "type": "t", "size": 1 }], "b": 2 });
+        assert_eq!(
+            scrub_uploads(&nested),
+            json!({ "a": [UPLOAD, { "name": "n", "type": "t", "size": 1 }], "b": 2 })
+        );
+        // A fifth key is not the upload shape: it is left alone.
+        let wider = json!({ "name": "n", "type": "t", "size": 1, "data": "AAAA", "more": 1 });
+        assert_eq!(scrub_uploads(&wider), wider);
+        assert_eq!(scrub_uploads(&json!("plain")), json!("plain"));
+    }
+
+    fn event() -> Event<'static> {
+        Event {
+            time: 0,
+            user: "u",
+            user_id: "id",
+            client: "c",
+            from: "f",
+            via: "v",
+            key: None,
+            node: "n1",
+            selected_node: None,
+            action: "a",
+            inputs: json!({}),
+            risk: "read",
+            step_up: false,
+            result: "ok".to_string(),
+            job: None,
+            receipt_id: None,
+            ask: None,
+        }
+    }
+
+    #[test]
+    fn optional_audit_fields_appear_only_when_they_add_something() {
+        let plain = event().line();
+        for key in ["selectedNode", "receiptId", "origin", "asked"] {
+            assert!(plain.get(key).is_none(), "{key} must be absent");
+        }
+        for selected in ["n1", "-"] {
+            let line = Event { selected_node: Some(selected), ..event() }.line();
+            assert!(line.get("selectedNode").is_none(), "{selected}");
+        }
+        for receipt in ["", "-"] {
+            let line = Event { receipt_id: Some(receipt), ..event() }.line();
+            assert!(line.get("receiptId").is_none(), "{receipt:?}");
+        }
+        let full = Event { selected_node: Some("n2"), receipt_id: Some("r-1"), ask: Some("restart it"), ..event() }.line();
+        assert_eq!(full["selectedNode"], "n2");
+        assert_eq!(full["receiptId"], "r-1");
+        assert_eq!(full["origin"], super::super::ask_actions::ORIGIN);
+        assert_eq!(full["asked"], "restart it");
+    }
+
+    #[test]
     fn the_stamp_is_utc() {
         assert_eq!(stamp(0), "1970-01-01T00:00:00Z");
         assert_eq!(stamp(1_700_000_000), "2023-11-14T22:13:20Z");

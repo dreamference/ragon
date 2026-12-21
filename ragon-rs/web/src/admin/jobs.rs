@@ -970,3 +970,43 @@ mod gap_tests {
         assert_eq!(board_failure(&JobError::Refused("no".into())).status(), StatusCode::CONFLICT);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_tail_is_audited_once_per_user_and_job() {
+        let jobs = Jobs::new();
+        assert!(jobs.note_log_audited("u1", "j1"));
+        assert!(!jobs.note_log_audited("u1", "j1"));
+        assert!(jobs.note_log_audited("u2", "j1"), "another user is audited on their own");
+        assert!(jobs.note_log_audited("u1", "j2"), "another job is audited on its own");
+    }
+
+    #[test]
+    fn the_audited_log_cache_is_bounded_and_forgets_the_oldest_first() {
+        let jobs = Jobs::new();
+        for n in 0..AUDITED_LOG_CAP {
+            assert!(jobs.note_log_audited("u", &format!("j{n}")));
+        }
+        assert!(jobs.note_log_audited("u", "overflow"));
+        {
+            let guard = jobs.audited_logs.lock().unwrap();
+            assert_eq!(guard.0.len(), AUDITED_LOG_CAP);
+            assert_eq!(guard.1.len(), AUDITED_LOG_CAP);
+        }
+        assert!(jobs.note_log_audited("u", "j0"), "the oldest entry was evicted");
+        assert!(!jobs.note_log_audited("u", "overflow"), "a recent entry is still remembered");
+    }
+
+    #[test]
+    fn only_a_known_stoppable_action_may_be_cancelled() {
+        assert!(may_cancel(&json!({ "action": "backup.create" })));
+        for action in NO_CANCEL {
+            assert!(!may_cancel(&json!({ "action": action })), "{action}");
+        }
+        assert!(!may_cancel(&json!({})), "an unreadable action is not stoppable");
+        assert!(!may_cancel(&json!({ "action": 5 })));
+    }
+}
