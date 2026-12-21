@@ -11,7 +11,7 @@
 
 ## 0. Summary
 
-> **At the time of writing:** this summary is the earlier starting point. `policy.json` now allows 74 of the 170 client requests (67; 73 after items 14, 15, 19 and 20; 74 after `thread/delete`), and the window-side features it calls missing (tabs, terminal, review pane, worktrees, settings, shortcuts) were built in Phase 2 (§4.2). §4 is the current status.
+> **At the time of writing:** this summary is the earlier starting point. `policy.json` now allows 75 of the 170 client requests (67; 73 after items 14, 15, 19 and 20; 74 after `thread/delete`), and the window-side features it calls missing (tabs, terminal, review pane, worktrees, settings, shortcuts) were built in Phase 2 (§4.2). §4 is the current status.
 
 The Codex app is a window over an open protocol served by an open binary. Ragon already has the same shape: `ragon` is that binary, built from the same source with Ragon's patches, and the desktop app is a stock Electron window that spawns `ragon app-server` and speaks the same JSON-RPC over stdio. What differs is **how much of the protocol the window uses** (43 of the 170 client request methods the pinned binary's generated schema lists, plus 11 server requests and 85 notifications, §4.1) and **how many of the window-side features exist** (tabs, terminal, review pane, worktrees, settings, shortcuts: none yet).
 
@@ -126,7 +126,7 @@ A `tests/` drift test (§5) recounts the four generated schema files so a Codex 
 | `codex app-server` spawned by the window with `features.code_mode_host=true` | `server.ts` spawns `<resources>/ragon -c features.code_mode_host=true app-server` with `LOG_FORMAT=json`; the launcher adds the model, catalog and `CODEX_HOME=~/.ragon` |
 | A client names itself in `initialize`'s `clientInfo` | `ragon_desktop` / "Ragon Desktop", `experimentalApi: true` |
 | The vendor's desktop shell | Stock Electron 42.11.11 pinned exactly (`desktop/electron/package.json`), Vite 8, Forge 8.0.1, `maker-deb` (Linux) and `maker-zip` (the Windows app, §2.17) |
-| Window → main process IPC, unvetted | One IPC channel, every request vetted against `ragon-rs/web/policy.json` (74 requests, 1 notification, 10 dropped thread fields; 67 requests; 43 requests), the same file `ragon web` enforces; both run `ragon-rs/web/vectors/` (123 cases in `outgoing.json`) |
+| Window → main process IPC, unvetted | One IPC channel, every request vetted against `ragon-rs/web/policy.json` (75 requests, 1 notification, 10 dropped thread fields; 67 requests; 43 requests), the same file `ragon web` enforces; both run `ragon-rs/web/vectors/` (148 cases in `outgoing.json`) |
 | Telemetry | None; egress closed in the main process; `ragon-admin audit egress --app` |
 | Window-side git, terminal, previews | Built: review pane and git, worktrees, terminal tabs, preview tab (§4) |
 
@@ -531,7 +531,7 @@ The name and wordmark; TIFFANY_BLUE as the accent and the air-gap chip's colour;
 
 ### 4.1 Built today
 
-> **At the time of writing:** this is the earlier baseline; `policy.json` has grown to 74 requests (67; 73 after items 14, 15, 19 and 20; 74 after `thread/delete`), and §4.2 and §4.3 are what was built since.
+> **At the time of writing:** this is the earlier baseline; `policy.json` has grown to 75 requests (67; 73 after items 14, 15, 19 and 20; 74 after `thread/delete`), and §4.2 and §4.3 are what was built since.
 
 One window with Ask and Work; one `ragon app-server` on stdio through the vetted IPC channel. **Allowed** (43 of the 170 client requests: initialize, account/read, config read/write, model/list, permission profiles, collaboration modes, project list/read/create/update, thread start/resume/fork/list/read/loaded/turns/items/search/name/metadata/archive/unarchive/unsubscribe/compact/revert, queue add/list/update/delete/reorder/start, turn start/steer/interrupt, fuzzyFileSearch, gitDiffToRemote, skills/list, mcpServerStatus/list, app/list). **Built** (a UI exists): threads grouped by folder with rename, search, archive, running markers and a per-turn revert link; streaming items (messages, reasoning, commands, file changes, plan, the turn's diff); inline approvals; the permissions picker with the air-gap courtesy; Steer and Stop; a compact link; attachments in Ask; the served-model, usage and air-gap chips; the devices link for `ragon web`; the start-up screen; narrow-window drawer; `ragon web` serving the same UI to browsers with the same policy; the egress audit's `--app` mode; Night Shift's busy marker. **Allowed without a UI:** project create/update, fork, the queue, `fuzzyFileSearch`, `collaborationMode/list`, `skills/list`, `mcpServerStatus/list`, `app/list`.
 
