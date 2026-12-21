@@ -29,9 +29,14 @@ export function StorageView({ usage, node, cleaning, clean }: {
   </section>;
 }
 
-export function StoragePage({ node, session, transport }: {
-  node: NodeInfo; session: Session; transport: AdminTransport;
-}) {
+type Props = { node: NodeInfo; session: Session; transport: AdminTransport };
+
+/** One page per node: a clean-up answer, an open dialog or a busy flag never carries over to the next node. */
+export function StoragePage(props: Props) {
+  return <NodeStorage key={props.node.id} {...props} />;
+}
+
+function NodeStorage({ node, session, transport }: Props) {
   const [usage, setUsage] = useState<Usage | undefined | null>(null);
   const [pending, setPending] = useState<CleanKind>();
   const [summary, setSummary] = useState("");

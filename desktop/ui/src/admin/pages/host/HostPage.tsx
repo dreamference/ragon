@@ -322,11 +322,20 @@ export function HostPage({
     if (!bundleJob || (bundleJob.state !== "queued" && bundleJob.state !== "running")) return;
     if (!transport.jobStatus) return;
     const jobId = bundleJob.id;
+    // The status can no longer be read: stop polling and let the administrator start another bundle.
+    const giveUp = () => {
+      setBundleJob(current => (current && current.id === jobId ? { ...current, state: "failed" } : current));
+      setBundleMessage(text.bundleFailed);
+    };
     const timer = window.setTimeout(() => {
       void transport
         .jobStatus!(jobId)
         .then(next => {
-          if (!active.current || !next || next.node !== node.id) return;
+          if (!active.current) return;
+          if (!next || next.node !== node.id) {
+            giveUp();
+            return;
+          }
           setBundleJob(next);
           if (next.state === "done") {
             setBundleMessage(
@@ -341,7 +350,7 @@ export function HostPage({
           }
         })
         .catch(() => {
-          if (active.current) setBundleMessage(text.bundleFailed);
+          if (active.current) giveUp();
         });
     }, BUNDLE_POLL_MS);
     return () => window.clearTimeout(timer);
