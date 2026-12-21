@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import importlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -241,9 +242,11 @@ def _wiped_third(home: Path, added: dict[str, str]) -> dict[str, str]:
         raise NotStagedError("the rig's second node has no wipe token (rebuild it with this rig)")
     nodes = Path(home) / ".config" / "dreamference" / "nodes"
     (nodes / f"{THIRD[0]}.json").unlink(missing_ok=True)
-    (nodes / f"{record['node']}.json").write_text(
-        json.dumps({**record, "name": THIRD[1]}), encoding="utf-8"
-    )
+    fleet = nodes / f"{record['node']}.json"
+    descriptor = os.open(fleet, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as out:
+        out.write(json.dumps({**record, "name": THIRD[1]}))
+    fleet.chmod(0o600)
     return {"$node_other": record["node"], "$other_node_name": THIRD[1]}
 
 
