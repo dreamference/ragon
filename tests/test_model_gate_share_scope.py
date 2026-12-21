@@ -25,7 +25,7 @@ def forwarded(user: str, request: bytes, credentialed: bool | None = None) -> li
         return False
 
     async def authenticate(*args):
-        return user, (user not in ('', '-') if credentialed is None else credentialed)
+        return user, (user not in ("", "-") if credentialed is None else credentialed)
 
     async def adapter_request(reader, writer, req, framing):
         seen.append(req[2])
@@ -39,7 +39,9 @@ def forwarded(user: str, request: bytes, credentialed: bool | None = None) -> li
     method, path, headers = parsed
     ctx = ({}, ("none", 0))
     asyncio.run(gate.admit(None, None, (method, path, "peer", request, headers), ctx))  # type: ignore[arg-type]
-    return [line for line in seen[0].split(b"\r\n") if line.lower().startswith(b"x-ragon-share-scope")]
+    return [
+        line for line in seen[0].split(b"\r\n") if line.lower().startswith(b"x-ragon-share-scope")
+    ]
 
 
 def test_two_callers_with_the_same_scope_and_key_get_different_scopes():
