@@ -433,7 +433,7 @@ impl Screen {
             KeyCode::Esc => {
                 self.error = None;
                 if self.client_password_only {
-                    self.view = View::Form(Form::new(Kind::SignIn));
+                    self.view = View::Form(form);
                 }
                 return Step::Redraw;
             }
@@ -591,7 +591,10 @@ impl Screen {
                 match self.view {
                     View::AskEmpty(_) => lines.push("  Continue without a password? (y/n)".into()),
                     View::Working(_) => lines.push(format!("  {}", strings::t(Key::SigningIn)).dim().into()),
-                    View::Offline(_) => lines.push(Line::from(vec!["  Press ".dim(), "r".into(), " to try again, ".dim(), "Esc".into(), " to go back".dim()])),
+                    View::Offline(_) => {
+                        let after_escape = if self.client_password_only { " to edit your credentials" } else { " to go back" };
+                        lines.push(Line::from(vec!["  Press ".dim(), "r".into(), " to try again, ".dim(), "Esc".into(), after_escape.dim()]));
+                    }
                     _ => {
                         let mut help = vec!["  Press ".dim(), "Enter".into(), " to continue, ".dim(), "Tab".into()];
                         if self.client_password_only {
