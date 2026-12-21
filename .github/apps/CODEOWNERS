@@ -833,6 +833,7 @@
 /tests/test_fleet_askpass_socket_errors.py      @dreamference/nodes
 /tests/account_page_harness.js               @dreamference/web
 /tests/test_account_page_seam.py              @dreamference/web
+/tests/test_remote_overlay_live.py              @dreamference/quality
 /tests/test_remote_public_web_settings.py        @dreamference/quality
 /tests/test_misc_gaps_0911_pass5.py             @dreamference/quality
 /tests/login_refresh_harness.js              @dreamference/web

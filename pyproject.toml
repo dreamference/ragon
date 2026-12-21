@@ -92,4 +92,5 @@ markers = [
     "installed_binary: the test runs the built `ragon` (and may reach the model server); everything else is offline by construction (tests/conftest.py)",
     "forge_container: the test runs a throwaway Forgejo in Docker (tests/test_forge_private.py); skipped unless RAGON_FORGE_CONTAINER_TESTS=1",
     "keycloak_container: the test runs a throwaway Keycloak in Docker (tests/test_accounts_enterprise_keycloak.py); skipped unless RAGON_KEYCLOAK_CONTAINER_TESTS=1",
+    "overlay_containers: the test runs a throwaway NetBird overlay in Docker (tests/test_remote_overlay_live.py); skipped unless RAGON_OVERLAY_LIVE=1",
 ]

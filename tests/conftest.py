@@ -437,6 +437,7 @@ def _refuse_real_docker(monkeypatch, request):
                 and _changes_something(argv)
                 and not _throwaway_forge(request, argv)
                 and not _throwaway_keycloak(request, argv)
+                and not _throwaway_overlay(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -564,6 +565,30 @@ def _throwaway_keycloak(request, argv) -> bool:
     return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
 
 
+# The throwaway overlay of tests/test_remote_overlay_live.py: a test marked `overlay_containers`, run
+# only when RAGON_OVERLAY_LIVE=1, may build its own peer image and run, remove, exec into and copy
+# into containers (and make networks) of its own name, never the node's `dreamference-remote`.
+OVERLAY_CONTAINER_MARK: str = "overlay_containers"
+THROWAWAY_OVERLAY_PREFIX: str = "ragon-overlay-test-"
+THROWAWAY_OVERLAY_IMAGE: str = "ragon-test/overlay-peer:"
+THROWAWAY_OVERLAY_SUBNET: str = "172.31.231.0/24"
+
+
+def _throwaway_overlay(request, argv) -> bool:
+    if not request.node.get_closest_marker(OVERLAY_CONTAINER_MARK) or not isinstance(
+        argv, (list, tuple)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    if any(w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words):
+        return False
+    if words[1:2] == ["build"]:
+        return any(w.startswith(THROWAWAY_OVERLAY_IMAGE) for w in words)
+    named = any(w.startswith(THROWAWAY_OVERLAY_PREFIX) for w in words)
+    networks = words[1:3] in (["network", "create"], ["network", "rm"])
+    return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["cp"]) or networks)
+
+
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)
 # may run the installed binary and, when the model server answers, reach it. Registered in pyproject.toml.
 INSTALLED_BINARY_MARK: str = "installed_binary"
@@ -638,6 +663,9 @@ def _no_model_server(monkeypatch, request):
                 ip = ipaddress.ip_address(address[0].split("%")[0])
             except ValueError:
                 return  # a name: socket.connect gets resolved addresses, so this is not a connect
+            overlay = request.node.get_closest_marker(OVERLAY_CONTAINER_MARK)
+            if overlay and ip in ipaddress.ip_network(THROWAWAY_OVERLAY_SUBNET):
+                return  # the throwaway overlay's own internal Docker network
             if not (ip.is_loopback or ip.is_unspecified):
                 raise AssertionError(
                     f"a test tried to connect to {address!r}, off this machine; "
