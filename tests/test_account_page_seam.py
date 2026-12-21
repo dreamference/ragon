@@ -20,6 +20,7 @@ from tests.test_accounts_oauth import (  # noqa: F401  (fixtures)
     call,
     lines,
     oauth,
+    post_form,
     post_json,
     sign_in,
     store,
@@ -38,6 +39,7 @@ def run_page(
     click: str | None = None,
     remove_row: int | None = None,
     click_rows: list | None = None,
+    **extra,
 ) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
@@ -46,6 +48,7 @@ def run_page(
         "click": click,
         "removeRow": remove_row,
         "clickRows": click_rows,
+        **extra,
     }
     out = subprocess.run(
         [NODE, str(Path(__file__).parent / "account_page_harness.js")],
@@ -141,3 +144,47 @@ def test_the_service_revokes_legacy_dot_only_names_the_page_names(oauth, store, 
             {"revoked": 1},
         )
     assert call(oauth, "GET", "/ragon/v1/users/me/keys", token)[2] == {"keys": []}
+
+
+SIGN_OUT = "POST " + V1 + ":sign-out"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize("how", ["refuse", "fail"])
+def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_and_says_so(how):
+    # Audit row 59: a refused or unreachable revoke used to clear the tokens and reload as if signed out.
+    extra = {
+        how: {SIGN_OUT: {"error": {"code": "accounts_unavailable"}} if how == "refuse" else True}
+    }
+    page = run_page({}, "telegram", "signout", stored={"ragon.account.refresh": "r1"}, **extra)
+    assert [s["body"] for s in page["sent"] if s["path"] == V1 + ":sign-out"] == [{"token": "r1"}]
+    assert page["removed"] == [] and page["reloads"] == 0
+    assert page["status"] and page["statusClass"] == "error"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_sign_out_click_revokes_the_session_at_the_real_service_and_clears_the_page(oauth, users):  # noqa: F811
+    first = sign_in(oauth, "t-alice", ALICE_PW)
+    other = sign_in(oauth, "t-alice", ALICE_PW)
+    assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 200
+    stored = {"ragon.account.refresh": first["refresh_token"]}
+    # Step 1: the click's request is captured; nothing is answered, so the page must not clear anything yet.
+    probe = run_page({}, "telegram", "signout", stored=stored)
+    assert probe["removed"] == [] and probe["reloads"] == 0
+    sent = [s for s in probe["sent"] if s["path"] == V1 + ":sign-out"]
+    assert len(sent) == 1
+    # Step 2: the web server's handler is the `revokeRefresh` operation (ragon-rs/web/src/admin/surfaces.rs,
+    # POST /account:sign-out). It is Rust and is NOT run here: this test stands in for it by relaying the body
+    # as a form to /oauth/revoke and answering {"state": "signed_out"} on success, an error otherwise
+    # (the same mapping as the Rust code); the real accounts service decides the revoke, and the page is
+    # given that answer. A Rust-side test of the handler itself still needs a build host (see the PR notes).
+    status, _, body = post_form(oauth, "/oauth/revoke", {"token": sent[0]["body"]["token"]})
+    assert (status, body) == (200, {})
+    answer = (
+        {"state": "signed_out"} if status == 200 else {"error": {"code": "accounts_unavailable"}}
+    )
+    assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 401
+    assert call(oauth, "GET", "/ragon/v1/users/me", other["access_token"])[0] == 200
+    page = run_page({SIGN_OUT: answer}, "telegram", "signout", stored=stored)
+    assert sorted(page["removed"]) == ["ragon.account.refresh", "ragon.account.token"]
+    assert page["reloads"] == 1

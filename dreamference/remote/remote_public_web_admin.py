@@ -15,7 +15,7 @@ OUTCOME_FAILED: Final[str] = "failed"
 
 
 class PublicWebAdmin:
-    """The three commands, on injected collaborators (the tests replace all of them)."""
+    """The commands, on injected collaborators (the tests replace all of them)."""
 
     def __init__(
         self,
@@ -50,6 +50,32 @@ class PublicWebAdmin:
         print("\n".join(lines))
         print(f"public page: on, name {name}, authority {'staging' if staging else 'production'}")
         print(f"renewal timer: {self.timer.state()}")
+        return EXIT_OK
+
+    def deny(self, user: str, store: PublicWebStore | None = None) -> int:
+        """`ragon-admin web public deny <user>`: bars the account from the internet (PW-6).
+
+        The node's sign-in reads the list for every request, so the account's internet sessions
+        end at their next request (PW-31); the account stays valid on the LAN.
+        """
+        return self._bar(user, True, store or PublicWebStore())
+
+    def allow(self, user: str, store: PublicWebStore | None = None) -> int:
+        """`ragon-admin web public allow <user>`: lifts the internet bar; ended sessions stay ended."""
+        return self._bar(user, False, store or PublicWebStore())
+
+    @staticmethod
+    def _bar(user: str, barred: bool, store: PublicWebStore) -> int:
+        try:
+            changed = store.set_denied(user, barred)
+        except PublicRouteError as error:
+            print(f"Not changed: {error}")
+            return EXIT_FAILED
+        key = store.internet_key(user)
+        if barred:
+            print(f"{key} is barred from the internet" + ("" if changed else " already"))
+        else:
+            print(f"{key} may sign in from the internet" + ("" if changed else " already"))
         return EXIT_OK
 
     def schedule(self) -> int:

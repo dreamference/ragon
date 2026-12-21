@@ -62,6 +62,11 @@ impl PublicAuth for PublicSession {
         if matches.next().is_some() { return None; }
         public::VerifiedSession::new(&auth::sha256_hex(cookie), bearer)
     }
+    /// A socket held to nothing but the public message size: the sign-in's own holds are
+    /// tests/public_signin_ws.rs's.
+    fn socket(&self, _request: &axum::extract::Request) -> Option<public::PublicSocket> {
+        Some(public::PublicSocket { message_max: 1 << 20, check: Arc::new(|| Box::pin(async { true })), ended: Box::pin(std::future::pending()), session_gone: Arc::new(|| false) })
+    }
 }
 
 struct Quiet;

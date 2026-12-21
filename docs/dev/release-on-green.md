@@ -22,7 +22,7 @@ none is used: a skipped start is picked up by the next completion of either work
 
 This repository has no per-push test workflow: the suite runs in the pre-push hook before a merge,
 and the full build and test pass on main is the nightly **Release dry run** (02:07 UTC, started by
-gx10's timer). Green is therefore: no run on main's head commit failed, was cancelled or is still
+a node's `ragon-release-dry-run.timer`). Green is therefore: no run on main's head commit failed, was cancelled or is still
 going (Release and Release on green runs excluded), **and** a Release dry run succeeded on that same
 commit. Consequence: a merge reaches a release after the next dry run (nightly), or sooner after a
 hand-dispatched dry run on main. `release.yml` still runs the tests itself (`run_tests`).
@@ -45,7 +45,7 @@ hand-dispatched dry run on main. `release.yml` still runs the tests itself (`run
 Notes: if `specs/DREAMFERENCE_RELEASE_<version>.md` is on main the release uses it, else it is
 dispatched with `generated_notes=true` (new input of `release.yml`: publish with GitHub's generated
 notes instead of failing on the missing spec). Dispatches use the defaults for everything else
-(tests on, desktop, ragon, Windows, Mac dmgs on), except `build_clients=true` (the workflow's default is false, and a release without the Intel/AMD Linux and Mac clients fails the asset check against the previous release), `prerelease=false`,
+(tests on, desktop, ragon, Windows, desk, Mac dmgs on), except `build_clients=true` (the workflow's default is false, and a release without the Intel/AMD Linux and Mac clients fails the asset check against the previous release), `prerelease=false`,
 `draft=false`.
 
 The qualification rules are unchanged and live outside this trigger: an engine pin changes on main

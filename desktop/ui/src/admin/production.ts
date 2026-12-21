@@ -1022,7 +1022,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     }
     return out;
   };
-  const submit = async ({ action, node, inputs, ask }: Request, stepUp?: string) => {
+  const submit = async ({ action, node, inputs, ask, nodeName }: Request, stepUp?: string) => {
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
@@ -1035,6 +1035,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       inputs: ask ? canonicalizeActionInputs(action, encoded) : encoded,
       nonce: ask?.idempotencyKey ?? nonce(),
       ...(stepUp && { stepUp }),
+      ...(!ask && nodeName !== undefined && { nodeName }),
       ...(ask && { ask: ask.ticket }),
       ...(ask?.confirm !== undefined && { confirm: ask.confirm }),
       ...(ask?.confirmTarget !== undefined && { confirmTarget: ask.confirmTarget }),

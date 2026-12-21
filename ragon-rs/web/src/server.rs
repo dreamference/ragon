@@ -692,6 +692,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/bridge.js", get(bridge_js))
         .route("/ws", get(websocket))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/projects/folder", post(project_folder).delete(project_folder_remove))
+        .route("/api/projects/own", get(project_own))
+        .route("/api/projects/file", post(project_file).layer(DefaultBodyLimit::disable()))
         .route("/api/transcribe", post(transcribe).layer(DefaultBodyLimit::disable()))
         .route("/api/apps", get(not_built))
         .route("/images/{*path}", get(image))
@@ -804,14 +807,28 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
     // the sync notices) open to a binding key only, never to a person's JWT.
     let bridge_call = bridge_only_path(path) || bridge_automations_route(request.method(), path);
+    // One Accounts lookup per request decides both: the served account's own credential opens the
+    // route, and a phone bridge's binding key of another account (AUTH §14.6) is told so at the
+    // socket: 403, not the sign-in page's 401, so the bridge stops retrying and tells its chat
+    // once. A failed lookup, an unknown or revoked key and a person's JWT of another account keep
+    // the 401.
     if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
-        && let Some(identity) = server.verify_served(token).await
-        && (!bridge_call || identity.is_binding())
+        && let Some(identity) = server.login.verify(token).await
     {
-        return secured(next.run(request).await);
+        match server.served_account() {
+            Some(served) if served == identity.user_id => {
+                if !bridge_call || identity.is_binding() {
+                    return secured(next.run(request).await);
+                }
+            }
+            Some(_) if path == "/ws" && identity.is_binding() => {
+                return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
+            }
+            _ => {}
+        }
     }
     // Admin routes take a Bearer only, never a cookie: they judge the credential themselves. So do
     // the emergency page's: at the node itself, on a secondary, with a code minted by sudo.
@@ -1391,7 +1408,24 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
-async fn websocket(State(server): State<Arc<Server>>, browser: Option<axum::Extension<BrowserDevice>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+async fn websocket(
+    State(server): State<Arc<Server>>,
+    browser: Option<axum::Extension<BrowserDevice>>,
+    from_public: Option<axum::Extension<crate::public::FromPublic>>,
+    public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    // An internet session's socket is held to the session and to the public limits (PW-30, PW-31,
+    // §8: 1 MiB messages, five sockets per account); from the public listener without that hold,
+    // no socket (fail closed).
+    let public = match from_public {
+        Some(_) => match public.and_then(|slot| slot.take()) {
+            Some(hold) => Some(hold),
+            None => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+        None => None,
+    };
     let device_token = server
         .paired_device_name(&headers)
         .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
@@ -1403,9 +1437,11 @@ async fn websocket(State(server): State<Arc<Server>>, browser: Option<axum::Exte
     };
     let bridge = server.is_bridge_caller(&headers) || binding;
     let watch = server.watch_device(&headers);
-    upgrade
-        .max_message_size(64 << 20)
-        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch))
+    let upgrade = match &public {
+        Some(hold) => upgrade.max_message_size(hold.message_max).max_frame_size(hold.message_max),
+        None => upgrade.max_message_size(64 << 20),
+    };
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch, public))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -2095,6 +2131,137 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
         answer["vision"] = json!(server.served_model_takes_images());
     }
     json_response(StatusCode::OK, answer)
+}
+
+/// A refusal of the project routes, as the page shows it: a code and a sentence for the user.
+fn project_refusal(refusal: &crate::project_folders::Refusal) -> Response {
+    use crate::project_folders::Refusal;
+    let status = match refusal {
+        Refusal::Taken(_) => StatusCode::CONFLICT,
+        Refusal::NotOwn => StatusCode::FORBIDDEN,
+        Refusal::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        Refusal::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Refusal::NoName | Refusal::BadPath(_) => StatusCode::BAD_REQUEST,
+    };
+    json_response(status, json!({ "error": refusal.code(), "message": refusal.message() }))
+}
+
+/// The project routes are the owner's page's: never a watch device's or a phone bridge's.
+fn refuse_project_caller(server: &Server, headers: &HeaderMap) -> Option<Response> {
+    refuse_watch(server, headers).or_else(|| {
+        server
+            .is_bridge_caller(headers)
+            .then(|| json_response(StatusCode::FORBIDDEN, json!({ "error": "bridge", "message": "A phone bridge makes no projects." })))
+    })
+}
+
+/// The served account's folder segment (project_folders.rs).
+fn project_account(server: &Server) -> String {
+    crate::project_folders::account_segment(&server.config.state_dir, &server.config.codex_home)
+}
+
+/// A new project's own folder, from its name (`{"name"}`): answers `{"path"}`, the root the page
+/// then sends in `project/create`, or a refusal (a name the account already has: 409 `taken`).
+async fn project_folder(State(server): State<Arc<Server>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Some(refused) = refuse_project_caller(&server, &headers) {
+        return refused;
+    }
+    let name = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| value.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    if name.chars().count() > 200 {
+        return project_refusal(&crate::project_folders::Refusal::NoName);
+    }
+    match crate::project_folders::create(&server.config.codex_home, &project_account(&server), &name) {
+        Ok(path) => json_response(StatusCode::OK, json!({ "path": path.to_string_lossy() })),
+        Err(refusal) => project_refusal(&refusal),
+    }
+}
+
+/// Takes back a folder [`project_folder`] made when the project itself could not be made: only one
+/// of this account's project folders, and only while it is empty (`remove_dir` refuses any other).
+async fn project_folder_remove(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+    if let Some(refused) = refuse_project_caller(&server, &headers) {
+        return refused;
+    }
+    let folder = query.get("folder").map(String::as_str).unwrap_or_default();
+    let Some(folder) = crate::project_folders::own_folder(&server.config.codex_home, &project_account(&server), folder) else {
+        return project_refusal(&crate::project_folders::Refusal::NotOwn);
+    };
+    match std::fs::remove_dir(&folder) {
+        Ok(()) => json_response(StatusCode::OK, json!({ "removed": true })),
+        Err(_) => json_response(StatusCode::OK, json!({ "removed": false })),
+    }
+}
+
+/// Whether `?folder=` is one of this account's project folders (files may be added to it).
+async fn project_own(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
+    let folder = query.get("folder").map(String::as_str).unwrap_or_default();
+    let own = crate::project_folders::own_folder(&server.config.codex_home, &project_account(&server), folder).is_some();
+    json_response(StatusCode::OK, json!({ "own": own }))
+}
+
+/// One file into a project's own folder: `?folder=<the project's folder>&path=<relative path>`,
+/// the bytes as the body (at most 25 MB). The folders on the way are made; a name already there
+/// is numbered. Answers the relative path written.
+async fn project_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>, request: Request) -> Response {
+    use crate::project_folders::Refusal;
+    if let Some(refused) = refuse_project_caller(&server, request.headers()) {
+        return refused;
+    }
+    let account = project_account(&server);
+    let Some(folder) = crate::project_folders::own_folder(
+        &server.config.codex_home,
+        &account,
+        query.get("folder").map(String::as_str).unwrap_or_default(),
+    ) else {
+        return project_refusal(&Refusal::NotOwn);
+    };
+    let relative = query.get("path").map(String::as_str).unwrap_or_default();
+    let parts = match crate::project_folders::relative_parts(relative) {
+        Ok(parts) => parts,
+        Err(refusal) => return project_refusal(&refusal),
+    };
+    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| crate::ascii_uint::<u64>(value));
+    if declared.is_some_and(|length| length > crate::project_folders::FILE_LIMIT) {
+        return project_refusal(&Refusal::TooLarge(relative.to_string()));
+    }
+    let (path, shown, mut file) = loop {
+        let (path, shown) = match crate::project_folders::file_target(&folder, &parts) {
+            Ok(target) => target,
+            Err(refusal) => return project_refusal(&refusal),
+        };
+        // `create_new` never follows a link put there since the check, nor overwrites a file.
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await {
+            Ok(file) => break (path, shown, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return project_refusal(&Refusal::Io(err.to_string())),
+        }
+    };
+    let mut stream = request.into_body().into_data_stream();
+    let mut written: u64 = 0;
+    let failed = loop {
+        let Some(chunk) = stream.next().await else { break None };
+        let Ok(chunk) = chunk else { break Some(Refusal::BadPath(relative.to_string())) };
+        written += chunk.len() as u64;
+        if written > crate::project_folders::FILE_LIMIT {
+            break Some(Refusal::TooLarge(relative.to_string()));
+        }
+        if let Err(err) = file.write_all(&chunk).await {
+            break Some(Refusal::Io(err.to_string()));
+        }
+    };
+    let failed = match failed {
+        None => file.flush().await.err().map(|err| Refusal::Io(err.to_string())),
+        some => some,
+    };
+    drop(file);
+    if let Some(refusal) = failed {
+        let _ = tokio::fs::remove_file(&path).await;
+        return project_refusal(&refusal);
+    }
+    json_response(StatusCode::OK, json!({ "path": shown, "bytes": written }))
 }
 
 /// Serves until `shutdown` resolves, on every address in `binds`.

@@ -19,6 +19,8 @@ export interface RestCall {
   confirmTarget?: string;
   /** The server ticket of a reviewed proposal, and the typed phrase when it asks for one. */
   review?: { ticket: string; phrase?: string };
+  /** The node's name typed on the confirmation of a protection switched off; it rides in `confirm`. */
+  nodeName?: string;
 }
 
 export interface RestRequest {
@@ -63,6 +65,7 @@ export function buildRequest(route: AdminRoute, call: RestCall): RestRequest {
       call.confirm ||
       call.confirmTarget !== undefined ||
       call.review?.phrase !== undefined ||
+      call.nodeName !== undefined ||
       call.stepUp ||
       call.nonce
     ) {
@@ -90,7 +93,7 @@ export function buildRequest(route: AdminRoute, call: RestCall): RestRequest {
 
   // A delete names everything in its path and headers; it has no body to carry inputs.
   if (route.method === "DELETE") {
-    if (inputs.length || call.confirm || call.review) throw new Error("body");
+    if (inputs.length || call.confirm || call.review || call.nodeName !== undefined) throw new Error("body");
     return { method: route.method, url, headers };
   }
 
@@ -105,6 +108,10 @@ export function buildRequest(route: AdminRoute, call: RestCall): RestRequest {
     const target = chosen === undefined ? call.node : chosen;
     if (!call.node || typeof target !== "string" || !target) throw new Error("target");
     body.confirm = { action: call.operation, nodeId: call.node, target };
+  }
+  if (call.nodeName !== undefined) {
+    if (!body.confirm) throw new Error("target");
+    (body.confirm as Record<string, unknown>).nodeName = call.nodeName;
   }
   if (call.review) {
     headers["Admin-Review"] = header(call.review.ticket);
