@@ -778,3 +778,31 @@ def test_smoke_compares_the_whole_version_component_to_the_pin(version: str, ok:
         check=False,
     )
     assert (done.returncode == 0) is ok
+
+
+@needs_macos_forge_bash
+def test_a_plist_that_fails_the_lint_does_not_replace_the_installed_one(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    plutil = bin_dir / "plutil"
+    plutil.write_text("#!/bin/sh\nexit 1\n")
+    plutil.chmod(0o755)
+    live = tmp_path / "Library" / "LaunchDaemons" / "ai.dreamference.ragon-forge.plist"
+    live.parent.mkdir(parents=True)
+    live.write_text("GOOD LIVE PLIST")
+    done = run(
+        [
+            str(FORGE / "install_daemons.sh"),
+            "--bin", "/usr/local/libexec/ragon/forgejo",
+            "--data", "/var/lib/ragon/forge",
+            "--backups", "/var/lib/ragon/forge-backups",
+            "--log", "/var/log/ragon",
+            "--root", str(tmp_path),
+            "--dry-run",
+        ],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        check=False,
+    )  # fmt: skip
+    assert done.returncode != 0
+    assert live.read_text() == "GOOD LIVE PLIST"
+    assert [p.name for p in live.parent.iterdir()] == [live.name]

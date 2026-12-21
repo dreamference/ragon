@@ -133,3 +133,26 @@ def test_the_stand_and_one_legs_controller_pass_against_a_scripted_host(tmp_path
     finally:
         stand.terminate()
         stand.wait(10)
+
+
+@pytest.mark.parametrize("work", ["/", "/tmp", "/home/x", "/tmp/x; touch /tmp/pwn", "/tmp/../etc"])
+def test_an_unsafe_work_folder_is_refused_before_anything_is_planned(work):
+    done = script("run", "--primary", "p", "--host", "h", "--work", work, "--dry-run")
+    assert done.returncode == 2
+    assert "DRY" not in done.stdout and "rm -rf" not in done.stdout
+
+
+def test_a_cleanup_step_that_times_out_does_not_skip_the_removal(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **_kw):
+        calls.append(argv[-1])
+        if argv[-1].startswith("kill"):
+            raise subprocess.TimeoutExpired(argv, 5)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(proof.subprocess, "run", fake_run)
+    box = proof.Box(False, 600)
+    assert box.ssh("h", "kill -- -1", check=False) == ""
+    with pytest.raises(subprocess.TimeoutExpired):
+        box.ssh("h", "kill -- -1")
