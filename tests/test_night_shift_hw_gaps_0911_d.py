@@ -21,6 +21,7 @@ def test_new_background_subcommands_are_not_interactive_sessions(name: str) -> N
     assert NightShiftHost.is_interactive(["fix the build"]) is True
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows locks byte 0, so the holder starts after it")
 def test_runner_lock_names_the_holder_at_byte_zero_off_windows(tmp_path: Path) -> None:
     with NightShiftQueue.runner_lock(tmp_path, "a SWE-bench run") as held:
         assert held is True
@@ -75,8 +76,10 @@ def test_cutover_journal_is_written_with_or_without_a_directory_fsync(
     (unit_dir / "ragon-night.service").write_text("[Service]\n")
     monkeypatch.setattr(NightShiftMigrate, "_timer_state", classmethod(lambda cls: "enabled"))
     monkeypatch.setattr(NightShiftMigrate, "_timer_window", classmethod(lambda cls, d: "02:00"))
+    if has_dir_flag and not hasattr(os, "O_DIRECTORY"):
+        pytest.skip("this platform has no O_DIRECTORY")
     if not has_dir_flag:
-        monkeypatch.delattr(os, "O_DIRECTORY")  # Windows and macOS builds without it
+        monkeypatch.delattr(os, "O_DIRECTORY", raising=False)  # Windows and macOS builds without it
     opened: list[int] = []
     real_open = os.open
     monkeypatch.setattr(
