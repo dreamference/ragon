@@ -33,6 +33,9 @@
 /docs/overrides/partials/header.html            @dreamference/docs
 /website/src/next/css/tokens.css                @dreamference/docs
 /specs/                                         @dreamference/docs
+/specs/DREAMFERENCE_OBSERVABILITY.md @dreamference/docs
+/specs/DREAMFERENCE_NODE_HEALTH.md @dreamference/docs
+/specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
 /specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
