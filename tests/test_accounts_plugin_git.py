@@ -203,7 +203,11 @@ def test_an_executable_member_stays_executable(tmp_path):
 def test_a_gitignore_in_the_bundle_does_not_drop_its_files(tmp_path):
     plugin = _cloned(
         tmp_path,
-        {".gitignore": (b"dist/\n*.log\n", 0o644), "dist/main.js": (b"1", 0o644), "x.log": (b"2", 0o644)},
+        {
+            ".gitignore": (b"dist/\n*.log\n", 0o644),
+            "dist/main.js": (b"1", 0o644),
+            "x.log": (b"2", 0o644),
+        },
     )
     assert (plugin / "dist" / "main.js").read_bytes() == b"1"
     assert (plugin / "x.log").read_bytes() == b"2"
