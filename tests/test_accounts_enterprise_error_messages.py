@@ -57,7 +57,8 @@ def test_a_bad_secret_states_the_limit_and_the_remedy():
 
 def test_ca_needs_exactly_one_of_file_and_clear():
     args = argparse.Namespace(file=None, clear=False)
-    assert "--clear" in refusal(lambda: AccountsEnterpriseAdmin.do_ca(args, None))
+    text = refusal(lambda: AccountsEnterpriseAdmin.do_ca(args, None))
+    assert "sso ca <file>" in text and "--clear" in text and "--file" not in text
 
 
 def test_a_non_pem_ca_names_the_file_and_the_way_out(tmp_path):
@@ -86,6 +87,11 @@ def test_the_second_step_refusals_say_what_to_do(state, monkeypatch):
     monkeypatch.setattr(sys, "stdin", io.StringIO(PASSWORD + "\n"))
     text = refusal(lambda: AccountsEnterpriseLinkAdmin.second_step(state, "acct-2"))
     assert "not an admin account" in text and "--admin" in text
+    state.accounts.create_user("acct-3", "")
+    state.accounts.set_role("acct-3", "admin")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    no_pw = refusal(lambda: AccountsEnterpriseLinkAdmin.second_step(state, "acct-3"))
+    assert "ragon-admin node user reset acct-3" in no_pw
 
 
 def test_clear_deny_and_recheck_now_point_at_the_listing(state, monkeypatch):

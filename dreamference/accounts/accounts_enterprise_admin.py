@@ -255,7 +255,9 @@ class AccountsEnterpriseAdmin:
     def do_ca(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
         """`sso ca`."""
         if args.clear == (args.file is not None):
-            raise EnterpriseError("ca", "Give exactly one of a PEM file (--file) or --clear.")
+            raise EnterpriseError(
+                "ca", "Give exactly one of a PEM file path (`sso ca <file>`) or --clear."
+            )
         pem = ""
         if args.file is not None:
             try:
