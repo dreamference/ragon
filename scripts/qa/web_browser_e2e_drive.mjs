@@ -217,6 +217,48 @@ const scenarios = {
     check("56 an unknown code is refused on the page", true, await message(page));
     await context.close();
   },
+
+  // Row 67: Account sessions. Revoke one, revoke all, then delete the account; the accounts service
+  // judges each step (a revoked refresh token, a password that no longer signs in).
+  async sessions() {
+    const { context, page } = await owner();
+    const dan = cfg.dan;
+    const other = [(await grant(dan.name, dan.password)).body.refresh_token, (await grant(dan.name, dan.password)).body.refresh_token];
+    check("67 two more sessions of the account exist at the service", other.every(Boolean));
+    await page.goto("/account");
+    await page.waitForSelector("#signin:not([hidden])");
+    await page.fill("#username", dan.name);
+    await page.fill("#password", dan.password);
+    await page.click("#signin button[type=submit], #signin input[type=submit]");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    const rows = () => page.locator("#sessions tr");
+    await page.waitForFunction(() => document.querySelectorAll("#sessions tr").length >= 3);
+    const before = await rows().count();
+    // Revoke one: a row that is not this browser's.
+    await page.locator("#sessions tr", { hasNotText: "this browser" }).first().locator("button").click();
+    await page.waitForFunction(n => document.querySelectorAll("#sessions tr").length === n - 1, before);
+    const alive = [];
+    for (const t of other) { const r = await refreshGrant(t); alive.push(r.status === 200 ? r.body.refresh_token : null); }
+    check("67 revoking one session ends exactly that session at the service", alive.filter(Boolean).length === other.length - 1, JSON.stringify(alive.map(Boolean)));
+    check("67 this browser's own session is still signed in", !(await hidden(page, "signed-in")));
+    // Revoke all, through the confirmation dialog.
+    await page.click("#revoke-all");
+    await page.click("#revoke-all-confirm");
+    await page.waitForSelector("#signin:not([hidden])");
+    const survivor = alive.find(Boolean);
+    check("67 revoking all ends the remaining session at the service", (await refreshGrant(survivor)).status >= 400);
+    check("67 revoking all ends this browser's session too", (await refreshGrant(await stored(page, "ragon.account.refresh") || "none")).status >= 400);
+    // Delete the disposable account.
+    await page.fill("#username", dan.name);
+    await page.fill("#password", dan.password);
+    await page.click("#signin button[type=submit], #signin input[type=submit]");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    await page.fill("#delete-confirm", dan.name);
+    await page.click("#delete-form button[type=submit], #delete-form input[type=submit]");
+    await page.waitForSelector("#signin:not([hidden])");
+    check("67 the deleted account can no longer sign in", (await grant(dan.name, dan.password)).status >= 400);
+    await context.close();
+  },
 };
 
 const wanted = (process.argv.find(a => a.startsWith("--scenarios=")) || "").slice(12).split(",").filter(Boolean);
