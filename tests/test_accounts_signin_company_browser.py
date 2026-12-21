@@ -54,11 +54,13 @@ def company(tmp_path):
     threading.Thread(target=service.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{_free_port()}"
     # The page must be the configured web origin, else it is a per-account home (a different flow).
-    node.state.edit(
-        web_origin=base, endpoints=node.flow.provider.discover(ISSUER, ""), approved=True
-    )
-    node.pass_test()
     seen = []
+    idp_port = _free_port()
+    idp_url = f"http://127.0.0.1:{idp_port}"
+    endpoints = dict(node.flow.provider.discover(ISSUER, ""))
+    endpoints["authorization_endpoint"] = idp_url + "/realms/customer/auth"  # a real address
+    node.state.edit(web_origin=base, endpoints=endpoints, approved=True)
+    node.pass_test()
 
     class Idp(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -66,6 +68,11 @@ def company(tmp_path):
 
         def do_GET(self):
             seen.append(self.path)
+            # the provider re-authenticates the person when asked for max_age=0 (a fresh login)
+            asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            node.provider.claim_changes = (
+                {"auth_time": int(node.clock())} if asked.get("max_age") == "0" else {}
+            )
             query = node.provider.authorize(ISSUER + self.path)  # a signed-in person, a real code
             self.send_response(302)
             self.send_header(
@@ -73,7 +80,7 @@ def company(tmp_path):
             )
             self.end_headers()
 
-    idp = ThreadingHTTPServer(("127.0.0.1", 0), Idp)
+    idp = ThreadingHTTPServer(("127.0.0.1", idp_port), Idp)
     threading.Thread(target=idp.serve_forever, daemon=True).start()
     home = tmp_path / "home"
     home.mkdir()
@@ -105,7 +112,7 @@ def company(tmp_path):
     yield {
         "node": node,
         "base": base,
-        "idp": f"http://127.0.0.1:{idp.server_address[1]}",
+        "idp": idp_url,
         "seen": seen,
     }
     web.terminate()
@@ -162,9 +169,7 @@ def test_linking_an_existing_account_makes_company_sign_in_land_on_it_and_unlink
     node = company["node"]
     alice = node.store.create_user("alice", PASSWORD)
     local = node.session("alice")
-    node.provider.claim_changes = {"auth_time": int(node.clock())}  # a fresh login at the provider
     linked = drive(company, action="link", BEARER=local["access_token"], PASSWORD=PASSWORD)
-    node.provider.claim_changes = {}
     assert linked["started"] == 200 and linked.get("title") == "Company account linked", linked
     status, methods = node.call("GET", METHODS, local)
     assert status == 200 and "company" in json.dumps(methods).lower(), methods
@@ -191,6 +196,6 @@ def test_linking_with_a_wrong_password_is_refused_in_the_browser_and_links_nothi
     refused = drive(
         company, action="link", BEARER=local["access_token"], PASSWORD="not-the-password-at-all"
     )
-    assert refused["started"] != 200
+    assert refused["started"] == 403 and refused["error"] == "wrong-password", refused
     assert not company["seen"]  # the browser was never sent to the provider
     assert drive(company)["afterCompany"] == ["first"]  # nothing is linked: still a new person

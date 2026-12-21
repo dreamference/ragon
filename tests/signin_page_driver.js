@@ -44,14 +44,10 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
     await page.waitForFunction(() => document.getElementById("message").textContent.trim() !== "", null, { timeout: 8000 });
     out.message = (await text(page, "#message")).trim();
   } else if (action === "company" || action === "link") {
-    // The company provider is not reachable from here: its authorization address is answered by the
-    // test's stub (IDP_ISSUER -> IDP_STUB), which sends the browser back to the web callback.
-    await page.route(env.IDP_ISSUER + "/**", async (route) => {
-      const u = new URL(route.request().url());
-      out.idp = u.pathname + u.search;
-      const back = await fetch(env.IDP_STUB + u.pathname + u.search, { redirect: "manual" });
-      await route.fulfill({ status: back.status, headers: { location: back.headers.get("location") } });
-    });
+    // The browser goes straight to the provider (a real HTTP server of the test, set as the
+    // authorization endpoint) and is sent back to the web callback by it; nothing is intercepted.
+    out.idp = "";
+    page.on("request", (r) => { if (r.url().startsWith(env.IDP_STUB)) out.idp = new URL(r.url()).pathname + new URL(r.url()).search; });
     await page.goto(env.BASE + "/signin");
     if (action === "link") {
       // A signed-in client (its bearer) asks the page's own origin to start linking, then the browser
