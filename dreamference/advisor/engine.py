@@ -15,3 +15,6 @@ class AdvisorEngine(Protocol):
 
     def healthy(self) -> bool:
         """Whether the loaded half answers."""
+
+    def endpoint(self) -> tuple[str, str]:
+        """The address the loaded half answers on and the path of its pinned CA PEM ("" when none)."""

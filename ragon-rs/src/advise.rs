@@ -141,3 +141,19 @@ fn status(env: &ragon_advise::Env) -> String {
     let suggestion = if resolved.is_none() { unpaired.iter().find(|p| p.advisor).cloned() } else { None };
     resolve::status_with(resolved.as_ref(), env.level, suggestion.as_ref())
 }
+
+/// The launcher's export (rows 6 and 7 of the 0.9.11 advisor plan): from the setup state alone it sets
+/// `RAGON_ADVISOR_URL`, `RAGON_ADVISOR_CA` and `RAGON_ADVISOR_PAIRED` for the session's hooks, and it
+/// removes any it inherited when the advisor is not set up (removed, or never set up).
+pub fn export_setup_env() {
+    use ragon_advise::setup;
+    let setup_state = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    // SAFETY: called once at launcher start, before the session's child processes exist; the
+    // variables are read only by `ragon advise` hooks that Codex starts afterwards.
+    for name in setup::ALL {
+        unsafe { std::env::remove_var(name) };
+    }
+    for (name, value) in setup::exports(&setup_state) {
+        unsafe { std::env::set_var(name, value) };
+    }
+}

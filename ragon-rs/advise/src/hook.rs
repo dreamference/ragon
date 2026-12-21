@@ -40,6 +40,10 @@ pub enum Level {
 pub struct Env {
     /// The advisor's folder: state, session logs, `calls.jsonl`, the skip file.
     pub home: PathBuf,
+    /// The setup state says the advisor is installed. Without it nothing is consulted, whatever the
+    /// variables say. `Env::new` is true (callers that build an `Env` by hand mean to consult);
+    /// `from_process` reads the state.
+    pub set_up: bool,
     pub url: Option<String>,
     pub token: Option<String>,
     /// The paired node's pinned CA (a PEM file the launcher exports); an `https` address is called
@@ -66,6 +70,7 @@ impl Env {
     pub fn new(home: &Path) -> Env {
         Env {
             home: home.to_path_buf(),
+            set_up: true,
             url: None,
             token: None,
             ca_file: None,
@@ -87,6 +92,7 @@ impl Env {
             codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
         });
         let mut env = Env::new(&home);
+        env.set_up = crate::setup::state_dir().is_some_and(|dir| crate::setup::read(&dir).installed);
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
         // `paired` and `ca_file` are never read from the environment: the launcher derives them,
@@ -127,6 +133,9 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
 /// The probe, then one worker thread that waits its turn, calls and validates (one retry on an
 /// invalid answer); this thread watches the deadline and the skip file.
 fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
+    if !env.set_up {
+        return Err(ended("skipped", "advisor is not set up"));
+    }
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
@@ -242,6 +251,9 @@ fn framed(advice: &str) -> String {
 pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
     // No node, or the user turned it off: nothing is read, nothing is spawned (ADV-N2).
     env.url.as_ref()?;
+    if !env.set_up {
+        return None;
+    }
     if env.level == Level::Off || (env.level == Level::Verdict && event == Event::PostToolUse) {
         return None;
     }

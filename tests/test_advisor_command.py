@@ -75,6 +75,22 @@ class FakeProbe:
         return self.reading
 
 
+class FakeKeys:
+    def __init__(self, tmp_path: Path, peer_key: str = "ssh-ed25519 AAAApeer") -> None:
+        self.path = tmp_path / "own_key"
+        self.path.write_text("PRIVATE-OWN")
+        self.peer_key = peer_key
+        self.fail = False
+
+    def private_key(self) -> Path:
+        return self.path
+
+    def peer_public(self, peer: str) -> str:
+        if self.fail:
+            raise RuntimeError(f"{peer} has no ed25519 pairing key; pair it again")
+        return self.peer_key
+
+
 @pytest.fixture
 def env(tmp_path):
     return AdvisorEnv(
@@ -83,6 +99,7 @@ def env(tmp_path):
         source=FakeSource(),
         system=FakeSystem(),
         probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
         manifest_sha256=pinned(),
     )
 
@@ -127,6 +144,7 @@ def test_a_bad_hash_stores_nothing_and_fails_setup(tmp_path, capsys):
         FakeSource("half0/w.bin"),
         FakeSystem(),
         FakeProbe(),
+        FakeKeys(tmp_path),
         pinned(),
     )
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
@@ -165,7 +183,13 @@ def test_text_only_switch_is_told_and_reversible(env, capsys):
 
 def test_a_box_already_text_only_is_left_text_only_by_remove(tmp_path):
     env = AdvisorEnv(
-        tmp_path / "a", StubAdvisorEngine(), FakeSource(), FakeSystem(TEXT), FakeProbe(), pinned()
+        tmp_path / "a",
+        StubAdvisorEngine(),
+        FakeSource(),
+        FakeSystem(TEXT),
+        FakeProbe(),
+        FakeKeys(tmp_path),
+        pinned(),
     )
     run(env, "setup", "--half", "0", "--peer", "p")
     assert env.system.sets == []
@@ -301,6 +325,117 @@ def test_an_unreadable_link_measurement_is_refused(env, reading, capsys):
     assert "not good enough" in capsys.readouterr().out
     assert env.source.served == [] and env.system.sets == []
     assert not AdvisorState.read(env.root).installed
+
+
+def test_setup_writes_the_link_files_remove_deletes_them_and_setup_again_renews(env, capsys):
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    key, peers = env.root / "link.key", env.root / "link.peers"
+    assert key.read_text() == "PRIVATE-OWN" and key.stat().st_mode & 0o777 == 0o600
+    assert peers.read_text() == "ssh-ed25519 AAAApeer\n"
+    assert run(env, "remove") == 0
+    assert not key.exists() and not peers.exists()
+    env.keys.peer_key = "ssh-ed25519 AAAArepaired"
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert peers.read_text() == "ssh-ed25519 AAAArepaired\n"
+    assert key.stat().st_mode & 0o777 == 0o600
+
+
+def test_setup_again_over_existing_files_replaces_them(env):
+    run(env, "setup", "--half", "1", "--peer", "p")
+    env.keys.path.write_text("PRIVATE-NEW")
+    assert run(env, "setup", "--half", "1", "--peer", "p") == 0
+    assert (env.root / "link.key").read_text() == "PRIVATE-NEW"
+
+
+def test_a_peer_without_a_key_fails_setup_before_the_switch(env, capsys):
+    env.keys.fail = True
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert "pair it again" in capsys.readouterr().out
+    assert env.system.sets == [] and env.engine.loaded_half is None
+    assert not (env.root / "link.key").exists()
+    assert not AdvisorState.read(env.root).installed
+
+
+class _EndpointEngine(StubAdvisorEngine):
+    def endpoint(self) -> tuple[str, str]:
+        return "https://10.0.0.2:8730", "/x/ca.pem"
+
+
+def _launcher_exports(root: Path) -> dict[str, str]:
+    """What the launcher exports from the state file (the same rule as ragon-rs/advise/src/setup.rs)."""
+    import json
+
+    try:
+        data = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if data.get("installed") is not True or not str(data.get("url", "")).strip():
+        return {}
+    out = {"RAGON_ADVISOR_URL": data["url"], "RAGON_ADVISOR_PAIRED": "1"}
+    if str(data.get("ca_file", "")).strip():
+        out["RAGON_ADVISOR_CA"] = data["ca_file"]
+    return out
+
+
+def test_setup_records_the_address_and_the_ca_the_launcher_exports(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
+    )
+    assert AdvisorService(env, say=lambda _m: None).setup(0, "b") == 0
+    state = AdvisorState.read(env.root)
+    assert (state.url, state.ca_file) == ("https://10.0.0.2:8730", "/x/ca.pem")
+    assert _launcher_exports(env.root) == {
+        "RAGON_ADVISOR_URL": "https://10.0.0.2:8730",
+        "RAGON_ADVISOR_PAIRED": "1",
+        "RAGON_ADVISOR_CA": "/x/ca.pem",
+    }
+
+
+def test_not_set_up_exports_nothing_and_status_says_so(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    said: list[str] = []
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
+    )
+    assert AdvisorService(env, say=said.append).status() == 3
+    assert "not set up" in said[0]
+    assert _launcher_exports(env.root) == {}
+
+
+def test_remove_clears_the_address_so_nothing_is_exported(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
+    )
+    service = AdvisorService(env, say=lambda _m: None)
+    service.setup(0, "b")
+    assert _launcher_exports(env.root)
+    service.remove()
+    state = AdvisorState.read(env.root)
+    assert (state.installed, state.url, state.ca_file) == (False, "", "")
+    assert _launcher_exports(env.root) == {}
 
 
 # ---- AD1 F5: the state file is user-writable; nothing from it reaches sudo unchecked -------------

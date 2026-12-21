@@ -9,13 +9,17 @@ from typing import Final
 from dreamference.advisor import (
     AdvisorEngine,
     AdvisorEnv,
+    AdvisorPair,
     AdvisorService,
-    StubAdvisorEngine,
+    AdvisorState,
+    HuggingFaceSource,
+    PairRefusedError,
+    ProcessAdvisorEngine,
+    SshLinkKeys,
+    SshLinkProbe,
     SystemdHost,
 )
 from dreamference.cli.advisor_parser import AdvisorParser
-from dreamference.cli.advisor_unavailable_probe import AdvisorUnavailableProbe
-from dreamference.cli.advisor_unavailable_source import AdvisorUnavailableSource
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
 
 USAGE: Final[str] = (
@@ -32,14 +36,25 @@ class AdvisorCommand:
 
     @staticmethod
     def default_env() -> AdvisorEnv:
-        """The environment of this build: the host is real, the engine and source are not wired yet."""
-        engine: AdvisorEngine = StubAdvisorEngine()
+        """The environment of this build: the real engine, Hugging Face source, ssh probe and host."""
+        root = Path.home() / STATE_REL
+        pair = AdvisorPair()
+
+        def peer_address() -> str | None:
+            name = AdvisorState.read(root).peer
+            try:
+                return pair.address(name) if name else None
+            except PairRefusedError:
+                return None
+
+        engine: AdvisorEngine = ProcessAdvisorEngine(root, peer_address)
         return AdvisorEnv(
-            root=Path.home() / STATE_REL,
+            root=root,
             engine=engine,
-            source=AdvisorUnavailableSource(),
+            source=HuggingFaceSource(),
             system=SystemdHost(),
-            probe=AdvisorUnavailableProbe(),
+            probe=SshLinkProbe(pair),
+            keys=SshLinkKeys(pair),
         )
 
     @staticmethod
