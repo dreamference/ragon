@@ -1304,4 +1304,13 @@ enabled = false
         assert_eq!(item.values["newest_bytes"], 6);
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn a_relative_or_dotdot_source_path_names_no_mount() {
+        let table = parse_mountinfo(&mounted());
+        for path in ["mnt/bk", "./mnt/bk", "/mnt/bk/../other", "../mnt/bk"] {
+            let source = Source { path: path.into(), ..src(true, 86400) };
+            assert_eq!(probe_mount(&table, &source), None, "{path}");
+        }
+    }
 }

@@ -551,3 +551,5 @@ mod tests;
 mod tests_errors;
 #[cfg(test)]
 mod tests_commit;
+#[cfg(all(test, unix))]
+mod tests_hub;

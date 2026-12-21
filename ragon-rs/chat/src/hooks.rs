@@ -465,4 +465,19 @@ mod tests {
         assert!(read_regular(&dir.join("missing"), 5, true).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn the_ok_response_frames_the_body_with_its_byte_length_and_find_locates_the_head_end() {
+        let body = "{\"a\":\"\u{e9}\"}".as_bytes();
+        let reply = ok_response(body);
+        let end = find(&reply, b"\r\n\r\n").unwrap();
+        let head = std::str::from_utf8(&reply[..end]).unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(head.contains(&format!("Content-Length: {}", body.len())), "bytes, not characters: {head}");
+        assert!(head.contains("Content-Type: application/json") && head.contains("Connection: close"));
+        assert_eq!(&reply[end + 4..], body);
+        assert_eq!(find(b"abcabc", b"ca"), Some(2));
+        assert_eq!(find(b"abc", b"x"), None);
+        assert_eq!(find(b"ab", b"abc"), None, "a needle longer than the haystack is not found");
+    }
 }

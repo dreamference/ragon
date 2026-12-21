@@ -6,7 +6,8 @@ import type { NodeEntry } from "./bridge";
 
 /** Whether the agent's last messages say it stopped for want of a chosen node. */
 export function needsNodeChoice(lines: string[]): boolean {
-  return lines.some((line) => line.includes("Several Ragon nodes are on this network"));
+  // The launcher's two refusals (ragon-rs/src/node.rs `choose`): several nodes and none remembered, or the remembered node gone.
+  return lines.some((line) => line.includes("Several Ragon nodes are on this network") || /The remembered node, .*, is not on this network/.test(line));
 }
 
 /** The nodes the user can pick from: those the list offers a choice for. */

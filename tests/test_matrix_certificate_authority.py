@@ -12,7 +12,7 @@ import pytest
 from cryptography import x509
 
 from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
-from dreamference.node.service_key import is_private_path
+from dreamference.node.service_key import is_private_path, set_windows_acl
 from dreamference.remote import RemoteCertificateAuthority
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
@@ -126,3 +126,91 @@ def test_a_failing_openssl_returns_none(monkeypatch, caplog):
     )
     assert MatrixCertificateAuthority.ensure_certificate("matrix", [NAME]) is None
     assert "Matrix CA" in caplog.text
+
+
+def _broaden(path: Path) -> None:
+    """Makes `path` readable by others: POSIX mode bits, or a real Users-readable Windows ACL."""
+    if os.name == "nt":
+        set_windows_acl(path, private=False)
+    else:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    assert not is_private_path(path)
+
+
+def test_a_kept_matrix_ca_key_and_its_folder_are_made_private_again():
+    assert MatrixCertificateAuthority.ensure_ca([NAME])
+    key = MatrixCertificateAuthority.ca_key()
+    before = key.read_bytes()
+    _broaden(key)
+    _broaden(key.parent)
+    assert MatrixCertificateAuthority.ensure_ca([NAME])
+    assert key.read_bytes() == before
+    assert is_private_path(key) and is_private_path(key.parent)
+
+
+def test_a_kept_remote_ca_and_leaf_keys_are_made_private_again():
+    assert RemoteCertificateAuthority.ensure([BOX])
+    key = RemoteCertificateAuthority.ca_key()
+    before = key.read_bytes()
+    _broaden(key)
+    _broaden(key.parent)
+    assert RemoteCertificateAuthority.ensure([BOX])
+    assert key.read_bytes() == before
+    assert is_private_path(key) and is_private_path(key.parent)
+    issued = RemoteCertificateAuthority.ensure_certificate("relay", [BOX])
+    assert issued is not None
+    leaf = issued[1]
+    leaf_before = leaf.read_bytes()
+    _broaden(leaf)
+    _broaden(leaf.parent)
+    assert RemoteCertificateAuthority.ensure_certificate("relay", [BOX]) == issued
+    assert leaf.read_bytes() == leaf_before
+    assert is_private_path(leaf) and is_private_path(leaf.parent)
+
+
+def test_rotate_protects_an_existing_broad_folder_before_the_new_key_is_made(monkeypatch):
+    assert RemoteCertificateAuthority.ensure([BOX])
+    folder = RemoteCertificateAuthority.ca_key().parent
+    _broaden(folder)
+    seen: list[bool] = []
+    real = RemoteCertificateAuthority._make.__func__
+
+    def spy(cls, hosts, key, certificate):
+        seen.append(is_private_path(folder))
+        return real(cls, hosts, key, certificate)
+
+    monkeypatch.setattr(RemoteCertificateAuthority, "_make", classmethod(spy))
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert seen == [True]
+
+
+def _acl_log(monkeypatch) -> list[tuple[Path, bool]]:
+    """Stubs the Windows ACL calls (a no-op on Linux) and records them in order."""
+    calls: list[tuple[Path, bool]] = []
+
+    def record(path, private=True):
+        calls.append((Path(path), private))
+
+    monkeypatch.setattr("dreamference.chat.matrix_certificate_authority.set_windows_acl", record)
+    monkeypatch.setattr("dreamference.remote.remote_certificate_authority.set_windows_acl", record)
+    return calls
+
+
+@pytest.mark.parametrize("openssl_fails", [False, True])
+def test_a_name_change_protects_the_existing_key_before_openssl_runs(monkeypatch, openssl_fails):
+    assert MatrixCertificateAuthority.ensure_ca([NAME])
+    key = MatrixCertificateAuthority.ca_key()
+    calls = _acl_log(monkeypatch)
+    real = MatrixCertificateAuthority._run.__func__
+    seen: list[bool] = []
+
+    def spy(cls, argv, input_text=None):
+        if argv[:2] == ["openssl", "req"]:
+            seen.append((key, True) in calls)
+            if openssl_fails:
+                return subprocess.CompletedProcess(argv, 1, "", "no")
+        return real(cls, argv, input_text)
+
+    monkeypatch.setattr(MatrixCertificateAuthority, "_run", classmethod(spy))
+    assert MatrixCertificateAuthority.ensure_ca([OTHER]) is (not openssl_fails)
+    assert seen == [True]

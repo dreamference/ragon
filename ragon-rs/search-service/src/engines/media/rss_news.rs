@@ -402,6 +402,15 @@ mod tests {
     }
 
     #[test]
+    fn an_escaped_less_than_sign_in_a_title_does_not_truncate_it() {
+        let xml = b"<rss><channel><item><title>S&amp;P 500 falls &lt; 5,000 as rates rise - Wire</title>\
+<link>https://example.org/a</link><source url=\"https://example.org\">Wire</source></item></channel></rss>";
+        let hits = GoogleNews::parse(xml).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "S&P 500 falls < 5,000 as rates rise");
+    }
+
+    #[test]
     fn parses_bing_news_rss_unwrapping_apiclick_target_and_percent_encoded_source() {
         let hits = BingNews::parse(BING_NEWS_XML).expect("valid bing news rss");
         assert_eq!(hits.len(), 2);
