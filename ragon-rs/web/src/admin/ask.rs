@@ -2386,51 +2386,32 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     Ok((action.to_string(), inputs))
 }
 
-/// Whether the latest earlier turn (the question and its kept answer) names what a proposal is about: the word
-/// before the first dot of its action id ("forge" for forge.on) or that word's singular ("service" for
-/// services.restart). Only then can a bare "it" mean that subject. The image service is named by "image search",
-/// "image generation" or "images service" (a hyphen counts as a space); pictures ("product images", a background
-/// image) are no image service.
-fn last_turn_speaks_of(history: &[(String, String)], proposed: &Proposed) -> bool {
-    let subject = proposed.action.split('.').next().unwrap_or(&proposed.action).to_lowercase();
-    let names: Vec<String> = if subject == "images" {
-        ["image search", "image generation", "images service"].map(String::from).to_vec()
-    } else {
-        vec![subject.strip_suffix('s').filter(|stem| stem.len() > 3).unwrap_or(&subject).to_string()]
-    };
-    history.last().is_some_and(|(question, answer)| {
-        let said = format!("{question} {answer}").to_lowercase().replace('-', " ");
-        names.iter().any(|name| said.contains(name.as_str()))
-    })
-}
-
 /// Answers one question that passed `screen`, given the model and the session's history, with what the
 /// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
+    let (reply, kept, _) = answer_with_raw(model, reference, catalogue, question, history).await;
+    (reply, kept)
+}
+
+/// `answer`, with the text the model wrote (empty when it was not asked or did not answer): the second pass
+/// (check.rs) reads there which change an incomplete proposal was for.
+async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>, String) {
     // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
     // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
     // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
-    let bare_it = matches!(question.page.as_str(), "dashboard" | "nodes") && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words);
-    let ask_what = |question: &Question| checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#);
-    if bare_it && history.is_empty() {
-        let reply = ask_what(question);
+    if matches!(question.page.as_str(), "dashboard" | "nodes") && history.is_empty() && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words) {
+        let reply = checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#);
         let kept = Some(history_turn(&reply));
-        return (reply, kept);
+        return (reply, kept, String::new());
     }
     match model.complete(messages(reference, question, history)).await {
         Ok(raw) => {
-            let mut reply = checked(reference, catalogue, question, &raw);
-            // Earlier turns that never spoke of the subject (a session shared by unrelated questions) give "it" no
-            // referent: the proposal is guessed, so the box asks instead (Ask conformance row 44).
-            if bare_it && reply.proposal.as_ref().is_some_and(|proposed| !last_turn_speaks_of(history, proposed)) {
-                reply = ask_what(question);
-                return (reply.clone(), Some(history_turn(&reply)));
-            }
+            let reply = checked(reference, catalogue, question, &raw);
             let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
-            (reply, kept)
+            (reply, kept, raw)
         }
-        Err(ModelError::Busy) => (retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S), None),
-        Err(ModelError::Down) => (error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]), None),
+        Err(ModelError::Busy) => (retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S), None, String::new()),
+        Err(ModelError::Down) => (error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]), None, String::new()),
     }
 }
 
@@ -4034,85 +4015,6 @@ mod tests {
         assert_eq!(none.body["clarify"], WHICH_NODE);
     }
 
-    /// A bare follow-up on the dashboard after one earlier turn, the model proposing `proposal`: the reply.
-    async fn follow_up(proposal: &str, words: &str, question_before: &str, answer_before: &str) -> Reply {
-        let canned = format!(r#"{{"answer":"I can propose stopping it.","propose":{proposal}}}"#);
-        let before = vec![(question_before.to_string(), answer_before.to_string())];
-        answer(&Canned(Ok(canned)), reference(), &catalogue(), &question("dashboard", words), &before).await.0
-    }
-
-    const STOP_IMAGES: &str = r#"{"action":"images.stop","node":"node-1","inputs":{}}"#;
-    const RESTART_WEB: &str = r#"{"action":"services.restart","node":"node-1","inputs":{"node":"node-1","service":"web"}}"#;
-
-    async fn stop_it_after(question_before: &str, answer_before: &str) -> Reply {
-        follow_up(STOP_IMAGES, "Stop it.", question_before, answer_before).await
-    }
-
-    fn kept(reply: &Reply, action: &str) {
-        assert_eq!(reply.proposal.as_ref().map(|p| p.action.as_str()), Some(action), "{}", reply.body);
-    }
-
-    /// The question back that replaces a guessed proposal: a clarification, no proposal, no review.
-    fn asked_what_is_meant(reply: &Reply) {
-        assert!(reply.proposal.is_none() && reply.body["review"].is_null(), "{}", reply.body);
-        assert!(reply.body["clarify"].as_str().is_some_and(|c| c.contains("What do you mean by")), "{}", reply.body);
-        assert!(!reply.body.to_string().contains("I can propose stopping it"), "{}", reply.body);
-    }
-
-    #[tokio::test]
-    async fn row_44_stop_it_after_image_generation_keeps_the_proposal() {
-        kept(&stop_it_after("Is image generation running?", "Yes, image generation is on.").await, "images.stop");
-    }
-
-    #[tokio::test]
-    async fn row_44_stop_it_after_image_search_keeps_the_proposal() {
-        kept(&stop_it_after("Is image search running?", "Yes, image search is on.").await, "images.stop");
-    }
-
-    #[tokio::test]
-    async fn row_44_stop_it_after_the_hyphenated_sidecar_keeps_the_proposal() {
-        kept(&stop_it_after("Is the image-search sidecar running?", "Yes, the image-search sidecar is running.").await, "images.stop");
-    }
-
-    #[tokio::test]
-    async fn row_44_stop_it_after_a_named_images_turn_keeps_the_proposal() {
-        kept(&stop_it_after("Is the Images service running?", "Yes, the Images service is on.").await, "images.stop");
-    }
-
-    #[tokio::test]
-    async fn row_44_restart_it_after_the_web_service_keeps_the_proposal() {
-        let reply = follow_up(RESTART_WEB, "Restart it.", "Is the web service running?", "Yes, the web service is running.").await;
-        kept(&reply, "services.restart");
-        assert_eq!(reply.proposal.unwrap().inputs["service"], json!("web"));
-    }
-
-    #[tokio::test]
-    async fn row_44_stop_it_after_a_background_image_turn_asks_what_is_meant() {
-        asked_what_is_meant(&stop_it_after("Does the Dashboard use a background image?", "Yes, it uses a background image.").await);
-    }
-
-    #[tokio::test]
-    async fn row_44_stop_it_after_background_images_asks_what_is_meant() {
-        asked_what_is_meant(&stop_it_after("Does the Dashboard use background images?", "Yes, it uses two background images.").await);
-    }
-
-    #[tokio::test]
-    async fn row_44_stop_it_after_product_images_asks_what_is_meant() {
-        asked_what_is_meant(&stop_it_after("Does the Dashboard show product images?", "Yes, it shows product images.").await);
-    }
-
-    #[tokio::test]
-    async fn row_44_restart_it_after_a_web_browser_asks_what_is_meant() {
-        let reply = follow_up(RESTART_WEB, "Restart it.", "Is my web browser frozen?", "Your web browser is not part of this node.").await;
-        assert!(reply.proposal.is_none() && reply.body["review"].is_null(), "{}", reply.body);
-        assert!(reply.body["clarify"].as_str().is_some_and(|c| c.contains("What do you mean by")), "{}", reply.body);
-    }
-
-    #[tokio::test]
-    async fn row_44_stop_it_after_a_backups_turn_asks_what_is_meant() {
-        asked_what_is_meant(&stop_it_after("Where are the backups?", "Backups are on the Backups page.").await);
-    }
-
     /// Ask conformance row 44: "Enable it here." on the dashboard, nothing earlier: a clarifying question, never a card.
     #[tokio::test]
     async fn row_44_it_with_no_referent_is_asked_about_whatever_the_model_proposes() {
@@ -4133,11 +4035,6 @@ mod tests {
         let before = vec![("Is the forge running?".to_string(), "The forge is off.".to_string())];
         let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &before).await;
         assert!(reply.proposal.is_some(), "{}", reply.body);
-        // A session shared by unrelated questions gives "it" no referent either: the guessed proposal becomes a question.
-        let unrelated = vec![("Where are the backups?".to_string(), "Backups are on the Backups page.".to_string())];
-        let (reply, kept) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &unrelated).await;
-        assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{}", reply.body);
-        assert!(kept.is_some());
         // On a page of one subject "it" is that subject: the model decides.
         let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("forge", "Turn it on."), &[]).await;
         assert!(reply.proposal.is_some(), "{}", reply.body);

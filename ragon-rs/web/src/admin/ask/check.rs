@@ -326,10 +326,32 @@ fn objects_named(reference: &Reference, question: &Question, first: Option<&Prop
     })
 }
 
+/// Whether the second reply may stand where the first left out an input the administrator has to give (the
+/// reply `needs` it, such as an invitation's length or a benchmark's safeguard). It may only complete that same
+/// change: the same action on the same node, every input the first gave unchanged. The question the box asks for
+/// the missing input is never replaced by another change, by a held review or by a reply that no longer asks it;
+/// without such a question the second reply may ask, but not about another change.
+fn keeps_the_incomplete_change(question: &Question, first: &Reply, first_raw: &str, second: &Reply, second_raw: &str) -> bool {
+    if first.body.get("needs").and_then(Value::as_array).is_none_or(Vec::is_empty) {
+        return true;
+    }
+    let (wrote, again) = (model_object(first_raw), model_object(second_raw));
+    let (Some(wrote), again) = (wrote.get("propose"), again.get("propose").filter(|value| value.is_object())) else { return false };
+    let wrote = backed_by_words(question, wrote);
+    let same_change = again.is_some_and(|again| {
+        let given = |name: &str| again.get("inputs").and_then(|inputs| inputs.get(name));
+        field(again, "action") == field(&wrote, "action")
+            && fleet_node(question, field(again, "node")) == fleet_node(question, field(&wrote, "node"))
+            && wrote.get("inputs").and_then(Value::as_object).into_iter().flatten().all(|(name, value)| given(name) == Some(value))
+    });
+    let asked = first.body.get("clarify").is_some();
+    if second.proposal.is_some() || again.is_some() { same_change && (second.proposal.is_some() || !asked) } else { !asked }
+}
+
 /// Answers one question that passed `screen` with `ask::answer`, then makes the second pass on the reply.
 /// What the history keeps is that of the reply shown, never the attempt the pass set aside.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: Settings) -> (Reply, Option<String>) {
-    let (first, kept) = super::answer(model, reference, catalogue, question, history).await;
+    let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
     if !settings.enabled || exempt(&first) {
         return (first, kept);
     }
@@ -361,6 +383,7 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
         Ok((second, _)) if exempt(&second) => (None, faults.clone(), "second refused or withheld"),
         Ok((second, _)) if !kind_fault && reply_kind(&second) != reply_kind(&first) => (None, faults.clone(), "second changed the kind"),
         Ok((second, _)) if second.proposal.as_ref().is_some_and(|proposed| !objects_named(reference, question, first.proposal.as_ref(), proposed)) => (None, faults.clone(), "second named another object"),
+        Ok((second, raw)) if !keeps_the_incomplete_change(question, &first, &first_raw, &second, &raw) => (None, faults.clone(), "second left the incomplete change"),
         Ok((second, raw)) => {
             let dropped = dropped_proposal(&raw, &second);
             let mut after = code_faults(reference, question, dropped, &second);
@@ -543,6 +566,68 @@ mod tests {
         let model = Script::new(vec![Ok(&remove("Bta")), Ok(&remove("team-Beta"))]);
         let (reply, _) = run(&model, &question("accounts", "Remove the group Beta."), Settings::default());
         assert_eq!(reply.proposal.unwrap().inputs["group"], "team-Beta");
+    }
+
+    fn accounts(words: &str) -> Question {
+        question("accounts", words)
+    }
+
+    /// The first reply leaves out what the administrator has to say, the second is `again`: the reply shown.
+    fn after_incomplete(question: &Question, first: Value, again: String) -> Reply {
+        let model = Script::new(vec![Ok(&object("Review it.", &[], first)), Ok(&again)]);
+        let (reply, _) = run(&model, question, Settings::default());
+        assert_eq!(model.calls(), 2, "the incomplete proposal is asked again");
+        reply
+    }
+
+    fn forge_on() -> String {
+        object("Review it.", &[], json!({ "action": "forge.on", "node": "node-a", "inputs": {} }))
+    }
+
+    /// The question for a required input stays, whatever other change or answer the second ask brings.
+    fn still_asks(reply: &Reply, needs: Value, asks: &str) {
+        assert!(reply.proposal.is_none(), "{:?}", reply.proposal);
+        assert_eq!(reply.body["needs"], needs, "{}", reply.body);
+        assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains(asks)), "{}", reply.body);
+    }
+
+    #[test]
+    fn the_question_for_a_missing_invitation_length_is_never_replaced_by_another_change() {
+        let invite = json!({ "action": "node.user.invite", "node": "node-a", "inputs": { "role": "user" } });
+        let asked = accounts("Invite a new starter.");
+        for again in [forge_on(), object("The accounts are listed on this page.", &[], Value::Null)] {
+            still_asks(&after_incomplete(&asked, invite.clone(), again), json!(["expires"]), "How long should the invitation stay open?");
+        }
+    }
+
+    #[test]
+    fn the_question_for_a_missing_safeguard_is_never_replaced_by_another_change() {
+        let bench = json!({ "action": "swe-bench.run", "node": "node-a", "inputs": { "loopGuard": true, "testGuard": true } });
+        let asked = question("benchmark", "Run with loop guard on, test guard on.");
+        still_asks(&after_incomplete(&asked, bench, forge_on()), json!(["finishCheck"]), "finish check");
+    }
+
+    #[test]
+    fn a_held_review_never_replaces_the_question_for_a_missing_input() {
+        let mut asked = accounts("Invite a new starter.");
+        asked.pending = Some(Review {
+            id: "rv-1".into(), user_id: "u1".into(), node: "node-a".into(), action: "forge.on".into(), inputs: json!({}), words: asked.words.clone(),
+            context: ReviewContext::of(&asked), expires_at: u64::MAX,
+        });
+        let invite = json!({ "action": "node.user.invite", "node": "node-a", "inputs": { "role": "user" } });
+        still_asks(&after_incomplete(&asked, invite, object("It is already pending review.", &[], Value::Null)), json!(["expires"]), "How long");
+    }
+
+    #[test]
+    fn the_second_reply_may_complete_the_same_change_from_the_words_only() {
+        let asked = accounts("Invite a user for 24 hours.");
+        let invite = |inputs: Value| json!({ "action": "node.user.invite", "node": "node-a", "inputs": inputs });
+        let first = invite(json!({ "role": "user" }));
+        let reply = after_incomplete(&asked, first.clone(), object("Review it.", &[], invite(json!({ "role": "user", "expires": "24h" }))));
+        assert_eq!(reply.proposal.map(|proposed| (proposed.action, proposed.inputs)), Some(("node.user.invite".to_string(), json!({ "role": "user", "expires": "24h" }))));
+        // Another role is another change.
+        let reply = after_incomplete(&asked, first, object("Review it.", &[], invite(json!({ "role": "admin", "expires": "24h" }))));
+        still_asks(&reply, json!(["expires"]), "How long");
     }
 
     #[test]
