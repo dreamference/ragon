@@ -327,3 +327,175 @@ def test_each_piece_of_the_app_gets_its_entitlements() -> None:
             assert answer == str(MACOS / "entitlements" / expected), file
         else:
             assert answer == [], file
+
+
+# --- the scripts run for real against stub codesign and xcrun (audit row 117) -----------------------
+
+_CODESIGN_STUB = """#!/usr/bin/env bash
+echo "codesign $*" >> "$STUB_LOG"
+[[ " $* " == *" --verify "* && -n "${STUB_VERIFY_FAILS:-}" ]] && exit 1
+exit 0
+"""
+_XCRUN_STUB = """#!/usr/bin/env bash
+echo "xcrun $*" >> "$STUB_LOG"
+case "$2" in
+  submit) printf '{"id":"abc-123","status":"%s"}' "${STUB_NOTARY_STATUS:-Accepted}"
+          [[ -n "${STUB_SUBMIT_FAILS:-}" ]] && exit 1 ;;
+  log) echo '{"issues":[]}' ;;
+esac
+exit 0
+"""
+
+
+def _stubs(tmp_path: Path) -> dict[str, str]:
+    bin_dir = tmp_path / "stubs"
+    bin_dir.mkdir()
+    for name, body in (("codesign", _CODESIGN_STUB), ("xcrun", _XCRUN_STUB)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "STUB_LOG": str(tmp_path / "calls.log"),
+        "MAC_SIGN_IDENTITY": "Developer ID Application: Test",
+        "MAC_SIGN_KEYCHAIN": "/tmp/none.keychain",
+        "APPLE_TEAM_ID": "TEAM123456",
+        "APPLE_API_KEY_ID": "KEYID",
+        "APPLE_API_ISSUER_ID": "ISSUER",
+        "APPLE_API_KEY_P8": "a2V5",
+        "RUNNER_TEMP": str(tmp_path),
+    }
+    for stale in ("STUB_VERIFY_FAILS", "STUB_NOTARY_STATUS", "STUB_SUBMIT_FAILS"):
+        env.pop(stale, None)
+    return env
+
+
+def _calls(tmp_path: Path) -> list[str]:
+    log = tmp_path / "calls.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def _sign(tmp_path: Path, names: list[str], **extra: str) -> subprocess.CompletedProcess:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in names:
+        (bin_dir / name).write_text("binary")
+    return subprocess.run(
+        ["bash", str(MACOS / "sign_binaries.sh"), str(bin_dir)],
+        env={**_stubs(tmp_path), **extra},
+        capture_output=True,
+        text=True,
+    )
+
+
+def _script_names(script: str, loop_start: str) -> list[str]:
+    """The names in the `for name in ...; do` line that starts with ``loop_start``."""
+    match = re.search(rf"for name in ({re.escape(loop_start)}[^;\n]*); do", script)
+    assert match, loop_start
+    return match.group(1).split()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_sign_binaries_signs_and_verifies_each_binary_with_the_hardened_runtime(
+    tmp_path: Path,
+) -> None:
+    done = _sign(tmp_path, ["ragon", "codex-code-mode-host", "ragon-search"])
+    assert done.returncode == 0, done.stderr
+    calls = _calls(tmp_path)
+    for name in ("ragon", "codex-code-mode-host", "ragon-search"):
+        assert any(
+            c.startswith("codesign --force --sign")
+            and "--options runtime" in c
+            and c.endswith(f"/bin/{name}")
+            for c in calls
+        )
+        assert any("codesign --verify --strict" in c and c.endswith(f"/bin/{name}") for c in calls)
+    assert "Signed 3 binaries" in done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_sign_binaries_also_signs_the_automation_binaries(tmp_path: Path) -> None:
+    names = ["ragon", "codex-code-mode-host", "ragon-automations", "ragon-automation-run-one"]
+    done = _sign(tmp_path, names)
+    assert done.returncode == 0, done.stderr
+    assert "Signed 4 binaries" in done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_sign_binaries_fails_when_the_signature_does_not_verify(tmp_path: Path) -> None:
+    done = _sign(tmp_path, ["ragon", "codex-code-mode-host"], STUB_VERIFY_FAILS="1")
+    assert done.returncode != 0
+    assert "Signed" not in done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_sign_binaries_fails_when_ragon_or_the_code_mode_host_is_missing(tmp_path: Path) -> None:
+    done = _sign(tmp_path, ["ragon"])
+    assert done.returncode == 1
+    assert "codex-code-mode-host is missing" in done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_only_the_code_mode_host_gets_the_jit_entitlement(tmp_path: Path) -> None:
+    _sign(tmp_path, ["ragon", "codex-code-mode-host"])
+    entitled = [
+        c for c in _calls(tmp_path) if "--entitlements" in c and c.startswith("codesign --force")
+    ]
+    assert len(entitled) == 1 and entitled[0].endswith("/codex-code-mode-host")
+
+
+def _notarize(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
+    archive = tmp_path / "clients.zip"
+    archive.write_bytes(b"zip")
+    return subprocess.run(
+        ["bash", str(MACOS / "notarize.sh"), str(archive)],
+        env={**_stubs(tmp_path), **extra},
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="notarize.sh reads the verdict with jq")
+def test_notarize_exits_zero_only_for_an_accepted_submission(tmp_path: Path) -> None:
+    done = _notarize(tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert any(
+        c.startswith("xcrun notarytool submit") and "--wait" in c and "--key-id KEYID" in c
+        for c in _calls(tmp_path)
+    )
+    assert "Notarised: clients.zip (submission abc-123)" in done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="notarize.sh reads the verdict with jq")
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"STUB_NOTARY_STATUS": "Invalid"},
+        {"STUB_NOTARY_STATUS": "Rejected", "STUB_SUBMIT_FAILS": "1"},
+    ],
+)
+def test_notarize_fails_and_fetches_the_log_when_apple_does_not_accept(
+    tmp_path: Path, extra: dict[str, str]
+) -> None:
+    done = _notarize(tmp_path, **extra)
+    assert done.returncode == 1
+    assert "ended with status" in done.stdout
+    assert any(c.startswith("xcrun notarytool log abc-123") for c in _calls(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_every_binary_the_release_notarises_or_packages_for_the_mac_is_signed_first() -> None:
+    signed = set(_script_names((MACOS / "sign_binaries.sh").read_text(), "ragon"))
+    staged = set(_script_names((WORKFLOWS / "build-clients.yml").read_text(), "ragon"))
+    package = (ROOT / "scripts" / "package_ragon.sh").read_text()
+    packaged = set(re.search(r"names=\(([^)]*)\)", package).group(1).split()) | set(
+        _script_names(package, "ragon-docs")
+    )
+    # ragon-delegate is the Linux-only delegation server, packaged only where it is built.
+    packaged.discard("ragon-delegate")
+    # ragon-node-monitor is the Linux-only systemd unit's binary: never built for the Mac.
+    packaged.discard("ragon-node-monitor")
+    assert staged <= signed, f"notarised but never signed: {sorted(staged - signed)}"
+    assert packaged <= signed, f"packaged but never signed: {sorted(packaged - signed)}"

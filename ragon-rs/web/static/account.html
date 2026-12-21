@@ -13,12 +13,15 @@
   <p><a href="/" data-admin-control="account-back-home" data-i18n="access.devices.back">Back to Ragon</a></p>
   <p id="status" role="status"></p>
 
+  <!-- password form -->
   <form id="signin" hidden>
     <h2 data-i18n="access.account.signInHeading">Sign in</h2>
     <label><span data-i18n="access.account.username">Username</span> <input id="username" autocomplete="username"></label>
     <label><span data-i18n="access.account.password">Password</span> <input id="password" type="password" autocomplete="current-password"></label>
+    <label id="new-password-row" hidden><span data-i18n="access.login.newPassword">New password</span> <input id="new-password" type="password" autocomplete="new-password"></label>
     <button class="primary" type="submit" data-admin-control="account-signin" data-i18n="access.account.signIn">Sign in</button>
   </form>
+  <!-- end password form -->
 
   <div id="signed-in" hidden>
     <section id="personal-account" aria-labelledby="personal-heading">

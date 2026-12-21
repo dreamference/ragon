@@ -2,7 +2,8 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
-import { mockPrimary } from "../../transport";
+import { mockPrimary, type AdminTransport } from "../../transport";
+import contract from "../contract.fixture.json";
 import { ForgeAddress, ForgeCardView } from "./ForgePage";
 import {
   loadForge,
@@ -220,5 +221,25 @@ describe("F21 Forge hand-off", () => {
     };
     const address = find(ForgeCardView({ node: "Primary", status, storage: null }));
     expect(address?.key).toBe(url);
+  });
+});
+
+describe("the real AdminRunner forge answers (shared contract fixture)", () => {
+  it("loadForge turns forge.status and forge.storage from the runner into the page snapshot", async () => {
+    const answers: Record<string, unknown> = contract;
+    const transport = {
+      catalogue: () => [{ id: "forge.status" }, { id: "forge.storage" }],
+      run: async (request: { action: string }) => ({ ok: true, fields: answers[request.action] }),
+    } as unknown as AdminTransport;
+    const snap = await loadForge(transport, "primary");
+    expect(snap.status?.role).toBe("record");
+    expect(snap.status?.running).toBe(true);
+    expect(snap.status?.repositories).toEqual([{ name: "owner/alpha", private: false, archived: false, mirror: false }]);
+    expect(snap.status?.backup.set).toBe("forge-20261205-063000");
+    expect(snap.status?.githubMirror?.enabled).toBe(true);
+    expect(snap.storage?.usage.repositories).toBe(2048);
+    expect(snap.storage?.usage.logs_artefacts).toBe(512);
+    expect(snap.storage?.freeGb).toBe(215.4);
+    expect(snap.storage?.backup.set).toBe("forge-20261205-063000");
   });
 });

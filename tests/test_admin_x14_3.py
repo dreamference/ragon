@@ -15,6 +15,7 @@ from dreamference.admin.runner import AdminRunner
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_reboot_record import NodeRebootRecord
+from dreamference.node.node_settings import NodeSettings
 
 LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
 MEMBER_NODE = "22222222-2222-4222-8222-222222222222"
@@ -190,6 +191,21 @@ def test_update_restart_services_restart_and_node_power(
     ]
     reasons = [row["reason"] for row in NodeRebootRecord.expected(update_home)]
     assert reasons == ["reboot", "shutdown"]
+
+
+def test_restarting_the_web_on_a_secondary_says_where_the_web_ui_is_now(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From 0.9.11 only the primary serves the web UI: the update's web restart says so, once."""
+    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", lambda unit: (True, "ok"))
+    monkeypatch.setattr(
+        NodeSettings, "primary_name", classmethod(lambda cls, timeout=2: "node-7c1e0c7a")
+    )
+    assert "primary" not in _run("update.restart", {"which": "web"})["summary"]
+    NodeSettings.set_pinned_primary("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001")
+    summary = _run("update.restart", {"which": "web"})["summary"]
+    assert summary.count("This node is not the primary") == 1 and "node-7c1e0c7a" in summary
+    assert "primary" not in _run("update.restart", {"which": "server"})["summary"]
 
 
 def test_failed_stash_keeps_the_previous_rollback_backup_intact(

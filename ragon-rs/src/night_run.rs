@@ -956,7 +956,7 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
     let model = on_runtime({
         let host = host.clone();
         async move {
-            let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().ok()?;
+            let client = crate::proxy::direct_client(Duration::from_secs(10)).ok()?;
             crate::served_model(&client, &host).await.map(|model| model.id)
         }
     })?;
@@ -974,11 +974,9 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
             "seed": seed(issue) % (1 << 31),
         });
         let url = format!("{host}/v1/chat/completions");
-        let answer = on_runtime(async move {
-            let client = reqwest::Client::builder().timeout(JUDGE_TIMEOUT).build().ok()?;
-            let reply: Value = client.post(url).json(&body).send().await.ok()?.json().await.ok()?;
-            reply["choices"][0]["message"]["content"].as_str().map(str::to_string)
-        });
+        // A node with accounts refuses a model request without its bearer, and serves HTTPS signed
+        // by its own CA: the client trusts that CA and carries the service key (AUTH §6, §13).
+        let answer = ask_judge(url, crate::auth::local::current_bearer(), body);
         let rated = answer.as_deref().and_then(ratings);
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log) {
             let entry = json!({"answer": answer, "ratings": rated.map(|(a, b)| [a, b])});
@@ -986,6 +984,20 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
         }
         rated
     }))
+}
+
+/// One judge request: `body` to `url` with `bearer` when there is one; the reply's text, None on
+/// any fault (a refusal included: the comparison then counts as a tie).
+pub(crate) fn ask_judge(url: String, bearer: Option<String>, body: Value) -> Option<String> {
+    on_runtime(async move {
+        let client = crate::proxy::direct_client(JUDGE_TIMEOUT).ok()?;
+        let mut request = client.post(url).json(&body);
+        if let Some(bearer) = bearer {
+            request = request.bearer_auth(bearer);
+        }
+        let reply: Value = request.send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+        reply["choices"][0]["message"]["content"].as_str().map(str::to_string)
+    })
 }
 
 /// Runs a future to its end on a runtime of its own, in a thread of its own: `ragon` itself

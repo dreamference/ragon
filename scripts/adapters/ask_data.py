@@ -84,7 +84,7 @@ def page_labels(reference, ui):
 def dashboard_fixture():
     # The input to status_facts in this public unit fixture is a Rust json! object.
     """Read the status payload and observation time from the public Rust fixture."""
-    source = (WEB / "src/admin/ask.rs").read_text()
+    source = (WEB / "src/admin/ask.rs").read_text(encoding="utf-8")
     fixture = source.split("fn a_summary_read_becomes_the_dashboard_s_facts() {", 1)[1]
     fixture = fixture.split("\n    }\n", 1)[0]
     raw = fixture.split("let summary = json!(", 1)[1].split(");", 1)[0]
@@ -116,7 +116,7 @@ def dashboard_fixture():
 def fleet_readings():
     # The first dashboard rendering case supplies different status readings on two nodes.
     """Read the two distinct node readings used by the dashboard fixture."""
-    source = (ROOT / "desktop/ui/src/admin/pages/dashboard/dashboard.test.ts").read_text()
+    source = (ROOT / "desktop/ui/src/admin/pages/dashboard/dashboard.test.ts").read_text(encoding="utf-8")
     fixture = source.split("const { transport } = mockFleet(3, {", 1)[1].split("});", 1)[0]
     nodes = []
     for index in (0, 1):
@@ -408,17 +408,17 @@ def examples(phrases, ui, reference, fixture, fleet):
 
 def generate(out):
     """Write deterministic JSONL splits and return counts by kind."""
-    reference = json.loads((WEB / "admin-reference.json").read_text())
+    reference = json.loads((WEB / "admin-reference.json").read_text(encoding="utf-8"))
     fixture = dashboard_fixture()
     fleet = fleet_readings()
     dictionaries = ROOT / "desktop/ui/i18n"
     rows = []
-    with Path(__file__).with_name("ask_phrases.tsv").open() as handle:
+    with Path(__file__).with_name("ask_phrases.tsv").open(encoding="utf-8", newline="") as handle:
         phrases = list(csv.DictReader(handle, delimiter="\t"))
     if {p["locale"] for p in phrases} != {p.stem for p in dictionaries.glob("*.json")}:
         raise ValueError("Ask training languages differ from the product")
     for language in phrases:
-        ui = json.loads((dictionaries / (language["locale"] + ".json")).read_text())
+        ui = json.loads((dictionaries / (language["locale"] + ".json")).read_text(encoding="utf-8"))
         rows.extend(examples(language, ui, reference, fixture, fleet))
     random.Random(19011).shuffle(rows)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -426,14 +426,16 @@ def generate(out):
         stage = Path(temp) / "corpus"
         stage.mkdir()
         counts = _write_splits(stage, rows)
-        stage.rename(out)
+        if out.is_dir():
+            out.rmdir()  # Windows cannot move a directory onto an existing one
+        stage.replace(out)
     return counts
 
 
 def _write_splits(out, rows):
     counts = Counter()
     seen = set()
-    with (out / "train.jsonl").open("w") as train, (out / "validation.jsonl").open("w") as val:
+    with (out / "train.jsonl").open("w", encoding="utf-8") as train, (out / "validation.jsonl").open("w", encoding="utf-8") as val:
         for row in rows:
             key = compact(row["messages"][:-1])
             if key in seen:

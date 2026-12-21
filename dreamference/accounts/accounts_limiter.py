@@ -18,6 +18,10 @@ from dreamference.accounts.accounts_tally import Tally
 PASSWORD_FAILURES: Final[int] = 10
 PASSWORD_WINDOW_S: Final[int] = 600
 PASSWORD_BLOCK_S: Final[int] = 900
+# The slow limit per account across addresses (browser sign-in): more than this many failures from
+# non-loopback sources within the window lock the account for them until the window passes.
+PASSWORD_GLOBAL_FAILURES: Final[int] = 50
+PASSWORD_GLOBAL_WINDOW_S: Final[int] = 3600
 ACCOUNT_FAILURES: Final[int] = 5
 ACCOUNT_LOCK_S: Final[int] = 900
 ACCOUNT_LOCK_MAX_S: Final[int] = 4 * 3600

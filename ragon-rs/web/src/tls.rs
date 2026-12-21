@@ -178,11 +178,25 @@ impl Listener for SniffingListener {
 
 /// The peer's address for the router, as `ConnectInfo<SocketAddr>` gives it on a plain listener.
 #[derive(Clone, Copy, Debug)]
-pub struct Peer(pub SocketAddr);
+pub struct Peer {
+    pub address: SocketAddr,
+    pub interface: Option<SocketAddr>,
+    pub tls: bool,
+}
+
+impl axum::extract::connect_info::Connected<IncomingStream<'_, TcpListener>> for Peer {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self { address: *stream.remote_addr(), interface: stream.io().local_addr().ok(), tls: false }
+    }
+}
 
 impl axum::extract::connect_info::Connected<IncomingStream<'_, SniffingListener>> for Peer {
     fn connect_info(stream: IncomingStream<'_, SniffingListener>) -> Self {
-        Peer(*stream.remote_addr())
+        let interface = match stream.io() {
+            Io::Plain(stream) => stream.local_addr(),
+            Io::Tls(stream) => stream.get_ref().0.local_addr(),
+        };
+        Self { address: *stream.remote_addr(), interface: interface.ok(), tls: matches!(stream.io(), Io::Tls(_)) }
     }
 }
 
@@ -231,8 +245,11 @@ pub fn read_listener_certificate(dir: &Path) -> ListenerCertificate {
 
 /// Copies the peer's address into the `ConnectInfo<SocketAddr>` a plain listener would give.
 pub async fn peer_as_socket_addr(mut request: Request) -> Request {
-    if let Some(ConnectInfo(Peer(addr))) = request.extensions().get::<ConnectInfo<Peer>>().copied() {
-        request.extensions_mut().insert(ConnectInfo(addr));
+    if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<Peer>>().copied() {
+        request.extensions_mut().insert(ConnectInfo(peer.address));
+        if let Some(local) = peer.interface {
+            request.extensions_mut().insert(crate::admin::Interface(local.ip()));
+        }
     }
     request
 }

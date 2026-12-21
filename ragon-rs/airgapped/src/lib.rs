@@ -2039,4 +2039,45 @@ mod tests {
         // No scheme separator: nothing to append to.
         assert_eq!(normalize_cloud_tasks_base_url("node.internal/"), "node.internal");
     }
+
+    /// Run by [`a_child_without_a_policy_of_its_own_inherits_its_parents_restriction`] in a child
+    /// process; does nothing in a normal run.
+    #[test]
+    fn inheritance_probe() {
+        if std::env::var_os("RAGON_AIRGAPPED_INHERIT_PROBE").is_some() {
+            println!("level={}", resolve_for_command().level.name());
+        }
+    }
+
+    /// AD1 F3: `ragon advise` asks `resolve_for_command`, the reader a command's own level comes
+    /// from; a child thread with no file of its own must read its parent session's `on`.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_without_a_policy_of_its_own_inherits_its_parents_restriction() {
+        let base = std::env::temp_dir().join(format!("ragon-airgapped-inherit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("codex").join(SESSION_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (parent, child) = ("0199a7c2-0000-7000-8000-000000000001", "0199a7c2-0000-7000-8000-000000000002");
+        std::fs::write(dir.join(parent), "on\n").unwrap();
+        let test = module_path!().split_once("::").map_or("inheritance_probe".to_string(), |(_, path)| format!("{path}::inheritance_probe"));
+        let level = |thread: &str, session: &str| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+                .env("RAGON_AIRGAPPED_INHERIT_PROBE", "1")
+                .env("HOME", base.join("home"))
+                .env("CODEX_HOME", base.join("codex"))
+                .env("CODEX_THREAD_ID", thread)
+                .env("CODEX_SESSION_ID", session)
+                .env_remove(ENV_VAR)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert!(level(child, parent).contains("level=on"), "a child under a restricted parent is restricted");
+        assert!(level(child, child).contains("level=off"), "the same child with no restricted parent reads off");
+        // the thread-only reader the CLI used before this fix would have read off for the first case
+        assert!(level(child, "").contains("level=off"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
