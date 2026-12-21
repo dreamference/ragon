@@ -286,8 +286,77 @@ def test_digest_report_feeds_the_nightly_digest(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report == {
         "box": "box-1",
-        "prompt_set": "p1",
+        "prompt_set": "p1#prompt_tokens=32768,sessions=4",
+        "rows": {"prompt_tokens": "32768", "sessions": "4"},
         "date": "2026-12-21",
         "bars": {"first_word_s": 50, "writing_tps": 80, "sessions_tps": 90},
     }
     assert decode_speed.main(["--digest", str(record), "--sessions", "9"]) == 2
+
+
+@pytest.mark.parametrize("reason", [True, 1, ["x"], {"a": 1}, "", "   ", "\n"])
+def test_a_reason_must_be_nonblank_text(reason, tmp_path, capsys):
+    other = arm("b", weights="w2", precision="Q4_K_M", precision_reason=reason)
+    with pytest.raises(ValueError, match="reason"):
+        decode_speed.compare_bars(arm("a"), other)
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(arm("a", 50, 80, 90)))
+    b.write_text(json.dumps(other))
+    assert decode_speed.main(["--compare", str(a), str(b)]) == 2
+
+
+def _cli(tmp_path, capsys, ours_text, other_text):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(ours_text)
+    b.write_text(other_text)
+    code = decode_speed.main(["--compare", str(a), str(b)])
+    return code, capsys.readouterr()
+
+
+def test_a_stored_near_miss_is_decided_on_the_exact_digits(tmp_path, capsys):
+    base = json.dumps(arm("a"))
+    steady = json.dumps(arm("a")["bars"]["steady_tok_s"])
+    near = base.replace(steady, '{"all": 99.999999999999999}')
+    full = base.replace(steady, '{"all": 100}')
+    code, out = _cli(tmp_path, capsys, near, full)
+    assert code == 1 and '"met": false' in out.out
+    assert _cli(tmp_path, capsys, full, near)[0] == 0
+
+
+def test_numbers_beyond_float_range_keep_the_json_and_exit_contract(tmp_path, capsys):
+    base = json.dumps(arm("a"))
+    steady = json.dumps(arm("a")["bars"]["steady_tok_s"])
+    for ours, other, code in (
+        ("1e300", "1e-300", 0),
+        ("1e-300", "1e300", 1),
+        ("1" + "0" * 400, "1", 0),
+    ):
+        o = base.replace(steady, f'{{"all": {ours}}}')
+        t = base.replace(steady, f'{{"all": {other}}}')
+        got, out = _cli(tmp_path, capsys, o, t)
+        assert got == code, (ours, other)
+        json.loads(out.out)  # valid JSON, no Infinity
+        assert "Infinity" not in out.out and "Traceback" not in out.err
+    huge = base.replace(steady, '{"all": 1e99999999}')
+    assert _cli(tmp_path, capsys, huge, base)[0] == 2
+    assert _cli(tmp_path, capsys, base.replace(steady, '{"all": NaN}'), base)[0] == 2
+    digits = base.replace(steady, f'{{"all": {("9" * 5000)}}}')
+    assert _cli(tmp_path, capsys, digits, base)[0] == 2
+
+
+def test_the_digest_carries_the_chosen_rows_so_other_choices_never_pair(tmp_path, capsys):
+    record = tmp_path / "a.json"
+    rec = arm("a")
+    rec["bars"]["ttft_long_s"]["1024"] = 2.0
+    rec["bars"]["concurrent_tok_s"]["1"] = 30.0
+    record.write_text(json.dumps(rec))
+    assert (
+        decode_speed.main(["--digest", str(record), "--prompt-tokens", "1024", "--sessions", "1"])
+        == 0
+    )
+    one = json.loads(capsys.readouterr().out)
+    assert decode_speed.main(["--digest", str(record)]) == 0
+    default = json.loads(capsys.readouterr().out)
+    assert one["prompt_set"] != default["prompt_set"]
+    assert one["rows"] == {"prompt_tokens": "1024", "sessions": "1"}
+    assert one["bars"]["first_word_s"] != default["bars"]["first_word_s"]
