@@ -249,6 +249,17 @@ def test_restart_stops_the_server_then_starts_it_on_the_configured_port(tmp_path
     assert log.read_text().splitlines() == ["server stop --port 8123", "server start --port 8123"]
 
 
+def test_a_restart_that_cannot_start_answers_with_an_error_not_a_crash(tmp_path):
+    emergency, _ = make(tmp_path)
+
+    def unwritable(_argv: list[str]) -> None:
+        raise PermissionError("emergency-restart.log")
+
+    emergency.spawn = unwritable
+    answer = emergency.answer("restart", json.dumps({"code": "12345678"}))
+    assert answer["ok"] is False and "emergency-restart.log" in answer["error"]
+
+
 def test_a_failed_restore_says_why_and_does_not_take_over(tmp_path):
     emergency, seen = make(tmp_path)
 
