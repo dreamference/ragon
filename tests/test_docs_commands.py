@@ -49,6 +49,55 @@ def _problems() -> list[str]:
     return found
 
 
+FLAG: Final[re.Pattern[str]] = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
+
+
+def _flags(parser: argparse.ArgumentParser) -> set[str]:
+    """Return every long option the parser (and its nested subparsers) accepts."""
+    found: set[str] = set()
+    for action in parser._actions:
+        found.update(o for o in action.option_strings if o.startswith("--"))
+        if isinstance(action, argparse._SubParsersAction):
+            for child in action.choices.values():
+                found |= _flags(child)
+    return found
+
+
+def _doc_command_hits():
+    """Yield (doc path, line number, COMMAND match) for every ragon-admin command in the docs."""
+    for path in _doc_files():
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            yield from ((path, number, m) for m in COMMAND.finditer(line))
+
+
+def _flag_problems() -> tuple[int, list[str]]:
+    """Return (flags checked, documented ``ragon-admin ... --flag`` the parser rejects)."""
+    top = _choices(DreamferenceCLIController.build_parser()) or {}
+    checked, bad = 0, []
+    for path, number, match in _doc_command_hits():
+        group, sub = match.groups()
+        if group not in top or any(a.nargs == argparse.REMAINDER for a in top[group]._actions):
+            continue  # unknown group, or one that forwards unparsed to another binary
+        subs = _choices(top[group]) or {}
+        known = _flags(subs.get(sub) if sub in subs else top[group]) | {"--help"}
+        rest = re.split(r"[`|]|\s&&\s|;", match.string[match.end() :], maxsplit=1)[0]
+        flags = FLAG.findall(rest)
+        checked += len(flags)
+        bad += [
+            f"{path.relative_to(ROOT)}:{number}: ragon-admin {group} {sub or ''} {flag}"
+            for flag in flags
+            if flag not in known
+        ]
+    return checked, bad
+
+
+def test_every_flag_documented_on_a_ragon_admin_command_exists() -> None:
+    """A flag renamed in the parser must also change in the docs (the check is not vacuous)."""
+    checked, bad = _flag_problems()
+    assert checked > 20
+    assert bad == []
+
+
 def test_the_parser_has_commands_to_check() -> None:
     """The guard is not vacuous: the parser has groups and the docs name commands."""
     assert _choices(DreamferenceCLIController.build_parser())
@@ -62,22 +111,22 @@ def test_every_documented_ragon_admin_command_exists() -> None:
 
 def test_the_wechat_addon_page_opens_with_the_warning_and_is_linked_after_the_official_routes():
     """KW3: the warning is the first paragraph; the overview links the page after its own table."""
-    page = (ROOT / "docs" / "messengers-wechat-addon.md").read_text()
+    page = (ROOT / "docs" / "messengers-wechat-addon.md").read_text(encoding="utf-8")
     paragraphs = [p for p in page.split("\n\n") if not p.startswith("#")]
     assert paragraphs[0] == (
         "**This uses an unofficial client. It is against WeChat's terms. "
         "Your WeChat account can be restricted or banned.**"
     )
     assert "wechaty" in page and "wxauto" in page and "/v1/chat/completions" in page
-    overview = (ROOT / "docs" / "apps" / "messengers" / "overview.md").read_text()
+    overview = (ROOT / "docs" / "apps" / "messengers" / "overview.md").read_text(encoding="utf-8")
     assert overview.index("| **Discord** |") < overview.index("messengers-wechat-addon.md")
-    assert "messengers-wechat-addon.md" in (ROOT / "mkdocs.yml").read_text()
+    assert "messengers-wechat-addon.md" in (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
 
 
 def test_wechat_addon_posts_to_the_authenticated_model_gate() -> None:
     """The documented URL must use the account API base and a model-gate route."""
-    page = (ROOT / "docs" / "messengers-wechat-addon.md").read_text()
-    accounts = (ROOT / "docs" / "nodes" / "accounts.md").read_text()
+    page = (ROOT / "docs" / "messengers-wechat-addon.md").read_text(encoding="utf-8")
+    accounts = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
     base = re.search(r"^export OPENAI_BASE_URL=(.+)$", accounts, re.MULTILINE)
     assert base
     url = re.search(r"`POST (https://[^`]+)`", page)

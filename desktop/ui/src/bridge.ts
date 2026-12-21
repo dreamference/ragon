@@ -611,6 +611,64 @@ export const knowledge = {
   remove: (projectId: string, name: string) => send<KnowledgeFile[]>({ type: "project/knowledge-remove", projectId, name }),
 };
 
+/** A refusal of the project folder calls: `code` tells them apart (`taken`, `not-own`, `too-large` …), the message is the user's. */
+export class ProjectFolderError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+  }
+}
+
+async function projectAnswer<T>(response: Response): Promise<T> {
+  const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+  if (!response.ok) throw new ProjectFolderError(body.message || `The node answered ${response.status}.`, body.error || "http");
+  return body as T;
+}
+
+function base64Of(bytes: ArrayBuffer): string {
+  const view = new Uint8Array(bytes);
+  let text = "";
+  for (let index = 0; index < view.length; index += 0x8000) text += String.fromCharCode(...view.subarray(index, index + 0x8000));
+  return btoa(text);
+}
+
+async function desktopProjectCall<T>(message: object): Promise<T> {
+  const answer = await send<T | { refused: string; code: string }>(message);
+  if (answer && typeof answer === "object" && "refused" in answer) throw new ProjectFolderError(answer.refused, answer.code);
+  return answer as T;
+}
+
+/**
+ * A project's own folder and the files added to it (the New project dialog, owner rulings
+ * 2026-12-20): made by name on the machine the agent runs on, never by a path the user types. The
+ * desktop app's main process makes it on this computer (desktop/electron/src/projectfolders.ts); in a
+ * browser `ragon web` makes it on the node that serves the page (ragon-rs/web/src/project_folders.rs).
+ */
+export const projectFolders = {
+  inDesktop: () => host() === "electron",
+  /** Makes the folder for a project named `name` and answers its path, the root `project/create` takes. */
+  create: async (name: string): Promise<string> => {
+    if (projectFolders.inDesktop()) return desktopProjectCall<string>({ type: "project/folder-create", name });
+    const response = await fetch("/api/projects/folder", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }), credentials: "same-origin" });
+    return (await projectAnswer<{ path: string }>(response)).path;
+  },
+  /** Takes back a folder `create` made, while it is still empty (the project could not be made). */
+  remove: async (folder: string): Promise<void> => {
+    if (projectFolders.inDesktop()) return void (await desktopProjectCall<boolean>({ type: "project/folder-remove", folder }));
+    await projectAnswer(await fetch(`/api/projects/folder?${new URLSearchParams({ folder })}`, { method: "DELETE", credentials: "same-origin" }));
+  },
+  /** Whether `folder` is a project folder Ragon made for this account (files can be added to it). */
+  own: async (folder: string): Promise<boolean> => {
+    if (projectFolders.inDesktop()) return desktopProjectCall<boolean>({ type: "project/folder-own", folder });
+    return (await projectAnswer<{ own: boolean }>(await fetch(`/api/projects/own?${new URLSearchParams({ folder })}`, { credentials: "same-origin" }))).own;
+  },
+  /** Writes one file into the project's folder at `path` (relative, `/`-separated); answers the path written. */
+  write: async (folder: string, path: string, file: Blob): Promise<string> => {
+    if (projectFolders.inDesktop()) return desktopProjectCall<string>({ type: "project/file-write", folder, path, data: base64Of(await file.arrayBuffer()) });
+    const response = await fetch(`/api/projects/file?${new URLSearchParams({ folder, path })}`, { method: "POST", body: file, credentials: "same-origin" });
+    return (await projectAnswer<{ path: string }>(response)).path;
+  },
+};
+
 /** One collection of the local file index, as `ragon docs status --json` describes it. */
 export interface DocsCollection {
   name: string;

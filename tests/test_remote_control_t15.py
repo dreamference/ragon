@@ -478,7 +478,12 @@ def relay_forward_binary():
 
 def test_t15_a_host_through_the_ragon_relay_forward_binary(tmp_path):
     if relay_forward_binary() is None:
-        pytest.skip("RAGON_BIN names no ragon with relay-forward")
+        # The release build sets REQUIRE: the ragon it just built must have `relay-forward`, a
+        # skip there would let the whole wire (host -> relay-forward -> gate) ship untested.
+        message = "RAGON_BIN names no ragon with relay-forward"
+        if os.environ.get("RAGON_REQUIRE_RELAY_FORWARD") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
 
     async def body(primary, host, _server_id):
         status, controller = await primary.attach("owner")

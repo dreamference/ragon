@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ragon 尚未在此代芯片（{chip}）上完成验证；目前它可作为节点的客户端使用 Ragon。",
   "fc.next_node": "使用 install.sh --role node 安装节点（Windows 上使用 install.ps1 -Role node）。",
   "fc.next_client": "使用 install.sh（Windows 上使用 install.ps1）安装客户端，并连接到局域网中的节点。",
-  "fc.next_free_disk": "安装节点前，请先再腾出约 {disk_short_gb} GB 磁盘空间。"
+  "fc.next_free_disk": "安装节点前，请先再腾出约 {disk_short_gb} GB 磁盘空间。",
+  "fc.cmd.install_note": "这些命令只检查你的机器,不会安装任何东西。要安装,请使用安装页面上的命令:"
 }

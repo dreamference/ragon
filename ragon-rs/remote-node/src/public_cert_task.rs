@@ -156,4 +156,35 @@ mod tests {
         assert_eq!(task_state(1, "ERROR: The system cannot find the file specified."), "absent");
         assert_eq!(task_state(0, ""), "unknown");
     }
+
+    #[test]
+    fn only_service_identities_run_without_a_logon_type() {
+        for account in ["S-1-5-18", "s-1-5-19", "S-1-5-20", "system", "NT AUTHORITY\\SYSTEM", "nt authority\\local service", "NT AUTHORITY\\NetworkService", "NT SERVICE\\anything"] {
+            assert!(service_identity(account), "{account}");
+            assert!(!task_xml(Path::new("r"), account).contains("S4U"), "{account}");
+        }
+        for account in ["", "owner", "DOMAIN\\SYSTEM", "NT SERVICES\\x", "NT AUTHORITY\\Authenticated Users", "S-1-5-21-1"] {
+            assert!(!service_identity(account), "{account}");
+            assert!(task_xml(Path::new("r"), account).contains("<LogonType>S4U</LogonType>"), "{account}");
+        }
+    }
+
+    #[test]
+    fn every_xml_special_character_is_escaped_in_the_account_and_the_program() {
+        let xml = task_xml(Path::new("C:\\a&b<c>\\\"d'.exe"), "o&<>\"'");
+        assert!(xml.contains("<UserId>o&amp;&lt;&gt;&quot;&apos;</UserId>"), "{xml}");
+        assert!(xml.contains("<Command>C:\\a&amp;b&lt;c&gt;\\&quot;d&apos;.exe</Command>"), "{xml}");
+        assert!(xml.matches('<').count() == xml.matches('>').count());
+    }
+
+    #[test]
+    fn the_state_survives_odd_query_output() {
+        assert_eq!(task_state(0, "\n\n  \"t\",\"n\",\"Running\"  \n"), "running");
+        assert_eq!(task_state(0, "t,n,Ready"), "ready");
+        assert_eq!(task_state(0, "\"t\",\"n\","), "unknown", "an empty last column");
+        assert_eq!(task_state(0, "\"t\",\"n\",\"\""), "unknown");
+        assert_eq!(task_state(0, "  \r\n \n"), "unknown");
+        assert_eq!(task_state(-1, "\"t\",\"n\",\"Ready\""), "absent", "any failure exit");
+        assert_eq!(schtasks(None), Path::new(r"C:\Windows").join("System32").join("schtasks.exe"));
+    }
 }

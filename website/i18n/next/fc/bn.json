@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "এই চিপ প্রজন্মে ({chip}) এখনও Ragon যাচাই করা হয়নি; আপাতত এটি কোনো নোডের ক্লায়েন্ট হিসেবে Ragon ব্যবহার করতে পারে।",
   "fc.next_node": "install.sh --role node দিয়ে নোড ইনস্টল করুন (Windows-এ, install.ps1 -Role node)।",
   "fc.next_client": "install.sh (অথবা Windows-এ install.ps1) দিয়ে ক্লায়েন্ট ইনস্টল করুন এবং আপনার নেটওয়ার্কের একটি নোডে যুক্ত হোন।",
-  "fc.next_free_disk": "নোড ইনস্টল করার আগে ডিস্কে আরও প্রায় {disk_short_gb} GB জায়গা খালি করুন।"
+  "fc.next_free_disk": "নোড ইনস্টল করার আগে ডিস্কে আরও প্রায় {disk_short_gb} GB জায়গা খালি করুন।",
+  "fc.cmd.install_note": "এই কমান্ডগুলো শুধু আপনার মেশিন পরীক্ষা করে, কিছু ইনস্টল করে না। ইনস্টল করতে ইনস্টল পাতার কমান্ড ব্যবহার করুন:"
 }

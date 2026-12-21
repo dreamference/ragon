@@ -29,6 +29,7 @@ pub mod keys;
 mod lock;
 pub mod openapi;
 mod operations;
+pub mod native_runner;
 pub mod placement;
 pub mod ratelimit;
 pub mod registry;
@@ -2890,6 +2891,14 @@ fn is_destructive(action: &str, risk: &str) -> bool {
 /// Whether the request needs the password again (step-up): every destructive action, and a risky
 /// one over the overlay. The run checks this and the Ask review card announces it, so the card never
 /// promises a confirmation that the node then refuses with `step-up required`.
+/// A protection switched off: the confirmation also asks for the node's current name, typed (owner
+/// Q76b). One list, read by the execution gate in `run`.
+const TYPED_NODE_NAME: &[(&str, &str, &str)] = &[("airgap.set", "level", "off")];
+
+pub(crate) fn typed_node_name(action: &str, inputs: &Value) -> bool {
+    TYPED_NODE_NAME.iter().any(|(id, field, value)| *id == action && inputs.get(*field).and_then(Value::as_str) == Some(*value))
+}
+
 pub(crate) fn needs_step_up(action: &str, risk: &str, reach: Reach) -> bool {
     is_destructive(action, risk) || (risk == "risky" && reach == Reach::Overlay)
 }
@@ -3263,6 +3272,20 @@ async fn run(
     } else if destructive {
         return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "confirmation_required", json!({ "code": "confirmation_required" }));
     }
+    // A protection switched off (owner Q76b) is confirmed by typing the node's current name on every
+    // path: an Ask ticket's phrase is that name (checked above; a recovered one ran already), the owner's step-up is that name
+    // (below); every other caller types it into the structured confirmation, checked here before the
+    // step-up is spent so a wrong name never burns the password proof.
+    if typed_node_name(&action, &inputs) && ask.is_none() && recovered.is_none() && !(caller.owner && needs_step_up && !confirmed_key) {
+        let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
+        match checked.and_then(rest::Submission::typed_node_name).map(str::trim).filter(|typed| !typed.is_empty()) {
+            None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "node name required", json!({ "stepUp": "required", "risk": risk, "confirm": "nodeName" })),
+            Some(typed) if name.trim().is_empty() || !crate::auth::same_secret(typed, name.trim()) => {
+                return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" }));
+            }
+            Some(_) => {}
+        }
+    }
     // A ticket lost by a restart is replaced by what its claim kept (the intent digest proves the same
     // ticket, inputs, target and typed confirmation): pinned members, snapshot and the selected member.
     let exec_inputs = match (&ask, &recovered) {
@@ -3420,11 +3443,15 @@ async fn run(
         let asked_risk = if destructive && submission.is_none() { "danger" } else { risk.as_str() };
         let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
         if caller.owner {
-            // Accounts off, at the node itself: the node's own name stands for the password.
+            // Accounts off, at the node itself: the node's own name stands for the password. A blank
+            // proof is no proof, and a node whose name cannot be read now (gone from the fleet, or
+            // nameless) accepts none: nothing runs (x2-secrev-1696 round 2).
             let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
-            match given {
+            match given.map(str::trim).filter(|typed| !typed.is_empty()) {
                 None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": asked_risk, "confirm": "nodeName" })),
-                Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" })),
+                Some(typed) if name.trim().is_empty() || !crate::auth::same_secret(typed, name.trim()) => {
+                    return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" }));
+                }
                 Some(_) => {}
             }
         } else {

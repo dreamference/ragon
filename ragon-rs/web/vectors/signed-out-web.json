@@ -1,0 +1,87 @@
+{
+ "port": 3100,
+ "env": "RAGON_SIDECAR_WEB_URL",
+ "note": "ragon web, signed out (no pairing cookie): sign-in required on every route, the routes to the sidecars included, and a request from another origin is refused first",
+ "cases": [
+  {
+   "name": "front page asks to pair",
+   "method": "GET",
+   "path": "/",
+   "status": 401,
+   "json": false,
+   "response_headers": {
+    "content-type": "text/html",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "cache-control": "no-store"
+   },
+   "text_has": [
+    "data-unpaired=\"1\""
+   ]
+  },
+  {
+   "name": "api needs sign-in",
+   "method": "GET",
+   "path": "/api/health",
+   "status": 401,
+   "json": false,
+   "text": "Sign in first with your Ragon username and password."
+  },
+  {
+   "name": "unknown api route needs sign-in",
+   "method": "GET",
+   "path": "/api/nonexistent",
+   "status": 401,
+   "json": false,
+   "text": "Sign in first with your Ragon username and password."
+  },
+  {
+   "name": "forge route needs sign-in",
+   "method": "GET",
+   "path": "/forge/",
+   "status": 401,
+   "json": false,
+   "text": "Sign in first with your Ragon username and password."
+  },
+  {
+   "name": "forge login route needs sign-in",
+   "method": "GET",
+   "path": "/forge/user/login",
+   "status": 401,
+   "json": false,
+   "text": "Sign in first with your Ragon username and password."
+  },
+  {
+   "name": "image route needs sign-in",
+   "method": "GET",
+   "path": "/api/images/x",
+   "status": 401,
+   "json": false,
+   "text": "Sign in first with your Ragon username and password."
+  },
+  {
+   "name": "voice route refuses another origin",
+   "method": "POST",
+   "path": "/api/transcribe",
+   "headers": {
+    "Origin": "http://evil.example"
+   },
+   "raw_body": "",
+   "status": 403,
+   "json": false,
+   "text": "Requests from other sites are refused."
+  },
+  {
+   "name": "search route refuses another origin",
+   "method": "POST",
+   "path": "/api/search",
+   "headers": {
+    "Origin": "http://evil.example"
+   },
+   "raw_body": "",
+   "status": 403,
+   "json": false,
+   "text": "Requests from other sites are refused."
+  }
+ ]
+}

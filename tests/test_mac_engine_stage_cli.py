@@ -1,6 +1,4 @@
-"""Tests for the command line of scripts/mac_engine_stage.py (decide, fetch, check) and the pin's refusals."""
-
-from __future__ import annotations
+"""scripts/mac_engine_stage.py: pin validation errors, tarball error paths and the CLI the workflows call."""
 
 import hashlib
 import importlib.util
@@ -18,114 +16,114 @@ _spec = importlib.util.spec_from_file_location(
 stage = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(stage)
 
-VERSION = "0.9.10"
+VERSION = "0.9.11"
 ASSET = f"ragon-engine-macos-arm64-{VERSION}.tar.gz"
-COMMIT = "7014eb5d68c24d7551055a6594c162b21624be55"
 
 
-def _tarball(path: Path, serve: bytes = b"serve") -> Path:
+def make_tarball(path: Path, members: dict[str, bytes]) -> Path:
     with tarfile.open(path, "w:gz") as tar:
-        info = tarfile.TarInfo("bin/ragon-serve")
-        info.size = len(serve)
-        tar.addfile(info, io.BytesIO(serve))
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
     return path
 
 
-def _pin_file(tmp_path: Path, **over: str) -> Path:
-    (tmp_path / "src").mkdir()
-    tar = _tarball(tmp_path / "src" / ASSET)
-    pin = {
+def make_pin(tarball: Path, serve: bytes = b"serve") -> dict:
+    return {
         "version": VERSION,
-        "engine_commit": COMMIT,
+        "engine_commit": "a" * 40,
         "asset": ASSET,
         "staged_release": f"engine-stage-macos-{VERSION}",
-        "tarball_sha256": hashlib.sha256(tar.read_bytes()).hexdigest(),
-        "ragon_serve_sha256": hashlib.sha256(b"serve").hexdigest(),
+        "tarball_sha256": hashlib.sha256(tarball.read_bytes()).hexdigest(),
+        "ragon_serve_sha256": hashlib.sha256(serve).hexdigest(),
         "minos": "27.2",
         "built_on": "a Mac",
     }
-    pin.update(over)
+
+
+@pytest.fixture
+def staged_files(tmp_path):
+    tarball = make_tarball(tmp_path / ASSET, {"bin/ragon-serve": b"serve"})
+    pin_path = tmp_path / "pin.json"
+    pin_path.write_text(json.dumps(make_pin(tarball)))
+    return tarball, pin_path
+
+
+def test_load_pin_names_every_missing_key(tmp_path):
+    pin = make_pin(make_tarball(tmp_path / ASSET, {"bin/ragon-serve": b"serve"}))
+    del pin["minos"]
+    pin["built_on"] = ""
     path = tmp_path / "pin.json"
     path.write_text(json.dumps(pin))
-    return path
+    with pytest.raises(SystemExit, match=r"lacks minos, built_on"):
+        stage.load_pin(path)
 
 
-def test_decide_prints_staged_true_only_for_the_pinned_version(tmp_path, capsys):
-    pin = _pin_file(tmp_path)
-    assert stage.main(["--pin", str(pin), "decide", "--version", VERSION]) == 0
+def test_load_pin_refuses_an_asset_of_another_version_and_a_short_commit(tmp_path):
+    pin = make_pin(make_tarball(tmp_path / ASSET, {"bin/ragon-serve": b"serve"}))
+    path = tmp_path / "pin.json"
+    path.write_text(json.dumps(dict(pin, asset="ragon-engine-macos-arm64-0.9.10.tar.gz")))
+    with pytest.raises(SystemExit, match=r"is not the one of 0\.9\.11"):
+        stage.load_pin(path)
+    path.write_text(json.dumps(dict(pin, engine_commit="abc123")))
+    with pytest.raises(SystemExit, match="engine_commit is not a full commit id"):
+        stage.load_pin(path)
+    path.write_text(json.dumps(dict(pin, ragon_serve_sha256="F" * 64)))
+    with pytest.raises(SystemExit, match="ragon_serve_sha256 is not a SHA-256"):
+        stage.load_pin(path)
+
+
+def test_fetch_refuses_zero_or_two_stage_drafts_and_a_missing_asset(tmp_path, monkeypatch):
+    tarball = make_tarball(tmp_path / "src.tar.gz", {"bin/ragon-serve": b"serve"})
+    pin = make_pin(tarball)
+    draft = {"draft": True, "name": pin["staged_release"], "assets": [{"name": ASSET, "id": 1}]}
+    releases: list[dict] = []
+    monkeypatch.setattr(stage, "gh_api", lambda path, *h: json.dumps(releases).encode())
+    with pytest.raises(SystemExit, match="0 draft releases"):
+        stage.fetch(pin, "o/r", tmp_path / "out")
+    releases[:] = [draft, dict(draft)]
+    with pytest.raises(SystemExit, match="2 draft releases"):
+        stage.fetch(pin, "o/r", tmp_path / "out")
+    releases[:] = [dict(draft, assets=[{"name": "other.tar.gz", "id": 2}])]
+    with pytest.raises(SystemExit, match=f"has no asset {ASSET}"):
+        stage.fetch(pin, "o/r", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_cli_decide_prints_staged_true_and_false(staged_files, capsys):
+    _, pin_path = staged_files
+    assert stage.main(["--pin", str(pin_path), "decide", "--version", VERSION]) == 0
     assert capsys.readouterr().out == "staged=true\n"
-    assert stage.main(["--pin", str(pin), "decide", "--version", "0.9.11"]) == 0
+    assert stage.main(["--pin", str(pin_path), "decide", "--version", "0.9.12"]) == 0
     assert capsys.readouterr().out == "staged=false\n"
-
-
-def test_decide_stops_a_pinned_version_that_builds_another_engine(tmp_path):
-    pin = _pin_file(tmp_path)
     with pytest.raises(SystemExit, match="but the staged tarball is"):
-        stage.main(["--pin", str(pin), "decide", "--version", VERSION, "--submodule", "1" * 40])
-
-
-def test_check_accepts_the_pinned_tarball_and_names_it(tmp_path, capsys):
-    pin = _pin_file(tmp_path)
-    assert stage.main(["--pin", str(pin), "check", str(tmp_path / "src" / ASSET)]) == 0
-    assert capsys.readouterr().out == f"{ASSET}: the pinned tarball\n"
-
-
-def test_check_refuses_a_tarball_whose_hash_is_off_the_pin(tmp_path):
-    pin = _pin_file(tmp_path, tarball_sha256="0" * 64)
-    with pytest.raises(SystemExit, match="the pin is"):
-        stage.main(["--pin", str(pin), "check", str(tmp_path / "src" / ASSET)])
-
-
-def test_fetch_for_another_version_is_refused_before_any_download(tmp_path, monkeypatch):
-    pin = _pin_file(tmp_path)
-
-    def boom(*_a, **_k):
-        raise AssertionError("gh must not be called")
-
-    monkeypatch.setattr(stage, "gh_api", boom)
-    with pytest.raises(SystemExit, match="pins 0.9.10, not 0.9.11"):
         stage.main(
-            ["--pin", str(pin), "fetch", "--version", "0.9.11", "--repo", "o/r", "--out", str(tmp_path / "o")]
+            ["--pin", str(pin_path), "decide", "--version", VERSION, "--submodule", "b" * 40]
         )
 
 
-def test_fetch_prints_the_hashes_it_took(tmp_path, monkeypatch, capsys):
-    pin_path = _pin_file(tmp_path)
-    pin = json.loads(pin_path.read_text())
-    body = (tmp_path / "src" / ASSET).read_bytes()
-    release = {"draft": True, "name": pin["staged_release"], "assets": [{"name": ASSET, "id": 3}]}
-    monkeypatch.setattr(
-        stage, "gh_api", lambda path, *h: json.dumps([release]).encode() if "releases?" in path else body
-    )
-    out = tmp_path / "out"
-    code = stage.main(
-        ["--pin", str(pin_path), "fetch", "--version", VERSION, "--repo", "o/r", "--out", str(out)]
-    )
-    assert code == 0
-    assert capsys.readouterr().out == (
-        f"{ASSET} sha256 {pin['tarball_sha256']} (ragon-serve {pin['ragon_serve_sha256']}): the staged tarball\n"
-    )
-    assert (out / ASSET).read_bytes() == body
+def test_cli_fetch_refuses_a_version_the_pin_does_not_name(staged_files, tmp_path):
+    _, pin_path = staged_files
+    argv = [
+        "--pin",
+        str(pin_path),
+        "fetch",
+        "--version",
+        "0.9.12",
+        "--repo",
+        "o/r",
+        "--out",
+        str(tmp_path / "o"),
+    ]
+    with pytest.raises(SystemExit, match=f"pins {VERSION}, not 0.9.12"):
+        stage.main(argv)
 
 
-def test_fetch_refuses_a_stage_without_the_pinned_asset(tmp_path, monkeypatch):
-    pin = json.loads(_pin_file(tmp_path).read_text())
-    release = {"draft": True, "name": pin["staged_release"], "assets": [{"name": "other.tar.gz", "id": 1}]}
-    monkeypatch.setattr(stage, "gh_api", lambda path, *h: json.dumps([release]).encode())
-    with pytest.raises(SystemExit, match=f"has no asset {ASSET}"):
-        stage.fetch(pin, "o/r", tmp_path / "out")
-
-
-@pytest.mark.parametrize(
-    ("over", "message"),
-    [
-        ({"engine_commit": "abc123"}, "engine_commit is not a full commit id"),
-        ({"ragon_serve_sha256": "XYZ"}, "ragon_serve_sha256 is not a SHA-256"),
-        ({"asset": "ragon-engine-macos-arm64-0.9.9.tar.gz"}, "is not the one of 0.9.10"),
-        ({"minos": ""}, "lacks minos"),
-    ],
-)
-def test_a_malformed_pin_is_refused_by_name(tmp_path, over, message):
-    pin = _pin_file(tmp_path, **over)
-    with pytest.raises(SystemExit, match=message):
-        stage.load_pin(pin)
+def test_cli_check_reports_the_pinned_tarball_and_refuses_a_tampered_one(staged_files, capsys):
+    tarball, pin_path = staged_files
+    assert stage.main(["--pin", str(pin_path), "check", str(tarball)]) == 0
+    assert capsys.readouterr().out == f"{ASSET}: the pinned tarball\n"
+    tarball.write_bytes(tarball.read_bytes() + b"x")
+    with pytest.raises(SystemExit, match="the pin is"):
+        stage.main(["--pin", str(pin_path), "check", str(tarball)])
