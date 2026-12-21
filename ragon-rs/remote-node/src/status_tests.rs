@@ -357,3 +357,27 @@ fn a_wide_ca_gets_the_line_with_the_command_that_narrows_it() {
     assert!(healthy, "a wide CA is reported, not a failure");
     assert!(out.contains(&"Node CA:    ⚠️ remote-access CA is wide (pre-0.9.11): run `ragon node remote setup remote.example.org --narrow-ca`".to_string()), "{out:?}");
 }
+
+#[test]
+fn a_box_that_drips_a_handshake_is_given_up_on_at_the_timeout_not_after_every_byte() {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+        let _ = stream.read(&mut [0u8; 4096]);
+        // A handshake record that announces 16 KiB, then one byte every 100 ms for 8 s.
+        let _ = stream.write_all(&[0x16, 0x03, 0x03, 0x40, 0x00]);
+        for _ in 0..80 {
+            if stream.write_all(&[0]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let started = std::time::Instant::now();
+    let answer = handshake_under("127.0.0.1", port, NAME, Expect::Nothing, Duration::from_secs(1), system_roots);
+    assert_eq!(answer, Handshake::Closed);
+    assert!(started.elapsed() < Duration::from_secs(4), "the handshake took {:?} for a 1 s timeout", started.elapsed());
+}

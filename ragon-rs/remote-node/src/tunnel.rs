@@ -60,6 +60,17 @@ pub fn tunnel_start_here(dirs: &RemoteDirs, dns_name: &str) -> TunnelStart {
 }
 
 /// The tunnel's arguments (after the program), as the Linux unit's `ExecStart`.
+/// A path as an `-o` option value: ssh splits the value at white space (`UserKnownHostsFile`
+/// takes several files), so a path with a space is quoted; inside quotes ssh reads a backslash as
+/// an escape, so on Windows the quoted path is written with forward slashes (which ssh.exe takes).
+fn option_path(path: &str, windows: bool) -> String {
+    if !path.chars().any(char::is_whitespace) {
+        return path.to_string();
+    }
+    let path = if windows { path.replace('\\', "/") } else { path.to_string() };
+    format!("\"{}\"", path.replace('"', "\\\""))
+}
+
 pub fn ssh_args(dirs: &RemoteDirs, dns_name: &str, windows: bool) -> Vec<String> {
     let no_config = if windows { "none" } else { "/dev/null" };
     let mut args: Vec<String> = vec![
@@ -76,7 +87,7 @@ pub fn ssh_args(dirs: &RemoteDirs, dns_name: &str, windows: bool) -> Vec<String>
         "ServerAliveInterval=15".to_string(),
         "ServerAliveCountMax=3".to_string(),
         "StrictHostKeyChecking=yes".to_string(),
-        format!("UserKnownHostsFile={}", dirs.tunnel_known_hosts().to_string_lossy()),
+        format!("UserKnownHostsFile={}", option_path(&dirs.tunnel_known_hosts().to_string_lossy(), windows)),
     ] {
         args.push("-o".into());
         args.push(option);
@@ -171,5 +182,17 @@ mod tests {
     fn linux_falls_back_to_the_usual_ssh() {
         assert_eq!(ssh_program(false, None, None), PathBuf::from("/usr/bin/ssh"));
         assert_eq!(ssh_program(false, None, Some(PathBuf::from("/opt/bin/ssh"))), PathBuf::from("/opt/bin/ssh"));
+    }
+
+    #[test]
+    fn a_state_folder_with_a_space_keeps_the_known_hosts_file_one_path() {
+        // ssh reads an unquoted value at a space as a second file, so the box's key is not found
+        // and StrictHostKeyChecking=yes refuses every dial.
+        let dirs = RemoteDirs::unix(Path::new("/Users/Jo Smith"));
+        let args = ssh_args(&dirs, "remote.example.org", false);
+        assert!(args.contains(&"UserKnownHostsFile=\"/Users/Jo Smith/.config/dreamference/remote/known_hosts\"".to_string()), "{args:?}");
+        let windows = RemoteDirs::windows(Path::new(r"D:\Node Data\Ragon"));
+        let args = ssh_args(&windows, "remote.example.org", true);
+        assert!(args.contains(&"UserKnownHostsFile=\"D:/Node Data/Ragon/netbird/known_hosts\"".to_string()), "{args:?}");
     }
 }
