@@ -374,3 +374,99 @@ def test_the_backup_and_the_tick_never_make_a_node_id(tmp_path):
     assert NodeIdentity.read() is None
     made = NodeIdentity.ensure()
     assert ForgeBackup.node_id() == made
+
+
+# -- backup, restore, clone round trip ------------------------------------------------------------
+
+
+def _build_repositories(tmp_path: Path) -> tuple[Path, str]:
+    """A real repositories folder with one committed repository, and that commit's sha."""
+    work = tmp_path / "w"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    (work / "hello.txt").write_text("hello forge")
+    subprocess.run(["git", "-C", str(work), "add", "hello.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(work),
+            "-c",
+            "user.name=d",
+            "-c",
+            "user.email=d@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ],
+        check=True,
+    )
+    sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+    root = ForgeSettings.data_dir() / "git" / "repositories"
+    (root / "owner").mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(work), str(root / "owner" / "demo.git")],
+        check=True,
+    )
+    return root, sha
+
+
+def _fake_dump(repos_root: Path, include_repos: bool):
+    """A stand-in for `forgejo dump`, writing the members as `make_set` does."""
+
+    def dump(cls, arguments, timeout=0):
+        target = ForgeSettings.data_dir() / "dumps" / Path(arguments[-1]).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        dump_stream = io.BytesIO()
+        with tarfile.open(fileobj=dump_stream, mode="w:gz") as archive:
+            if include_repos:
+                archive.add(repos_root, arcname="repos")
+            sql = (
+                b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"
+                b"INSERT INTO `user` VALUES (1, unistr('own\\0065r'));\n"
+            )
+            info = tarfile.TarInfo("forgejo-db.sql")
+            info.size = len(sql)
+            archive.addfile(info, io.BytesIO(sql))
+            ini = b"[security]\nSECRET_KEY = kept\n"
+            info = tarfile.TarInfo("custom/conf/app.ini")
+            info.size = len(ini)
+            archive.addfile(info, io.BytesIO(ini))
+        target.write_bytes(dump_stream.getvalue())
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    return classmethod(dump)
+
+
+def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
+    repos_root, sha = _build_repositories(tmp_path)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+    monkeypatch.setattr(ForgeBackup, "node_id", classmethod(lambda cls: "node"))
+    folder = ForgeBackup.take()
+    assert folder is not None
+    assert (folder / "bundles" / "owner__demo.bundle").is_file()
+    restored = tmp_path / "elsewhere"
+    manifest = ForgeBackup.unpack(folder, restored)
+    assert ForgeBackup.compare(manifest, restored / "git" / "repositories") == []
+    sources = {
+        "clone1": restored / "git" / "repositories" / "owner" / "demo.git",
+        "clone2": folder / "bundles" / "owner__demo.bundle",
+    }
+    for name, source in sources.items():
+        clone = tmp_path / name
+        subprocess.run(["git", "clone", "-q", str(source), str(clone)], check=True)
+        assert (clone / "hello.txt").read_text() == "hello forge"
+        head = subprocess.check_output(["git", "-C", str(clone), "rev-parse", "HEAD"], text=True)
+        assert head.strip() == sha
+
+
+def test_a_backup_that_skips_the_repository_data_fails_the_round_trip(tmp_path, monkeypatch):
+    repos_root, _ = _build_repositories(tmp_path)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, False))
+    monkeypatch.setattr(ForgeBackup, "node_id", classmethod(lambda cls: "node"))
+    folder = ForgeBackup.take()
+    assert folder is not None
+    manifest = ForgeBackup.unpack(folder, tmp_path / "elsewhere")
+    assert ForgeBackup.compare(manifest, tmp_path / "elsewhere" / "git" / "repositories"), (
+        "a set without its repositories passed the restore check"
+    )
