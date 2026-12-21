@@ -44,14 +44,28 @@
       submit.disabled = true;
       try {
         const token = await fetch("/auth/csrf", { credentials: "same-origin" });
-        if (token.ok) {
-          const { csrf } = await token.json();
-          await fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-ragon-csrf": csrf } });
+        if (token.status === 401) {
+          // No session to end: the sign-in page is the right place.
+          window.location.replace("/auth/signin");
+          return;
         }
+        if (!token.ok) {
+          say("Could not sign out. Try again.");
+          submit.disabled = false;
+          return;
+        }
+        const { csrf } = await token.json();
+        const answer = await fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-ragon-csrf": csrf } });
+        if (answer.ok) {
+          window.location.replace("/auth/signin");
+          return;
+        }
+        // A refused sign-out leaves the session alive: keep the page and say so.
+        say(answer.status === 429 ? "Too many attempts. Try again later." : "Could not sign out. Try again.");
       } catch (error) {
-        // The session may already be over; the sign-in page is shown either way.
+        say("The node did not answer. Try again.");
       }
-      window.location.replace("/auth/signin");
+      submit.disabled = false;
     });
   }
 })();
