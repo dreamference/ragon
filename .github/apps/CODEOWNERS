@@ -1001,3 +1001,4 @@
 /tests/test_install_ps1_binary_checksum.py        @dreamference/quality
 /desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
 /desktop/electron/src/real-stub.test.ts         @dreamference/desktop
+/tests/test_ts_coverage.py                  @dreamference/quality
