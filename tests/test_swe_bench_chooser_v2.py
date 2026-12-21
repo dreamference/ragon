@@ -469,6 +469,31 @@ def test_the_fake_model_needs_no_server(v2, disk, docker):
     assert summary["server"] == "fake" and summary["per_task"]["acme__calc-2"]["kept_tests"] == 2
 
 
+def test_reproduction_tests_run_without_coreutils_timeout_or_python_alias(
+    v2, disk, docker, server, tmp_path, monkeypatch
+):
+    """Darwin hosts without `timeout`/`gtimeout` or `python` still compile, bound, and filter tests."""
+    minimal_bin = tmp_path / "minimal-bin"
+    minimal_bin.mkdir()
+    for tool in ("bash", "git", "base64", "tail", "mkdir", "echo"):
+        found = shutil.which(tool)
+        if found:
+            (minimal_bin / tool).symlink_to(found)
+    (minimal_bin / "python3").symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", str(minimal_bin))
+    monkeypatch.setattr(sys, "executable", str(minimal_bin / "python3"))
+
+    assert (
+        v2.run_test(
+            args(v2, disk, "--server", server["url"], "--seed", "7", "--only", "acme__calc-1")
+        )
+        == 0
+    )
+    summary = json.loads((disk["out"] / "summary.json").read_text())
+    assert summary["per_task"]["acme__calc-1"]["stage"] == "reproduction tests"
+    assert summary["per_task"]["acme__calc-1"]["kept_tests"] == 2
+
+
 # --------------------------------------------------------------------------- the parts
 
 
