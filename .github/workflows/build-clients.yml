@@ -238,6 +238,20 @@ jobs:
             esac
           done
           echo "blocked, as it must be"
+      # Workspace-write sandbox enforcement on Linux (#288): writes outside the workspace and reads
+      # of protected paths are refused by the built ragon, and danger-full-access fails the check.
+      - name: Bubblewrap confines workspace writes and protected reads
+        if: runner.os == 'Linux'
+        run: |
+          command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export RAGON_SANDBOX_TEST="$RAGON_BIN/ragon"
+          test -x "$RAGON_SANDBOX_TEST"
+          python -c "import os, shlex; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B; src = os.path.join(C, 'src'); env = dict(B.fetch_rusty_v8(src), RAGON_EXPORT=os.path.join(src, 'codex-rs'), CARGO_TARGET_DIR=os.path.join(C, 'target'), CARGO_PROFILE_RELEASE_DEBUG='none', CARGO_PROFILE_RELEASE_STRIP='debuginfo'); print(''.join(f'export {k}={shlex.quote(str(v))}\n' for k, v in env.items()))" > "$RUNNER_TEMP/launcher-sandbox-env"
+          . "$RUNNER_TEMP/launcher-sandbox-env"
+          cd "$RAGON_EXPORT"
+          RAGON_RELEASE_GATE=1 cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
       # Apple's notary knows each binary from here on, so Gatekeeper accepts one that arrives with a
       # quarantine mark (downloaded by a browser). A bare binary cannot carry a stapled ticket; the
       # check is online. Notarising does not change the files.
