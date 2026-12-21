@@ -43,6 +43,7 @@ def run_page(
 ) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
+        "html": (PAGE / "account.html").read_text(),
         "answers": answers,
         "kind": kind,
         "click": click,

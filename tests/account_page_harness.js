@@ -14,8 +14,13 @@ process.stdin.on("end", async () => {
       addEventListener(n, f) { this.listeners[n] = f; }, setAttribute() {}, showModal() {} };
     return el;
   };
-  const byId = (id) => (els[id] ||= Object.assign(make(), { id }));
+  // Like a browser: only the ids the shipped account.html declares exist; any other lookup is null.
+  const declared = new Set(["ragon-i18n", ...[...input.html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1])]);
+  const byId = (id) => (declared.has(id) ? (els[id] ||= Object.assign(make(), { id })) : null);
   byId("ragon-i18n").textContent = "{}";
+  const select = /<select id="pair-kind">(.*?)<\/select>/s.exec(input.html);
+  const options = select ? [...select[1].matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]) : [];
+  if (!options.includes(input.kind)) throw new Error("account.html offers no pair-kind option " + input.kind);
   byId("pair-kind").value = input.kind;
   const sent = [];
   const document = { getElementById: byId, createElement: make, documentElement: { lang: "en" } };
