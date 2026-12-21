@@ -1643,4 +1643,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn the_writer_lock_is_exclusive_until_dropped_and_not_created_unless_asked() {
+        let dir = temp("writerlock");
+        let path = dir.join("lock");
+        assert!(WriterLock::try_acquire(&path, false).is_err(), "create=false must not make the file");
+        assert!(!path.exists());
+        let first = WriterLock::try_acquire(&path, true).unwrap();
+        assert!(WriterLock::try_acquire(&path, false).is_err(), "a second holder is refused while the first lives");
+        drop(first);
+        let again = WriterLock::try_acquire(&path, false).unwrap();
+        drop(again);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
