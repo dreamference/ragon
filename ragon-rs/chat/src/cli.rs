@@ -1927,6 +1927,39 @@ mod tests {
         assert!(after.get("discord", "80").is_none() && after.get("matrix", "@a:b").is_some());
         // Without accounts the legacy list is still what counts.
         assert_eq!(paired_ids(&dir, "telegram", false, vec!["7".to_string()]).unwrap(), vec!["7".to_string()]);
+}
+
+    fn the_hooks_host_is_read_from_name_then_host_and_only_when_it_is_a_dns_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        assert_eq!(hooks_host(home), None, "no settings file");
+        let folder = crate::hooks::folder(home);
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = |text: &str| std::fs::write(folder.join(crate::hooks::SETTINGS_FILE), text).unwrap();
+        settings(r#"{"host":"old.example.org"}"#);
+        assert_eq!(hooks_host(home).as_deref(), Some("old.example.org"));
+        settings(r#"{"name":"new.example.org","host":"old.example.org"}"#);
+        assert_eq!(hooks_host(home).as_deref(), Some("new.example.org"), "name wins over host");
+        for bad in [r#"{"name":"localhost"}"#, r#"{"name":"a..b"}"#, r#"{"name":42}"#, r#"{"enabled":true}"#, "not json"] {
+            settings(bad);
+            assert_eq!(hooks_host(home), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_matrix_node_home_is_the_web_folder_beside_the_data_folder() {
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(matrix_node_home(&words(&["serve"])), Ok(None));
+        assert_eq!(matrix_node_home(&words(&["telegram", "users"])), Ok(None));
+        assert_eq!(
+            matrix_node_home(&words(&["serve", "--matrix-sidecar", "6168", "/n/data", "100.64.0.9"])),
+            Ok(Some(PathBuf::from("/n/web")))
+        );
+        assert_eq!(
+            matrix_node_home(&words(&["serve", "--matrix-node", "bridge", "6168", "/n/data", "/n/state"])),
+            Ok(Some(PathBuf::from("/n/web")))
+        );
+        assert!(matrix_node_home(&words(&["serve", "--matrix-node", "bogus"])).is_err(), "a malformed node line is refused");
     }
 
     #[test]
