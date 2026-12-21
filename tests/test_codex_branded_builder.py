@@ -454,10 +454,11 @@ def test_the_patches_stay_small():
     # Raised to 129,700 for row A68 (0014 sets no-new-privileges in main() before Codex builds its
     # runtime, RQ-9.2; 224 bytes); 129,461 after.
     # A24-F1 explicitly adds 832 bytes to 0042 for the sign-in issuer and verified node id.
+    # Tracker #310 adds another 579 bytes to 0042 for the optional replacement password.
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
-    assert sign_in_growth <= 832
+    assert sign_in_growth <= 1_411
     assert sum(sizes.values()) - sign_in_growth < 129_700
 
 
