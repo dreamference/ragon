@@ -89,7 +89,7 @@ def test_enable_against_a_busy_permission_needs_a_verified_live_responder(tmp_pa
     "text",
     [
         "enabled = true\nname = ",
-        'enabled = true\nname = 7\n',
+        "enabled = true\nname = 7\n",
         'enabled = true\nname = "Bad Name"\n',
         'enabled = true\nname = "10.0.0.1"\n',
         f'enabled = true\nname = "{NAME}"\nstaging = "yes"\n',
