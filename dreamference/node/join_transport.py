@@ -1,6 +1,22 @@
-"""What the new box does with the primary once a join code is accepted (row A11)."""
+"""Wire paths for pairing requests and the legacy join transport (row A11)."""
 
-from typing import Any, Protocol
+import secrets
+from typing import Any, Final, Protocol
+
+PAIRING_REQUESTS_PATH: Final[str] = "/ragon/v1/nodes/pairing/requests"
+PAIRING_STATUS_PATH: Final[str] = "/ragon/v1/nodes/pairing/status"
+PAIRING_APPROVE_PATH: Final[str] = "/ragon/v1/nodes/pairing/approve"
+
+CODE_GROUPS: Final[int] = 4
+GROUP_LEN: Final[int] = 4
+ALPHABET: Final[str] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O/1/I/L
+
+
+def comparison_code() -> str:
+    """Generates a display code using the existing human-readable alphabet."""
+    return "-".join(
+        "".join(secrets.choice(ALPHABET) for _ in range(GROUP_LEN)) for _ in range(CODE_GROUPS)
+    )
 
 
 class JoinTransport(Protocol):

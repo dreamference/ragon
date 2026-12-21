@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, TypeVar
 
-from dreamference.node.join_transport import JoinTransport
+from dreamference.node.join_transport import JoinTransport, comparison_code
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID
 
@@ -42,9 +42,6 @@ T = TypeVar("T")
 MAX_TTL_S: Final[int] = 3600
 DEFAULT_TTL_S: Final[int] = 600
 MAX_FAILURES: Final[int] = 5
-CODE_GROUPS: Final[int] = 4
-GROUP_LEN: Final[int] = 4
-ALPHABET: Final[str] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O/1/I/L
 PAYLOAD_PREFIX: Final[str] = "ragon-join:"
 SEPARATOR: Final[str] = "#"
 PAIRING_TTL_S: Final[int] = 600
@@ -160,7 +157,7 @@ class JoinCode:
         """
         if not 0 < ttl_s <= MAX_TTL_S:
             raise cls._error("mint", TEXT["join.ttl"])
-        raw = "".join(secrets.choice(ALPHABET) for _ in range(CODE_GROUPS * GROUP_LEN))
+        code = comparison_code()
         salt = secrets.token_hex(8)
         current = now()
         with cls._locked():
@@ -171,14 +168,13 @@ class JoinCode:
             data["codes"].append(
                 {
                     "salt": salt,
-                    "hash": cls._digest(salt, raw),
+                    "hash": cls._digest(salt, code),
                     "expires": current + ttl_s,
                     "model": model,
                 }
             )
             cls._save(data)
-        shown = "-".join(raw[i : i + GROUP_LEN] for i in range(0, len(raw), GROUP_LEN))
-        return {"code": shown, "expires": current + ttl_s, "model": model}
+        return {"code": code, "expires": current + ttl_s, "model": model}
 
     @classmethod
     def payload(cls, code: str, address: str, node_id: str = "") -> str:

@@ -140,6 +140,16 @@ CREATE TABLE IF NOT EXISTS forgejo_clients (
     client_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, secret_hash TEXT NOT NULL,
     redirect_uris TEXT NOT NULL, updated REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pairing_requests (
+    id TEXT PRIMARY KEY, receipt_hash TEXT UNIQUE, node_id TEXT NOT NULL,
+    public_key TEXT NOT NULL, code TEXT, expires REAL NOT NULL,
+    approved_at REAL, admin_id TEXT, admin_name TEXT, used_at REAL
+);
+CREATE INDEX IF NOT EXISTS pairing_requests_pending ON pairing_requests(expires)
+    WHERE approved_at IS NULL;
+CREATE INDEX IF NOT EXISTS pairing_requests_active_node ON pairing_requests(node_id, expires)
+    WHERE used_at IS NULL;
+CREATE TABLE IF NOT EXISTS pairing_overflow (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));
 """
 
 REGULAR_KEY_METADATA: Final[str] = (
