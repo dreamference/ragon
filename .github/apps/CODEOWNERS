@@ -531,6 +531,7 @@
 /ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/image-search/                          @dreamference/web
 /ragon-rs/image-search/tests/store_restart_gaps.rs @dreamference/web
+/ragon-rs/image-search/tests/store_gc_gaps.rs @dreamference/web
 /ragon-rs/supervisor/sidecars/bridge-signal.json  @dreamference/messengers
 /ragon-rs/supervisor/sidecars/bridge-telegram.json @dreamference/messengers
 /ragon-rs/supervisor/sidecars/web.json            @dreamference/web
