@@ -138,6 +138,7 @@
 /ragon-rs/automations-runner/src/browser_report.rs @dreamference/agent
 /contracts/ragon-rs-automations/v1/browser-denial-result.json @dreamference/agent
 /scripts/qa/post_build_airgapped_sandbox_network.sh @dreamference/quality
+/scripts/qa/post_build_sandbox_host_sockets.sh   @dreamference/quality
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
