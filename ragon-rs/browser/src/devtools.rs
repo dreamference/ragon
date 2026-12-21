@@ -929,12 +929,6 @@ mod tests {
         (pipe, browser_read, browser_write)
     }
 
-    fn reply(browser_write: &mut PipeWriter, message: Value) {
-        let mut frame = serde_json::to_vec(&message).unwrap();
-        frame.push(0);
-        browser_write.write_all(&frame).unwrap();
-    }
-
     fn written_methods(pipe: DevToolsPipe, mut browser_read: PipeReader) -> Vec<String> {
         use std::io::Read;
         drop(pipe);
