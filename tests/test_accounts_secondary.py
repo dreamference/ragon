@@ -71,6 +71,14 @@ def test_routes_are_forwarded(secondary, primary, route):
     assert primary.calls[-1][1] == route and primary.calls[-1][3] == b"x"
 
 
+def test_node_messenger_forwards_binding_and_request(secondary, primary):
+    route = "/ragon/v1/nodes/pairing/messenger"
+    fields = b'{"kind":"telegram","identity":"701","id":"fixture-pending"}'
+    status, _, reply = secondary.handle("POST", route, BEARER, fields)
+    assert primary.calls == [("POST", route, BEARER, fields)]
+    assert (status, reply) == (200, {"ok": route.lstrip("/")})
+
+
 def test_a_secondary_never_mints_a_key_but_lists_and_revokes_on_the_primary(secondary, primary):
     """As `ragon-admin node user key` refuses on a pinned node."""
     for path in (
