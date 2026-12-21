@@ -224,6 +224,13 @@ fn first_launch_never_reads_the_codex_signin() {
 /// descriptor (what `find` and a directory walk do), and stay quiet on an unrelated read.
 #[test]
 fn the_auth_read_detector_catches_real_reads() {
+    // A proof-invocation test (it needs strace, ptrace, cat and find): the ordinary
+    // `cargo test -p ragon-launcher` run skips it; scripts/qa/post_build_no_codex_signin.sh sets
+    // RAGON_REQUIRE_BUILT and so requires it.
+    if std::env::var_os("RAGON_REQUIRE_BUILT").is_none() {
+        eprintln!("skipped: detector control runs under RAGON_REQUIRE_BUILT (scripts/qa/post_build_no_codex_signin.sh)");
+        return;
+    }
     assert!(strace_works(), "strace is required (install it)");
     let dir = std::env::temp_dir().join(format!("ragon-no-codex-signin-control-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

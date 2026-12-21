@@ -36,6 +36,10 @@ on:
         description: "Runner for the Linux desktop build"
         type: string
         default: ubuntu-24.04-arm
+      check_no_codex_signin:
+        description: "After the Linux ragon build, run scripts/qa/post_build_no_codex_signin.sh on the built binary (tracker a-airgap-05); off by default, so the release pipeline is unchanged"
+        type: boolean
+        default: false
       build_ragon:
         description: "Build the ragon binaries that `ragon update` installs"
         type: boolean
@@ -397,6 +401,16 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard
+      # Off unless the caller sets check_no_codex_signin: the built ragon, run under strace against a
+      # loopback gate, must never read ~/.codex/auth.json and must send no usage analytics. The
+      # script fails (never skips) without the binary, strace or rustc.
+      - name: Check plain ragon ignores the upstream sign-in
+        if: ${{ inputs.check_no_codex_signin }}
+        run: |
+          command -v strace >/dev/null || sudo apt-get install -y strace
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          bash scripts/qa/post_build_no_codex_signin.sh "$bin/ragon"
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
