@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Any, Final
 
@@ -205,9 +206,14 @@ class AccountsPluginGit:
             executables: list[Path] = []
             for name in sorted(plugins):
                 entry = plugins[name]
-                executables.extend(
-                    self._unpack_bundle_into(entry["bundle"], worktree / "plugins" / name)
-                )
+                try:
+                    executables.extend(
+                        self._unpack_bundle_into(entry["bundle"], worktree / "plugins" / name)
+                    )
+                except (OSError, EOFError, zlib.error, tarfile.TarError, ValueError):
+                    # One unusable bundle is left out; it must not take the whole mirror down.
+                    shutil.rmtree(worktree / "plugins" / name, ignore_errors=True)
+                    continue
                 mp_entries.append(
                     {
                         "name": name,

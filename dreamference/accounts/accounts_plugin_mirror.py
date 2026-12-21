@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import time
 import urllib.parse
+import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -267,7 +268,7 @@ class AccountsPluginMirror:
                 if len(raw) > MAX_MEMBER_BYTES:
                     continue
                 meta = cls._inspect_bundle_manifest(stem, raw)
-            except (OSError, tarfile.TarError, ValueError):
+            except (OSError, EOFError, zlib.error, tarfile.TarError, ValueError):
                 continue
             if meta is not None:
                 local[stem] = {**meta, "bundle": raw, "sha256": cls._sha256(raw)}
