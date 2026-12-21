@@ -3082,7 +3082,13 @@ class DreamferenceCLIController:
             "setup",
             help="Measure the link, fetch this box's half of the model, switch to text-only",
         )
-        advisor_setup_parser.add_argument("--half", type=int, choices=(0, 1), required=True)
+        advisor_setup_parser.add_argument(
+            "--half",
+            type=int,
+            choices=(0, 1),
+            required=True,
+            help="Which half of the model this box fetches (0 or 1)",
+        )
         advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
         advisor_setup_parser.add_argument(
             "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
@@ -3097,7 +3103,9 @@ class DreamferenceCLIController:
         advisor_text_parser = advisor_subparsers.add_parser(
             "text-only", help="Switch this box to text-only (on) or back to the desktop (off)"
         )
-        advisor_text_parser.add_argument("state", choices=("on", "off"))
+        advisor_text_parser.add_argument(
+            "state", choices=("on", "off"), help="on for text-only, off to return to the desktop"
+        )
 
         # Command: ragon-admin google (the service behind Gmail, Drive and Calendar in /apps)
         google_parser = subparsers.add_parser(
@@ -3383,7 +3391,9 @@ class DreamferenceCLIController:
             ("deny", "Bar an account from the internet sign-in (PW-6); it stays valid on the LAN"),
             ("allow", "Lift an account's internet bar"),
         ):
-            web_public_subparsers.add_parser(bar, help=said).add_argument("user")
+            web_public_subparsers.add_parser(bar, help=said).add_argument(
+                "user", help="The account name"
+            )
         cloud_parser = cls._add_cloud_parser(subparsers)
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
