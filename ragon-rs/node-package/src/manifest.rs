@@ -93,7 +93,7 @@ pub fn kind_of(path: &str) -> Option<Kind> {
 }
 
 /// A name Windows treats as a device whatever its extension (`nul.txt`, `COM1`, `conout$`).
-fn windows_device(part: &str) -> bool {
+pub fn windows_device(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     matches!(stem.as_str(), "NUL" | "CON" | "PRN" | "AUX" | "CONOUT$" | "CONIN$")
         || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit())

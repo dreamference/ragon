@@ -196,7 +196,7 @@ pub fn relative_parts(relative: &str) -> Result<Vec<String>, Refusal> {
             || *part == ".."
             || part.eq_ignore_ascii_case(".git")
             || part.ends_with(['.', ' '])
-            || RESERVED.contains(&part.split('.').next().unwrap_or("").trim_end_matches(' ').to_lowercase().as_str())
+            || ragon_node_package::manifest::windows_device(part)
             || part.chars().any(|c| c.is_control() || c == '\\' || c == ':')
             || part.len() > 255
         {
@@ -310,7 +310,7 @@ mod tests {
     fn a_relative_path_never_leaves_the_project() {
         assert_eq!(relative_parts("src/main.rs").unwrap(), vec!["src", "main.rs"]);
         assert!(relative_parts(".gitignore").is_ok());
-        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", "./a", "a\\b", "C:x", ".git/config", "a/.GIT/x", "a\u{0}b", ".git.", "a/.git /x", "nul.txt", "CON", "a/aux", "com1.log", "x.", "x "] {
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", "./a", "a\\b", "C:x", ".git/config", "a/.GIT/x", "a\u{0}b", ".git.", "a/.git /x", "nul.txt", "conin$", "CONOUT$.txt", "CON", "a/aux", "com1.log", "x.", "x "] {
             assert!(relative_parts(bad).is_err(), "{bad:?}");
         }
         assert!(relative_parts(&vec!["d"; MAX_DEPTH + 1].join("/")).is_err());
