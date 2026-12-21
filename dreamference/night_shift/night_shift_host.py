@@ -62,6 +62,7 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "threads",
         "prompt",
         "update",
+        "ide",
         "app",
         "apps",
         "browser",
