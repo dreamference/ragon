@@ -158,7 +158,11 @@ def test_fit_builder_and_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert len(languages) == 20
 
     table = json.loads(FIT_TABLE.read_text(encoding="utf-8"))
-    rows = table["rows"]
+    rows = [  # a machine with no recorded figure is not shown
+        r
+        for r in table["rows"]
+        if r["tier"] == "client" or any(k in r for k in ("read_tps", "write_tps", "conversations"))
+    ]
     assert rows
 
     builder.build_front(tmp_path)

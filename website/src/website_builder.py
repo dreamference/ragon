@@ -618,6 +618,10 @@ class WebsiteBuilder:
         na_html = f'<span class="fit-na">{html.escape(strings["fc.not_measured"])}</span>'
         rows_html: list[str] = []
         for row in table["rows"]:
+            if row["tier"] != "client" and not any(
+                key in row for key in ("read_tps", "write_tps", "conversations")
+            ):
+                continue  # a machine with no recorded figure is left out, never shown as "not measured yet"
             family_id = str(row["family"])
             family_label = FIT_FAMILY_NAMES.get(family_id, family_id)
             os_label = cls._fit_os_label(row, families, strings)
