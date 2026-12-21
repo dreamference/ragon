@@ -224,6 +224,7 @@ def test_verify_extracted_tree(tmp_path):
     assert Installer._verify_extracted_tree(staging, "missing") is False
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this platform")
 def test_verify_extracted_tree_refuses_special_file(tmp_path):
     import os
 

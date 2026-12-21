@@ -202,6 +202,7 @@ def test_an_oversized_saved_account_is_refused_without_replacing_it(store):
         store.account_key(staging=True)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX mode bits")
 def test_the_internet_bar_list_round_trips_under_the_sign_in_key(store: PublicWebStore) -> None:
     """Row 74 security review (PW-6): `deny` writes the list the node's sign-in reads."""
     import json
