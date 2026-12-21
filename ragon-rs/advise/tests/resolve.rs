@@ -117,3 +117,86 @@ fn ad1_f7_the_registered_binary_is_one_quoted_word() {
     assert_eq!(shell_word("a'b"), "'a'\\''b'");
     assert_eq!(shell_word("/usr/bin/ragon"), "/usr/bin/ragon");
 }
+
+#[test]
+fn the_level_setting_ignores_case_and_edge_space_and_anything_else_is_auto() {
+    use ragon_advise::Level;
+    assert_eq!(parse_level(Some("  OFF ")), Level::Off);
+    assert_eq!(parse_level(Some("Verdict")), Level::Verdict);
+    for other in [Some("auto"), Some(""), Some("always"), Some("of f"), None] {
+        assert_eq!(parse_level(other), Level::Auto, "{other:?}");
+    }
+    for level in [Level::Off, Level::Verdict, Level::Auto] {
+        assert_eq!(parse_level(Some(level_name(level))), level);
+    }
+}
+
+#[test]
+fn status_names_each_level_and_an_unpaired_suggestion_only_without_a_node() {
+    use ragon_advise::Level;
+    let (resolved, _) = run(Some("adv-a"), None, &[peer("adv-a", true)], &[]);
+    let resolved = resolved.unwrap();
+    let verdict = status(Some(&resolved), Level::Verdict);
+    assert!(verdict.contains("no stuck consults"), "{verdict}");
+    let off = status(Some(&resolved), Level::Off);
+    assert!(off.contains("advisor.level is off") && off.contains("level: off"), "{off}");
+    // A suggestion is shown only when nothing resolved; with a node it is not mentioned.
+    let browsed = peer("lan-box", true);
+    let with_node = status_with(Some(&resolved), Level::Auto, Some(&browsed));
+    assert!(!with_node.contains("lan-box"), "{with_node}");
+    let none = status_with(None, Level::Auto, Some(&browsed));
+    assert!(none.contains("advisor node: none") && none.contains("moot"), "{none}");
+    assert!(none.contains("lan-box advertises an advisor but is not paired"), "{none}");
+    assert!(!status_with(None, Level::Off, None).contains("lan-box"));
+}
+
+#[test]
+fn the_hook_timeout_becomes_whole_minutes_in_the_status_message_with_a_floor_of_one() {
+    use ragon_advise::Level;
+    let (resolved, _) = run(Some("adv-a"), None, &[peer("adv-a", true)], &[]);
+    let resolved = resolved.unwrap();
+    for (secs, minutes) in [(0u64, 1u64), (30, 1), (31, 1), (90, 1), (91, 2), (1230, 20)] {
+        let entries = hook_registration(Some(&resolved), Level::Auto, "/bin/ragon", secs);
+        assert_eq!(entries.len(), 2, "{secs}");
+        assert_eq!(entries[0]["event"], "PostToolUse");
+        assert_eq!(entries[1]["event"], "Stop");
+        assert_eq!(entries[1]["command"], "/bin/ragon advise --hook Stop");
+        assert_eq!(entries[0]["timeout_sec"], secs);
+        assert_eq!(entries[0]["statusMessage"], status_message("adv-a", minutes), "{secs}");
+    }
+    assert_eq!(status_message("adv-a", 3), "Advisor on adv-a is reviewing (up to 3 min)");
+}
+
+#[test]
+fn a_session_name_cannot_leave_the_folder_and_the_log_keeps_one_clipped_line() {
+    use ragon_advise::store::{Store, iso};
+    let dir = std::env::temp_dir().join(format!("ragon-advise-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::new(&dir);
+    // Path characters are dropped; a name with nothing usable falls back to "session".
+    store.log("../../etc/passwd", "stuck", "skipped", &format!("a\nb{}", "x".repeat(900)));
+    store.log("///", "verdict", "ok", "r");
+    let named = std::fs::read_to_string(dir.join("etcpasswd.log")).unwrap();
+    assert_eq!(named.lines().count(), 1, "{named}");
+    assert!(named.contains(" stuck skipped a bxx"), "{named}");
+    let reason = named.trim_end().splitn(4, ' ').nth(3).unwrap();
+    assert_eq!(reason.chars().count(), 500);
+    assert!(std::fs::read_to_string(dir.join("session.log")).unwrap().trim_end().ends_with(" verdict ok r"));
+    assert!(!dir.parent().unwrap().join("etc").exists());
+    // The call record is one JSON line each, with no content, and the retry has its own event.
+    store.record_call("s-1", "stuck", 2, "advice", 1234);
+    store.record_retry("s-1", "stuck", true);
+    let calls: Vec<serde_json::Value> =
+        std::fs::read_to_string(dir.join("calls.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((calls[0]["round"].as_u64(), calls[0]["ms"].as_u64(), calls[0]["session"].as_str()), (Some(2), Some(1234), Some("s-1")));
+    assert!(calls[0]["retry_passed"].is_null());
+    assert_eq!((calls[1]["event"].as_str(), calls[1]["retry_passed"].as_bool()), (Some("retry"), Some(true)));
+    // A session name is cut at 80 characters.
+    let long = "a".repeat(120);
+    store.save(&long, &Default::default());
+    assert!(dir.join(format!("{}.state.json", "a".repeat(80))).exists());
+    assert!(store.load(&long).is_some());
+    assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
+    assert_eq!(iso(4_107_542_399), "2100-02-28T23:59:59Z");
+    let _ = std::fs::remove_dir_all(&dir);
+}
