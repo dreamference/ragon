@@ -530,7 +530,9 @@ if (-not $ragon -or -not (Test-Path $ragon)) { [Console]::Error.WriteLine('ragon
 $home2 = Join-Path $root 'h'
 """
 
-WIN_SERVE_PS: Final[str] = WIN_PRELUDE_PS + r"""
+WIN_SERVE_PS: Final[str] = (
+    WIN_PRELUDE_PS
+    + r"""
 if (Test-Path $root) { Remove-Item -Recurse -Force $root }
 $codex = Join-Path $home2 '.ragon'
 $cfg = Join-Path $home2 '.config\dreamference'
@@ -565,8 +567,11 @@ while (-not (Test-Path $stop) -and (Get-Date) -lt $deadline -and -not $p.HasExit
 if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F | Out-Null }
 Write-Output 'STOPPED'
 """
+)
 
-WIN_WEBCMD_PS: Final[str] = WIN_PRELUDE_PS + r"""
+WIN_WEBCMD_PS: Final[str] = (
+    WIN_PRELUDE_PS
+    + r"""
 $env:HOME = $home2; $env:USERPROFILE = $home2; $env:CODEX_HOME = (Join-Path $home2 '.ragon')
 if ('__MODE__' -eq 'pair') {
   $out = (& $ragon web pair 2>&1 | Out-String)
@@ -587,6 +592,7 @@ if ('__MODE__' -eq 'pair') {
   Write-Output (@{ removed = -not (Test-Path $root) } | ConvertTo-Json -Compress)
 }
 """
+)
 
 
 def win_script(template: str, run_name: str, ragon_bin: str, **extra: str) -> str:
@@ -604,15 +610,22 @@ def win_ssh_argv(host: str, script: str, forward_accounts: bool = False) -> list
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
     if forward_accounts:
-        argv += ["-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
-                 "-R", "127.0.0.1:18100:127.0.0.1:18100"]
+        argv += [
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-R",
+            "127.0.0.1:18100:127.0.0.1:18100",
+        ]
     return argv + [host, f"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}"]
 
 
 def win_run(host: str, script: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
     """Runs one PowerShell script on a Windows node."""
-    return subprocess.run(win_ssh_argv(host, script), capture_output=True, text=True,
-                          timeout=timeout, check=False)
+    return subprocess.run(
+        win_ssh_argv(host, script), capture_output=True, text=True, timeout=timeout, check=False
+    )
 
 
 def ssh_run(
@@ -705,6 +718,7 @@ def run_browser_engine(
 
     `node_call(mode)` runs the node-side `pair` / `revoke` step (default: the POSIX helper)."""
     if node_call is None:
+
         def node_call(mode: str) -> subprocess.CompletedProcess[str]:
             return ssh_run(
                 node_host,
@@ -969,26 +983,38 @@ def check_one_node_windows(
     account_created = False
 
     def node_call(mode: str) -> subprocess.CompletedProcess[str]:
-        return win_run(node_host, win_script(WIN_WEBCMD_PS, run_name, ragon_bin, MODE=mode), timeout=60)
+        return win_run(
+            node_host, win_script(WIN_WEBCMD_PS, run_name, ragon_bin, MODE=mode), timeout=60
+        )
 
     try:
         create_test_account(account_host, username, password)
         account_created = True
-        serve = win_script(WIN_SERVE_PS, run_name, ragon_bin, OPEN_PORT="$true" if open_port else "$false",
-                           PORTS=str(port) if port else "3140..3199")
+        serve = win_script(
+            WIN_SERVE_PS,
+            run_name,
+            ragon_bin,
+            OPEN_PORT="$true" if open_port else "$false",
+            PORTS=str(port) if port else "3140..3199",
+        )
         session = subprocess.Popen(
             win_ssh_argv(node_host, serve, forward_accounts=True),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
         assert session.stdout is not None and session.stderr is not None
         state: dict[str, Any] | None = None
         for line in session.stdout:
             if line.startswith("STATE "):
-                state = json.loads(line[len("STATE "):])
+                state = json.loads(line[len("STATE ") :])
                 break
         if state is None:
-            raise RuntimeError(f"could not start scratch ragon web on {node_label}: "
-                               f"{mask(session.stderr.read())[-400:]}")
+            raise RuntimeError(
+                f"could not start scratch ragon web on {node_label}: "
+                f"{mask(session.stderr.read())[-400:]}"
+            )
         reach = ssh_run(
             desktop,
             f"curl -s -o /dev/null -m 8 -w '%{{http_code}}' http://{state['lan_ip']}:{state['port']}/pair",
@@ -1001,16 +1027,29 @@ def check_one_node_windows(
             )
         for engine in engines:
             try:
-                results.append(run_browser_engine(
-                    desktop=desktop, node_host=node_host, run_dir=run_name, node_label=node_label,
-                    engine=engine, state=state, username=username, password=password,
-                    node_call=node_call,
-                ))
+                results.append(
+                    run_browser_engine(
+                        desktop=desktop,
+                        node_host=node_host,
+                        run_dir=run_name,
+                        node_label=node_label,
+                        engine=engine,
+                        state=state,
+                        username=username,
+                        password=password,
+                        node_call=node_call,
+                    )
+                )
             except Exception as exc:
-                results.append({
-                    "node": node_label, "engine": engine, "ok": False, "error": mask(str(exc)),
-                    "byName": {"ok": False, "detail": "skipped-or-failed"},
-                })
+                results.append(
+                    {
+                        "node": node_label,
+                        "engine": engine,
+                        "ok": False,
+                        "error": mask(str(exc)),
+                        "byName": {"ok": False, "detail": "skipped-or-failed"},
+                    }
+                )
     finally:
         if session is not None:
             node_call("stop")
@@ -1204,16 +1243,18 @@ def main(argv: list[str] | None = None) -> int:
     for label, host in nodes:
         try:
             if label in args.windows_node:
-                all_results.extend(check_one_node_windows(
-                    desktop=args.desktop,
-                    node_label=label,
-                    node_host=host,
-                    account_host=args.account_host,
-                    engines=engines,
-                    ragon_bin=args.ragon_bin,
-                    open_port=args.windows_open_port,
-                    port=args.windows_port,
-                ))
+                all_results.extend(
+                    check_one_node_windows(
+                        desktop=args.desktop,
+                        node_label=label,
+                        node_host=host,
+                        account_host=args.account_host,
+                        engines=engines,
+                        ragon_bin=args.ragon_bin,
+                        open_port=args.windows_open_port,
+                        port=args.windows_port,
+                    )
+                )
                 continue
             node_res = check_one_node(
                 desktop=args.desktop,
