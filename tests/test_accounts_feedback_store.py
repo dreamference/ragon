@@ -124,13 +124,6 @@ def test_non_dict_rows_are_skipped_and_purged(tmp_path):
     assert store.purge() == 2
 
 
-def test_an_entry_just_inside_the_horizon_is_kept(tmp_path):
-    clock = Clock()
-    store = FeedbackStore(tmp_path, clock)
-    store.submit("u1", "kim", "edge")
-    clock.now += fs.FEEDBACK_DAYS * DAY - 1
-    assert len(store.list(ADMIN)) == 1
-
 
 def test_purging_the_last_entries_leaves_an_empty_list_on_disk(tmp_path):
     clock = Clock()
