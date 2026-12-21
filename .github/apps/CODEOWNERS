@@ -124,6 +124,7 @@
 /scripts/macos/                                 @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
 /scripts/draft_release_notes.py                 @dreamference/release
+/tests/test_draft_release_notes.py              @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
@@ -376,6 +377,7 @@
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /.github/workflows/release-dry-run.yml          @dreamference/release @dreamference/security
+/tests/test_release_dry_run.py                  @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
 /tests/test_egress_audit_auth.py                @dreamference/quality
 /dreamference/audit/auth_trace.py              @dreamference/security
