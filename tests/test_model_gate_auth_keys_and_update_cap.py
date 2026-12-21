@@ -82,7 +82,7 @@ def test_the_first_read_never_names_a_key_id(monkeypatch):
 
 
 def test_a_missing_issuer_means_the_accounts_service_has_no_keys(monkeypatch):
-    auth, fetcher = make(["k1"], monkeypatch, [5.0])
+    auth, _fetcher = make(["k1"], monkeypatch, [5.0])
 
     async def no_issuer(target, bearer=None):
         return (200, {"keys": []}) if "jwks" in target else (200, {})

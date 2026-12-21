@@ -188,9 +188,9 @@ mod tests {
     fn a_state_folder_with_a_space_keeps_the_known_hosts_file_one_path() {
         // ssh reads an unquoted value at a space as a second file, so the box's key is not found
         // and StrictHostKeyChecking=yes refuses every dial.
-        let dirs = RemoteDirs::unix(Path::new("/Users/Jo Smith"));
+        let dirs = RemoteDirs::unix(Path::new("/Users/user name"));
         let args = ssh_args(&dirs, "remote.example.org", false);
-        assert!(args.contains(&"UserKnownHostsFile=\"/Users/Jo Smith/.config/dreamference/remote/known_hosts\"".to_string()), "{args:?}");
+        assert!(args.contains(&"UserKnownHostsFile=\"/Users/user name/.config/dreamference/remote/known_hosts\"".to_string()), "{args:?}");
         let windows = RemoteDirs::windows(Path::new(r"D:\Node Data\Ragon"));
         let args = ssh_args(&windows, "remote.example.org", true);
         assert!(args.contains(&"UserKnownHostsFile=\"D:/Node Data/Ragon/netbird/known_hosts\"".to_string()), "{args:?}");

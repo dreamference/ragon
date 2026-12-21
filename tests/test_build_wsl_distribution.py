@@ -356,14 +356,12 @@ def test_regular_refuses_symlink_and_fifo(tmp_path):
     real.write_bytes(b"x")
     link = tmp_path / "link"
     link.symlink_to(real)
-    with pytest.raises(OSError):
-        with bwd._regular(link):
-            pass
+    with pytest.raises(OSError), bwd._regular(link):
+        pass
     fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
-    with pytest.raises(bwd.Refused):
-        with bwd._regular(fifo):
-            pass
+    with pytest.raises(bwd.Refused), bwd._regular(fifo):
+        pass
 
 
 def test_load_lock_guards(tmp_path):
@@ -380,7 +378,7 @@ def test_load_lock_guards(tmp_path):
 
 
 def test_check_images_requires_exact_roles_and_digest_pins():
-    good = {r: "reg/x" + DIG for r in bwd.ROLES}
+    good = dict.fromkeys(bwd.ROLES, "reg/x" + DIG)
     assert [n for n, _ in bwd.check_images({"images": good})] == sorted(bwd.ROLES)
     with pytest.raises(bwd.Refused):
         bwd.check_images({"images": {**good, "extra": "reg/x" + DIG}})
@@ -416,7 +414,7 @@ def test_stage_pins_detects_digest_mismatch_and_budget(tmp_path):
     good = {"file": "base.tar", "sha256": hashlib.sha256(data).hexdigest()}
     spec = {"base": good, "debs": [{"file": "a.deb", "sha256": "0" * 64}]}
     opener = lambda pin: io.BytesIO(data)  # noqa: E731
-    with pytest.raises(bwd.Refused, match="a.deb"):
+    with pytest.raises(bwd.Refused, match=r"a\.deb"):
         bwd._stage_pins(spec, tmp_path, opener)
     assert (tmp_path / "base.tar").read_bytes() == data
 
@@ -431,8 +429,8 @@ def test_stage_pins_refuses_to_overwrite_existing_file(tmp_path):
 
 def test_plain_base_sniffs_gzip_bz2_xz_and_plain(tmp_path):
     import bz2
-    import lzma
     import gzip
+    import lzma
 
     payload = b"tar-bytes" * 10
     for i, comp in enumerate((gzip.compress, bz2.compress, lzma.compress, lambda b: b)):
