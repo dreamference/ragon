@@ -430,7 +430,7 @@ pub async fn run_cli_with_browse_supervised(
                     2
                 }
             },
-            Some("off") => telegram_off(&dir, &secret_roots),
+            Some("off") => telegram_off(&dir, &secret_roots, dirs.accounts_mode_for(&environment)),
             _ => {
                 eprintln!("{USAGE}");
                 2
@@ -463,7 +463,7 @@ pub async fn run_cli_with_browse_supervised(
                     2
                 }
             },
-            Some("off") => discord_off(&dir).await,
+            Some("off") => discord_off(&dir, dirs.accounts_mode_for(&environment)).await,
             _ => {
                 eprintln!("{USAGE}");
                 2
@@ -1249,12 +1249,28 @@ fn telegram_remove(dir: &Path, secret_roots: &[PathBuf], which: &str, supervised
     }
 }
 
-fn telegram_off(dir: &Path, secret_roots: &[PathBuf]) -> i32 {
+/// Drops one kind's bindings for an `off`. Without accounts `bindings.json` plays no part, so an
+/// unreadable one only warns (the token is already gone and a re-run could never succeed); with
+/// accounts a failure is returned so the user runs `off` again.
+fn drop_bindings_for_off(dir: &Path, kind: &str, label: &str, accounts: bool) -> Result<(), ()> {
+    match crate::bindings::drop_kind(dir, kind) {
+        Ok(()) => Ok(()),
+        Err(err) if !accounts => {
+            eprintln!("⚠️  bindings.json could not be read ({err}); it is not used on this node, so {label} is off anyway.");
+            Ok(())
+        }
+        Err(err) => {
+            eprintln!("Could not drop the {label} bindings; run off again: {err}");
+            Err(())
+        }
+    }
+}
+
+fn telegram_off(dir: &Path, secret_roots: &[PathBuf], accounts: bool) -> i32 {
     TelegramConfig::remove_all(dir, secret_roots);
     store::withdraw_pairing_codes(dir);
     // A binding's key is held only in bindings.json: dropping it cuts every Telegram chat off at once.
-    if let Err(err) = crate::bindings::drop_kind(dir, "telegram") {
-        eprintln!("Could not drop the Telegram bindings; run off again: {err}");
+    if drop_bindings_for_off(dir, "telegram", "Telegram", accounts).is_err() {
         return 1;
     }
     println!(
@@ -1656,7 +1672,7 @@ fn discord_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
     }
 }
 
-async fn discord_off(dir: &Path) -> i32 {
+async fn discord_off(dir: &Path, accounts: bool) -> i32 {
     if let Some(config) = DiscordConfig::load(dir).filter(|config| discord::is_snowflake(&config.application_id)) {
         let api = discord::DiscordApi::new(discord::API_ROOT, &config.token);
         let path = format!("/applications/{}/commands", config.application_id);
@@ -1668,8 +1684,7 @@ async fn discord_off(dir: &Path) -> i32 {
     let _ = std::fs::remove_file(DiscordState::path(dir));
     let _ = std::fs::remove_file(store::GatewayStatus::path(dir));
     store::withdraw_discord_pairing_codes(dir);
-    if let Err(err) = crate::bindings::drop_kind(dir, "discord") {
-        eprintln!("Could not drop the Discord bindings; run off again: {err}");
+    if drop_bindings_for_off(dir, "discord", "Discord", accounts).is_err() {
         return 1;
     }
     println!(
@@ -1903,11 +1918,11 @@ mod tests {
         bind(&mut bindings, "telegram", "50");
         bind(&mut bindings, "discord", "80");
         bindings.save(&dir).unwrap();
-        assert_eq!(telegram_off(&dir, &roots), 0);
+        assert_eq!(telegram_off(&dir, &roots, false), 0);
         let after = crate::bindings::Bindings::load(&dir);
         assert!(after.get("telegram", "50").is_none() && after.get("discord", "80").is_some() && after.get("matrix", "@a:b").is_some());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        assert_eq!(runtime.block_on(discord_off(&dir)), 0);
+        assert_eq!(runtime.block_on(discord_off(&dir, false)), 0);
         let after = crate::bindings::Bindings::load(&dir);
         assert!(after.get("discord", "80").is_none() && after.get("matrix", "@a:b").is_some());
         // Without accounts the legacy list is still what counts.
@@ -2107,9 +2122,23 @@ approval_timeout_s = 81
         let _ = std::fs::remove_dir_all(&dir);
         TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
         let code = store::issue_pairing_code(&dir).unwrap();
-        assert_eq!(telegram_off(&dir, &[]), 0);
+        assert_eq!(telegram_off(&dir, &[], false), 0);
         assert!(TelegramConfig::load(&dir).is_none());
         assert!(!store::take_pairing_code(&dir, &code));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_without_accounts_ignores_a_corrupt_bindings_file_and_with_accounts_reports_it() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-tg-off-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
+        std::fs::write(dir.join("bindings.json"), "{ not json").unwrap();
+        assert_eq!(telegram_off(&dir, &[], true), 1, "with accounts the unreadable store is reported");
+        TelegramConfig::new("123:abc".to_string()).save(&dir).unwrap();
+        assert_eq!(telegram_off(&dir, &[], false), 0, "without accounts it is irrelevant");
+        assert_eq!(telegram_off(&dir, &[], false), 0, "and a re-run still succeeds");
+        assert!(TelegramConfig::load(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
