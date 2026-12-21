@@ -11,8 +11,11 @@ import base64
 import hashlib
 import io
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -64,13 +67,25 @@ def member(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "dreamference.node.node_admin_hop.NodeIdentity.read", classmethod(lambda cls: NODE)
     )
-    exe = tmp_path / "ragon-admin"
-    exe.write_text(
-        '#!/bin/sh\ncat > "$0.request"\nprintf \'%s\\n\' \'{"ok": true, "summary": "ran"}\'\n'
+    script = tmp_path / "admin_stub.py"
+    request = tmp_path / "admin.request"
+    script.write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        'Path(__file__).with_name("admin.request").write_text(sys.stdin.read(), encoding="utf-8")\n'
+        'print(\'{"ok": true, "summary": "ran"}\')\n',
+        encoding="utf-8",
     )
-    exe.chmod(0o755)
-    monkeypatch.setattr(NodeServe, "admin_executable", classmethod(lambda cls: str(exe)))
-    return exe
+    monkeypatch.setattr(NodeServe, "admin_executable", classmethod(lambda cls: str(script)))
+
+    def run_stub(argv, **kwargs):
+        assert argv == [str(script), "admin-exec"]
+        return subprocess.run([sys.executable, *argv], **kwargs)
+
+    monkeypatch.setattr(
+        "dreamference.node.node_admin_hop.subprocess", SimpleNamespace(run=run_stub)
+    )
+    return request
 
 
 def _envelope(vector: dict, nonce: str) -> str:
@@ -107,6 +122,6 @@ def test_a_member_runs_the_request_the_vector_hash_signs(vector, member, capsys)
     )
     answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert answer == {"ok": True, "summary": "ran"}, answer
-    sent = json.loads(Path(str(member) + ".request").read_text())
+    sent = json.loads(member.read_text(encoding="utf-8"))
     assert sent["action"] == vector["action"]
     assert sent["inputs"] == vector["inputs"]

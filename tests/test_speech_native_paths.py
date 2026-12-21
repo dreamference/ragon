@@ -4,6 +4,7 @@ import json
 import plistlib
 import socket
 import threading
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -116,12 +117,13 @@ def test_main_refuses_a_relative_model_dir_before_binding(monkeypatch, capsys):
     made.assert_not_called()
 
 
-def test_main_serves_on_the_given_port_closes_and_survives_ctrl_c(monkeypatch):
+def test_main_serves_on_the_given_port_closes_and_survives_ctrl_c(monkeypatch, tmp_path: Path):
+    model_dir = str(tmp_path / "models")
     server = Mock()
     server.serve_forever.side_effect = KeyboardInterrupt
     made = Mock(return_value=server)
     monkeypatch.setattr(speech_native, "make_server", made)
     monkeypatch.setattr(speech_native, "FasterWhisper", lambda model_dir: ("model", model_dir))
-    assert speech_native.main(["--port", "9123", "--model-dir", "/abs/models"]) == 0
-    made.assert_called_once_with(("model", "/abs/models"), port=9123)
+    assert speech_native.main(["--port", "9123", "--model-dir", model_dir]) == 0
+    made.assert_called_once_with(("model", model_dir), port=9123)
     server.server_close.assert_called_once_with()
