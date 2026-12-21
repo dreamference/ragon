@@ -20,6 +20,7 @@ pub mod alerts;
 pub mod ask;
 mod arrival;
 pub mod ask_actions;
+pub mod ask_pages;
 mod audit;
 pub mod emergency;
 pub mod hop;
@@ -1753,7 +1754,7 @@ async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, o
 /// confirms it with its own typed confirmation. Nothing runs here.
 async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
     let deadline = tokio::time::Instant::now() + ask::ANSWER_BUDGET;
-    let ask::Asked { node, page, focus: control, row, words } = match ask::question_of(bytes) {
+    let ask::Asked { node, page, focus: control, row, words, pending_review } = match ask::question_of(bytes) {
         Ok(fields) => fields,
         Err(refused) => return refused,
     };
@@ -1806,7 +1807,11 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),
     };
-    question.pending = server.admin.conversations.open_review(&session, &caller.user_id, now);
+    question.pending = match pending_review {
+        // Older pages omit the field. Current pages identify their open card; its parameters always come from the node.
+        None => server.admin.conversations.open_review(&session, &caller.user_id, now),
+        Some(id) => server.admin.conversations.review(&session, &caller.user_id, &id, now),
+    };
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
             ask::RowCheck::Found => question.row = Some(row),
@@ -1843,10 +1848,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             reply.body["review"] = review.wire();
         }
         // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
-        // A proposal the box dropped keeps no pair; like any new question it still ends the earlier review.
-        match kept {
-            Some(said) => server.admin.conversations.remember(&session, &question.words, &said, review),
-            None => server.admin.conversations.drop_review(&session),
+        if let Some(said) = kept {
+            server.admin.conversations.remember(&session, &question.words, &said, review);
         }
     }
     reply

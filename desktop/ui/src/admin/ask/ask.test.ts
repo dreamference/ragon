@@ -137,7 +137,7 @@ describe("Ask session limits (18.2)", () => {
     expect(turns.map(turn => turn.words)).toEqual([3, 4, 5, 6, 7, 8, 9, 10].map(i => `question ${i}`));
     expect(session.snapshot().notice).toEqual({ kind: "trimmed" });
     const lastHistory = ask.mock.calls.at(-1)![1];
-    expect(lastHistory.history.length).toBeLessThanOrEqual(8);
+    expect(lastHistory.history.map(pair => pair.words)).toEqual([6, 7, 8, 9].map(i => `question ${i}`));
 
     const big = new AskSession({ ask: async () => ({ kind: "answer", text: "x".repeat(4000) }) }, () => (now += 20_000));
     for (let i = 0; i < 8; i++) { big.send("y".repeat(2000), context); await big.idle(); }
@@ -214,6 +214,28 @@ describe("Ask session limits (18.2)", () => {
     session.send("Turn on the forge again.", { ...context, area: "forge" }); await session.idle();
     expect(session.snapshot().turns[3].proposal).toBe("discarded");
     expect(session.snapshot().turns[4].proposal).toBe("open");
+  });
+
+  it("keeps an older card actionable while only recent pairs accompany the next question", async () => {
+    const proposal = { action: "forge.on", node: "primary", inputs: {}, review: { id: "rv-forge", expiresAt: "2099-01-01T00:00:00Z" } };
+    const { port: answer, ask } = port(words => words === "prepare" ? { kind: "proposal", text: "Prepared", proposal } : { kind: "answer", text: words });
+    let now = 0;
+    const session = new AskSession(answer, () => (now += 20_000));
+    session.send("prepare", context);
+    await session.idle();
+    const card = session.snapshot().turns[0].id;
+    for (let i = 0; i < 14; i++) {
+      session.send(`question ${i}`, context);
+      await session.idle();
+    }
+    expect(session.openProposal(card)).toEqual(proposal);
+    const sent = ask.mock.calls.at(-1)![1];
+    expect(sent.pendingReview).toBe("rv-forge");
+    expect(sent.history.map(pair => pair.words)).toEqual([9, 10, 11, 12].map(i => `question ${i}`));
+    session.setProposal(card, "done");
+    session.send("do the same for the other node", context);
+    await session.idle();
+    expect(ask.mock.calls.at(-1)![1].pendingReview).toBe("none");
   });
 
   it("aborts the request in flight when the session ends and drops its late answer", async () => {
