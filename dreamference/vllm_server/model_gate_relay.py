@@ -436,9 +436,10 @@ class RelayHosts:
         cursors = query.get("cursor")
         if cursors:
             after = self.cursor_key(cursors[0])
-            start = sum(
-                1 for c in ordered if ((c.paired_at, c.client_id) <= after) == (order == "asc")
-            )
+            if order == "asc":
+                start = sum(1 for c in ordered if (c.paired_at, c.client_id) <= after)
+            else:
+                start = sum(1 for c in ordered if (c.paired_at, c.client_id) >= after)
         page = ordered[start : start + int(limit_text)]
         more = start + len(page) < len(ordered)
         items = [

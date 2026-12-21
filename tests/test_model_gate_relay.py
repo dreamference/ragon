@@ -319,7 +319,23 @@ def test_client_list_pages_in_both_orders(env):
     assert set(item) == {"client_id", *mgr.CLIENT_FIELDS, "last_seen_at"}
     _, desc = call(hosts, "GET", base + "?order=desc&limit=3", bearer="tok-ann")
     assert [i["client_id"] for i in desc["items"]] == ids[::-1][:3]
-    for bad in ("?limit=0", "?limit=x", "?order=up", "?cursor=nope"):
+    seen, cursor = [], None
+    while True:
+        query = "?order=desc&limit=2" + (f"&cursor={cursor}" if cursor else "")
+        _, page = call(hosts, "GET", base + query, bearer="tok-ann")
+        seen += [item["client_id"] for item in page["items"]]
+        cursor = page["cursor"]
+        if cursor is None:
+            break
+    assert seen == ids[::-1]
+    for bad in (
+        "?limit=0",
+        "?limit=x",
+        "?order=up",
+        "?cursor=nope",
+        "?cursor=nan|x",
+        "?cursor=inf|x",
+    ):
         assert call(hosts, "GET", base + bad, bearer="tok-ann")[0] == 400
 
 
