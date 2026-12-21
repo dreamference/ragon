@@ -427,7 +427,12 @@ class CloudTasks:
             "error": None,
             "secret": secret,  # handed to the node once, then dropped by `placed`
         }
-        self.save(state)
+        try:
+            self.save(state)
+        except OSError:
+            return 503, {
+                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+            }
         return HTTP_OK, {"task": {"id": identifier}, "id": identifier}
 
     @classmethod
@@ -672,7 +677,10 @@ class CloudTasks:
                 )
                 changed = True
         if changed:
-            self.save(state)
+            # A store that cannot be written must not fail the read that noticed the expiry; the
+            # next write that works keeps it.
+            with contextlib.suppress(OSError):
+                self.save(state)
 
     async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
         """Place a pending task on a node and hand that node the job; False leaves it failed.
