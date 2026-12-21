@@ -33,7 +33,7 @@ def test_runner_lock_leaves_the_first_byte_free_on_windows(tmp_path: Path, monke
     monkeypatch.setattr(queue_module, "NT", os.name)  # this host plays the Windows branch
     with NightShiftQueue.runner_lock(tmp_path, "a run") as held:
         assert held is True
-    assert (tmp_path / "runner.lock").read_bytes() == b"\na run\n"
+    assert (tmp_path / "runner.lock").read_bytes() == (os.linesep + "a run" + os.linesep).encode()
     assert NightShiftQueue._read_windows_locked_holder(tmp_path / "runner.lock") == "a run"
 
 
@@ -72,8 +72,8 @@ def test_cutover_journal_is_written_with_or_without_a_directory_fsync(
 ) -> None:
     unit_dir = tmp_path / "units"
     unit_dir.mkdir()
-    (unit_dir / "ragon-night.timer").write_text("[Timer]\n")
-    (unit_dir / "ragon-night.service").write_text("[Service]\n")
+    (unit_dir / "ragon-night.timer").write_bytes(b"[Timer]\n")
+    (unit_dir / "ragon-night.service").write_bytes(b"[Service]\n")
     monkeypatch.setattr(NightShiftMigrate, "_timer_state", classmethod(lambda cls: "enabled"))
     monkeypatch.setattr(NightShiftMigrate, "_timer_window", classmethod(lambda cls, d: "02:00"))
     if has_dir_flag and not hasattr(os, "O_DIRECTORY"):
