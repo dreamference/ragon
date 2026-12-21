@@ -21,6 +21,11 @@ except ImportError:  # pragma: no cover
 MAX_BYTES: Final[int] = 10 * 1024 * 1024
 KEEP_FILES: Final[int] = 5
 MAX_AGE_S: Final[int] = 14 * 24 * 3600
+DIAGNOSTICS_MAX_BYTES: Final[int] = 256 * 1024 * 1024
+TRACE_MAX_BYTES: Final[int] = 64 * 1024 * 1024
+# Provisional O-A2 limits pending the telemetry budget freeze.
+TELEMETRY_QUEUE_MAX_BYTES: Final[int] = 8 * 1024 * 1024
+TELEMETRY_RECORD_MAX_BYTES: Final[int] = 4 * 1024
 REOPEN_CHECK_S: Final[float] = 1.0
 WINDOWS_OS_NAME: Final[str] = "nt"
 WIN_APPEND_ACCESS: Final[int] = 0x00100004
