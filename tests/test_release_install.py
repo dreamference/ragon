@@ -9,6 +9,7 @@ test's own HOME. Nothing here runs sudo, docker, cargo or pip.
 import fnmatch
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -375,6 +376,7 @@ def run_install(
     uname_s="Linux",
     env_extra=None,
     terminal_input=None,
+    capture_terminal=False,
     piped=False,
     installer=None,
 ):
@@ -384,6 +386,7 @@ def run_install(
     whatever runs the tests (on a GB10 the real bus has the GB10's GPU on it), the
     stand-in root tools above, and no controlling terminal (its own session), unless
     `terminal_input` is given: then standard input is a pseudo-terminal that is fed that text.
+    Set capture_terminal to include prompts written directly to the PTY in stdout.
     """
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
@@ -446,12 +449,12 @@ def run_install(
 
     controller, terminal = pty.openpty()
     try:
-        # The test never reads the master. Echoed input can stall PTY teardown on macOS.
+        # Echoed input can stall PTY teardown on macOS.
         attrs = termios.tcgetattr(terminal)
         attrs[3] &= ~termios.ECHO
         termios.tcsetattr(terminal, termios.TCSANOW, attrs)
         os.write(controller, terminal_input.encode())
-        return subprocess.run(
+        result = subprocess.run(
             ["bash", str(KEYS["installer"]), *args],
             env=env,
             capture_output=True,
@@ -461,6 +464,11 @@ def run_install(
             check=False,
             start_new_session=True,
         )
+        if capture_terminal:
+            os.set_blocking(controller, False)
+            with io.FileIO(controller, closefd=False) as terminal_output:
+                result.stdout += (terminal_output.readall() or b"").decode()
+        return result
     finally:
         os.close(terminal)
         os.close(controller)

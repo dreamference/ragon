@@ -8,6 +8,8 @@ import hashlib
 import io
 import json
 import re
+import shlex
+import sys
 import tarfile
 from pathlib import Path
 
@@ -319,7 +321,7 @@ def test_dry_run_is_for_a_mac_node_only(tmp_path, release_server):
     assert result.returncode == 1 and "Nothing was installed." in result.stderr
 
 
-def installed(tmp_path, release_server, *args, release=None, **env):
+def installed(tmp_path, release_server, *args, release=None, terminal_input=None, **env):
     release = release if release is not None else mac_release()
     env = prepare(tmp_path, **env)
     return run_install(
@@ -332,6 +334,8 @@ def installed(tmp_path, release_server, *args, release=None, **env):
         uname_s="Darwin",
         uname_m="arm64",
         env_extra=env,
+        terminal_input=terminal_input,
+        capture_terminal=True,
     )
 
 
@@ -567,3 +571,161 @@ def test_an_enabled_firewall_is_named_and_left_alone(tmp_path, release_server):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "macOS's firewall is on; allow incoming connections for ragon-serve" in result.stdout
     assert (tmp_path / "firewall.log").read_text().split() == ["--getglobalstate"]
+
+
+@pytest.fixture
+def remote_login(tmp_path, monkeypatch):
+    """Record the service adapter's writes without invoking the host's systemsetup."""
+    state = tmp_path / "remote-login-state"
+    state.write_text("off\n")
+    calls = tmp_path / "remote-login-calls"
+    systemsetup = tmp_path / "record-systemsetup"
+    systemsetup.write_text(
+        """#!/bin/bash
+echo "$*" >> "$HOME/remote-login-calls"
+case "$*" in
+    '-setremotelogin on') next=on ;;
+    '-f -setremotelogin off') next=off ;;
+    *) exit 2 ;;
+esac
+[ "${FAKE_SSH_NO_CHANGE:-0}" = 1 ] || echo "$next" > "$HOME/remote-login-state"
+"""
+    )
+    systemsetup.chmod(0o755)
+    installer = tmp_path / "install.sh"
+    script = base.KEYS["installer"].read_text()
+    installer.write_text(script.replace("/usr/sbin/systemsetup", str(systemsetup)))
+    monkeypatch.setitem(base.KEYS, "installer", installer)
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", f'exec {shlex.quote(sys.executable)} "$@"')
+    monkeypatch.setitem(
+        MAC_TOOLS,
+        "launchctl",
+        """
+if [ "$*" = "print-disabled system" ]; then
+    case "$(cat "$HOME/remote-login-state")" in
+        on) echo '"com.openssh.sshd" => enabled' ;;
+        off) echo '"com.openssh.sshd" => disabled' ;;
+    esac
+fi
+""",
+    )
+    return state, calls
+
+
+def write_pairing_switch(home, value):
+    """Set the preview switch in the fixture user's configuration."""
+    config = home / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f"[features]\nnode_pairing_v2 = {value}\n")
+
+
+def undo_remote_login(home, release_server, answer):
+    """Run standalone undo against the same disposable Mac."""
+    return run_install(
+        home,
+        release_server(mac_release()),
+        "--role",
+        "node",
+        "--undo-remote-login",
+        terminal_input=answer,
+        capture_terminal=True,
+        uname_s="Darwin",
+        uname_m="arm64",
+        env_extra=prepare(home),
+    )
+
+
+def test_mac_remote_login_consent_and_undo(tmp_path, release_server, remote_login):
+    state, calls = remote_login
+    write_pairing_switch(tmp_path, "true")
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    access = result.stdout.index("macOS Remote Login (SSH) lets accounts allowed")
+    network = result.stdout.index("sign in over the network", access)
+    question = result.stdout.index("Enable Remote Login (SSH)? [y/N]")
+    assert access < network < question
+    assert "--undo-remote-login" in result.stdout
+    assert state.read_text() == "on\n"
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Enable Remote Login (SSH)?" not in result.stdout
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+
+    write_pairing_switch(tmp_path, "false")
+    result = undo_remote_login(tmp_path, release_server, "n\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "on\n"
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Remote Login (SSH) restored to off." in result.stdout
+    assert state.read_text() == "off\n"
+    assert calls.read_text().splitlines() == [
+        "-setremotelogin on",
+        "-f -setremotelogin off",
+    ]
+
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "no Remote Login (SSH) change to undo" in result.stdout
+    assert len(calls.read_text().splitlines()) == 2
+
+    write_pairing_switch(tmp_path, "true")
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Enable Remote Login (SSH)? [y/N]" in result.stdout
+    assert state.read_text() == "off\n"
+    assert len(calls.read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param((None, "off", "y\n", (), False), id="default-off"),
+        pytest.param(("false", "off", "y\n", (), False), id="explicit-off"),
+        pytest.param(('"true"', "off", "y\n", (), False), id="wrong-type"),
+        pytest.param(("true", "off", "n\n", (), True), id="decline"),
+        pytest.param(("true", "off", None, (), False), id="unattended"),
+        pytest.param(("true", "off", "y\n", ("--dry-run",), False), id="dry-run"),
+        pytest.param(("true", "unknown", "y\n", (), False), id="unknown"),
+        pytest.param(("true", "on", "y\n", (), False), id="already-on"),
+    ],
+)
+def test_mac_remote_login_preserves_state(tmp_path, release_server, remote_login, scenario):
+    switch, prior, answer, args, asked = scenario
+    state, calls = remote_login
+    if switch is not None:
+        write_pairing_switch(tmp_path, switch)
+    state.write_text(f"{prior}\n")
+    result = installed(tmp_path, release_server, "--no-model", *args, terminal_input=answer)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("Enable Remote Login (SSH)?" in result.stdout) == asked
+    assert state.read_text() == f"{prior}\n"
+    assert not calls.exists()
+
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "no Remote Login (SSH) change to undo" in result.stdout
+    assert not calls.exists()
+
+
+def test_mac_remote_login_detects_a_service_control_noop(tmp_path, release_server, remote_login):
+    state, calls = remote_login
+    write_pairing_switch(tmp_path, "true")
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        terminal_input="y\n",
+        FAKE_SSH_NO_CHANGE="1",
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Remote Login (SSH) could not be verified as enabled" in result.stdout
+    assert state.read_text() == "off\n"
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "no Remote Login (SSH) change to undo" in result.stdout
