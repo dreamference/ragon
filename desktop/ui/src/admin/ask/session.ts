@@ -6,6 +6,7 @@ export const limits = {
   questionBytes: 2048,
   answerBytes: 4096,
   historyPairs: 8,
+  contextPairs: 4,
   historyBytes: 32 * 1024,
   perMinute: 6,
   windowMs: 60_000,
@@ -196,6 +197,7 @@ export class AskSession {
   /** The bounded, plain-text history the answering path may read. */
   history(): AskPair[] {
     return this.turns.filter(turn => turn.reply && turn.reply.kind !== "failed")
+      .slice(-limits.contextPairs)
       .map(turn => ({ words: turn.words, reply: replyText(turn.reply as AskReply) }));
   }
 
@@ -235,12 +237,14 @@ export class AskSession {
     this.sent.push(now);
     const turn: Turn = { id: this.nextId++, words, area: context.area, node: context.node };
     const history = this.history();
+    const card = this.turns.find(item => item.proposal === "open");
+    const pendingReview = card?.reply?.kind === "proposal" ? card.reply.proposal.review?.id : undefined;
     this.turns.push(turn);
     this.notice = undefined;
     const controller = new AbortController();
     this.controller = controller;
     this.changed();
-    this.inflight = this.request(turn, words, { ...context, history }, controller);
+    this.inflight = this.request(turn, words, { ...context, history, pendingReview: pendingReview ?? "none" }, controller);
     return "sent";
   }
 
@@ -292,7 +296,8 @@ export class AskSession {
     const size = () => this.turns.reduce((sum, turn) =>
       sum + byteLength(turn.words) + byteLength(turn.reply && turn.reply.kind !== "failed" ? replyText(turn.reply) : ""), 0);
     while (this.turns.length > limits.historyPairs || (this.turns.length > 1 && size() > limits.historyBytes)) {
-      this.turns.shift();
+      const oldest = this.turns.findIndex(turn => turn.proposal !== "open");
+      this.turns.splice(oldest, 1);
       trimmed = true;
     }
     if (trimmed && !this.notice) this.notice = { kind: "trimmed" };
