@@ -1455,12 +1455,43 @@ fn asks_removal(words: &str) -> bool {
     !question && REMOVAL_VERBS.iter().any(|verb| lower.strip_prefix(verb).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
 }
 
-/// Whether that sentence also asks for the data to go: "wipe" or "erase", and nothing in it that keeps or spares it.
-fn asks_wipe(words: &str) -> bool {
+/// The request sentence in lower case with every fleet node's name and id blanked out, so a node called "Wipe"
+/// or "Keep" is a target and never an operation word.
+fn sentence_without_targets(question: &Question, sentence: &str) -> String {
+    let mut lower = sentence.to_lowercase();
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    for node in &question.fleet {
+        for label in [node.name.trim().to_lowercase(), node.id.trim().to_lowercase()] {
+            if label.is_empty() {
+                continue;
+            }
+            let hits: Vec<usize> = lower.match_indices(&label).map(|(at, _)| at)
+                .filter(|&at| edge(lower[..at].chars().next_back()) && edge(lower[at + label.len()..].chars().next())).collect();
+            for at in hits {
+                lower.replace_range(at..at + label.len(), &" ".repeat(label.len()));
+            }
+        }
+    }
+    lower
+}
+
+/// Whether that sentence also asks for the data to go: the verb is "wipe" or "erase", or the rest of the
+/// sentence (a target's name set aside) says so, and nothing in it keeps or spares the data.
+fn asks_wipe(question: &Question) -> bool {
+    let (sentence, _) = request_sentence(&question.words);
+    let lower = sentence.trim().to_lowercase();
+    let lower = lower.strip_prefix("please ").unwrap_or(&lower);
+    let verb = lower.split_whitespace().next().unwrap_or_default();
+    // The verb is the operation; whatever follows it is read with every node's name set aside.
+    let rest = sentence_without_targets(question, lower.strip_prefix(verb).unwrap_or(lower));
+    let spares = ["keep", "without", "don't", "dont", "do not", "never", " not ", "leave ", "preserve", "retain"].iter().any(|mark| rest.contains(mark));
+    !spares && (matches!(verb, "wipe" | "erase") || mentions(&rest, "wipe") || mentions(&rest, "erase"))
+}
+
+/// Whether the request sentence refers to the node in view itself ("this node", "here", "the current node").
+fn refers_to_current_node(words: &str) -> bool {
     let (sentence, _) = request_sentence(words);
-    let lower = sentence.to_lowercase();
-    let spares = ["keep", "without", "don't", "dont", "do not", "never", " not ", "leave ", "preserve", "retain"].iter().any(|mark| lower.contains(mark));
-    !spares && (mentions(sentence, "wipe") || mentions(sentence, "erase"))
+    ["this node", "this one", "this machine", "this box", "this device", "current node", "selected node", "here"].iter().any(|phrase| mentions(sentence, phrase))
 }
 
 /// The fact a citation names: `id@node` exactly, or a bare id for a node-wide fact or the node in view.
@@ -1642,11 +1673,13 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                         }
                     }
                     _ if unasked_node => clarify = WHICH_NODE.to_string(),
+                    // A name the fleet does not hold is no reference to the node in view.
+                    _ if in_view_only && !refers_to_current_node(&question.words) => clarify = WHICH_NODE.to_string(),
                     (Some(target), Some(object)) if named.is_empty() || named == [object] => {
                         // The node acted on goes by its name, as the page's form labels it and the confirmation
                         // types it; by its fleet id when no name tells it apart.
                         let mut inputs = inputs;
-                        if removal && inputs.get("wipe") == Some(&json!(true)) && !asks_wipe(&question.words) {
+                        if removal && inputs.get("wipe") == Some(&json!(true)) && !asks_wipe(question) {
                             inputs["wipe"] = json!(false);
                         }
                         if let Some(input) = input {
@@ -2360,6 +2393,29 @@ mod tests {
         let reply = r#"{"answer":"Review it.","propose":{"action":"node.remove","node":"node-1","inputs":{"name":"node-2","wipe":true}}}"#;
         let proposal = checked(reference(), &catalogue(), &q, reply).proposal.unwrap();
         assert_eq!(proposal.inputs["wipe"], json!(false));
+    }
+
+    // Review 1819 findings 2 and 3: a node's name is a target, never an operation word; an unknown name is no "this node".
+    #[test]
+    fn a_node_named_wipe_is_a_target_and_an_unknown_target_asks_back() {
+        let reply = |name: &str| format!(r#"{{"answer":"Review it.","propose":{{"action":"node.remove","node":"node-1","inputs":{{"name":"{name}","wipe":true}}}}}}"#);
+        for (words, wipe) in [("Remove Wipe.", Some(false)), ("Remove Wipe and wipe it.", Some(true)), ("Wipe Wipe.", Some(true)),
+                              ("Remove Wipe and keep its data.", Some(false))] {
+            let mut q = question("nodes", words);
+            q.node = "node-2".into();
+            q.fleet[1].name = "Wipe".into();
+            let got = checked(reference(), &catalogue(), &q, &reply("Wipe")).proposal.map(|proposal| proposal.inputs["wipe"] == json!(true));
+            assert_eq!(got, wipe, "{words}");
+        }
+        for words in ["Remove Charlie.", "Wipe Charlie."] {
+            let mut q = question("nodes", words);
+            q.node = "node-2".into();
+            let reply = checked(reference(), &catalogue(), &q, &reply("node-2"));
+            assert!(reply.proposal.is_none(), "{words}");
+        }
+        let mut q = question("nodes", "Remove this node.");
+        q.node = "node-2".into();
+        assert!(checked(reference(), &catalogue(), &q, &reply("node-2")).proposal.is_some());
     }
 
     #[test]
