@@ -83,9 +83,19 @@ def test_fetch_for_another_version_is_refused_before_any_download(tmp_path, monk
         raise AssertionError("gh must not be called")
 
     monkeypatch.setattr(stage, "gh_api", boom)
-    with pytest.raises(SystemExit, match="pins 0.9.10, not 0.9.11"):
+    with pytest.raises(SystemExit, match=r"pins 0\.9\.10, not 0\.9\.11"):
         stage.main(
-            ["--pin", str(pin), "fetch", "--version", "0.9.11", "--repo", "o/r", "--out", str(tmp_path / "o")]
+            [
+                "--pin",
+                str(pin),
+                "fetch",
+                "--version",
+                "0.9.11",
+                "--repo",
+                "o/r",
+                "--out",
+                str(tmp_path / "o"),
+            ]
         )
 
 
@@ -95,7 +105,9 @@ def test_fetch_prints_the_hashes_it_took(tmp_path, monkeypatch, capsys):
     body = (tmp_path / "src" / ASSET).read_bytes()
     release = {"draft": True, "name": pin["staged_release"], "assets": [{"name": ASSET, "id": 3}]}
     monkeypatch.setattr(
-        stage, "gh_api", lambda path, *h: json.dumps([release]).encode() if "releases?" in path else body
+        stage,
+        "gh_api",
+        lambda path, *h: json.dumps([release]).encode() if "releases?" in path else body,
     )
     out = tmp_path / "out"
     code = stage.main(
@@ -110,7 +122,11 @@ def test_fetch_prints_the_hashes_it_took(tmp_path, monkeypatch, capsys):
 
 def test_fetch_refuses_a_stage_without_the_pinned_asset(tmp_path, monkeypatch):
     pin = json.loads(_pin_file(tmp_path).read_text())
-    release = {"draft": True, "name": pin["staged_release"], "assets": [{"name": "other.tar.gz", "id": 1}]}
+    release = {
+        "draft": True,
+        "name": pin["staged_release"],
+        "assets": [{"name": "other.tar.gz", "id": 1}],
+    }
     monkeypatch.setattr(stage, "gh_api", lambda path, *h: json.dumps([release]).encode())
     with pytest.raises(SystemExit, match=f"has no asset {ASSET}"):
         stage.fetch(pin, "o/r", tmp_path / "out")

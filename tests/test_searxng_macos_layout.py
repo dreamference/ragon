@@ -61,7 +61,9 @@ def test_link_inside_bundle_is_fine(tmp_path: Path) -> None:
     assert Layout(tmp_path).check() == py
 
 
-@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root can execute anything")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root can execute anything"
+)
 def test_not_executable(tmp_path: Path) -> None:
     _bundle(tmp_path)
     (tmp_path / "python/bin/python3").chmod(0o644)

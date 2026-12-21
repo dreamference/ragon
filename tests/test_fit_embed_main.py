@@ -43,11 +43,16 @@ def test_main_returns_one_and_names_a_bad_release_on_stderr(tmp_path, monkeypatc
 def test_main_returns_one_for_a_table_that_is_not_json(tmp_path, capsys):
     bad = tmp_path / "table.json"
     bad.write_text("{not json", encoding="utf-8")
-    assert fit_embed.main(["--release", "9.9.9", "--table", str(bad), "--out", str(tmp_path / "o")]) == 1
+    assert (
+        fit_embed.main(["--release", "9.9.9", "--table", str(bad), "--out", str(tmp_path / "o")])
+        == 1
+    )
     assert capsys.readouterr().err.startswith("❌ ")
 
 
 def test_main_returns_one_for_a_missing_table(tmp_path, capsys):
     missing = tmp_path / "none.json"
-    assert fit_embed.main(["--release", "9.9.9", "--table", str(missing), "--out", str(tmp_path)]) == 1
+    assert (
+        fit_embed.main(["--release", "9.9.9", "--table", str(missing), "--out", str(tmp_path)]) == 1
+    )
     assert "does not exist" in capsys.readouterr().err
