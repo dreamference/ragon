@@ -3372,24 +3372,33 @@ def test_a_release_without_signed_fit_sh_refuses_node_install(tmp_path, release_
 
 # -- `ragon update` on a node, for real, in a throwaway container (test-gap TG95-2, #95) -------------
 #
-# The real `ragon` binary, built with the test release key (swap ragon-rs/release-signing.pub for
-# the public half of the key in RAGON_E2E_UPDATE_KEY before the Codex export build), runs `ragon
-# update` inside a container. api.github.com is mapped to a TLS server in the container (a throwaway
-# CA, passed as SSL_CERT_FILE) that serves a signed candidate; the old node's ragon-admin is a
-# stand-in that reports its version and, on `night migrate --from-update`, bumps it and writes the
-# canary a web server then serves. Nothing here touches the host. Opt in with:
-#   RAGON_E2E_UPDATE_BIN=<ragon built with the test key>  RAGON_E2E_UPDATE_KEY=<its private key>
+# Contract (docs/dev/node.md, "Updating a node"): `ragon update` replaces the launcher's binaries and
+# then asks the node's EXISTING ragon-admin for `night migrate --from-update`; the Python wheel is not
+# touched (a separate install/provision step moves it). So the scenario starts from a prior node
+# release (a venv with the real dreamference package, in RAGON_E2E_NODE_IMAGE), seeds real legacy
+# Night Shift state (a timer unit and a recurring template), runs the real signed `ragon update`, then
+# reads the package metadata (unchanged), the migrated state the real admin left, and a tool-call
+# canary the node's own ToolCallCanary sends to a stub /v1/responses server (the model server itself is
+# not run: #279 owns the clean-Spark model run). Nothing touches the host: `--network none`,
+# read-only mounts (tests/conftest.py allows exactly this argv).
+#
+# Opt in with:
+#   RAGON_E2E_UPDATE_BIN=<ragon built with the test release key>  RAGON_E2E_UPDATE_KEY=<its private key>
+#   RAGON_E2E_NODE_IMAGE=<image with the node venv at /opt/node-venv, e.g. a Dockerfile
+#       `FROM python:3.12-slim` + `RUN python -m venv /opt/node-venv && /opt/node-venv/bin/pip install
+#       <prior release dreamference wheel>`; its admin must accept `night migrate --from-update`>
 #   RAGON_E2E_UPDATE_BIN_NO_MIGRATION=<same build with run_night_migration skipped> (negative control)
-#   RAGON_E2E_IMAGE=<image with python3 and a glibc the binary runs on> (default python:3.12-slim)
+# The test key is the public half swapped into ragon-rs/release-signing.pub for the Codex export build.
 
 E2E_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN")
 E2E_KEY = os.environ.get("RAGON_E2E_UPDATE_KEY")
 E2E_SKIPPED_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
-E2E_IMAGE = os.environ.get("RAGON_E2E_IMAGE", "python:3.12-slim")
+E2E_IMAGE = os.environ.get("RAGON_E2E_NODE_IMAGE")
+E2E_WINDOW = "01:30-06:45"
 
 needs_container = pytest.mark.skipif(
-    not (E2E_BIN and E2E_KEY and shutil.which("docker") and shutil.which("openssl")),
-    reason="set RAGON_E2E_UPDATE_BIN and RAGON_E2E_UPDATE_KEY (and have docker and openssl)",
+    not (E2E_BIN and E2E_KEY and E2E_IMAGE and shutil.which("docker") and shutil.which("openssl")),
+    reason="set RAGON_E2E_UPDATE_BIN, RAGON_E2E_UPDATE_KEY and RAGON_E2E_NODE_IMAGE (and have docker and openssl)",
 )
 
 E2E_SERVER = r"""
@@ -3418,37 +3427,122 @@ server.socket = context.wrap_socket(server.socket, server_side=True)
 server.serve_forever()
 """
 
-E2E_ADMIN = r"""#!/bin/sh
-# The old node's ragon-admin: a version, and a night migration that moves it forward.
-echo "$*" >> "$HOME/admin.log"
-case "$1 $2" in
-    "night migrate")
-        echo 9.9.9 > "$HOME/admin.version"
-        mkdir -p "$HOME/canary"; echo migrated-9.9.9 > "$HOME/canary/index.html"; exit 0;;
-esac
-[ "$1" = version ] && { cat "$HOME/admin.version"; exit 0; }
-exit 2
+# Runs with the node venv's python, so every import is the installed (prior release) package.
+E2E_NODE_PROBE = r"""
+import json, os, sys, time
+from importlib import metadata
+from pathlib import Path
+home = Path(os.path.expanduser("~"))
+codex_home = home / ".ragon"
+command = sys.argv[1]
+if command == "seed":
+    from dreamference.night_shift import NightShiftRecurring, NightShiftScheduler
+    from dreamference.night_shift.night_shift_scheduler import UNIT
+    unit_dir = NightShiftScheduler.unit_dir()
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    timer, service = NightShiftScheduler.render_units(sys.argv[2], "/usr/bin/ragon-admin")
+    (unit_dir / f"{UNIT}.timer").write_text(timer, encoding="utf-8")
+    (unit_dir / f"{UNIT}.service").write_text(service, encoding="utf-8")
+    NightShiftRecurring.add(codex_home / "night", home, "Tidy imports", "daily")
+elif command == "scheduler":  # the live scheduler the migration waits for: a held lock, a fresh tick
+    from dreamference.config.file_lock import FileLock
+    from dreamference.night_shift import NightShiftAutomations
+    sidecars = codex_home / "ragon-automations"
+    sidecars.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (sidecars / ".scheduler.lock").open("w", encoding="utf-8") as handle:
+        FileLock.lock(handle, wait=False)
+        while True:
+            (sidecars / "scheduler.json").write_text(
+                json.dumps({"last_tick_ms": NightShiftAutomations.now_ms(), "next_due_ms": {}}),
+                encoding="utf-8")
+            time.sleep(2)
+elif command == "stub":  # a /v1/responses server answering with one well-formed tool call
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            item = {"type": "function_call", "name": "get_weather", "call_id": "call_1",
+                    "arguments": json.dumps({"city": "Paris"})}
+            events = [{"type": "response.output_item.done", "item": item},
+                      {"type": "response.completed", "response": {"output": [item]}}]
+            body = "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode()
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+    HTTPServer(("127.0.0.1", 8100), Handler).serve_forever()
+elif command == "canary":
+    from dreamference.vllm_server.tool_call_canary import ToolCallCanary
+    passed, line = ToolCallCanary.run("http://127.0.0.1:8100", "canary-model", timeout=20)
+    print(json.dumps({"passed": passed, "line": line}))
+elif command == "state":
+    from dreamference.night_shift import NightShiftAutomations, NightShiftScheduler
+    from dreamference.night_shift.night_shift_scheduler import UNIT
+    recurring = codex_home / "night" / "recurring"
+    print(json.dumps({
+        "package": metadata.version("dreamference"),
+        "timer": (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").exists(),
+        "templates": len(list(recurring.glob("r*.json"))),
+        "saved": len(list((recurring / "migrated").glob("r*.json"))),
+        "window": NightShiftAutomations.window_from_automation(codex_home),
+    }))
 """
 
 E2E_SCENARIO = r"""set -u
 export HOME=/home/node SSL_CERT_FILE=/fixture/cert.pem RAGON_RELEASE_REPO=test/ragon
-mkdir -p $HOME/.local/bin $HOME/.local/share/dreamference/ragon/bin
+NODE=/opt/node-venv; PY=$NODE/bin/python; PROBE="$PY /fixture/probe.py"
+mkdir -p $HOME/.local/bin $HOME/.local/share/dreamference/ragon/bin $HOME/stubbin
 cp /ragon-under-test $HOME/.local/share/dreamference/ragon/bin/ragon
 chmod +x $HOME/.local/share/dreamference/ragon/bin/ragon
-cp /fixture/admin.sh $HOME/.local/bin/ragon-admin; chmod +x $HOME/.local/bin/ragon-admin
-echo 9.9.8 > $HOME/admin.version
-python3 /fixture/server.py & sleep 1
-echo "before: $($HOME/.local/bin/ragon-admin version)"
-$HOME/.local/share/dreamference/ragon/bin/ragon update; echo "update exit: $?"
-echo "after: $($HOME/.local/bin/ragon-admin version)"
+ln -s $NODE/bin/ragon-admin $HOME/.local/bin/ragon-admin
+# systemd is not running here: a user systemctl that says "enabled" and succeeds
+printf '#!/bin/sh\n[ "$2" = is-enabled ] && echo enabled\nexit 0\n' > $HOME/stubbin/systemctl
+chmod +x $HOME/stubbin/systemctl; export PATH=$HOME/stubbin:$PATH
+$PROBE seed __WINDOW__ || echo "seed failed"
+$PROBE scheduler & $PROBE stub & $PY /fixture/server.py &
+sleep 2
+echo "state before: $($PROBE state)"
+$HOME/.local/share/dreamference/ragon/bin/ragon update > $HOME/update.log 2>&1; echo "update exit: $?"
+sed 's/^/update> /' $HOME/update.log
 echo "ragon: $($HOME/.local/share/dreamference/ragon/bin/ragon)"
-if [ -d $HOME/canary ]; then
-    (cd $HOME/canary && python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1 &)
-    sleep 1
-    echo "canary: $(python3 -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8099/').read().decode().strip())")"
-fi
-echo "admin log: $(tr '\n' '|' < $HOME/admin.log)"
+echo "state after: $($PROBE state)"
+echo "canary after: $($PROBE canary)"
 """
+
+
+def _scenario_lines(out, prefix):
+    return [line[len(prefix) :] for line in out.splitlines() if line.startswith(prefix)]
+
+
+def _scenario_json(out, prefix):
+    lines = _scenario_lines(out, prefix)
+    assert len(lines) == 1, out
+    return json.loads(lines[0])
+
+
+def assert_launcher_updated(out):
+    """The signed candidate was installed over the old launcher."""
+    assert "update exit: 0" in out, out
+    assert "ragon: ragon from the release" in out, out
+
+
+def assert_night_migration_ran(out):
+    """The real admin migrated the seeded Night Shift state, the wheel stayed, the canary is served.
+
+    The shared positive assertion of both tests: the update test must pass it, and the control
+    (a build that skips `run_night_migration`) must fail it.
+    """
+    before = _scenario_json(out, "state before: ")
+    after = _scenario_json(out, "state after: ")
+    assert before["timer"] is True and before["templates"] == 1 and before["window"] is None, before
+    assert after["package"] == before["package"] != "9.9.9", (before, after)  # the wheel is not updated
+    assert any("Night Shift migrated" in line for line in _scenario_lines(out, "update> ")), out
+    assert after["timer"] is False, after
+    assert after["window"] == ["ACTIVE", E2E_WINDOW], after
+    assert after["templates"] == 0 and after["saved"] == 1, after
+    canary = _scenario_json(out, "canary after: ")
+    assert canary["passed"] is True and "get_weather" in canary["line"], canary
 
 
 def run_update_in_container(tmp_path, binary):
@@ -3457,7 +3551,6 @@ def run_update_in_container(tmp_path, binary):
     (fixture / "assets").mkdir(parents=True)
     target = "x86_64-unknown-linux-gnu" if platform.machine() == "x86_64" else TARGET
     assets = binaries(signed=False, target=target)
-    assets["dreamference-9.9.9-py3-none-any.whl"] = b"a wheel"
     saved = KEYS["release"]
     KEYS["release"] = Path(E2E_KEY)  # the key the binary under test trusts
     try:
@@ -3468,51 +3561,29 @@ def run_update_in_container(tmp_path, binary):
         (fixture / "assets" / name).write_bytes(body)
     (fixture / "index.json").write_text(json.dumps(list(assets)))
     (fixture / "server.py").write_text(E2E_SERVER)
-    (fixture / "admin.sh").write_text(E2E_ADMIN)
-    (fixture / "scenario.sh").write_text(E2E_SCENARIO)
+    (fixture / "probe.py").write_text(E2E_NODE_PROBE)
+    (fixture / "scenario.sh").write_text(E2E_SCENARIO.replace("__WINDOW__", E2E_WINDOW))
     subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=api.github.com",
-            "-addext",
-            "subjectAltName=DNS:api.github.com",
-            "-keyout",
-            str(fixture / "key.pem"),
-            "-out",
-            str(fixture / "cert.pem"),
-        ],
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+         "-subj", "/CN=api.github.com", "-addext", "subjectAltName=DNS:api.github.com",
+         "-keyout", str(fixture / "key.pem"), "-out", str(fixture / "cert.pem")],
         check=True,
         capture_output=True,
-    )
+    )  # fmt: skip
     result = subprocess.run(
         [
-            "docker",
-            "run",
-            "--rm",
-            "--platform",
-            "linux/amd64" if target.startswith("x86_64") else "linux/arm64",
-            "--add-host",
-            "api.github.com:127.0.0.1",
-            "-v",
-            f"{fixture}:/fixture:ro",
-            "-v",
-            f"{binary}:/ragon-under-test:ro",
-            E2E_IMAGE,
-            "sh",
-            "/fixture/scenario.sh",
+            "docker", "run", "--rm",
+            "--network", "none",
+            "--platform", "linux/amd64" if target.startswith("x86_64") else "linux/arm64",
+            "--add-host", "api.github.com:127.0.0.1",
+            "-v", f"{fixture}:/fixture:ro",
+            "-v", f"{binary}:/ragon-under-test:ro",
+            E2E_IMAGE, "sh", "/fixture/scenario.sh",
         ],
         capture_output=True,
         text=True,
         timeout=300,
-    )
+    )  # fmt: skip
     return result.stdout + result.stderr
 
 
@@ -3520,12 +3591,8 @@ def run_update_in_container(tmp_path, binary):
 @pytest.mark.update_container
 def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration(tmp_path):
     out = run_update_in_container(tmp_path, E2E_BIN)
-    assert "before: 9.9.8" in out, out
-    assert "update exit: 0" in out, out
-    assert "ragon: ragon from the release" in out, out
-    assert "night migrate --from-update" in out, out
-    assert "after: 9.9.9" in out, out
-    assert "canary: migrated-9.9.9" in out, out
+    assert_launcher_updated(out)
+    assert_night_migration_ran(out)
 
 
 @needs_container
@@ -3533,6 +3600,44 @@ def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_m
 @pytest.mark.skipif(not E2E_SKIPPED_BIN, reason="set RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
 def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(tmp_path):
     out = run_update_in_container(tmp_path, E2E_SKIPPED_BIN)
-    assert "update exit: 0" in out and "ragon: ragon from the release" in out, out
-    assert "night migrate" not in out and "after: 9.9.8" in out, out
-    assert "canary:" not in out, out
+    assert_launcher_updated(out)  # the signed update itself succeeds in both builds
+    with pytest.raises(AssertionError):
+        assert_night_migration_ran(out)
+    after = _scenario_json(out, "state after: ")
+    assert after["timer"] is True and after["templates"] == 1 and after["window"] is None, after
+    assert not any("Night Shift migrated" in line for line in _scenario_lines(out, "update> ")), out
+
+
+def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatch):
+    import types
+
+    from tests.conftest import _throwaway_update_container as allowed
+
+    monkeypatch.setenv("RAGON_E2E_UPDATE_BIN", "/b/ragon")
+    monkeypatch.setenv("RAGON_E2E_UPDATE_BIN_NO_MIGRATION", "/b/ragon-nomig")
+    monkeypatch.setenv("RAGON_E2E_NODE_IMAGE", "img:1")
+    name = "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration"
+
+    def request(originalname=name, marked=True):
+        node = types.SimpleNamespace(
+            originalname=originalname, get_closest_marker=lambda _n: object() if marked else None
+        )
+        return types.SimpleNamespace(node=node)
+
+    good = ["docker", "run", "--rm", "--network", "none", "--platform", "linux/amd64",
+            "--add-host", "api.github.com:127.0.0.1", "-v", "/t/fixture:/fixture:ro",
+            "-v", "/b/ragon:/ragon-under-test:ro", "img:1", "sh", "/fixture/scenario.sh"]  # fmt: skip
+    assert allowed(request(), good)
+    assert allowed(request(), [*good[:12], "/b/ragon-nomig:/ragon-under-test:ro", *good[13:]])
+    bad = [
+        [*good[:2], "--privileged", *good[2:]],
+        [*good[:4], "host", *good[5:]],
+        [*good, "-v", "/:/host:ro"],
+        [*good[:13], "img:2", *good[14:]],
+        [*good[:12], "/other/ragon:/ragon-under-test:ro", *good[13:]],
+        ["podman", *good[1:]],
+    ]
+    for argv in bad:
+        assert not allowed(request(), argv), argv
+    assert not allowed(request("test_other"), good)
+    assert not allowed(request(marked=False), good)

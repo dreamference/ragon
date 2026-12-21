@@ -394,18 +394,46 @@ THROWAWAY_FORGE_PREFIX: str = "ragon-forge-test-"
 UPDATE_CONTAINER_MARK: str = "update_container"
 
 
-def _throwaway_update_container(request, argv) -> bool:
-    """`docker run --rm` of the `ragon update` scenario (tests/test_release_install.py).
+UPDATE_CONTAINER_TESTS: frozenset[str] = frozenset(
+    {
+        "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration",
+        "test_the_same_scenario_notices_a_build_that_skips_the_night_migration",
+    }
+)
 
-    One container that is removed at exit: no published port, no host network, no privileges.
+
+def _throwaway_update_container(request, argv) -> bool:
+    """The one `docker run --rm` of the `ragon update` scenario (tests/test_release_install.py).
+
+    Only the two scenario tests, and only this exact argument list: no network, no privileges, no
+    published port, read-only mounts of the fixture folder and the binary under test, and the image
+    and binary the opt-in variables name. Anything else keeps the offline guard.
     """
-    if not request.node.get_closest_marker(UPDATE_CONTAINER_MARK) or not isinstance(
-        argv, (list, tuple)
-    ):
+    if not request.node.get_closest_marker(UPDATE_CONTAINER_MARK):
+        return False
+    if getattr(request.node, "originalname", None) not in UPDATE_CONTAINER_TESTS:
+        return False
+    if not isinstance(argv, (list, tuple)):
         return False
     words = [str(w) for w in argv]
-    banned = ("--privileged", "--network", "--net", "-p", "--publish", "--pid", "--cap-add")
-    return words[1:3] == ["run", "--rm"] and not any(w in banned for w in words)
+    binaries = {
+        os.environ.get("RAGON_E2E_UPDATE_BIN"),
+        os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION"),
+    } - {None, ""}
+    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
+    if len(words) != 16 or not image or Path(words[0]).name != "docker":
+        return False
+    fixture, binary = words[10], words[12]
+    return (
+        words[1:6] == ["run", "--rm", "--network", "none", "--platform"]
+        and words[6] in ("linux/amd64", "linux/arm64")
+        and words[7:10] == ["--add-host", "api.github.com:127.0.0.1", "-v"]
+        and fixture.endswith("/fixture:/fixture:ro")
+        and words[11] == "-v"
+        and binary.endswith(":/ragon-under-test:ro")
+        and binary[: -len(":/ragon-under-test:ro")] in binaries
+        and words[13:] == [image, "sh", "/fixture/scenario.sh"]
+    )
 
 
 def _throwaway_forge(request, argv) -> bool:
