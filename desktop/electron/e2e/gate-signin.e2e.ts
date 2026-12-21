@@ -105,22 +105,53 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
       await expect(logOut).toHaveCount(0);
     };
     const authFile = path.join(env.CODEX_HOME as string, "auth.json");
+    /**
+     * The RUNNING app-server's own account (`account/read` over the page's bridge, not the gate: the gate
+     * is drawn from `ragon login status`, which reads auth.json from disk). Resolves with the user's name
+     * or null. The reply is matched by its id; a page that reloads drops the listener with it.
+     */
+    let probe = 0;
+    const serverAccount = async (): Promise<string | null> => {
+      const id = `e7-account-read-${++probe}`;
+      return page.evaluate(
+        (wanted) =>
+          new Promise<string | null>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("the app-server did not answer account/read")), 30_000);
+            window.addEventListener("message", function onMessage(event: MessageEvent) {
+              const data = event.data as { channel?: string; payload?: { id?: unknown; result?: { account?: { username?: string } | null }; error?: unknown } } | null;
+              if (data?.channel !== "work://message" || data.payload?.id !== wanted) return;
+              window.removeEventListener("message", onMessage);
+              clearTimeout(timer);
+              if (data.payload.error) reject(new Error("account/read failed"));
+              else resolve(data.payload.result?.account?.username ?? null);
+            });
+            void (window as any).electronBridge.sendMessageFromView({ type: "work/send", message: { id: wanted, method: "account/read", params: {} } });
+          }),
+        id,
+      );
+    };
+    /** The sign-in is sent to the main process and the page navigates in the SAME script task: it is in flight when the page goes. */
+    const signInThenReload = (name: string, pass: string) =>
+      page.evaluate(
+        ([u, p]) => {
+          void (window as any).electronBridge.sendMessageFromView({ type: "account/signIn", mode: "signIn", username: u, password: p });
+          location.reload();
+        },
+        [name, pass],
+      );
     // Reload guard (patch 0042): a reload at the sign-in face signs nobody in.
     await expectSignedOut();
+    expect(await serverAccount(), "the app-server starts signed out").toBeNull();
     await page.reload();
     await expectSignedOut();
-    // A refused sign-in with a reload IN FLIGHT: the click and the reload are one script task, so the
-    // request is pending when the page goes. A wrong password signs nobody in, with or without it.
-    await page.locator("#account-username").fill(user);
-    await page.locator("#account-password").fill(`${password}x-wrong`);
-    await page.evaluate((sel) => { (document.querySelector(sel) as HTMLButtonElement).click(); location.reload(); }, submit);
-    await page.waitForLoadState("load");
-    await expectSignedOut();
-    // A real sign-in, to learn what the node stores; then sign out (which removes the stored login).
+    // A real sign-in through the form, timed; then sign out (which removes the stored login).
     await page.locator("#account-username").fill(user);
     await page.locator("#account-password").fill(password);
+    const began = Date.now();
     await page.locator(submit).click();
     await expectSignedIn();
+    const latency = Date.now() - began;
+    expect(await serverAccount(), "the running app-server holds the account").toBe(user);
     expect(fs.existsSync(authFile), "the sign-in stores its login in CODEX_HOME/auth.json").toBe(true);
     const stored = fs.readFileSync(authFile);
     // A reload keeps the signed-in state.
@@ -130,33 +161,32 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     await logOut.click();
     await expectSignedOut();
     expect(fs.existsSync(authFile), "sign-out removes the stored login").toBe(false);
-    // The discriminator for the guard: the login is back on disk but the app-server has not loaded it
-    // (it is signed out). Only the app-server's success-only reload would pick it up. A refused sign-in
-    // must not reload, so after a wrong password (reload in flight) and a plain reload the face stays.
+    expect(await serverAccount(), "the app-server is signed out after sign-out").toBeNull();
+    // The discriminator for the guard. The login is back on disk but the app-server has not loaded it.
+    // The page is NOT reloaded here (the gate would read the file and go away); only the app-server's
+    // own account counts. A refused sign-in with the reload in flight must not make the server reload its
+    // auth from disk: with the guard reverted it does, and the account turns into the stored user.
     fs.writeFileSync(authFile, stored, { mode: 0o600 });
-    await page.reload();
-    await expectSignedOut();
-    await page.locator("#account-username").fill(user);
-    await page.locator("#account-password").fill(`${password}x-wrong`);
-    await page.evaluate((sel) => { (document.querySelector(sel) as HTMLButtonElement).click(); location.reload(); }, submit);
+    expect(await serverAccount(), "restoring the file alone does not sign the running server in").toBeNull();
+    await signInThenReload(user, `${password}x-wrong`);
     await page.waitForLoadState("load");
-    await expectSignedOut();
-    await page.waitForTimeout(3_000);
-    await page.reload();
-    await expectSignedOut();
-    // A correct sign-in with a reload in flight loses nothing: the node finishes it and the page, once
-    // it loads, is either still at the face (retry) or signed in; the end state is signed in.
-    await page.locator("#account-username").fill(user);
-    await page.locator("#account-password").fill(password);
-    await page.evaluate((sel) => { (document.querySelector(sel) as HTMLButtonElement).click(); location.reload(); }, submit);
-    await page.waitForLoadState("load");
-    await expect(page.locator(".account-gate, .avatar-button")).not.toHaveCount(0, { timeout: 90_000 });
-    if (await gate.isVisible().catch(() => false)) {
-      await page.locator("#account-username").fill(user);
-      await page.locator("#account-password").fill(password);
-      await page.locator(submit).click();
+    // Hold for twice the measured time of a real sign-in (at least 8 s): the refused request has then finished.
+    const hold = Math.max(8_000, 2 * latency);
+    const until = Date.now() + hold;
+    while (Date.now() < until) {
+      expect(await serverAccount(), "a refused sign-in with a reload in flight signs nobody in").toBeNull();
+      await page.waitForTimeout(1_000);
     }
-    await expectSignedIn();
+    // Back to a clean disk: the gate reads it again.
+    fs.rmSync(authFile, { force: true });
+    await page.reload();
+    await expectSignedOut();
+    // A correct sign-in with the reload in flight loses nothing: nothing is resubmitted, and the node
+    // finishes the request the page left behind.
+    await signInThenReload(user, password);
+    await page.waitForLoadState("load");
+    await expect.poll(serverAccount, { timeout: 90_000, intervals: [1_000] }).toBe(user);
+    expect(fs.existsSync(authFile), "the in-flight sign-in stored its login").toBe(true);
     await page.reload();
     await expectSignedIn();
     // Sign out last; a reload after it shows the face and no account.
