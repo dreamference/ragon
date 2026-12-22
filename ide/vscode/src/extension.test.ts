@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
-import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, workspace } from "../test/mocks/vscode";
+import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, window as editorWindow, workspace } from "../test/mocks/vscode";
 import { BEFORE_SCHEME, diffPathKey, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND } from "./diff";
 import type { Watch } from "./account";
 import {
@@ -1326,4 +1326,86 @@ test.skipIf(process.platform === "win32").each([false, true])("container request
     deactivate();
     fs.rmSync(dir, {recursive:true, force:true});
   }
+});
+
+describe("IE-5: [features] ide_version_check gates work/start", () => {
+  const homes: string[] = [];
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  /** A home whose config.toml holds `config` (none when null), and a harness that probes with `probe`. */
+  function gated(config: string | null, probe: NonNullable<ExtensionOptions["compatibility"]>) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ix5-"));
+    homes.push(home);
+    if (config !== null) fs.writeFileSync(path.join(home, "config.toml"), config);
+    const harness = createHarness({ codexHome: home });
+    const compatibility = vi.fn(probe);
+    harness.options.compatibility = compatibility;
+    return { ...harness, compatibility };
+  }
+  const ON = "[features]\nide_version_check = true\n";
+  const connect = () => connectPreload(openSidebarView().webview).bridge;
+
+  test.each([null, "", "[features]\nide_version_check = false\n", "[features]\nide_version_check = \"true\"\n", "not toml ["])(
+    "off (config %j): the session starts without asking for a version",
+    async (config) => {
+      const warning = vi.spyOn(editorWindow, "showWarningMessage");
+      const harness = gated(config, async () => ({ level: "refuse", message: "no." }));
+      activate(context, harness.options);
+      await expect(connect().sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: true });
+      expect(harness.compatibility).not.toHaveBeenCalled();
+      expect(warning).not.toHaveBeenCalled();
+      expect(harness.children).toHaveLength(1);
+    },
+  );
+
+  test("on: a refusal starts no child and reaches the panel", async () => {
+    const harness = gated(ON, async () => ({ level: "refuse", message: "Update ragon." }));
+    activate(context, harness.options);
+    await expect(connect().sendMessageFromView({ type: "work/start" })).rejects.toThrow("Update ragon.");
+    expect(harness.children).toHaveLength(0);
+  });
+
+  test("on: a warning is shown once and the session starts; the packaged version is the one compared", async () => {
+    const warning = vi.spyOn(editorWindow, "showWarningMessage");
+    const harness = gated(ON, async () => ({ level: "warn", message: "Versions differ." }));
+    activate({ ...(context as object), extension: { packageJSON: { version: "7.8.9" } } } as never, harness.options);
+    const bridge = connect();
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: true });
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: false });
+    expect(warning.mock.calls).toEqual([["Versions differ."]]);
+    expect(harness.compatibility.mock.calls[0][0]).toBe("/opt/ragon/bin/ragon");
+    expect(harness.compatibility.mock.calls[0][2]).toBe("7.8.9");
+    expect(harness.children).toHaveLength(1);
+  });
+
+  test("on: a second start joins the probe in flight, and a stop cancels both", async () => {
+    let answer!: (result: { level: "ok"; message: null }) => void;
+    const harness = gated(ON, () => new Promise((resolve) => { answer = resolve; }));
+    activate(context, harness.options);
+    const bridge = connect();
+    const first = expect(bridge.sendMessageFromView({ type: "work/start" })).rejects.toThrow("cancelled");
+    const second = expect(bridge.sendMessageFromView({ type: "work/start" })).rejects.toThrow("cancelled");
+    await bridge.sendMessageFromView({ type: "work/stop" });
+    answer({ level: "ok", message: null });
+    await Promise.all([first, second]);
+    expect(harness.compatibility).toHaveBeenCalledOnce();
+    expect(harness.children).toHaveLength(0);
+  });
+
+  test("on: a window closed during the probe starts nothing", async () => {
+    let answer!: (result: { level: "ok"; message: null }) => void;
+    const harness = gated(ON, () => new Promise((resolve) => { answer = resolve; }));
+    activate(context, harness.options);
+    const view = openSidebarView();
+    const { bridge } = connectPreload(view.webview);
+    void bridge.sendMessageFromView({ type: "work/start" });
+    await vi.waitFor(() => expect(harness.compatibility).toHaveBeenCalled());
+    view.dispose();
+    answer({ level: "ok", message: null });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(harness.children).toHaveLength(0);
+  });
 });
