@@ -198,16 +198,30 @@ SIGN_OUT = "POST " + V1 + ":sign-out"
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
-@pytest.mark.parametrize("how", ["refuse", "fail"])
-def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_and_says_so(how):
-    # Audit row 59: a refused or unreachable revoke used to clear the tokens and reload as if signed out.
+@pytest.mark.parametrize(
+    ("how", "message"), [("refuse", "Request failed."), ("fail", "network down")]
+)
+def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_and_says_so(
+    how, message
+):
+    # Audit row 59: a refused or unreachable revoke must leave the page signed in.
+    answers = {
+        "GET " + V1: {"username": "t-alice", "role": "user"},
+        "GET " + V1 + "/keys": {"keys": []},
+    }
+    stored = {"ragon.account.refresh": "r1"}
+    # A startup error must never satisfy the assertion about the sign-out error.
+    before = run_page(answers, "telegram", stored=stored)
+    assert (before["status"], before["statusClass"]) == ("", "")
     extra = {
         how: {SIGN_OUT: {"error": {"code": "accounts_unavailable"}} if how == "refuse" else True}
     }
-    page = run_page({}, "telegram", "signout", stored={"ragon.account.refresh": "r1"}, **extra)
-    assert [s["body"] for s in page["sent"] if s["path"] == V1 + ":sign-out"] == [{"token": "r1"}]
+    page = run_page(answers, "telegram", "signout", stored=stored, **extra)
+    assert [s["body"] for s in page["sent"] if f"{s['method']} {s['path']}" == SIGN_OUT] == [
+        {"token": "r1"}
+    ]
     assert page["removed"] == [] and page["reloads"] == 0
-    assert page["status"] and page["statusClass"] == "error"
+    assert (page["status"], page["statusClass"]) == (message, "error")
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
