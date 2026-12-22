@@ -17,6 +17,7 @@
 //! output thrown away `ragon app` returned as if the window had opened (1.7 Linux tests).
 
 use anyhow::{Context, bail};
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ use std::process::Child;
 use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -201,17 +203,63 @@ pub fn window(args: &[String]) -> Result<Window, String> {
     Ok(Window::Ask)
 }
 
+/// Finds the HTTPS gate of the primary with this id; it may block on the network.
+type PrimaryFinder = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// The machine `ragon app` works on: its platform, where the app is, what installs it and where
+/// its primary is. The tests describe one of their own.
+struct Desktop<'a> {
+    os: &'a str,
+    arch: &'a str,
+    /// Ragon's home: its `config.toml`, sign-in and pinned certificates.
+    home: Option<PathBuf>,
+    /// The user's `Applications` folder, where the macOS app is installed.
+    applications: Option<PathBuf>,
+    /// The issuer named in the environment, ahead of the configured node.
+    issuer: Option<String>,
+    /// The model server's host, when neither the environment nor `config.toml` names a node.
+    host: &'a (dyn Fn() -> Option<String> + Sync),
+    find_primary: PrimaryFinder,
+    /// The installed app; an app bundle counts only when the argument is true.
+    find_app: &'a (dyn Fn(bool) -> Option<PathBuf> + Sync),
+    /// Runs one tool of the macOS installation.
+    run_tool: &'a (dyn Fn(&str, &[&OsStr]) -> anyhow::Result<()> + Sync),
+    /// Runs the Windows installer.
+    run_setup: &'a (dyn Fn(&Path) -> anyhow::Result<()> + Sync),
+    release_keys: &'a (dyn Fn() -> anyhow::Result<Vec<[u8; 32]>> + Sync),
+    log: &'a (dyn Fn() -> Option<PathBuf> + Sync),
+}
+
 /// Handles `ragon app [args...]` and returns the process exit code.
 pub async fn open(args: &[String]) -> i32 {
-    let home = codex_utils_home_dir::find_codex_home().ok();
-    let config = home
+    let desktop = Desktop {
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        home: codex_utils_home_dir::find_codex_home()
+            .ok()
+            .map(|home| home.as_path().to_path_buf()),
+        applications: home_dir().map(|home| home.join("Applications")),
+        issuer: crate::auth::signin_rpc::issuer(),
+        host: &crate::configured_vllm_host,
+        find_primary: Arc::new(crate::remote_default::primary_gate),
+        find_app: &|bundles| {
+            find_executable().or_else(|| if bundles { find_macos_app() } else { None })
+        },
+        run_tool: &crate::update::run_tool,
+        run_setup: &crate::update::install_app_from_setup,
+        release_keys: &crate::release_signature::trusted_keys,
+        log: &log_path,
+    };
+    open_on(args, &desktop).await
+}
+
+/// [`open`] on the machine `desktop` describes.
+async fn open_on(args: &[String], desktop: &Desktop<'_>) -> i32 {
+    let config = desktop
+        .home
         .as_ref()
         .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok());
-    let install_enabled = installer_enabled(
-        config.as_deref(),
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    );
+    let install_enabled = installer_enabled(config.as_deref(), desktop.os, desktop.arch);
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         println!("Open Ragon's desktop window (ragon-app).\n");
         println!("Usage: ragon app [--ask]                Ask: questions with no project");
@@ -235,20 +283,9 @@ pub async fn open(args: &[String]) -> i32 {
         }
     };
 
-    let existing = find_executable().or_else(|| {
-        if install_enabled {
-            find_macos_app()
-        } else {
-            None
-        }
-    });
-    let download = install_enabled.then(|| {
-        install_desktop(
-            download_url.as_deref(),
-            config.as_deref(),
-            home.as_ref().map(|home| home.as_path()),
-        )
-    });
+    let existing = (desktop.find_app)(install_enabled);
+    let download = install_enabled
+        .then(|| install_desktop(download_url.as_deref(), config.as_deref(), desktop));
     let executable = match app_executable(existing, download).await {
         Ok(Some(executable)) => executable,
         Ok(None) => {
@@ -287,7 +324,7 @@ pub async fn open(args: &[String]) -> i32 {
     };
     #[cfg(not(target_os = "linux"))]
     let helper: Option<PathBuf> = None;
-    let log = log_path();
+    let log = (desktop.log)();
     let mut child = match launch_with(&executable, &forwarded, log.as_deref(), helper.as_deref()) {
         Ok(child) => child,
         Err(error) => {
@@ -496,81 +533,132 @@ fn find_macos_app() -> Option<PathBuf> {
         .find(|app| is_executable(app))
 }
 
+/// How long the configured node may take to say which node it is.
+const IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A client for the installer at `url`, or for the node that serves it. Over HTTPS a node is
+/// trusted by its `pin` alone, as for a remote session; a release URL by the public authorities.
+fn installer_client(
+    url: &reqwest::Url,
+    home: &Path,
+    pin: Option<&Path>,
+    timeout: Duration,
+) -> anyhow::Result<reqwest::Client> {
+    let mut builder = crate::destination::require_direct(url.as_str(), home)?
+        .apply(reqwest::Client::builder())
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(timeout);
+    if url.scheme() == "https"
+        && let Some(pin) = pin
+    {
+        let pin = reqwest::Certificate::from_pem(&std::fs::read(pin)?)?;
+        builder = builder
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(pin);
+    }
+    Ok(builder.build()?)
+}
+
+/// The gate that serves the default installer, and the certificate it is trusted by. A client may
+/// use a secondary for its model, and a secondary serves no installer: the node this client signed
+/// in to is found by its id, as a bare `--remote` finds it, unless `gate` proves to be that node.
+/// Before a sign-in there is no id, and `gate` is taken as the primary.
+async fn primary_distribution(
+    gate: Option<&str>,
+    home: &Path,
+    find: &PrimaryFinder,
+) -> anyhow::Result<(reqwest::Url, Option<PathBuf>)> {
+    let primary = crate::auth::switcher::read_state(home)?
+        .active
+        .filter(|id| !id.trim().is_empty());
+    let Some(primary) = primary else {
+        let gate =
+            gate.context("no primary is configured; connect to a primary or use --download-url")?;
+        return Ok((primary_installers(gate)?, None));
+    };
+    let pin = Some(crate::auth::pin::path(home, &primary)).filter(|pin| pin.is_file());
+    if let Some(url) = gate.and_then(|gate| installer_url(gate).ok())
+        && let Ok(client) = installer_client(&url, home, pin.as_deref(), IDENTITY_TIMEOUT)
+        && let Some(info) =
+            crate::auth::fetch_info(&client, &url.origin().ascii_serialization()).await
+        && info.node_id == primary
+    {
+        return Ok((primary_installers(url.as_str())?, pin));
+    }
+    // The search blocks: off the runtime's thread.
+    let (find, id) = (find.clone(), primary.clone());
+    let found = tokio::task::spawn_blocking(move || find(&id)).await?;
+    let found = found.with_context(|| {
+        format!(
+            "your primary {primary} was not found on the network, and only it serves the desktop installer: run ragon node use <primary address>, or use --download-url"
+        )
+    })?;
+    Ok((primary_installers(&found)?, pin))
+}
+
 async fn install_desktop(
     override_url: Option<&str>,
     config: Option<&str>,
-    home: Option<&Path>,
+    desktop: &Desktop<'_>,
 ) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(
         crate::airgapped::resolve(None).level != crate::airgapped::Level::On,
         "downloads are disabled while /airgapped is on"
     );
-    let direct = override_url.is_some();
-    let url = if let Some(url) = override_url {
-        installer_url(url)?
+    let explicit = override_url.map(installer_url).transpose()?;
+    let direct = explicit.is_some();
+    let home = desktop
+        .home
+        .as_deref()
+        .context("Ragon's home directory is unavailable")?;
+    std::fs::create_dir_all(home)?;
+    let _lock = crate::update::acquire_destination_lock(home)?;
+    if let Some(existing) = (desktop.find_app)(true) {
+        return Ok(existing);
+    }
+
+    let (url, pin) = if let Some(url) = explicit {
+        (url, None)
     } else {
         let configured = config
             .and_then(|text| text.parse::<toml::Value>().ok())
             .and_then(|doc| doc.get("chatgpt_base_url")?.as_str().map(str::to_string))
             .filter(|url| url != crate::OFFLINE_CHATGPT_BASE_URL);
-        let gate = crate::auth::signin_rpc::issuer()
+        let gate = desktop
+            .issuer
+            .clone()
             .or(configured)
-            .or_else(crate::configured_vllm_host)
-            .context("no primary is configured; connect to a primary or use --download-url")?;
-        primary_installers(&crate::reachable_gate(&gate))?
+            .or_else(desktop.host)
+            .map(|gate| crate::reachable_gate(&gate));
+        primary_distribution(gate.as_deref(), home, &desktop.find_primary).await?
     };
-    let home = home.context("Ragon's home directory is unavailable")?;
-    std::fs::create_dir_all(home)?;
-    let _lock = crate::update::acquire_destination_lock(home)?;
-    if let Some(existing) = find_executable().or_else(find_macos_app) {
-        return Ok(existing);
-    }
-
-    let route = crate::destination::require_direct(url.as_str(), home)?;
-    let mut builder = route
-        .apply(reqwest::Client::builder())
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(300));
-    if !direct
-        && url.scheme() == "https"
-        && let Some((_, pem)) = crate::remote_join::pinned_primary(home)
-    {
-        builder =
-            builder.add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(pem)?)?);
-    }
+    let client = installer_client(&url, home, pin.as_deref(), Duration::from_secs(300))?;
     let work = tempfile::tempdir()?;
     let installer = installer_file(
-        &builder.build()?,
+        &client,
         url,
         direct,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        &crate::release_signature::trusted_keys()?,
+        desktop.os,
+        desktop.arch,
+        &(desktop.release_keys)()?,
         work.path(),
     )
     .await?;
     println!("📦 Installing the Ragon desktop app");
-    if cfg!(target_os = "macos") {
-        let app = home_dir()
-            .context("the user home directory is unavailable")?
-            .join("Applications")
-            .join(MAC_APP);
-        std::fs::create_dir_all(
-            app.parent()
-                .context("the app's Applications directory is unavailable")?,
-        )?;
-        crate::update::install_app_from_dmg(
-            &installer,
-            work.path(),
-            &app,
-            &crate::update::run_tool,
-        )?;
+    if desktop.os == "macos" {
+        let applications = desktop
+            .applications
+            .as_deref()
+            .context("the user home directory is unavailable")?;
+        std::fs::create_dir_all(applications)?;
+        let app = applications.join(MAC_APP);
+        crate::update::install_app_from_dmg(&installer, work.path(), &app, desktop.run_tool)?;
         Ok(app.join(MAC_EXECUTABLE))
     } else {
-        crate::update::install_app_from_setup(&installer)?;
-        installed_windows_app().context("the installer finished but Ragon.exe could not be found")
+        (desktop.run_setup)(&installer)?;
+        (desktop.find_app)(true).context("the installer finished but Ragon.exe could not be found")
     }
 }
 
@@ -840,42 +928,399 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn desktop_installer_existing_app_receives_the_project_without_a_download() {
-        let work = tempfile::tempdir().unwrap();
-        let project = work.path().join("test project");
-        std::fs::create_dir(&project).unwrap();
-        let script = work.path().join("fake-app");
-        std::fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let result = app_executable(
-            Some(script),
-            Some(async { anyhow::bail!("unexpected download") }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let argv = vec![
-            project.to_str().unwrap().into(),
-            "--download-url=https://release.example/install".into(),
-        ];
-        let (Window::Work(forwarded), _) = app_request(&argv, true).unwrap() else {
-            panic!("expected Work")
+    const PRIMARY: &str = "11111111-aaaa";
+    #[cfg(unix)]
+    const INSTALLERS: [(&str, &str, &str); 2] = [
+        ("macos", "aarch64", "Ragon-0.9.12-arm64.dmg"),
+        ("windows", "x86_64", "Ragon-Setup-0.9.12-x64.exe"),
+    ];
+
+    #[cfg(unix)]
+    fn release_key() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[9; 32])
+    }
+
+    /// A signed test release under `folder`; each installer's text is its own name.
+    #[cfg(unix)]
+    fn release(folder: &str) -> Vec<(String, String)> {
+        use crate::release_signature::{RELEASE_NAMESPACE, testing::sign};
+        let names = INSTALLERS.map(|(_, _, name)| name);
+        let sums: String = names
+            .iter()
+            .map(|name| format!("{}  {name}\n", crate::update::hex_sha256(name.as_bytes())))
+            .collect();
+        let signed = sign(sums.as_bytes(), &release_key(), RELEASE_NAMESPACE);
+        names
+            .iter()
+            .map(|name| (name.to_string(), name.to_string()))
+            .chain([
+                ("SHA256SUMS".into(), sums),
+                ("SHA256SUMS.sig".into(), signed),
+            ])
+            .map(|(name, body)| (format!("{folder}{name}"), body))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn info(id: &str) -> (String, String) {
+        let body = serde_json::json!({ "node_id": id, "name": id }).to_string();
+        ("/ragon/v1/info".into(), body)
+    }
+
+    /// A CA of its own (its certificate) and a TLS server for `localhost` under it.
+    #[cfg(unix)]
+    fn node_tls() -> (String, tokio_rustls::TlsAcceptor) {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        let mut authority = CertificateParams::new(Vec::new()).unwrap();
+        authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let authority_key = KeyPair::generate().unwrap();
+        let pem = authority.clone().self_signed(&authority_key).unwrap().pem();
+        let key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .signed_by(&key, &Issuer::new(authority, authority_key))
+            .unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .unwrap();
+        (pem, tokio_rustls::TlsAcceptor::from(Arc::new(config)))
+    }
+
+    #[cfg(unix)]
+    type Requests = Arc<std::sync::Mutex<Vec<String>>>;
+
+    #[cfg(unix)]
+    async fn answer(
+        stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        files: &[(String, String)],
+        requests: &Requests,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let mut stream = tokio::io::BufReader::new(stream);
+        let mut request = String::new();
+        let mut line = String::new();
+        while stream.read_line(&mut line).await.is_ok_and(|read| read > 0) {
+            if request.is_empty() {
+                request = line.split(' ').nth(1).unwrap_or_default().to_string();
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+            line.clear();
+        }
+        if request.is_empty() {
+            return;
+        }
+        requests.lock().unwrap().push(request.clone());
+        let (status, body) = files
+            .iter()
+            .find(|(path, _)| *path == request)
+            .map_or(("404 Not Found", ""), |(_, body)| ("200 OK", body.as_str()));
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all((head + body).as_bytes()).await;
+        let _ = stream.shutdown().await;
+    }
+
+    /// A node on loopback that serves `files` and records what it is asked for.
+    #[cfg(unix)]
+    async fn node(
+        tls: Option<tokio_rustls::TlsAcceptor>,
+        files: Vec<(String, String)>,
+    ) -> (String, Requests) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = match tls {
+            Some(_) => format!("https://localhost:{port}"),
+            None => format!("http://127.0.0.1:{port}"),
         };
-        let log = work.path().join("app.log");
-        assert!(
-            launch(&result, &forwarded, Some(&log))
-                .unwrap()
-                .wait()
-                .unwrap()
-                .success()
-        );
-        let project = project.canonicalize().unwrap();
-        assert_eq!(
-            std::fs::read_to_string(log).unwrap(),
-            format!("--work\n--cwd\n{}\n", project.display())
-        );
+        let requests = Requests::default();
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                match &tls {
+                    Some(tls) => {
+                        if let Ok(stream) = tls.accept(stream).await {
+                            answer(stream, &files, &seen).await;
+                        }
+                    }
+                    None => answer(stream, &files, &seen).await,
+                }
+            }
+        });
+        (url, requests)
+    }
+
+    /// Writes a stand-in app that prints its arguments, one to a line. A child writes it: a file
+    /// this process had open for writing could still be busy in another test's fork (ETXTBSY).
+    #[cfg(unix)]
+    fn put_app(app: &Path) {
+        let script = r#"mkdir -p "$(dirname "$1")" && printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$@\"" > "$1" && chmod 700 "$1""#;
+        let status = Command::new("/bin/sh")
+            .args(["-c", script, "sh"])
+            .arg(app)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// One client machine: its home, a project, and no app until an installer or a test puts one.
+    #[cfg(unix)]
+    struct Machine {
+        dir: tempfile::TempDir,
+        os: &'static str,
+        arch: &'static str,
+        /// The primary's gate as the network search finds it.
+        primary: Option<String>,
+        searches: Requests,
+        /// The text of each installer that ran.
+        installs: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[cfg(unix)]
+    impl Machine {
+        /// A machine whose client uses `gate`, with the switch on or off.
+        fn new(os: &'static str, arch: &'static str, switch: bool, gate: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("home")).unwrap();
+            std::fs::create_dir_all(dir.path().join("test project")).unwrap();
+            std::fs::write(
+                dir.path().join("home/config.toml"),
+                format!("chatgpt_base_url = \"{gate}/backend-api/\"\n[features]\nremote_sessions = {switch}\n"),
+            )
+            .unwrap();
+            Self {
+                dir,
+                os,
+                arch,
+                primary: None,
+                searches: Requests::default(),
+                installs: Default::default(),
+            }
+        }
+
+        /// Signs the client in to [`PRIMARY`], whose CA is `pem`.
+        fn sign_in(&self, pem: &str) {
+            let home = self.dir.path().join("home");
+            crate::auth::switcher::save_entry(&home, PRIMARY, serde_json::json!({})).unwrap();
+            let pin = crate::auth::pin::path(&home, PRIMARY);
+            std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+            std::fs::write(pin, pem).unwrap();
+        }
+
+        fn app(&self) -> PathBuf {
+            match self.os {
+                "macos" => self.applications().join(MAC_APP).join(MAC_EXECUTABLE),
+                _ => self.dir.path().join("Programs").join(WINDOWS_APP),
+            }
+        }
+
+        fn applications(&self) -> PathBuf {
+            self.dir.path().join("Applications")
+        }
+
+        /// `ragon app <options> <the project>`: the exit code.
+        async fn open(&self, options: &[&str]) -> i32 {
+            let project = self.dir.path().join("test project").display().to_string();
+            let args: Vec<String> = options
+                .iter()
+                .map(ToString::to_string)
+                .chain([project])
+                .collect();
+            let (found, searches) = (self.primary.clone(), self.searches.clone());
+            let install = |installer: &Path, app: &Path| {
+                self.installs
+                    .lock()
+                    .unwrap()
+                    .push(std::fs::read_to_string(installer).unwrap());
+                put_app(app);
+            };
+            let dmg = std::sync::Mutex::new(PathBuf::new());
+            let desktop = Desktop {
+                os: self.os,
+                arch: self.arch,
+                home: Some(self.dir.path().join("home")),
+                applications: Some(self.applications()),
+                issuer: None,
+                host: &|| None,
+                find_primary: Arc::new(move |id| {
+                    searches.lock().unwrap().push(id.to_string());
+                    found.clone()
+                }),
+                find_app: &|_| Some(self.app()).filter(|app| is_executable(app)),
+                run_tool: &|tool, args| {
+                    if tool == "hdiutil" && args[0] == "attach" {
+                        *dmg.lock().unwrap() = args[1].into();
+                    } else if tool == "ditto" {
+                        install(
+                            &dmg.lock().unwrap(),
+                            &Path::new(args[1]).join(MAC_EXECUTABLE),
+                        );
+                    }
+                    Ok(())
+                },
+                run_setup: &|setup| {
+                    install(setup, &self.app());
+                    Ok(())
+                },
+                release_keys: &|| Ok(vec![release_key().verifying_key().to_bytes()]),
+                log: &|| Some(self.dir.path().join(LOG_FILE)),
+            };
+            open_on(&args, &desktop).await
+        }
+
+        fn installs(&self) -> Vec<String> {
+            self.installs.lock().unwrap().clone()
+        }
+
+        fn searches(&self) -> Vec<String> {
+            self.searches.lock().unwrap().clone()
+        }
+
+        /// The app started once, on the project.
+        fn assert_project_opened(&self) {
+            let project = self.dir.path().join("test project").canonicalize().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(self.dir.path().join(LOG_FILE)).unwrap(),
+                format!("--work\n--cwd\n{}\n", project.display()),
+                "{}",
+                self.os
+            );
+        }
+
+        fn assert_nothing_opened(&self) {
+            assert!(!self.dir.path().join(LOG_FILE).exists(), "{}", self.os);
+        }
+    }
+
+    #[cfg(unix)]
+    fn asked_for_an_installer(requests: &Requests) -> bool {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path.starts_with(PRIMARY_INSTALLERS))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_fresh_install_from_the_primary_opens_the_project() {
+        for (os, arch, installer) in INSTALLERS {
+            // The client's model is on a secondary, which serves no installer.
+            let (secondary, asked) = node(None, vec![info("22222222-bbbb")]).await;
+            let (pem, tls) = node_tls();
+            let (primary, _) = node(Some(tls), release(PRIMARY_INSTALLERS)).await;
+            let mut machine = Machine::new(os, arch, true, &secondary);
+            machine.sign_in(&pem);
+            machine.primary = Some(primary);
+            assert_eq!(machine.open(&[]).await, 0, "{os}");
+            assert_eq!(machine.installs(), [installer]);
+            assert_eq!(machine.searches(), [PRIMARY]);
+            assert!(!asked_for_an_installer(&asked), "{asked:?}");
+            machine.assert_project_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_uses_the_configured_node_when_it_is_the_primary() {
+        for (os, arch, installer) in INSTALLERS {
+            let (pem, tls) = node_tls();
+            let mut files = release(PRIMARY_INSTALLERS);
+            files.push(info(PRIMARY));
+            let (primary, _) = node(Some(tls), files).await;
+            let machine = Machine::new(os, arch, true, &primary);
+            machine.sign_in(&pem);
+            assert_eq!(machine.open(&[]).await, 0, "{os}");
+            assert_eq!(machine.installs(), [installer]);
+            assert!(machine.searches().is_empty());
+            machine.assert_project_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_never_falls_back_to_another_node() {
+        for (os, arch, _) in INSTALLERS {
+            // This one would serve an installer, were it asked.
+            let mut files = release(PRIMARY_INSTALLERS);
+            files.push(info("22222222-bbbb"));
+            let (secondary, asked) = node(None, files).await;
+            let (pem, _) = node_tls();
+            let mut machine = Machine::new(os, arch, true, &secondary);
+            machine.sign_in(&pem);
+            assert_eq!(machine.open(&[]).await, 1, "not found: {os}");
+
+            // Found, but under another CA than the pinned one.
+            let (_, tls) = node_tls();
+            let (impostor, served) = node(Some(tls), release(PRIMARY_INSTALLERS)).await;
+            machine.primary = Some(impostor);
+            assert_eq!(machine.open(&[]).await, 1, "another CA: {os}");
+            assert!(served.lock().unwrap().is_empty());
+            assert!(!asked_for_an_installer(&asked), "{asked:?}");
+            assert_eq!(machine.searches(), [PRIMARY, PRIMARY]);
+            assert!(machine.installs().is_empty());
+            machine.assert_nothing_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_explicit_url_installs_and_opens_the_project() {
+        for (os, arch, installer) in INSTALLERS {
+            let (site, _) = node(None, release("/override/")).await;
+            let (gate, asked) = node(None, vec![info(PRIMARY)]).await;
+            let machine = Machine::new(os, arch, true, &gate);
+            machine.sign_in(&node_tls().0);
+            let url = format!("{site}/override/{installer}");
+            assert_eq!(machine.open(&["--download-url", &url]).await, 0, "{os}");
+            assert_eq!(machine.installs(), [installer]);
+            assert!(asked.lock().unwrap().is_empty() && machine.searches().is_empty());
+            machine.assert_project_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_existing_app_opens_the_project_without_a_download() {
+        for (os, arch, _) in INSTALLERS {
+            let (gate, asked) = node(None, release(PRIMARY_INSTALLERS)).await;
+            let machine = Machine::new(os, arch, true, &gate);
+            put_app(&machine.app());
+            let url = format!("--download-url={gate}/ragon/v1/desktop/unused");
+            assert_eq!(machine.open(&[&url]).await, 0, "{os}");
+            assert!(machine.installs().is_empty() && asked.lock().unwrap().is_empty());
+            machine.assert_project_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_switched_off_never_installs_and_still_opens_an_app() {
+        for (os, arch, _) in INSTALLERS {
+            let (gate, asked) = node(None, release(PRIMARY_INSTALLERS)).await;
+            let machine = Machine::new(os, arch, false, &gate);
+            assert_eq!(machine.open(&[]).await, 1, "no app: {os}");
+            let url = format!("--download-url={gate}/ragon/v1/desktop/unused");
+            assert_eq!(machine.open(&[&url]).await, 2, "unknown option: {os}");
+            machine.assert_nothing_opened();
+            put_app(&machine.app());
+            assert_eq!(machine.open(&[]).await, 0, "{os}");
+            assert!(machine.installs().is_empty() && machine.searches().is_empty());
+            assert!(asked.lock().unwrap().is_empty());
+            machine.assert_project_opened();
+        }
     }
 
     #[tokio::test]
