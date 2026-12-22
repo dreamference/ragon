@@ -366,6 +366,8 @@ Interactive sessions are not the target, and nothing here should be read as a ge
 
 ## 8. As built
 
+*2026-11-30: masking by size is folded into trimming, one batch rule with drop-first compaction and Digest's hide-old ([TRIM_OLD_OUTPUT](./DREAMFERENCE_RAGON_TRIM_OLD_OUTPUT.md)); its store, saved copies and the 0021 entry are reused.*
+
 Branch `ctx/budget`, on `main` at the merge of this spec's v2.
 
 - **§4.1, masking.** The leaf crate `ragon-rs/masking/` (`ragon-masking`, serde only) and patch `0021-observation-masking` (1,011 bytes: one dependency line in `codex-rs/core/Cargo.toml`, and four lines at the end of `for_prompt_annotated` that read `get_total_token_usage(false)` before normalising and pass it with the items to `ragon_masking::apply`; `false` is the session's default for `server_reasoning_included`, and this model sends no reasoning). The cap in `test_the_patches_stay_small` is raised to 34,750 (34,697 after). The rule is §4.1's: a move when the size passes the high mark and the size after the last move plus the step; oldest first, skipping the last 10 candidates and outputs under 600 characters, until the bytes/4 saving covers the size less the low mark; state at `$CODEX_HOME/masking/<first call_id>.json`, copies at `masking/outputs/<call_id>.txt`, written once; the placeholder within 200 characters (first line clipped to 60, last to 80, dropped before the limit is passed); segments older than 30 days pruned at launch with their copies. 11 unit tests, one per item of §6's list.

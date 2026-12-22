@@ -187,6 +187,9 @@ div.item.tool { display: flex; align-items: center; gap: 6px; color: var(--muted
 .composer textarea:focus-visible { box-shadow: none; }
 .composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px 10px; }
 .composer-actions select { border: none; background: none; font-size: 13px; color: var(--muted); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.composer-run-location { position: relative; font-size: 13px; }
+.composer-run-location summary { cursor: pointer; color: var(--muted); padding: 4px 6px; }
+.composer-run-location .menu { top: auto; bottom: calc(100% + 6px); left: 0; min-width: max-content; }
 .composer-actions select:hover { background: var(--hover); color: var(--text); }
 button.round { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: 50%; }
 button.round.primary:disabled { opacity: 0.35; }
@@ -543,6 +546,7 @@ button.recording { border-color: var(--accent); background: var(--accent-soft); 
 .file-path { flex: 1 1 auto; min-width: 40px; font-family: var(--font-code); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .file-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--faint); }
 .file-tools button { flex: none; }
+.file-edit { flex: 1; min-height: 0; resize: none; padding: 8px 14px; font-family: var(--font-code); font-size: 12.5px; line-height: 20px; }
 .code-view { flex: 1; overflow: auto; display: flex; align-items: flex-start; border-top: 1px solid var(--line); font-family: var(--font-code); font-size: 12.5px; line-height: 20px; }
 .code-gutter { flex: none; display: flex; flex-direction: column; text-align: right; padding: 8px 10px 24px 12px; color: var(--faint); user-select: none; position: sticky; left: 0; background: var(--canvas); }
 .code-gutter span { cursor: pointer; }

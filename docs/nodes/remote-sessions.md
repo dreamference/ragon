@@ -1,5 +1,12 @@
 # Sessions on other nodes
 
+Start a session on any of your nodes, see them all in one list and continue on another machine.
+
+!!! warning "Coming"
+    This is not finished: it has not yet been proven between separate computers. Use
+    [a client connected to your node](connect.md) for daily work. The text below describes how it is
+    meant to work.
+
 With more than one node, your **primary** (the node you sign in to) decides where each session runs, lets one client see every node's sessions, and lets you drive a session on one machine from another. Cloud tasks, which run in the background on your nodes, are in [Away from home](remote.md#cloud-tasks-on-your-nodes).
 
 Start a session on the primary with `ragon --remote`; sign in first with `ragon login` ([Accounts](accounts.md)).

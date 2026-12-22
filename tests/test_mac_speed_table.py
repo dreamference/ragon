@@ -116,7 +116,8 @@ def test_structured_output_and_pressure_gate_facts_are_stated() -> None:
     notes = (ROOT / "specs/DREAMFERENCE_RELEASE_0.9.10.md").read_text(encoding="utf-8")
     assert "tructured output is off by default on the Mac" in mac_page
     assert "tructured output is off by default on the Mac" in notes
-    assert "64 GB entry-tier" in mac_page and "dfa377f5" in mac_page
+    assert "64 GB entry-tier" in mac_page
+    assert "dfa377f5" in (ROOT / "docs/nodes/mac-speed.md").read_text(encoding="utf-8")
     assert "64 GB entry-tier" in notes and "dfa377f5" in notes
     assert "in final testing" not in mac_page.lower()
 

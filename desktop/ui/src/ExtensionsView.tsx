@@ -16,7 +16,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Icon } from "./icons";
 import { ImportPanel } from "./ImportPanel";
 import { McpBundles } from "./McpBundles";
-import { mcpBundles } from "./bridge";
+import { mcpBundles, mcpSignin } from "./bridge";
+import { LinkDialog } from "./LinkDialog";
 import type { Listen } from "./turns";
 import type { RpcClient } from "./rpc";
 import type { AppInfo } from "./protocol/v2/AppInfo";
@@ -87,7 +88,7 @@ export function hookEnabledEdit(key: string, enabled: boolean): ConfigBatchWrite
   return { edits: [{ keyPath: "hooks.state", value: { [key]: { enabled } }, mergeStrategy: "upsert" }], filePath: null, expectedVersion: null, reloadUserConfig: true };
 }
 
-export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; embedded?: boolean }) {
+export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean }) {
   const { client, cwd, notice } = props;
   const [skills, setSkills] = useState<SkillMetadata[] | null>(null);
   const [servers, setServers] = useState<McpServer[] | null>(null);
@@ -102,20 +103,47 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
   const [startups, setStartups] = useState<Record<string, Startup>>({});
   /** The user's config as the server read it, for the rules per MCP tool (DESKTOP §16 B16). */
   const [config, setConfig] = useState<unknown>(null);
+  const [signinEnabled, setSigninEnabled] = useState(false);
+  const [signinLink, setSigninLink] = useState<{ name: string; url: string } | null>(null);
+  const [authError, setAuthError] = useState<{ name: string; message: string } | null>(null);
+  const [authBusy, setAuthBusy] = useState<string | null>(null);
+  const [awaitingBrowser, setAwaitingBrowser] = useState<string | null>(null);
   const [toolsOf, setToolsOf] = useState<string | null>(null);
 
+  const loadServers = useCallback(() => {
+    return client.request("mcpServerStatus/list", {})
+      .then((answer) => setServers((answer as { data?: McpServer[] }).data ?? []))
+      .catch(() => setServers([]));
+  }, [client]);
   const load = useCallback(() => {
     client.request("skills/list", cwd ? { cwds: [cwd] } : {})
       .then((answer) => setSkills((answer as { data?: { skills: SkillMetadata[] }[] }).data?.flatMap((entry) => entry.skills) ?? []))
       .catch(() => setSkills([]));
-    client.request("mcpServerStatus/list", {}).then((answer) => setServers((answer as { data?: McpServer[] }).data ?? [])).catch(() => setServers([]));
+    void loadServers();
     client.request("config/read", {}).then((answer) => setConfig((answer as { config?: unknown }).config ?? null)).catch(() => setConfig(null));
     client.request("app/list", {}).then((answer) => setApps((answer as { data?: AppInfo[] }).data ?? [])).catch(() => setApps([]));
     client.request("plugin/list", cwd ? { cwds: [cwd] } : {}).then((answer) => setMarketplaces((answer as { marketplaces?: PluginMarketplaceEntry[] }).marketplaces ?? [])).catch(() => setMarketplaces([]));
     client.request("hooks/list", cwd ? { cwds: [cwd] } : {}).then((answer) => setHooks((answer as { data?: HooksListEntry[] }).data ?? [])).catch(() => setHooks([]));
     if (mcpBundles.available()) mcpBundles.list().then((list) => setBundles(list.map((bundle) => bundle.name)), () => setBundles([]));
-  }, [client, cwd]);
+  }, [client, cwd, loadServers]);
   useEffect(load, [load]);
+  useEffect(() => {
+    if (props.tab !== "mcp") return;
+    let active = true;
+    void mcpSignin.enabled().then((enabled) => { if (active) setSigninEnabled(enabled); }, () => { if (active) setSigninEnabled(false); });
+    return () => { active = false; };
+  }, [props.tab]);
+  useEffect(() => {
+    if (!signinEnabled) return;
+    return props.listen((notification) => {
+      if (notification.method !== "mcpServer/oauthLogin/completed" || notification.params.threadId != null) return;
+      const { name, success } = notification.params;
+      setSigninLink((link) => link?.name === name ? null : link);
+      setAwaitingBrowser((pending) => pending === name ? null : pending);
+      if (!success && awaitingBrowser === name) setAuthError({ name, message: "MCP server sign-in did not finish. Try signing in again." });
+      void loadServers();
+    });
+  }, [signinEnabled, props.listen, loadServers, awaitingBrowser]);
   useEffect(() => props.listen((notification) => {
     if (notification.method !== "mcpServer/startupStatus/updated") return;
     const { name, status, error } = notification.params;
@@ -172,6 +200,24 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
   const addServer = (form: McpServerForm) => {
     void write(`mcp_servers.${form.name}`, serverValue(form));
     setAdding(null);
+  };
+
+  const changeSignIn = async (server: McpServer) => {
+    setAuthBusy(server.name);
+    setAuthError(null);
+    try {
+      if (server.authStatus === "oAuth") {
+        await mcpSignin.signOut(server.name);
+      } else {
+        const url = await mcpSignin.start(server.name, props.thread ?? null, cwd);
+        setSigninLink({ name: server.name, url });
+      }
+    } catch (error) {
+      setAuthError({ name: server.name, message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      if (server.authStatus === "oAuth") await loadServers();
+      setAuthBusy(null);
+    }
   };
 
   const inPlugins = props.tab === "plugins" || props.tab === "mcp" || props.tab === "apps";
@@ -254,8 +300,18 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
                       <td>{server.toolsError ? `tools unavailable: ${server.toolsError}` : (
                         <button className="link-button" aria-expanded={toolsOf === server.name} onClick={() => setToolsOf(toolsOf === server.name ? null : server.name)}>{Object.keys(server.tools).length} tools</button>
                       )}</td>
-                      <td className="planned-note">{startupLabel(server, serverEnabled(config, server.name) && server.runtimeStatus !== "disabled", startups[server.name])}</td>
+                      <td className="planned-note">
+                        {startupLabel(server, serverEnabled(config, server.name) && server.runtimeStatus !== "disabled", startups[server.name])}
+                        {signinEnabled && server.authStatus === "oAuth" ? <div>{server.toolsError || !serverEnabled(config, server.name) ? "Signed in" : "Connected"}</div> : null}
+                        {signinEnabled && authError?.name === server.name ? <div role="alert">{authError.message}</div> : null}
+                        {signinEnabled && awaitingBrowser === server.name ? <div role="status">Finish signing in in your browser.</div> : null}
+                      </td>
                       <td className="shortcut-actions">
+                        {signinEnabled && server.authStatus === "notLoggedIn" && serverEnabled(config, server.name) ? <>
+                          <button className="link-button" aria-label={`Sign in to ${server.name}`} disabled={props.airgapped || authBusy !== null} onClick={() => void changeSignIn(server)}>Sign in</button>
+                          {props.airgapped ? <div>MCP server sign-in is unavailable while airgapped is on.</div> : null}
+                        </> : null}
+                        {signinEnabled && server.authStatus === "oAuth" ? <button className="link-button" aria-label={`Sign out of ${server.name}`} disabled={authBusy !== null} onClick={() => void changeSignIn(server)}>Sign out</button> : null}
                         {server.runtimeStatus === "disabled" || !serverEnabled(config, server.name)
                           ? <button className="link-button" onClick={() => void write(`mcp_servers.${server.name}.enabled`, true)}>Turn on</button>
                           : <button className="link-button" onClick={() => void write(`mcp_servers.${server.name}.enabled`, false)}>Turn off</button>}
@@ -368,6 +424,17 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
         ) : null}
         {content}
       </section>
+      {signinLink && props.tab === "mcp" ? <LinkDialog url={signinLink.url} airgappedOn={props.airgapped === true} notice={notice}
+        onClose={() => setSigninLink(null)}
+        onOpen={() => {
+          const { name } = signinLink;
+          setSigninLink(null);
+          setAwaitingBrowser(name);
+          void mcpSignin.open(name, props.thread ?? null, cwd).catch((error: unknown) => {
+            setAwaitingBrowser(null);
+            setAuthError({ name, message: error instanceof Error ? error.message : String(error) });
+          });
+        }} /> : null}
     </>
   );
 }
