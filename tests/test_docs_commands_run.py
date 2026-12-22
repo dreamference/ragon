@@ -437,3 +437,20 @@ def test_the_release_step_keeps_the_docs_binary_variable_for_ragon_docs() -> Non
     assert 'RAGON_LAUNCHER_UNDER_TEST="$launcher"' in step["run"]
     assert 'RAGON_DOCS_BIN="$(dirname "$launcher")/ragon-docs"' in step["run"]
     assert "python -m pytest -q tests/test_docs_commands_run.py" in step["run"]
+
+
+
+def test_workflow_docs_binary_callers_also_set_the_launcher() -> None:
+    for workflow in sorted((DOCS.parent / ".github/workflows").glob("*.y*ml")):
+        document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+        for job in document.get("jobs", {}).values():
+            for step in job.get("steps", []):
+                command = step.get("run", "")
+                if "tests/test_docs_commands_run.py" not in command:
+                    continue
+                env = {**document.get("env", {}), **job.get("env", {}), **step.get("env", {})}
+                if "RAGON_DOCS_BIN=" in command or "RAGON_DOCS_BIN" in env:
+                    assert "RAGON_LAUNCHER_UNDER_TEST=" in command or "RAGON_LAUNCHER_UNDER_TEST" in env, (
+                        workflow.name,
+                        step.get("name"),
+                    )
