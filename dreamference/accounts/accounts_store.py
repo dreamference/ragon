@@ -656,7 +656,7 @@ class AccountsStore:
         remote = not self.loopback_source(source)
         if shared and not remote:
             with self.db:
-                return self._checked_password(username, password, may_set=True)
+                return self._checked_password(username, password, may_set=True), 0
 
         now = self._throttle_clock()
         account = username.lower()
