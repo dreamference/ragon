@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
+import json
 import subprocess
 import sys
 import zipfile
@@ -27,8 +29,14 @@ WRONG_REPLIES = {
     "fraction": "51.5",
     "changed-its-mind": "I considered 51. My final answer is 50.",
     "two-numbers": "51 50",
-    "empty": None,
+    "empty": "",
+    # Not text at all, though 51 and ["51"] print like the answer.
+    "number": 51,
+    "list": ["51"],
+    "null": None,
 }
+SHARD = "model-00001-of-00001.safetensors"
+INDEX = "model.safetensors.index.json"
 
 SERVER = """
 import http.server, json, os, sys, time
@@ -89,7 +97,9 @@ class Harness:
         self.model = tmp_path / "model"
         self.model.mkdir()
         (self.model / "config.json").write_text("{}", encoding="utf-8")
-        (self.model / "model-00001-of-00001.safetensors").write_bytes(b"weights")
+        (self.model / "tokenizer.json").write_text("{}", encoding="utf-8")
+        (self.model / SHARD).write_bytes(b"weights")
+        self.index({"weight_map": {"embed": SHARD, "head": SHARD}})
         real = subprocess.Popen
 
         def popen(command: list[str], **options: Any) -> subprocess.Popen[bytes]:
@@ -111,6 +121,9 @@ class Harness:
         monkeypatch.setenv("ROCM_PATH", "C:\\TheRock")
         monkeypatch.setenv("PATH", "sdk-bin")
 
+    def index(self, content: Any) -> None:
+        (self.model / INDEX).write_text(json.dumps(content), encoding="utf-8")
+
     @staticmethod
     def server(fault: str) -> str:
         return SERVER.format(fault=fault, loader=DLL_NOT_FOUND_SIGNED, replies=WRONG_REPLIES)
@@ -122,7 +135,7 @@ class Harness:
         }
         lines = [f"{hashlib.sha256(data).hexdigest()}  {name}" for name, data in files.items()]
         path = self.tmp_path / "ragon-engine-0.0.0-windows-gfx1151.zip"
-        with zipfile.ZipFile(path, "w") as archive:
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("ENGINE-MANIFEST.txt", "\n".join(["ragon-engine", "", *lines, ""]))
             for name, data in files.items():
                 if name != leave_out:
@@ -136,6 +149,28 @@ class Harness:
     def assert_stopped(self) -> None:
         assert len(self.started) == 1
         assert self.started[0].returncode is not None
+
+
+def deny_reading(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Close the file to this account while the folder still lists it and its metadata is readable."""
+    path.chmod(0)
+    try:
+        path.open("rb").close()
+    except PermissionError:
+        pass
+    else:  # Windows, or root: the mode denies nothing there.
+        real = io.open
+
+        def refuse(file: Any, *args: Any, **options: Any) -> Any:
+            if file == path:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(file, *args, **options)
+
+        monkeypatch.setattr(io, "open", refuse)
+    with pytest.raises(PermissionError):
+        path.open("rb")
+    assert path.is_file()
+    assert path in path.parent.iterdir()
 
 
 @pytest.fixture
@@ -159,7 +194,12 @@ def test_a_zip_that_serves_passes_and_its_server_is_stopped(harness, capsys):
         ("loader", "did not load: a DLL was not found before it was ready"),
         ("exit", "ended with exit code 3 before it was ready"),
         *(
-            (fault, f"wrong answer to {QUESTION!r}: {reply or ''!r}")
+            (
+                fault,
+                f"wrong answer to {QUESTION!r}: {reply!r}"
+                if isinstance(reply, str)
+                else f"the completion has no text: its content is {reply!r}",
+            )
             for fault, reply in WRONG_REPLIES.items()
         ),
         ("http", "HTTP 503 host_memory_low"),
@@ -227,6 +267,38 @@ def test_a_broken_zip_fails(harness, capsys):
     assert "cannot be unpacked" in capsys.readouterr().out
 
 
+def test_a_zip_with_damaged_contents_fails(harness, capsys):
+    path = harness.zip()
+    with zipfile.ZipFile(path) as archive:
+        entry = archive.getinfo("ragon-serve.exe")
+    data = bytearray(path.read_bytes())
+    start = entry.header_offset + 30 + len(entry.filename)
+    data[start : start + entry.compress_size] = b"\xff" * entry.compress_size
+    path.write_bytes(data)
+    assert harness.run(path) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert "cannot be unpacked" in lines[0]
+    assert harness.started == []
+
+
+def test_an_unpacked_file_that_cannot_be_read_fails_and_is_named(harness, monkeypatch, capsys):
+    zip_path = harness.zip()
+    real = io.open
+
+    def refuse(file: Any, *args: Any, **options: Any) -> Any:
+        if Path(str(file)).name == "runtime.dll":
+            raise PermissionError(13, "Permission denied", str(file))
+        return real(file, *args, **options)
+
+    monkeypatch.setattr(io, "open", refuse)
+    assert harness.run(zip_path) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert "runtime.dll from the zip cannot be read" in lines[0]
+    assert harness.started == []
+
+
 def test_an_executable_windows_refuses_fails(harness, monkeypatch, capsys):
     def refuse(*args: Any, **options: Any) -> None:
         raise OSError("not a valid Win32 application")
@@ -236,30 +308,84 @@ def test_an_executable_windows_refuses_fails(harness, monkeypatch, capsys):
     assert "did not start: not a valid Win32 application" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("missing", ["folder", "config.json", "weights", "access"])
-def test_a_model_that_is_not_staged_fails_with_one_line_that_says_what_to_stage_and_where(
-    harness, monkeypatch, capsys, missing
-):
-    zip_path = harness.zip()
-    if missing == "folder":
-        harness.model = harness.tmp_path / "Qwen3.8-27B-NVFP4"
-    elif missing == "config.json":
-        (harness.model / "config.json").unlink()
-    elif missing == "weights":
-        (harness.model / "model-00001-of-00001.safetensors").unlink()
-    else:
-
-        def denied(path: Path) -> bool:
-            raise PermissionError(13, "Access is denied", str(path))
-
-        monkeypatch.setattr(Path, "is_file", denied)
+def assert_not_staged(harness: Harness, zip_path: Path, capsys: Any, named: str) -> None:
     assert harness.run(zip_path) == 1
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1
     assert lines[0].startswith(f"::error::{zip_path.name}: the check's model is not staged: ")
     assert f"copy the {harness.model.name} checkpoint" in lines[0]
     assert f" to {harness.model} on this machine" in lines[0]
+    assert named in lines[0].partition(" on this machine")[2]
     assert harness.started == []
+
+
+def test_a_model_folder_that_is_missing_fails_with_one_line_that_says_what_to_stage_and_where(
+    harness, capsys
+):
+    zip_path = harness.zip()
+    harness.model = harness.tmp_path / "Qwen3.8-27B-NVFP4"
+    assert_not_staged(harness, zip_path, capsys, "")
+
+
+@pytest.mark.parametrize("name", ["config.json", "tokenizer.json", SHARD])
+def test_a_model_file_that_is_missing_fails_with_the_staging_line(harness, capsys, name):
+    (harness.model / name).unlink()
+    assert_not_staged(harness, harness.zip(), capsys, name)
+
+
+@pytest.mark.parametrize("name", ["config.json", "tokenizer.json", SHARD, INDEX])
+def test_a_model_file_that_is_listed_but_cannot_be_read_fails_with_the_staging_line(
+    harness, monkeypatch, capsys, name
+):
+    zip_path = harness.zip()
+    deny_reading(monkeypatch, harness.model / name)
+    assert_not_staged(harness, zip_path, capsys, name)
+
+
+def test_every_weight_file_is_opened_not_only_the_first(harness, monkeypatch, capsys):
+    zip_path = harness.zip()
+    second = "model-00002-of-00002.safetensors"
+    (harness.model / second).write_bytes(b"weights")
+    harness.index({"weight_map": {"embed": SHARD, "head": second}})
+    deny_reading(monkeypatch, harness.model / second)
+    assert_not_staged(harness, zip_path, capsys, second)
+
+
+@pytest.mark.parametrize(
+    "content", [[], {}, {"weight_map": [SHARD]}, {"weight_map": {}}, {"weight_map": {"embed": 1}}]
+)
+def test_a_weight_index_of_the_wrong_shape_fails_with_the_staging_line(harness, capsys, content):
+    harness.index(content)
+    assert_not_staged(harness, harness.zip(), capsys, INDEX)
+
+
+@pytest.mark.parametrize("content", [b"", b'{"weight_map": {', b"\xff"])
+def test_a_weight_index_that_is_not_json_fails_with_the_staging_line(harness, capsys, content):
+    (harness.model / INDEX).write_bytes(content)
+    assert_not_staged(harness, harness.zip(), capsys, INDEX)
+
+
+def test_a_model_folder_closed_to_the_account_fails_with_the_staging_line(
+    harness, monkeypatch, capsys
+):
+    zip_path = harness.zip()
+    real = io.open
+
+    def refuse(file: Any, *args: Any, **options: Any) -> Any:
+        if harness.model in Path(str(file)).parents:
+            raise PermissionError(13, "Permission denied", str(file))
+        return real(file, *args, **options)
+
+    monkeypatch.setattr(io, "open", refuse)
+    assert_not_staged(harness, zip_path, capsys, "Permission denied")
+
+
+def test_a_checkpoint_in_one_file_needs_no_index(harness, capsys):
+    (harness.model / INDEX).unlink()
+    assert_not_staged(harness, harness.zip(), capsys, "model.safetensors")
+    (harness.model / SHARD).rename(harness.model / "model.safetensors")
+    assert harness.run(harness.zip()) == 0
+    harness.assert_stopped()
 
 
 @pytest.mark.parametrize("code", [DLL_NOT_FOUND, DLL_NOT_FOUND_SIGNED])
