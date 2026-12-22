@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {# archivo} other {# archivos}}",
   "app.projectText.tooLarge": "{name} supera los {limit} MB y no se ha añadido.",
   "app.projectText.tooMany": "Se pueden añadir como máximo {max} archivos a la vez.",
-  "app.projectText.notAdded": "El proyecto se ha creado, pero {count, plural, one {# archivo no se ha añadido} other {# archivos no se han añadido}}."
+  "app.projectText.notAdded": "El proyecto se ha creado, pero {count, plural, one {# archivo no se ha añadido} other {# archivos no se han añadido}}.",
+  "admin.shell.en.serverResidentSessions": "Sesiones en memoria",
+  "admin.shell.en.serverActiveRequests": "Solicitudes activas"
 }

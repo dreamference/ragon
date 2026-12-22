@@ -35,9 +35,11 @@ export function pageUrl(options: Pick<WorkOptions, "view" | "popout">): string {
   return options.view === "ask" ? WORK_URL : `${WORK_URL}#work`;
 }
 
-/** Whether a window of the app may go to `url`: the bundled page alone. */
-export function staysOnPage(url: string): boolean {
-  return url === WORK_URL || url.startsWith(`${WORK_URL}#`);
+/** Whether a window of the app that shows `current` may go to `url`: the bundled page alone. Admin's areas are
+ * in the page's query (`?admin=...`), so a page may also load its own address again, and no other query. */
+export function staysOnPage(url: string, current = ""): boolean {
+  const page = url.split("#", 1)[0];
+  return page === WORK_URL || (page.startsWith(`${WORK_URL}?`) && page === current.split("#", 1)[0]);
 }
 
 export function openWork(options: WorkOptions): BrowserWindow {
@@ -81,7 +83,7 @@ function lockDown(window: BrowserWindow): void {
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   // The page is bundled; it never navigates anywhere else, nor is redirected there.
   contents.on("will-navigate", (event, url) => {
-    if (!staysOnPage(url)) event.preventDefault();
+    if (!staysOnPage(url, contents.getURL())) event.preventDefault();
   });
   contents.on("will-redirect", (event, url) => {
     if (!staysOnPage(url)) event.preventDefault();

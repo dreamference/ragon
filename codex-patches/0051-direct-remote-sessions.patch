@@ -1,0 +1,46 @@
+diff --git a/codex-rs/cli/src/exec_server_command.rs b/codex-rs/cli/src/exec_server_command.rs
+--- a/codex-rs/cli/src/exec_server_command.rs
++++ b/codex-rs/cli/src/exec_server_command.rs
+@@ -15,6 +15,7 @@
+ use codex_core::config::find_codex_home;
+ use codex_core::config::load_config_toml_with_layer_stack;
+ use codex_exec_server::ExecServerRuntimePaths;
++use codex_features::Feature;
+ use codex_http_client::HttpClientFactory;
+ use codex_http_client::OutboundProxyPolicy;
+ use codex_login::AuthManager;
+@@ -180,6 +181,9 @@
+             )
+             .await?;
+             let direct_transport = self.remote_transport == ExecServerRemoteTransport::Direct;
++            if direct_transport && !config.features.enabled(Feature::RemoteSessions) {
++                anyhow::bail!("Direct exec-server requires [features] remote_sessions = true");
++            }
+             let (_otel, telemetry) = exec_server_telemetry::init(Some(&config));
+             let auth_provider = if self.aws_sigv4 {
+                 exec_server_auth::aws_sigv4_auth_provider(
+diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
+--- a/codex-rs/features/src/lib.rs
++++ b/codex-rs/features/src/lib.rs
+@@ -418,6 +418,8 @@
+     CollaborationModes,
+     /// Removed compatibility flag for the deleted remote control feature.
+     RemoteControl,
++    /// Allow direct registered execution environments.
++    RemoteSessions,
+     /// Removed compatibility flag retained as a no-op so old wrappers can
+     /// still pass `--enable image_detail_original`.
+     ImageDetailOriginal,
+@@ -1771,6 +1773,12 @@
+         default_enabled: false,
+     },
+     FeatureSpec {
++        id: Feature::RemoteSessions,
++        key: "remote_sessions",
++        stage: Stage::Stable,
++        default_enabled: false,
++    },
++    FeatureSpec {
+         id: Feature::ImageDetailOriginal,
+         key: "image_detail_original",
+         stage: Stage::Removed,

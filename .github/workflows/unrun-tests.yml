@@ -182,8 +182,8 @@ jobs:
   # a-engine-01, tracker #8: the engine's ctest needs CUDA, HIP or Metal, so it runs only where the
   # repository variable ENGINE_CI_RUNNER names such a runner (a JSON runs-on value); unset, the job
   # is skipped and the row stays "cannot run on hosted runners".
-  engine-ctest:
-    name: Engine ctest (non-blocking, needs ENGINE_CI_RUNNER)
+  engine-device-ctest:
+    name: Engine device ctest (non-blocking, needs ENGINE_CI_RUNNER)
     if: ${{ vars.ENGINE_CI_RUNNER != '' }}
     runs-on: ${{ fromJSON(vars.ENGINE_CI_RUNNER) }}
     continue-on-error: true

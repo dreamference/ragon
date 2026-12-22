@@ -475,7 +475,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("pack", help="pack a ragon-serve already built")
     p.add_argument("--serve", type=Path, required=True)
     for s in (b, p):
-        s.add_argument("--sidecars", type=Path, required=True, help="the packed sidecar runtime")
+        s.add_argument(
+            "--sidecars", type=Path, required=True, help="the runtime to pack as sidecars/"
+        )
         s.add_argument("--version", required=True)
         s.add_argument("--out", type=Path, required=True)
         s.add_argument(
@@ -484,9 +486,6 @@ def main(argv: list[str] | None = None) -> int:
             help="codesign identity (default: MAC_SIGN_IDENTITY, else ad hoc)",
         )
         s.add_argument("--keychain", default=os.environ.get("MAC_SIGN_KEYCHAIN"))
-        s.add_argument(
-            "--sidecars", type=Path, help="the sidecar runtime folder to pack as sidecars/"
-        )
     v = sub.add_parser("verify", help="check a tarball as install.sh and dyld will")
     v.add_argument("tarball", type=Path)
     v.add_argument("--sums", type=Path, help="SHA256SUMS (default: <tarball>.sha256)")

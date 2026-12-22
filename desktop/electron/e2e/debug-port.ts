@@ -141,8 +141,8 @@ export async function launchOverCdp(exe: string, extraEnv: Record<string, string
 
 /** Relaunch the packaged process with its original scratch profile and sign-in state. */
 export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Record<string, string>): Promise<DrivenApp> {
-  await app.browser.close().catch(() => undefined);
   await stopApp(app.child);
+  await app.browser.close().catch(() => undefined);
   return launchInHome(exe, extraEnv, app.home, 60_000);
 }
 
@@ -196,8 +196,9 @@ export async function stopApp(child: ChildProcess): Promise<void> {
 /** Closes the connection and the app and removes the scratch profile. */
 export async function closeDriven(app: DrivenApp | null): Promise<void> {
   if (!app) return;
-  await app.browser.close().catch(() => undefined);
+  // The process first: closing the connection to a running app can take 30 seconds.
   await stopApp(app.child);
+  await app.browser.close().catch(() => undefined);
   fs.rmSync(app.home, { recursive: true, force: true });
 }
 

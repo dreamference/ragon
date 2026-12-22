@@ -198,9 +198,10 @@ _ARG_SSO: Final[str] = "sso"
 _ARG_ACCOUNTS: Final[str] = "accounts"
 _ARG_FEATURES: Final[str] = "features"
 _ARG_PUSH: Final[str] = "push"
+_PAIRING_REQUEST: Final[str] = "request"
 _PAIRING_V2_COMMANDS: Final[dict[str, str]] = {
     _ARG_PUSH: "Deploy and pair a secondary node from this primary",
-    "request": "Request pairing with a primary node",
+    _PAIRING_REQUEST: "Request pairing with a primary node",
 }
 _ARG_NVFP4: Final[str] = "nvfp4"
 _ARG_OK: Final[str] = "ok"
@@ -2667,6 +2668,10 @@ class DreamferenceCLIController:
                         "Linux secondary with SSH already enabled and its host key enrolled in "
                         "~/.ssh/known_hosts. The installer may ask separately for sudo."
                     )
+                elif command == _PAIRING_REQUEST:
+                    pairing_parser.add_argument(
+                        "--installer", action="store_true", help=argparse.SUPPRESS
+                    )
         AccountsAdmin.add_parser(node_subparsers)
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
@@ -3637,6 +3642,15 @@ class DreamferenceCLIController:
         if argv[at : at + 2] == ["night", "every"] and flag and flag[0].split("=")[0] in cadences:
             return [*argv[: at + 2], "add", *argv[at + 2 :]]
         return argv
+
+    @classmethod
+    def _legacy_pairing_notice(cls, command: str) -> None:
+        """Names a legacy pairing command's replacement on stderr, so what it prints stays as it was."""
+        from dreamference.node.node_settings import NodeSettings
+
+        notice = NodeSettings.legacy_pairing_notice(command)
+        if notice:
+            print(notice, file=sys.stderr)
 
     @classmethod
     def _inspect_resolve_model(
@@ -5086,6 +5100,10 @@ class DreamferenceCLIController:
                 0 if NodePairing.push(args.address, args.user, args.ssh_port, args.identity) else 1
             )
         if args.command == _ARG_NODE and args.node_command in _PAIRING_V2_COMMANDS:
+            if args.node_command == _PAIRING_REQUEST:
+                from dreamference.node.secondary_pairing import SecondaryPairing
+
+                sys.exit(SecondaryPairing.run(installer=args.installer))
             parser.error(f"node {args.node_command} is not available in this build")
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
@@ -5576,6 +5594,7 @@ class DreamferenceCLIController:
                 print("\n".join(NodeRemote.list_lines()))
                 sys.exit(0)
             if args.node_command == _ARG_ADD:
+                cls._legacy_pairing_notice("node add")
                 sys.exit(
                     0 if NodePairing.add(args.name, user=args.user, ssh_port=args.ssh_port) else 1
                 )
@@ -5641,6 +5660,7 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_PROVISION:
                 from dreamference.node.node_provisioner import NodeProvisioner
 
+                cls._legacy_pairing_notice("node provision")
                 options = {
                     name: getattr(args, name)
                     for name in (
@@ -5953,6 +5973,9 @@ class DreamferenceCLIController:
                     "{setup,status,remove,code,peers,revoke,certificate,hooks}"
                 )
                 sys.exit(2)
+            # A phone's bundle pairs no node; the other two forms enrol a machine that may be one.
+            if args.remote_command == _ARG_CODE and (args.join or not args.bundle_file):
+                cls._legacy_pairing_notice("remote code")
             sys.exit(action())
 
         elif args.command == CLOUD_COMMAND:

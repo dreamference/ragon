@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {# فائل} other {# فائلیں}}",
   "app.projectText.tooLarge": "{name} کا سائز {limit} MB سے زیادہ ہے، اس لیے شامل نہیں کی گئی۔",
   "app.projectText.tooMany": "ایک وقت میں زیادہ سے زیادہ {max} فائلیں شامل کی جا سکتی ہیں۔",
-  "app.projectText.notAdded": "پروجیکٹ بن گیا، لیکن {count, plural, one {# فائل شامل نہیں ہو سکی} other {# فائلیں شامل نہیں ہو سکیں}}۔"
+  "app.projectText.notAdded": "پروجیکٹ بن گیا، لیکن {count, plural, one {# فائل شامل نہیں ہو سکی} other {# فائلیں شامل نہیں ہو سکیں}}۔",
+  "admin.shell.en.serverResidentSessions": "میموری میں موجود سیشنز",
+  "admin.shell.en.serverActiveRequests": "فعال درخواستیں"
 }

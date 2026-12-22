@@ -26,6 +26,22 @@ MAX_ROLE_JSON_DEPTH: Final[int] = 32
 DISPLAY_NAME_RECORD: Final[str] = "display-name"
 DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 NODE_PAIRING_V2: Final[str] = "node_pairing_v2"
+# The three pairing entry points of 0.9.11 that leave in 0.9.13, each with what replaces it.
+LEGACY_PAIRING_NOTICES: Final[dict[str, str]] = {
+    "node add": (
+        "`ragon-admin node add` goes away in 0.9.13. Instead, run `ragon-admin node request` on "
+        "the other machine and approve the request on the primary."
+    ),
+    "node provision": (
+        "`ragon-admin node provision` goes away in 0.9.13. Instead, run `ragon-admin node push "
+        "<address> --user <account> --identity <SSH key>` on the primary, once per machine."
+    ),
+    "remote code": (
+        "Pairing a node through `ragon-admin remote code` goes away in 0.9.13; joining the "
+        "overlay stays. Once a node has joined, run `ragon-admin node request` on it and enter "
+        "the primary's overlay name."
+    ),
+}
 # Whether the node advertises the accounts service (`[accounts] enabled`). On from 0.9.9, so the
 # launcher asks for a sign-in; 0.9.8 shipped it off.
 DEFAULT_ACCOUNTS_ENABLED: Final[bool] = True
@@ -34,6 +50,15 @@ ACCOUNTS_ENABLED_VARIABLE: Final[str] = "DREAMFERENCE_ACCOUNTS_ENABLED"
 
 class NodeSettings:
     """The two switches `ragon-admin node enable|disable` set."""
+
+    @classmethod
+    def legacy_pairing_notice(cls, command: str) -> str | None:
+        """The line a legacy pairing command prints before it runs, or None with the switch off.
+
+        Args:
+            command: A key of `LEGACY_PAIRING_NOTICES`.
+        """
+        return LEGACY_PAIRING_NOTICES[command] if cls.features()[NODE_PAIRING_V2] else None
 
     @classmethod
     def path(cls) -> Path:
