@@ -20,6 +20,7 @@ import pytest
 from test_model_gate_placement import ALICE, BOB, KEY, OTHER_KEY, cluster, node_call, run
 from test_model_gate_session_ws import body, status
 
+from dreamference.vllm_server import model_gate
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
@@ -127,7 +128,9 @@ def write_diff_cli_auth(home):
 @pytest.mark.installed_binary
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 @pytest.mark.parametrize("switched_on", [True, False], ids=["on", "off"])
-def test_installed_cloud_diff_selects_attempt_without_touching_checkout(tmp_path, switched_on):
+def test_installed_cloud_diff_selects_attempt_without_touching_checkout(
+    tmp_path, monkeypatch, switched_on
+):
     binary = os.environ.get("RAGON_TEST_BINARY")
     if not binary:
         pytest.skip("set RAGON_TEST_BINARY to the isolated release install")
@@ -137,23 +140,31 @@ def test_installed_cloud_diff_selects_attempt_without_touching_checkout(tmp_path
     cli_home.mkdir()
     codex_home = cli_home / "codex"
     write_diff_cli_auth(codex_home)
+    config = tmp_path / "operator" / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True)
+    choice = "true" if switched_on else "false"
+    config.write_text(f"[features]\nremote_sessions = {choice}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "operator"))
 
     async def go():
         async with cluster(tmp_path) as c:
             turn_on(c, "P", "S")
-            config = c.nodes["P"]["state"] / mgc.FEATURES_FILE
-            config.write_text("[features]\nremote_sessions = true\n", encoding="utf-8")
+            gate_state = c.nodes["P"]["state"]
+            monkeypatch.setattr(model_gate, "GATE_DIR", gate_state)
+            model_gate.ModelGate.write_feature_settings()
             created = await create_task(c)
             assert status(created) == 200
             identifier = json.loads(body(created))["id"]
             (job,) = spooled(c)
-            report = {**GOOD, "diff": diffs[0], "sibling_diffs": diffs[1:]}
+            report = {**GOOD, "diff": diffs[0]}
             done = await node_call(
                 c, "P", "POST", mgc.REPORT_PATH, report_doc(job, report), caller="S", key=KEY
             )
             assert status(done) == 200
-            if not switched_on:
-                config.unlink()
+            store = CloudTasks(str(gate_state))
+            saved = store.load()
+            saved["tasks"][identifier]["sibling_attempts"] = [{**GOOD, "diff": diffs[1]}]
+            store.save(saved)
             gate = f"http://127.0.0.1:{c.nodes['P']['port']}"
             env = {
                 "PATH": os.environ["PATH"],
