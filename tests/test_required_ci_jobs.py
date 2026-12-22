@@ -18,14 +18,19 @@ from scripts import required_ci_jobs as required_ci
 
 WORKFLOWS: Final = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 HEAD: Final = "a" * 40
-WORKFLOW: Final = ".github/workflows/test-fixture.yml"
+WORKFLOW: Final = "rust-lint.yml"
+SECOND_WORKFLOW: Final = "search-service-conformance.yml"
+RUST_JOB: Final = "lint (ragon-web-rs)"
 RUN_ENDPOINT: Final = "repos/example/project/actions/runs/42"
 JOBS_ENDPOINT: Final = f"{RUN_ENDPOINT}/attempts/2/jobs?per_page=100"
 LANDING_ARGS: Final = [
-    "required_ci_jobs.py", "landing", "--repo", "example/project", "--head", HEAD,
-    "--run-id", "42", "--workflow", WORKFLOW, "--require", "desktop",
-    "--require", "python",
-]  # fmt: skip
+    "required_ci_jobs.py",
+    "landing",
+    "--repo",
+    "example/project",
+    "--head",
+    HEAD,
+]
 
 
 def job(name: str) -> dict[str, str | int | None]:
@@ -57,27 +62,57 @@ def release_defaults() -> dict:
 
 
 def replay_landing(
-    desktop: dict | None, *, override: dict | None = None, latest_attempt: int = 2
+    rust_job: dict | None,
+    *,
+    override: dict | None = None,
+    latest_attempt: int = 2,
+    no_second_run: bool = False,
+    incomplete: bool = False,
 ) -> tuple[int, str]:
-    """Check a hosted run that reports overall green."""
+    """Run the CLI against two hosted workflows that claim overall success."""
     run = {
+        "id": 42,
         "head_sha": HEAD,
-        "path": WORKFLOW,
+        "path": f".github/workflows/{WORKFLOW}",
+        "event": "merge_group",
         "status": "completed",
         "conclusion": "success",
         "run_attempt": 2,
         **(override or {}),
     }
-    # The required desktop job can be on a later page. The first page always contains Python.
-    pages = [{"jobs": [job("python")]}, {"jobs": [desktop] if desktop else []}]
+    second = {**run, "id": 43, "path": f".github/workflows/{SECOND_WORKFLOW}"}
+    rust_jobs = [
+        job(name)
+        for name in (
+            "lint (ragon-code-rs)",
+            "lint (ragon-docs-rs)",
+            "lint (ragon-docs-rs/eval/rustpdf)",
+        )
+    ]
+    total = len(rust_jobs) + int(rust_job is not None) + int(incomplete)
 
-    def api(endpoint: str, *, paginate: bool = False) -> dict | list:
-        if endpoint == JOBS_ENDPOINT and paginate:
-            return pages
-        if endpoint == RUN_ENDPOINT and not paginate:
-            return run_calls.pop(0)
+    def api(endpoint: str, *, paginate: bool = False) -> list:
+        assert paginate
+        if endpoint == JOBS_ENDPOINT:
+            return [
+                {"total_count": total, "jobs": rust_jobs},
+                {"total_count": total, "jobs": [rust_job] if rust_job else []},
+            ]
+        if endpoint == "repos/example/project/actions/runs/43/attempts/2/jobs?per_page=100":
+            return [{"total_count": 1, "jobs": [{**job("conformance"), "run_id": 43}]}]
+        if endpoint == f"repos/example/project/actions/workflows/{WORKFLOW}/runs?{query}":
+            workflow_run = run_calls.pop(0)
+            return [{"total_count": 1, "workflow_runs": [workflow_run]}]
+        if endpoint == f"repos/example/project/actions/workflows/{SECOND_WORKFLOW}/runs?{query}":
+            return [
+                {
+                    "total_count": int(not no_second_run),
+                    "workflow_runs": [] if no_second_run else [second],
+                }
+            ]
         raise AssertionError(endpoint)
 
+    query = f"head_sha={HEAD}&event=merge_group&per_page=100"
     run_calls = [run, {**run, "run_attempt": latest_attempt}]
     errors = StringIO()
     with (
@@ -94,12 +129,12 @@ class TestRequiredCIJobs(unittest.TestCase):
     """Cover both gate modes and candidate workflow wiring."""
 
     def test_landing_refuses_skipped_missing_and_unassigned_jobs(self) -> None:
-        self.assertEqual(replay_landing(job("desktop")), (0, ""))
+        self.assertEqual(replay_landing(job(RUST_JOB)), (0, ""))
         for desktop, reason in (
-            (None, "desktop: missing"),
-            ({**job("desktop"), "conclusion": "skipped"}, "completed / skipped"),
-            ({**job("desktop"), "status": "queued", "conclusion": None}, "queued / no conclusion"),
-            ({**job("desktop"), "runner_id": None}, "no runner was assigned"),
+            (None, f"{RUST_JOB}: missing"),
+            ({**job(RUST_JOB), "conclusion": "skipped"}, "completed / skipped"),
+            ({**job(RUST_JOB), "status": "queued", "conclusion": None}, "queued / no conclusion"),
+            ({**job(RUST_JOB), "runner_id": None}, "no runner was assigned"),
         ):
             with self.subTest(reason=reason):
                 result, errors = replay_landing(desktop)
@@ -107,12 +142,38 @@ class TestRequiredCIJobs(unittest.TestCase):
                 self.assertIn(reason, errors)
 
     def test_landing_refuses_stale_or_unrelated_workflow_evidence(self) -> None:
-        desktop = job("desktop")
+        desktop = job(RUST_JOB)
         for override in ({"head_sha": "b" * 40}, {"path": ".github/workflows/other.yml"}):
             with self.subTest(override=override):
                 self.assertEqual(replay_landing(desktop, override=override)[0], 1)
         self.assertEqual(replay_landing({**desktop, "run_attempt": 1})[0], 1)
         self.assertEqual(replay_landing(desktop, latest_attempt=3)[0], 1)
+        self.assertEqual(replay_landing(desktop, override={"event": "push"})[0], 1)
+
+    def test_landing_refuses_a_missing_workflow_or_partial_listing(self) -> None:
+        for missing, partial, message in (
+            (True, False, f"missing or incomplete: {SECOND_WORKFLOW}"),
+            (False, True, "response was incomplete"),
+        ):
+            with self.subTest(message=message):
+                status, errors = replay_landing(
+                    job(RUST_JOB), no_second_run=missing, incomplete=partial
+                )
+                self.assertEqual(status, 1)
+                self.assertIn(message, errors)
+
+    def test_merge_queue_runs_landing_gate_and_every_required_workflow(self) -> None:
+        gate = workflow("landing-required-ci.yml")
+        trigger = {"branches": ["next/0.9.12"], "types": ["checks_requested"]}
+        self.assertEqual(gate[True]["merge_group"], trigger)
+        self.assertEqual(gate["jobs"]["required-jobs"]["name"], "Landing required jobs")
+        self.assertIn(
+            'scripts/required_ci_jobs.py landing --repo "$GITHUB_REPOSITORY" --head "$GITHUB_SHA"',
+            gate["jobs"]["required-jobs"]["steps"][-1]["run"],
+        )
+        self.assertEqual(set(required_ci.LANDING_JOBS), {WORKFLOW, SECOND_WORKFLOW})
+        for name in (WORKFLOW, SECOND_WORKFLOW):
+            self.assertEqual(workflow(name)[True]["merge_group"], trigger)
 
     def test_candidate_rejects_a_missing_or_skipped_desktop_matrix_leg(self) -> None:
         inputs = release_defaults()
@@ -146,7 +207,12 @@ class TestRequiredCIJobs(unittest.TestCase):
                     patch.object(sys, "argv", ["required_ci_jobs.py", "release-build"]),
                     patch.dict("os.environ", env, clear=True),
                     patch.object(
-                        required_ci, "api_json", return_value=[{"jobs": records}, {"jobs": extra}]
+                        required_ci,
+                        "api_json",
+                        return_value=[
+                            {"total_count": len(records) + len(extra), "jobs": records},
+                            {"total_count": len(records) + len(extra), "jobs": extra},
+                        ],
                     ) as api,
                     redirect_stdout(StringIO()),
                     redirect_stderr(errors),
@@ -200,9 +266,7 @@ class TestRequiredCIJobs(unittest.TestCase):
                 caller["suites"]["uses"], "./.github/workflows/release-check-suites.yml"
             )
         release = workflow("release.yml")["jobs"]
-        self.assertIn(
-            "!inputs.build_ragon && needs.suites.result == 'skipped'", release["release"]["if"]
-        )
+        self.assertNotIn("needs.suites.result == 'skipped'", release["release"]["if"])
 
     def test_node_suite_gate_refuses_every_result_except_success(self) -> None:
         gate = workflow("release-check-suites.yml")["jobs"]["required-suites"]
@@ -219,15 +283,55 @@ class TestRequiredCIJobs(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, int(status != "success"))
 
-    def test_candidate_rejects_a_dispatch_that_disables_core_jobs(self) -> None:
-        steps = workflow("release.yml")["jobs"]["validate"]["steps"]
-        step = next(s for s in steps if s.get("name") == "Require the core CI jobs for candidates")
-        self.assertEqual(step["if"], "${{ inputs.prerelease || inputs.draft }}")
-        enabled = dict.fromkeys(("RUN_TESTS", "BUILD_RAGON", "BUILD_DESKTOP"), "true")
-        for disabled in ("", *enabled):
-            with self.subTest(disabled=disabled):
-                env = {**enabled, **({disabled: "false"} if disabled else {})}
-                result = subprocess.run(
-                    ["bash", "-c", step["run"]], env=env, capture_output=True, check=False
-                )
-                self.assertEqual(result.returncode, int(bool(disabled)))
+    def test_release_build_refuses_a_green_test_job_when_tests_were_disabled(self) -> None:
+        inputs = release_defaults()
+        inputs["run_tests"] = False
+        env = {
+            "BUILD_INPUTS": json.dumps(inputs),
+            "MAC_ENGINE_STAGED": "",
+            "WINDOWS_RUNNER_CONFIGURED": "false",
+            "GITHUB_REPOSITORY": "example/project",
+            "GITHUB_SHA": HEAD,
+            "GITHUB_RUN_ID": "42",
+            "GITHUB_RUN_ATTEMPT": "2",
+        }
+        errors = StringIO()
+        with (
+            patch.object(sys, "argv", ["required_ci_jobs.py", "release-build"]),
+            patch.dict("os.environ", env, clear=True),
+            patch.object(
+                required_ci,
+                "api_json",
+                return_value=[{"total_count": 1, "jobs": [job("build / test")]}],
+            ) as api,
+            redirect_stderr(errors),
+        ):
+            self.assertEqual(required_ci.main(), 1)
+        api.assert_not_called()
+        self.assertIn("release builds require run_tests=true", errors.getvalue())
+
+    def test_release_dispatch_runs_the_guard_for_full_releases_and_candidates(self) -> None:
+        release = workflow("release.yml")
+        steps = release["jobs"]["validate"]["steps"]
+        step = next(s for s in steps if s.get("name") == "Require release CI jobs")
+        self.assertNotIn("if", step)
+        self.assertIs(
+            release[True]["workflow_dispatch"]["inputs"]["build_clients"]["default"], True
+        )
+        core = ("RUN_TESTS", "BUILD_RAGON", "BUILD_DESKTOP")
+        platforms = ("BUILD_CLIENTS", "BUILD_MAC_PREVIEW", "BUILD_DESK", "BUILD_WINDOWS")
+        enabled = dict.fromkeys((*core, *platforms), "true")
+        for version, candidate, required in (
+            ("0.9.12", "false", core),
+            ("0.9.12", "true", (*core, *platforms)),
+            ("0.9.12-rc.3", "true", (*core, *platforms)),
+            ("0.9.12-beta.2", "true", (*core, *platforms[:-1])),
+        ):
+            for disabled in ("", *enabled):
+                with self.subTest(version=version, candidate=candidate, disabled=disabled):
+                    env = {**enabled, "CANDIDATE": candidate, "VERSION": version}
+                    env.update(dict.fromkeys(filter(None, [disabled]), "false"))
+                    result = subprocess.run(
+                        ["bash", "-c", step["run"]], env=env, capture_output=True, check=False
+                    )
+                    self.assertEqual(result.returncode, int(disabled in required))

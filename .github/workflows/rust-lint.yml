@@ -6,6 +6,9 @@ name: Rust lint
 
 on:
   pull_request:
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
   push:
     branches: [main]
 

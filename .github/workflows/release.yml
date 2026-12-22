@@ -90,7 +90,7 @@ on:
       build_clients:
         description: "Also build the client for Intel/AMD Linux and macOS (build-clients.yml)"
         type: boolean
-        default: false
+        default: true
       macos_runner:
         # The Apple silicon client on the self-hosted Mac mini MACOS_RUNNER names (mac), or on
         # GitHub's macos-15 (github) when that runner is offline. Signing stays as it is.
@@ -168,16 +168,30 @@ jobs:
             echo "::error::'$VERSION' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
             exit 1
           fi
-      - name: Require the core CI jobs for candidates
-        if: ${{ inputs.prerelease || inputs.draft }}
+      - name: Require release CI jobs
         env:
+          CANDIDATE: ${{ inputs.prerelease || inputs.draft }}
           RUN_TESTS: ${{ inputs.run_tests }}
           BUILD_RAGON: ${{ inputs.build_ragon }}
           BUILD_DESKTOP: ${{ inputs.build_desktop }}
+          BUILD_CLIENTS: ${{ inputs.build_clients }}
+          BUILD_MAC_PREVIEW: ${{ inputs.build_mac_preview }}
+          BUILD_DESK: ${{ inputs.build_desk }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
         run: |
           if [[ "$RUN_TESTS" != true || "$BUILD_RAGON" != true || "$BUILD_DESKTOP" != true ]]; then
-            echo "::error::Candidates require the Python tests, Ragon build, desktop build and node suites"
+            echo "::error::Releases require the Python tests, Ragon build, desktop build and node suites"
             exit 1
+          fi
+          if [[ "$CANDIDATE" == true || "$VERSION" == *-* ]]; then
+            if [[ "$BUILD_CLIENTS" != true || "$BUILD_MAC_PREVIEW" != true || "$BUILD_DESK" != true ]]; then
+              echo "::error::Candidates require clients, Mac previews and Desk bundles"
+              exit 1
+            fi
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ && "$BUILD_WINDOWS" != true ]]; then
+              echo "::error::Candidates require Windows builds, except weekly betas"
+              exit 1
+            fi
           fi
       # The release's description is the text between the rules of specs/DREAMFERENCE_RELEASE_<version>.md,
       # published with no hand step after this run. Checked here, before any build, so a missing or
@@ -316,11 +330,9 @@ jobs:
 
   # The env-gated conformance suites, switched on, on the release node: a suite that skips or a node
   # that is not armed fails the release (scripts/release_check_suites.py).
-  # They test the ragon-binaries artifact, which only the ragon build uploads: with build_ragon off
-  # there is nothing to test, the job is skipped and the release does not wait on it.
+  # They test the ragon-binaries artifact from the required Ragon build.
   suites:
     needs: [validate, build]
-    if: ${{ inputs.build_ragon }}
     permissions:
       contents: read
       actions: read
@@ -335,9 +347,8 @@ jobs:
       # Build provenance: the OIDC token Sigstore certifies, and the right to store the attestation.
       id-token: write
       attestations: write
-    # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
-    # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || (!inputs.build_ragon && needs.suites.result == 'skipped')) }}
+    # Publication requires successful builds and node suites.
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && needs.suites.result == 'success' }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release
