@@ -159,6 +159,21 @@ jobs:
           sudo apt-get install -y -q haproxy bubblewrap openssh-server nftables iproute2
           # Ubuntu 24.04 blocks the unprivileged user namespaces the fence test makes.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The suite below runs without root, so the cloud task fence tests that need it run here: a node
+      # job under the real `ip netns` fence, and the same fence on a stand-in network. Parallel, as
+      # workers must not disturb each other; a skipped test fails the step.
+      - name: Cloud task fence tests, as root
+        if: ${{ inputs.run_tests }}
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 RAGON_NETNS_FENCE_TESTS=1 RAGON_REQUIRE_NETNS=1 \
+            python -m pytest tests/test_cloud_node_jobs.py tests/test_cloud_task_fence_real.py \
+            -k fence -q -rs -p no:cacheprovider -n auto --dist worksteal | tee "$RUNNER_TEMP/fence.log"
+          if grep -i skipped "$RUNNER_TEMP/fence.log"; then
+            echo "::error::a cloud task fence test was skipped"
+            exit 1
+          fi
       # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
       # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
