@@ -14,6 +14,7 @@ export const projectText = localized({
   instructions: "Instructions",
   context: "Context",
   addFiles: "Add files",
+  knowledge: "Knowledge files",
   drop: "Drop in files or folders, or add manually",
   cancel: "Cancel",
   create: "Create project",

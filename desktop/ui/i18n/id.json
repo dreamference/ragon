@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "Petunjuk",
   "app.projectText.context": "Konteks",
   "app.projectText.addFiles": "Tambahkan file",
+  "app.projectText.knowledge": "File pengetahuan",
   "app.projectText.drop": "Letakkan file atau folder di sini, atau tambahkan secara manual",
   "app.projectText.create": "Buat proyek",
   "app.projectText.needsName": "Beri nama proyek ini.",

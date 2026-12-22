@@ -3392,7 +3392,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <h2 className="section-label">Questions</h2>
             {asks.length === 0 ? <p className="empty small">{found ? "Nothing matches." : "No questions yet."}</p> : null}
             {asks.filter((thread) => found || !prefs.pinnedThreads.includes(thread.id)).map((thread) => threadRow(thread, askTitle(thread)))}
-            {found ? null : listedProjects.filter((project) => project.roots.length === 0 || askOfProject(project.id).length > 0).map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
+            {found ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
             {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null, folder: null })}><Icon name="folderTree" />New project</button>}
           </>
         ) : (

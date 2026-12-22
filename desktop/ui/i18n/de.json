@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "Anweisungen",
   "app.projectText.context": "Kontext",
   "app.projectText.addFiles": "Dateien hinzufügen",
+  "app.projectText.knowledge": "Wissensdateien",
   "app.projectText.drop": "Dateien oder Ordner hier ablegen oder manuell hinzufügen",
   "app.projectText.create": "Projekt erstellen",
   "app.projectText.needsName": "Geben Sie dem Projekt einen Namen.",
