@@ -666,7 +666,7 @@ class ModelGateClaude:
         made some followed by their results.
         """
         out: list[dict[str, Any]] = []
-        calls = []
+        calls: list[dict[str, Any]] = []
         rest: list[dict[str, Any]] = []
         results: list[dict[str, Any]] = []
         for block in blocks:
