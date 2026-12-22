@@ -17,6 +17,7 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 import pytest
 from enterprise_fake_provider import CLIENT_ID, ISSUER, Clock, FakeProvider
@@ -901,7 +902,11 @@ def test_the_commands_configure_test_and_switch_on(tmp_path, monkeypatch, capsys
         assert status == 200, started
         node.finish(started)
 
-    monkeypatch.setattr("dreamference.accounts.accounts_enterprise_admin.time.sleep", browser)
+    # Only this module's clock: patching `time.sleep` itself also answers background threads.
+    monkeypatch.setattr(
+        "dreamference.accounts.accounts_enterprise_admin.time",
+        SimpleNamespace(monotonic=time.monotonic, sleep=browser),
+    )
     node.state.clock = time.time
     node.clock.now = node.state.clock()
     assert run("test") == 0
