@@ -19,6 +19,7 @@
 use std::path::Path;
 
 use axum::http::HeaderMap;
+use axum::http::HeaderValue;
 use axum::http::header;
 use serde_json::Value;
 use serde_json::json;
@@ -162,7 +163,7 @@ pub fn cloud_task_body(input: &Value) -> Result<Value, &'static str> {
 }
 
 /// The primary's address for cloud tasks: loopback only, so the call never leaves the machine and
-/// the credential of the page is never sent to another host.
+/// the node's credential is never sent to another host.
 pub fn primary_address(state: &Path) -> Option<String> {
     use std::io::Read;
     let mut options = std::fs::OpenOptions::new();
@@ -189,7 +190,8 @@ pub fn primary_address(state: &Path) -> Option<String> {
 }
 
 /// POSTs the create call to the primary on loopback and returns its status and JSON answer.
-pub async fn post_to_primary(authority: &str, payload: &Value) -> Result<(u16, Value), String> {
+/// `credential` is the node's own `Authorization` value ([`crate::server::Server::primary_credential`]).
+pub async fn post_to_primary(authority: &str, credential: HeaderValue, payload: &Value) -> Result<(u16, Value), String> {
     use axum::body::Body;
     use hyper_util::rt::TokioIo;
     let wait = std::time::Duration::from_secs(10);
@@ -206,6 +208,7 @@ pub async fn post_to_primary(authority: &str, payload: &Value) -> Result<(u16, V
         .method("POST")
         .uri("/backend-api/wham/tasks")
         .header(header::HOST, authority)
+        .header(header::AUTHORIZATION, credential)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(payload.to_string()))
         .map_err(|_| "bad request".to_string())?;

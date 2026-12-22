@@ -376,6 +376,23 @@ impl Server {
         (self.served_account()? == identity.user_id).then_some(identity)
     }
 
+    /// The `Authorization` value this node sends to its own primary for the account it serves
+    /// (the gate refuses a cloud create with none): the sign-in handed to the app-server, else the
+    /// home's recorded one, each only while the accounts service confirms it as a person's session
+    /// of that account. Never anything a request carries. None when the node holds no such token.
+    pub(crate) async fn primary_credential(&self) -> Option<HeaderValue> {
+        let held = [self.login.access_token(), crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token)];
+        for token in held.into_iter().flatten() {
+            if self.verify_served(&token).await.is_some_and(|identity| identity.key_name.is_none())
+                && let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {token}"))
+            {
+                value.set_sensitive(true);
+                return Some(value);
+            }
+        }
+        None
+    }
+
     /// A home with no account takes the first sign-in handed over from a caller this machine
     /// already trusts (its own session or a paired device's cookie): `served-account.json` names it
     /// from then on. Before this, any account's token opened a home that named none.
@@ -1154,7 +1171,8 @@ async fn phone_route(
 }
 
 /// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
-/// made on loopback with the page's own fields only; the page's credential is not passed on.
+/// made on loopback with the page's own fields only and the node's own credential for the account it
+/// serves; the page's credential is not passed on.
 async fn phone_cloud_task(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
@@ -1178,7 +1196,10 @@ async fn phone_cloud_task(
         Ok(payload) => payload,
         Err(why) => return fail(StatusCode::BAD_REQUEST, why),
     };
-    match crate::phone::post_to_primary(&authority, &payload).await {
+    let Some(credential) = server.primary_credential().await else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it.");
+    };
+    match crate::phone::post_to_primary(&authority, credential, &payload).await {
         Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
         Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
     }

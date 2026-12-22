@@ -123,6 +123,43 @@ fn enable_phone_page(server: &Server) {
     std::fs::write(server.config.state_dir.join(phone::PAGE_MARKER), "").unwrap();
 }
 
+/// The node's own sign-in: `{"https://ragon.dev/auth":{"sid":1}}` as a token's claims.
+const NODE_TOKEN: &str = "h.eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6MX19.node";
+
+/// A stand-in accounts service: `NODE_TOKEN` is ada's session, every other Bearer is refused.
+async fn fake_accounts() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 8192];
+            let n = stream.read(&mut buffer).await.unwrap();
+            let seen = String::from_utf8_lossy(&buffer[..n]).to_ascii_lowercase();
+            let known = seen.contains(&format!("authorization: bearer {}\r\n", NODE_TOKEN.to_ascii_lowercase()));
+            let (status, answer) = if known { ("200 OK", r#"{"username":"ada","user_id":"u1","role":"user"}"#) } else { ("401 Unauthorized", "{}") };
+            let _ = stream
+                .write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
+                .await;
+        }
+    });
+    address
+}
+
+fn record_sign_in(dir: &Path, token: &str) {
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let auth = json!({ "version": 2, "active": "p", "entries": { "p": { "tokens": { "account_id": "u1", "access_token": token } } } });
+    std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
+}
+
+/// A server whose node is signed in as the account it serves.
+async fn signed_in_node(dir: &Path) -> Arc<Server> {
+    record_sign_in(dir, NODE_TOKEN);
+    let accounts_addr = fake_accounts().await;
+    Server::new(Config { accounts_addr, ..config(dir, 3100) }).unwrap()
+}
+
 const PHONE_ENDPOINTS: [(&str, &str, StatusCode); 4] = [
     ("GET", "/phone", StatusCode::OK),
     ("GET", "/phone.js", StatusCode::OK),
@@ -223,7 +260,8 @@ async fn the_page_is_served_on_the_lan_and_the_overlay_and_the_internet_only_whe
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-/// A stand-in primary on loopback: answers one create call, keeping what it received.
+/// A stand-in primary on loopback: answers one create call, keeping what it received. Like the
+/// gate, it answers 401 to a create without the node's credential.
 async fn fake_primary() -> (String, tokio::sync::oneshot::Receiver<String>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
@@ -246,9 +284,10 @@ async fn fake_primary() -> (String, tokio::sync::oneshot::Receiver<String>) {
                 break;
             }
         }
-        let answer = r#"{"task":{"id":"task_1"},"id":"task_1"}"#;
+        let signed = String::from_utf8_lossy(&seen).to_ascii_lowercase().contains(&format!("\r\nauthorization: bearer {}\r\n", NODE_TOKEN.to_ascii_lowercase()));
+        let (line, answer) = if signed { ("200 OK", r#"{"task":{"id":"task_1"},"id":"task_1"}"#) } else { ("401 Unauthorized", r#"{"error":{"message":"Sign in with ragon login."}}"#) };
         stream
-            .write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
+            .write_all(format!("HTTP/1.1 {line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
             .await
             .unwrap();
         let _ = kept.send(String::from_utf8_lossy(&seen).into_owned());
@@ -257,9 +296,9 @@ async fn fake_primary() -> (String, tokio::sync::oneshot::Receiver<String>) {
 }
 
 #[tokio::test]
-async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential() {
+async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_the_nodes_credential() {
     let scratch = scratch("cloud");
-    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    let server = signed_in_node(&scratch.0).await;
     enable_phone_page(&server);
     let cookie = sign_in(&server).await;
     let task = |body: Value| Body::from(body.to_string());
@@ -309,6 +348,30 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     let (status, answer) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(json!({ "environment_id": "env-1", "prompt": "p" })))).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
     assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["error"]["code"], "too_many_tasks");
+}
+
+#[tokio::test]
+async fn a_node_with_no_usable_sign_in_for_the_served_account_sends_nothing() {
+    let scratch = scratch("nocred");
+    let accounts_addr = fake_accounts().await;
+    let server = Server::new(Config { accounts_addr, ..config(&scratch.0, 3100) }).unwrap();
+    enable_phone_page(&server);
+    let cookie = sign_in(&server).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), listener.local_addr().unwrap().to_string()).unwrap();
+    let start = || by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from(json!({ "environment_id": "env-1", "prompt": "p" }).to_string()));
+    // No sign-in at all, one the accounts service refuses, and a good one of another account.
+    let refused = |step: &'static str, (status, answer): (StatusCode, String)| {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{step}: {answer}");
+        assert!(answer.contains("ragon login"), "{step}: {answer}");
+    };
+    refused("none", call(&server, start()).await);
+    record_sign_in(&scratch.0, "h.eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6MX19.revoked");
+    refused("revoked", call(&server, start()).await);
+    record_sign_in(&scratch.0, NODE_TOKEN);
+    std::fs::write(server.config.state_dir.join(server::SERVED_ACCOUNT), r#"{"user_id":"u2"}"#).unwrap();
+    refused("other account", call(&server, start()).await);
+    assert!(tokio::time::timeout(Duration::from_millis(200), listener.accept()).await.is_err(), "the primary was called");
 }
 
 #[tokio::test]
@@ -608,7 +671,7 @@ fn the_page_announces_a_started_task_only_with_a_task_id() {
 #[tokio::test]
 async fn a_success_from_the_primary_that_is_not_json_is_a_bad_gateway() {
     let scratch = scratch("notjson");
-    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    let server = signed_in_node(&scratch.0).await;
     enable_phone_page(&server);
     let cookie = sign_in(&server).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
