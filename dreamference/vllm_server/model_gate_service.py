@@ -105,6 +105,12 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_control = importlib.import_module("model_gate_control")
+# Exec-server rendezvous has its own registry and uses the pinned Noise wire.
+try:
+    gate_exec_registry = importlib.import_module("dreamference.vllm_server.model_gate_exec_registry")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    gate_exec_registry = importlib.import_module("model_gate_exec_registry")
 # Cloud tasks as node jobs (§7.5): the store and the node-to-node routes, copied the same way.
 try:
     gate_cloud = importlib.import_module("dreamference.vllm_server.model_gate_cloud")
@@ -367,6 +373,7 @@ class ModelGateService:
         self.control = gate_control.ModelGateControl(
             accounts, self.auth.fetch, self.respond, self.log
         )
+        self.exec_registry = gate_exec_registry.ExecRegistry(self.control)
         self.pause_registry: Any = None  # the router's paused nodes (S25), loaded with the router
         self.couriers: dict[tuple[str, str], asyncio.Task] = {}
         self.cloud = GateCloud(state_dir)
@@ -1195,6 +1202,9 @@ class ModelGateService:
         """
         method, path, _ = request
         peer_address, state, head = context
+        if self.exec_registry.matches(path):
+            await self.answer_exec_registry(reader, writer, request, (peer_address, head))
+            return True
         if await self.check_plain(reader, writer, request, peer_address):
             return True
         if path == PROBE_PATH and method in (METHOD_GET, METHOD_HEAD):
@@ -2536,6 +2546,34 @@ class ModelGateService:
             return await asyncio.wait_for(reader.readexactly(size), CLOUD_READ_TIMEOUT_S)
         except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
             return None
+
+    async def answer_exec_registry(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, bytes],
+    ) -> None:
+        """Serve the registry only on an opted-in primary, using the session transport checks."""
+        peer_address, head = context
+        config = self.placement.config()
+        features = self.read_json(Path(self.state_dir) / gate_exec_registry.FEATURE_FILE) or {}
+        if config is None or config.role != gate_placement.PRIMARY or features.get("remote_sessions") is not True:
+            await self.respond(writer, NOT_FOUND, "Not Found", gate_exec_registry.NOT_FOUND)
+            return
+        method, path, headers = request
+        if not await self.precheck_session(writer, headers, peer_address):
+            return
+        if path == gate_exec_registry.RELAY_PATH:
+            # parse_head strips queries from dispatch paths. Only this route needs the ticket.
+            ticket = head.split(b" ", 2)[1].partition(b"?")[2].decode("latin-1")
+            await self.exec_registry.upgrade(reader, writer, request, ticket)
+            return
+        body = (
+            await self.read_capped_body(reader, headers, gate_exec_registry.BODY_LIMIT)
+            if method == POST else None
+        )
+        await self.exec_registry.dispatch(writer, request, body)
 
     async def answer_cloud_route(
         self,

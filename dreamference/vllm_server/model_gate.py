@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +26,7 @@ from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
+from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_service import (
     NODE_FILE,
     PAUSE_FILE,
@@ -68,6 +70,8 @@ CONTROL_SOURCES: Final[tuple[Path, ...]] = tuple(
     )
 )
 PAUSE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_pause.py")
+# Exec-server registration and rendezvous (V23), copied too.
+EXEC_REGISTRY_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_exec_registry.py")
 # Cloud tasks as node jobs (§7.5 of the remote-sessions spec), copied too.
 CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
 
@@ -275,11 +279,13 @@ class ModelGate:
             *CONTROL_SOURCES,
             PAUSE_SOURCE,
             CLOUD_SOURCE,
+            EXEC_REGISTRY_SOURCE,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.stage_tls()
         cls.write_node_info()
         cls.write_auth_settings()
+        cls.write_remote_session_features()
         cls.remove(port)
         if cls.app_server_launcher() is not None:
             cls.prepare_app_server_dirs()
@@ -653,6 +659,17 @@ class ModelGate:
         staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         staging.write_text(json.dumps(cls.node_info()) + "\n")
         staging.replace(target)
+
+    @classmethod
+    def write_remote_session_features(cls) -> None:
+        """Stage only the primary's switch, without exposing its launcher config to the gate."""
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".ragon")
+        enabled = False
+        with contextlib.suppress(OSError, ValueError):
+            data = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+            features = data.get("features")
+            enabled = isinstance(features, dict) and features.get("remote_sessions") is True
+        cls._write(GATE_DIR / FEATURE_FILE, {"remote_sessions": enabled})
 
     @classmethod
     def write_auth_settings(cls) -> None:
