@@ -1132,7 +1132,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
-const PLUGIN_MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
+pub(crate) const PLUGIN_MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
 
 /// Whether the plugin mirror is absent beside the install folder (where the installers put it).
 pub fn plugin_mirror_missing_beside(install_dir: &Path) -> bool {
