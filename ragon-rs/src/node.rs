@@ -146,6 +146,8 @@ const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|ad
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Advert {
     pub node: Node,
+    /// The DNS-SD target name, before any TLS identity checks.
+    pub dns_host: String,
     /// Every usable address the node answered on, best first; `node.address` is the first, or
     /// the remembered one when the node still answers there.
     pub addresses: Vec<String>,
@@ -1566,9 +1568,10 @@ impl Browser for MdnsBrowser {
                         .iter()
                         .map(|property| (property.key().to_string(), property.val_str().to_string()))
                         .collect();
-                    let Some(advert) = advert_from(&service.fullname, service.port, &addresses, &records) else {
+                    let Some(mut advert) = advert_from(&service.fullname, service.port, &addresses, &records) else {
                         continue;
                     };
+                    advert.dns_host = service.host;
                     merge(&mut found, advert);
                     match after_answer(wanted, &found) {
                         Listen::Stop => break,
@@ -1664,6 +1667,7 @@ pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(
         node.remote.clear();
     }
     Some(Advert {
+        dns_host: String::new(),
         addresses: usable.iter().map(IpAddr::to_string).collect(),
         node,
         // An advert without the record predates nothing: it is treated as the first contract.
@@ -1815,6 +1819,7 @@ mod tests {
 
     fn advert(name: &str, id: &str, address: &str) -> Advert {
         Advert {
+            dns_host: String::new(),
             addresses: vec![address.to_string()],
             node: Node {
                 node: id.to_string(),
