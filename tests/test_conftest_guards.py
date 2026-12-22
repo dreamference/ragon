@@ -89,3 +89,164 @@ def test_connecting_to_the_model_server_fails_the_test(listener, monkeypatch):
         other.listen(1)
         with socket.create_connection(other.getsockname(), timeout=2):
             pass
+
+
+def _sample_night_systemd_lease(owned_root: pathlib.Path):
+    from conftest import THROWAWAY_NIGHT_SYSTEMD_PREFIX, NightSystemdFixtureLease
+
+    return NightSystemdFixtureLease.create(
+        run_id=f"{THROWAWAY_NIGHT_SYSTEMD_PREFIX}0123456789ab",
+        owned_root=owned_root,
+        allowed_ro_mounts=("/usr:/usr:ro", "/etc/dbus-1:/etc/dbus-1:ro"),
+        owner_token="0123456789abcdef0123456789abcdef",
+    )
+
+
+def test_night_systemd_docker_is_denied_without_marker_and_opt_in(request, tmp_path, monkeypatch):
+    from conftest import (
+        NIGHT_SYSTEMD_CONTAINER_ENV,
+        NightSystemdFixtureLease,
+        _throwaway_night_systemd,
+        register_night_systemd_fixture,
+    )
+
+    owned = (tmp_path / "owned").resolve()
+    owned.mkdir()
+    lease = _sample_night_systemd_lease(owned)
+    monkeypatch.setenv(NIGHT_SYSTEMD_CONTAINER_ENV, "1")
+    with (
+        pytest.raises(AssertionError, match="night_systemd_container"),
+        register_night_systemd_fixture(request, lease),
+    ):
+        pass
+    assert not _throwaway_night_systemd(request, ["docker", "rm", "-f", lease.container])
+    assert isinstance(lease, NightSystemdFixtureLease)
+
+
+@pytest.mark.night_systemd_container
+def test_night_systemd_lease_binds_exact_run_resources_and_local_dockerd(
+    request, tmp_path, monkeypatch
+):
+    from conftest import (
+        CHECKOUT,
+        NIGHT_SYSTEMD_CONTAINER_ENV,
+        THROWAWAY_NIGHT_SYSTEMD_PREFIX,
+        NightSystemdFixtureLease,
+        _check_night_systemd_docker_daemon,
+        _throwaway_night_systemd,
+        register_night_systemd_fixture,
+    )
+
+    owned = (tmp_path / "owned").resolve()
+    owned.mkdir()
+    sibling = (tmp_path / "sibling").resolve()
+    sibling.mkdir()
+    monkeypatch.setenv("HOME", str(owned))
+    lease = _sample_night_systemd_lease(owned)
+    other_id = f"{THROWAWAY_NIGHT_SYSTEMD_PREFIX}fedcba987654"
+
+    # Marked, opt-in off: lease registration and Docker actions stay denied.
+    monkeypatch.delenv(NIGHT_SYSTEMD_CONTAINER_ENV, raising=False)
+    with (
+        pytest.raises(AssertionError, match=NIGHT_SYSTEMD_CONTAINER_ENV),
+        register_night_systemd_fixture(request, lease),
+    ):
+        pass
+
+    monkeypatch.setenv(NIGHT_SYSTEMD_CONTAINER_ENV, "1")
+    # Marked + opted-in, before lease registration: still denied.
+    assert not _throwaway_night_systemd(request, ["docker", "rm", "-f", lease.container])
+
+    # Invalid owned_roots (REAL_HOME, checkout, session basetemp) are rejected at registration.
+    basetemp = request.config._tmp_path_factory.getbasetemp().resolve()
+    for bad_root in (pathlib.Path(REAL_HOME).resolve(), pathlib.Path(CHECKOUT).resolve(), basetemp):
+        bad_lease = NightSystemdFixtureLease.create(
+            run_id=lease.run_id,
+            owned_root=bad_root,
+            allowed_ro_mounts=lease.allowed_ro_mounts,
+            owner_token="0123456789abcdef0123456789abcdef",
+        )
+        with (
+            pytest.raises(AssertionError, match="owned_root"),
+            register_night_systemd_fixture(request, bad_lease),
+        ):
+            pass
+
+    with register_night_systemd_fixture(request, lease):
+        assert _throwaway_night_systemd(
+            request,
+            ["docker", "import", "--change", f"LABEL {lease.owner_label}", "-", lease.image],
+        )
+        valid_run = [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            lease.container,
+            "--network",
+            "none",
+            "--pull",
+            "never",
+            "--cgroupns",
+            "private",
+            "--cap-add",
+            "SYS_ADMIN",
+            "--security-opt",
+            "apparmor=unconfined",
+            "--label",
+            lease.owner_label,
+            "-v",
+            "/usr:/usr:ro",
+            "-v",
+            f"{owned}/work:/work:rw",
+            lease.image,
+            "/bin/sh",
+            "-c",
+            "true",
+        ]
+        assert _throwaway_night_systemd(request, valid_run)
+        assert _throwaway_night_systemd(
+            request, ["docker", "exec", lease.container, "systemctl", "--user", "list-timers"]
+        )
+        assert _throwaway_night_systemd(request, ["docker", "rm", "-f", lease.container])
+        assert _throwaway_night_systemd(request, ["docker", "rmi", "-f", lease.image])
+
+        # Another run's resources, mixed-run targets, network!=none, unapproved mounts, and
+        # remote/non-local Docker daemon overrides are all denied.
+        assert not _throwaway_night_systemd(request, ["docker", "rm", "-f", other_id])
+        assert not _throwaway_night_systemd(
+            request, ["docker", "rm", "-f", lease.container, other_id]
+        )
+        assert not _throwaway_night_systemd(request, ["docker", "rmi", "-f", f"{other_id}:latest"])
+        assert not _throwaway_night_systemd(
+            request, ["docker", "exec", other_id, "systemctl", "--user", "status"]
+        )
+        bridge_run = [w if w != "none" else "bridge" for w in valid_run]
+        assert not _throwaway_night_systemd(request, bridge_run)
+        sibling_mount_run = [
+            w if w != f"{owned}/work:/work:rw" else f"{sibling}:/work:rw" for w in valid_run
+        ]
+        assert not _throwaway_night_systemd(request, sibling_mount_run)
+        with pytest.raises(AssertionError, match="local docker daemon"):
+            _check_night_systemd_docker_daemon(
+                request,
+                "docker",
+                ["docker", "-H", "tcp://127.0.0.1:2375", "info"],
+            )
+        with pytest.raises(AssertionError, match="local docker daemon"):
+            _check_night_systemd_docker_daemon(
+                request,
+                "docker",
+                ["docker", "info"],
+                {"HOME": str(owned), "DOCKER_HOST": "tcp://127.0.0.1:2375"},
+            )
+        with pytest.raises(AssertionError, match="local docker daemon"):
+            _check_night_systemd_docker_daemon(
+                request,
+                "docker",
+                ["docker", "info"],
+                {"HOME": str(sibling)},
+            )
+
+    # After the lease context exits, the same Docker command is denied again.
+    assert not _throwaway_night_systemd(request, ["docker", "rm", "-f", lease.container])
