@@ -1,5 +1,6 @@
 //! `ragon advise --hook <event>`: the gate, the packet, one bounded call, the answer as hook output.
-//! A failed consult lets the turn continue. With the time limit enabled it also shows a notice.
+//! A failed consult lets the turn continue. A question over the size limit always says so; with the
+//! time limit enabled every other failure shows a general notice.
 use crate::client::{self, CallError, Endpoint, Probe};
 use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
@@ -136,21 +137,26 @@ struct Ended {
     outcome: &'static str,
     reason: String,
     user_skipped: bool,
+    /// The question was too long to send: the advisor was never asked, so the person is told that.
+    too_long: bool,
 }
 
 impl Ended {
-    fn notice(&self, env: &Env) -> Option<&'static str> {
+    fn notice(&self, env: &Env) -> Option<&str> {
+        if self.too_long {
+            return Some(&self.reason);
+        }
         (env.deadline.is_some() && !self.user_skipped).then_some(NO_ANSWER)
     }
 }
 
 fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
-    Ended { outcome, reason: reason.into(), user_skipped: false }
+    Ended { outcome, reason: reason.into(), user_skipped: false, too_long: false }
 }
 
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
 fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
-    let mut user_text = user.ok_or_else(|| ended("skipped", "advisor packet exceeds the size limit"))?;
+    let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
