@@ -170,9 +170,10 @@ def test_a_daemon_on_a_flat_install_restarts(installed_session):
     assert restarted.returncode == 0, restarted.stderr
     assert pid_file.read_bytes() != owner
     assert not (config.parent / "packages" / "app-server-daemon" / "current").exists()
+    recovered = loaded_threads(control)  # the daemon reloads the threads it was stopped with
     with tui(path, env, project, "thread after the restart") as second:
         wait_for_text(second, REPLY)
-        assert len(loaded_threads(control)) == 1
+        assert loaded_threads(control) - recovered, "the second launch did not reach the daemon"
 
 
 def scope_of(model, prompt):
