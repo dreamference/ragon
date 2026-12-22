@@ -482,6 +482,8 @@ jobs:
     needs: [test]
     if: ${{ inputs.build_ragon && !failure() && !cancelled() }}
     runs-on: ${{ inputs.ragon_runner }}
+    outputs:
+      artifact_id: ${{ steps.binaries.outputs.artifact-id }}
     env:
       # Compiled into the launcher, so `ragon update` can tell whether a newer release exists.
       RAGON_VERSION: ${{ inputs.version }}
@@ -666,10 +668,18 @@ jobs:
           path: ${{ runner.temp }}/plugin-egress/plugins-mirror-egress.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: binaries
         with:
           name: ragon-binaries
           path: dist/*
           if-no-files-found: error
+
+  web-account-e2e:
+    needs: [ragon]
+    uses: ./.github/workflows/web-account-e2e.yml
+    with:
+      runner: ${{ inputs.ragon_runner }}
+      artifact_id: ${{ needs.ragon.outputs.artifact_id }}
 
   # The editor extension (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11): one platform-neutral
   # .vsix with this release's version, built and gated by the same workflow CI runs on the
