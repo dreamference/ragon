@@ -136,6 +136,10 @@ MAX_COURIERS: Final[int] = 64  # router deliveries of input whose client has gon
 METHOD_GET: Final[str] = "GET"
 METHOD_HEAD: Final[str] = "HEAD"
 METHOD_OPTIONS: Final[str] = "OPTIONS"
+MANAGED_BUNDLE_PATH: Final[str] = "/backend-api/wham/config/bundle"
+MANAGED_BUNDLE_DIR: Final[str] = "managed-config"
+MANAGED_BUNDLE_LIMIT: Final[int] = 64 * 1024
+MANAGED_ACCOUNT_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 RESPONSES_PATH: Final[str] = "/v1/responses"
 # What the OpenAI adapter made of the request this connection carries (one task a connection).
 OPENAI_PLAN: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar(
@@ -2483,9 +2487,14 @@ class ModelGateService:
         method, path, head = request
         parsed = self.parse_head(head)
         headers = parsed[2] if parsed else []
+        route = path.split("?", 1)[0].rstrip("/")
+        if route == MANAGED_BUNDLE_PATH and method == METHOD_GET:
+            settings = self.read_json(Path(self.state_dir) / gate_auth.AUTH_FILE) or {}
+            if settings.get("remote_sessions") is True:
+                await self.respond_managed_bundle(writer, head, headers)
+                return
         bearer = dict(headers).get(AUTHORIZATION, b"").decode("latin-1")
         status, body = GateCompat.backend(path, bearer)
-        route = path.split("?", 1)[0].rstrip("/")
         tail = route[len(gate_compat.BACKEND_PREFIX) :].strip("/")
         if self.cloud.handles(tail):
             await self.respond_cloud(reader, writer, (method, path, tail, headers))
@@ -2501,6 +2510,58 @@ class ModelGateService:
             self.origin_headers(headers),
             head_only=method == METHOD_HEAD,
         )
+
+    async def respond_managed_bundle(
+        self, writer: asyncio.StreamWriter, head: bytes, headers: list[tuple[bytes, bytes]]
+    ) -> None:
+        """Serve the operator's TOML fragment for the authenticated account."""
+        extra = [*self.origin_headers(headers), ("Cache-Control", "private, no-store")]
+        bearer = self.auth.credential(headers)
+        if self.auth.url_has_credential(head) or bearer is None:
+            outcome = self.auth.refusal(UNAUTHORIZED, gate_auth.INVALID_BODY)
+        else:
+            outcome = await self.auth.check_credential(bearer, headers)
+        account = outcome.get("account_id")
+        if not isinstance(account, str) or not MANAGED_ACCOUNT_ID.fullmatch(account):
+            await self.respond(
+                writer,
+                UNAUTHORIZED,
+                "Unauthorized",
+                outcome.get("body", gate_auth.INVALID_BODY),
+                [*extra, ("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return
+
+        path = Path(self.state_dir) / MANAGED_BUNDLE_DIR / f"{account}.toml"
+        bundle: dict[str, Any] = {}
+        try:
+            with path.open("rb") as handle:
+                data = handle.read(MANAGED_BUNDLE_LIMIT + 1)
+            if len(data) > MANAGED_BUNDLE_LIMIT:
+                raise ValueError("managed configuration exceeds its size limit")
+            bundle["config_toml"] = {
+                "enterprise_managed": [
+                    {
+                        "id": account,
+                        "name": "Managed configuration",
+                        "contents": data.decode("utf-8"),
+                    }
+                ]
+            }
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            await self.respond(
+                writer,
+                500,
+                "Internal Server Error",
+                GateCompat.error(
+                    "Managed configuration could not be read.", "managed_config_unavailable"
+                ),
+                extra,
+            )
+            return
+        await self.respond(writer, HTTP_OK_FLOOR, "OK", bundle, extra)
 
     async def respond_cloud(
         self,

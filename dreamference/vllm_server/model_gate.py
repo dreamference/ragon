@@ -713,11 +713,18 @@ class ModelGate:
 
     @classmethod
     def write_auth_settings(cls) -> None:
-        """Writes `auth.json`, the gate's copy of `[node] auth_enforce` (read on every request)."""
+        """Stages the operator's auth enforcement and remote-session switches for the gate."""
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
         from dreamference.node.node_settings import NodeSettings
 
-        (GATE_DIR / AUTH_FILE).write_text(
-            json.dumps({"enforce": NodeSettings.auth_enforce()}) + "\n"
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        features = NightShiftSettings.read_table(path, section="features")
+        cls._write(
+            GATE_DIR / AUTH_FILE,
+            {
+                "enforce": NodeSettings.auth_enforce(),
+                "remote_sessions": features.get("remote_sessions") is True,
+            },
         )
 
     @classmethod
