@@ -154,7 +154,7 @@ def test_pending_first_sign_in_requires_the_active_registration(primary, usernam
     started, answer = primary.sign_in()
     assert answer["reason"] == "first-sign-in"
     staged = primary.state.edit(client_id=new_client)
-    assert primary.state.activate(staged["revision"])
+    assert primary.state.activate(staged)
     primary.restart()
 
     status, refusal = primary.choose(started, username)
