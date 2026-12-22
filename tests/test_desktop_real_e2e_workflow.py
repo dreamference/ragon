@@ -58,7 +58,7 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
         "env", {}
     )
     # Every spec of every real-*.e2e.ts file must pass, counted from the files; a skip is a failure.
-    # real-command-review.e2e.ts has its own opt-in and the approval specs their own step.
+    # The command review and real-node specs have their own opt-in and the approval specs their own step.
     count = re.search(r"^\s*(expected=.*)$", script, re.M)
     assert count, script
     counted = subprocess.run(
@@ -68,7 +68,11 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
         text=True,
         check=True,
     ).stdout
-    own_step = ("real-command-review.e2e.ts", "real-gate-approval.e2e.ts")
+    own_step = (
+        "real-command-review.e2e.ts",
+        "real-gate-approval.e2e.ts",
+        "real-node.e2e.ts",
+    )
     specs = [s for s in E2E.glob("real-*.e2e.ts") if s.name not in own_step]
     assert E2E / "real-work-stop-revert.e2e.ts" in specs
     assert int(counted) == sum(
@@ -90,13 +94,16 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
 def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
     # Otherwise the earlier "Electron e2e specs" step reports them skipped and its skip guard fails the job.
     config = (E2E / "playwright.config.ts").read_text()
-    assert re.search(
-        r'testIgnore:\s*\[\s*\.\.\.\(process\.env\.RAGON_REAL_E2E === "1" \? \[\] : '
-        r"\[/real-\(\?!command-review\\\.\)\.\*\\\.e2e\\\.ts\$/\]",
-        config,
-    )
     step = next(s for s in desktop_steps() if s.get("name") == "Electron e2e specs")
-    assert "RAGON_REAL_E2E" not in step.get("env", {}) and "RAGON_REAL_E2E" not in step["run"]
+    for variable, spec in (
+        ('RAGON_REAL_E2E === "1"', r"real-(?!command-review\.|node\.).*"),
+        ('RAGON_E2E_REAL_NODE === "1"', "real-node"),
+        ("RAGON_E2E_DEB", "os-menu"),
+    ):
+        line = f"...(process.env.{variable} ? [] : [/{spec}\\.e2e\\.ts$/]),"
+        assert line in config, spec
+        name = variable.split()[0]
+        assert name not in step.get("env", {}) and name not in step["run"]
 
 
 def test_the_approval_gate_selects_its_packaged_spec_and_requires_every_case():
