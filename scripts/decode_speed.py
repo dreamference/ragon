@@ -243,7 +243,12 @@ BAR_STEADY: Final[str] = "steady_tok_s"
 BAR_CONCURRENT: Final[str] = "concurrent_tok_s"
 SESSIONS_KEY: Final[str] = "sessions"
 DECODE_ROWS: Final[str] = "decode"
-BARS: Final[dict[str, bool]] = {BAR_TTFT: False, BAR_STEADY: True, BAR_CONCURRENT: True}
+# Required recorded row and whether a higher measurement is better for each bar.
+BARS: Final[dict[str, tuple[str, bool]]] = {
+    BAR_TTFT: ("32768", False),
+    BAR_STEADY: ("all", True),
+    BAR_CONCURRENT: ("4", True),
+}
 # The record fields both arms must agree on.
 SAME_FIELDS: Final[tuple[str, ...]] = ("machine_id", "prompts_sha256")
 
@@ -406,23 +411,26 @@ def compare_bars(ours: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
 
     Per row the `ratio` is above 1 when ours is better: other/ours for the first word (lower is
     better), ours/other for speeds. A bar is met when no row of it is below 1, decided on the
-    exact ratio before it is rounded for display. Both arms must cover the same rows.
+    exact ratio before it is rounded for display. Both arms must cover the same rows, including
+    the 32768-token cold prompt, pooled steady writing and the four-session group.
 
     Raises:
         ValueError: From `refuse_unmatched`, on a missing, malformed or non-finite bar, or when
-            the two arms do not cover the same rows.
+            the arms lack a required row or cover different rows.
     """
     for arm in (ours, other):
         if not isinstance(arm, dict):
             raise ValueError("a record is not a JSON object")
     refuse_unmatched(ours, other)
     bars: dict[str, Any] = {}
-    for bar, higher_better in BARS.items():
+    for bar, (required_row, higher_better) in BARS.items():
         mine, theirs = _bar_map(ours, bar), _bar_map(other, bar)
         if set(mine) != set(theirs):
             raise ValueError(
                 f"{bar}: rows differ ({sorted(mine)} v {sorted(theirs)}): unmeasured, not compared"
             )
+        if required_row not in mine:
+            raise ValueError(f"{bar}: required row {required_row} missing on both arms: unmeasured")
         rows = {}
         for key in sorted(mine):
             a, b = mine[key], theirs[key]
