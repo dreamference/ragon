@@ -77,22 +77,21 @@ fn run_check(args: &[String], codex_home: Option<&Path>, verifier: Option<SumsVe
 
 /// `ragon desk check <file>`; a missing environment is installed first (first use).
 fn check_in(env: &Env, file: &str) -> i32 {
-    check_with_office(env, file, &office_install::OfficeInstaller::official(), &office::host_candidates())
+    check_with_office(env, file, &office_install::OfficeInstaller::official(), &env.office_host_paths)
 }
 
 /// The first check that needs LibreOffice offers its install (§4.3): the consent question is asked
 /// (or `--yes`-less refusal text shown) here, not only under `ragon desk setup --office`. A refusal,
 /// a failure or `/airgapped on` never stops the check: it runs, and says it looked at text only.
 fn first_use_office(env: &Env, source: &dyn office::OfficeSource, host: &[PathBuf]) {
-    let root = env.desk_root();
-    if office::detect(&root, host).is_some() {
+    if office::detect_for_env(env, host).is_some() {
         return;
     }
     if env.airgapped || !env.auto_fetch {
         eprintln!("{}", office::TEXT_ONLY_NOTE);
         return;
     }
-    if let Err(error) = source.acquire(env, &root, &office::OfficeRequest::default()) {
+    if let Err(error) = source.acquire(env, &env.desk_root(), &office::OfficeRequest::default()) {
         eprintln!("{error}\n{}", office::TEXT_ONLY_NOTE);
     }
 }

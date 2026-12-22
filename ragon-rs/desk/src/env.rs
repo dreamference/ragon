@@ -33,6 +33,8 @@ pub struct Env {
     pub auto_fetch: bool,
     /// Where an office suite the user installed may be (absolute paths; the tests leave it empty).
     pub office_host_paths: Vec<PathBuf>,
+    /// Whether the additional Office layouts are enabled in the user's configuration.
+    pub(crate) desk_office: bool,
 }
 
 impl Env {
@@ -52,6 +54,7 @@ impl Env {
             format!("https://github.com/{repo}/releases/latest/download")
         });
         let index_base = nonempty("RAGON_DESK_INDEX_BASE").unwrap_or_else(|| "https://pypi.org/pypi".to_string());
+        let desk_office = crate::office::extended_discovery(codex_home);
         Ok(Env {
             codex_home: codex_home.to_path_buf(),
             airgapped: ragon_airgapped::resolve_for_command().level == ragon_airgapped::Level::On,
@@ -61,7 +64,8 @@ impl Env {
             fetcher: Box::new(HttpFetcher),
             verifier,
             auto_fetch: nonempty("RAGON_DESK_AUTOFETCH").as_deref() != Some("0"),
-            office_host_paths: crate::office::host_candidates(),
+            office_host_paths: crate::office::host_candidates_with_layouts(desk_office),
+            desk_office,
         })
     }
 
@@ -122,6 +126,7 @@ pub(crate) mod testing {
             verifier: Some(accept_all),
             auto_fetch: true,
             office_host_paths: Vec::new(),
+            desk_office: crate::office::extended_discovery(home),
         }
     }
 

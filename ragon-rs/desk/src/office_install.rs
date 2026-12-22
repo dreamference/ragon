@@ -213,6 +213,8 @@ pub fn msi_args(msi: &Path, target: &Path) -> Vec<OsString> {
         "/norestart".into(),
         "ALLUSERS=2".into(),
         "MSIINSTALLPERUSER=1".into(),
+        // The MSI can claim unassociated extensions unless registration is explicitly disabled.
+        "REGISTER_NO_MSO_TYPES=1".into(),
         format!("INSTALLLOCATION={}", target.display()).into(),
     ]
 }

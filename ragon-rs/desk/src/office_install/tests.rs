@@ -329,6 +329,11 @@ fn windows_runs_a_quiet_per_user_msiexec_into_local_app_data() {
     assert_eq!(run(&env(home.path(), false, &server.base), &installer, &consent()), 0);
     let log = log.borrow();
     assert!(log[0].starts_with("msiexec /i ") && log[0].contains("/qn") && log[0].contains("MSIINSTALLPERUSER=1"), "{log:?}");
+    let associations: Vec<_> = log[0]
+        .split_whitespace()
+        .filter(|arg| arg.starts_with("REGISTER_") || arg.starts_with("SELECT_"))
+        .collect();
+    assert_eq!(associations, ["REGISTER_NO_MSO_TYPES=1"], "{log:?}");
     assert!(soffice.is_file());
 }
 
