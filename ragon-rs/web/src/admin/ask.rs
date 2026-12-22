@@ -1803,7 +1803,7 @@ fn renames_a_group(words: &str) -> bool {
     const WHICH: &str = r"(?:(?:this|the|that|my|a|selected)\s+)?";
     RENAME.get_or_init(|| {
         let group = format!(r"{WHICH}(?:group(?:\s+(?:(?:named|called)\s+)?{NAME})?|{NAME}\s+group)");
-        regex::Regex::new(&format!(r"{PLEA}(?:rename|change\s+(?:the\s+)?name\s+of)\s+{group}(?:\s+(?:to|as)\s+{NAME})?(?:\s*,?\s*please)?\s*[.!?]*\s*$")).expect("rename pattern")
+        regex::Regex::new(&format!(r"{PLEA}(?:(?:rename|change\s+(?:the\s+)?name\s+of)\s+{group}|change\s+{group}['’]s\s+name)(?:\s+from\s+{NAME})?(?:\s+(?:to|as)\s+{NAME})?(?:\s*,?\s*please)?\s*[.!?]*\s*$")).expect("rename pattern")
     }).is_match(words)
 }
 
@@ -3642,10 +3642,10 @@ mod tests {
             assert!(!renames_a_group(mixed), "{mixed}");
         }
         assert!(renames_a_group("Rename the group Beta.") && renames_a_group("Rename this group."));
-        for plain in ["Rename this group to staff, please.", "Can you rename this group?", "Rename group Beta.", "Please rename the group to Staff!", "Rename the group Beta to Staff.", "Rename the Beta group to Staff.", "Rename group \"Beta\" to \"Staff\".", "Change the name of the group Beta to Staff."] {
+        for plain in ["Rename this group from eng to Staff.", "Rename the group from \"eng\" to \"Staff\", please.", "Change this group's name from eng to Staff.", "Change the name of this group from eng to Staff.", "Rename this group to staff, please.", "Can you rename this group?", "Rename group Beta.", "Please rename the group to Staff!", "Rename the group Beta to Staff.", "Rename the Beta group to Staff.", "Rename group \"Beta\" to \"Staff\".", "Change the name of the group Beta to Staff."] {
             assert!(renames_a_group(plain), "{plain}");
         }
-        for clauses in ["Rename this group to staff;reboot.", "Rename this group to staff;status?", "Rename this group to staff,reboot.", "Rename this group to two words now.", "Rename the group Beta to Staff;reboot.", "Rename the group Beta to Staff and remove eng.", "Do not rename the group Beta to Staff."] {
+        for clauses in ["Rename this group from eng to Staff and delete eng.", "Rename this group from eng to Staff; reboot.", "Rename this group from eng to Staff. Remove eng.", "Rename this group from eng, sales to Staff.", "Change this group's name from eng to Staff then restart.", "Rename this group to staff;reboot.", "Rename this group to staff;status?", "Rename this group to staff,reboot.", "Rename this group to two words now.", "Rename the group Beta to Staff;reboot.", "Rename the group Beta to Staff and remove eng.", "Do not rename the group Beta to Staff."] {
             assert!(!renames_a_group(clauses), "{clauses}");
         }
         let catalogue = catalogue();
