@@ -6,6 +6,7 @@ import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -30,10 +31,7 @@ function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
 }
 
 const hasOpenSsl = spawnSync("openssl", ["version"], { stdio: "ignore" }).status === 0;
-let identity: { key: string; cert: string };
-
-beforeAll(() => {
-  if (!hasOpenSsl) return;
+function testIdentity(): { key: string; cert: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-tls-"));
   try {
     const config = path.join(dir, "test.cnf");
@@ -42,10 +40,16 @@ beforeAll(() => {
     fs.writeFileSync(config, "[req]\ndistinguished_name = dn\n[dn]\n[test]\nsubjectAltName = DNS:ragon-desktop.localhost\n");
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
       "-days", "1", "-subj", "/CN=ragon-desktop.localhost", "-config", config, "-extensions", "test"], { stdio: "ignore" });
-    identity = { key: fs.readFileSync(key, "utf8"), cert: fs.readFileSync(cert, "utf8") };
+    return { key: fs.readFileSync(key, "utf8"), cert: fs.readFileSync(cert, "utf8") };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+let identity: ReturnType<typeof testIdentity>;
+
+beforeAll(() => {
+  if (hasOpenSsl) identity = testIdentity();
 });
 
 async function listen(server: net.Server, webDir: string, certificate?: string): Promise<void> {
@@ -248,6 +252,22 @@ describe("desktop automations bridge", () => {
     try {
       await expect(localWebSession(codexHome)).rejects.toThrow("The app could not verify ragon web.");
       expect(fs.existsSync(path.join(webDir, "app-logins"))).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+      cleanup();
+    }
+  });
+
+  it.skipIf(!hasOpenSsl)("rejects an endpoint whose TLS certificate differs from the private web record", async () => {
+    const { codexHome, cleanup } = tempHome();
+    const webDir = path.join(codexHome, "web");
+    fs.mkdirSync(webDir);
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    const listener = tls.createServer(testIdentity(), (socket) => socket.end());
+    await listen(listener, webDir, identity.cert);
+    try {
+      await expect(localWebSession(codexHome)).rejects.toThrow("The app could not verify ragon web.");
+      expect(fs.readdirSync(path.join(webDir, "app-logins"))).toEqual([]);
     } finally {
       await new Promise<void>((resolve) => listener.close(() => resolve()));
       cleanup();
