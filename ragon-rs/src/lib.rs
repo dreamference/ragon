@@ -994,9 +994,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     }
     if subcommand.is_some_and(|index| user_args[index] == "app-server")
         && let Ok(installed) = std::env::var("RAGON_DESKTOP_UPDATE_NOTICE_VERSION")
-        && let Some(version) = update::newer_desktop_version(&host, &installed).await
     {
-        eprintln!("ragon-desktop-update: {version}");
+        // Beside the start, not before it: a node without a version route is looked for on the network.
+        let host = host.clone();
+        tokio::spawn(async move {
+            if let Some(version) = update::newer_desktop_version(&host, &installed, node::advertised_version).await {
+                eprintln!("ragon-desktop-update: {version}");
+            }
+        });
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
