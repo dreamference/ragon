@@ -88,9 +88,10 @@ test("two queued messages, one edited and then reordered, are the next two turns
 test("a paused goal stays with its own chat over a restart, and stays cleared over the next", async () => {
   test.setTimeout(420_000);
   const objective = "The hero image is served in three sizes";
-  // An active goal goes on asking for turns until it is paused: answer at a pace, not in a tight loop.
-  stub = await startStub(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 300));
+  // An active goal goes on asking for turns: its first one is held until the goal is paused.
+  const held = new Promise<void>((resolve) => (release = resolve));
+  stub = await startStub(async (request) => {
+    if (JSON.stringify(request).includes(objective)) await held;
     return "pong";
   });
   const { url } = stub;
@@ -122,6 +123,7 @@ test("a paused goal stays with its own chat over a restart, and stays cleared ov
   await expect(goal()).toContainText(objective);
   await goal().getByRole("button", { name: "Pause" }).click();
   await expect(goal()).toContainText("paused");
+  release();
   await open(other);
   await noGoal();
 
