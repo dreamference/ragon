@@ -32,6 +32,7 @@ class Engine(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     seen: list = []  # noqa: RUF012
+    scopes: list[str | None] = []  # noqa: RUF012
     release = threading.Event()
 
     def log_message(self, *args):
@@ -40,6 +41,7 @@ class Engine(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         Engine.seen.append(self.path)
+        Engine.scopes.append(self.headers.get("X-Ragon-Share-Scope"))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
@@ -59,6 +61,7 @@ def live(tmp_path, monkeypatch):
     lines: list[str] = []
     monkeypatch.setattr(ModelGateService, "log", classmethod(lambda cls, line: lines.append(line)))
     Engine.seen = []
+    Engine.scopes = []
     Engine.release = threading.Event()
     engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=engine.serve_forever, daemon=True).start()
@@ -87,9 +90,9 @@ def live(tmp_path, monkeypatch):
         server.server_close()
 
 
-def sign_in(live):
-    """t-alice's tokens, as `POST /ragon/v1/users` answers them."""
-    body = json.dumps({"username": "t-alice", "password": PASSWORD, "client_id": "c"}).encode()
+def sign_in(live, username="t-alice"):
+    """The new account's tokens, as `POST /ragon/v1/users` answers them."""
+    body = json.dumps({"username": username, "password": PASSWORD, "client_id": "c"}).encode()
     request = urllib.request.Request(
         f"http://127.0.0.1:{live['port']}/ragon/v1/users",
         data=body,
@@ -147,6 +150,41 @@ def test_a_valid_token_and_a_valid_key_are_served_with_the_user_logged(live, mod
     assert call(live, {"Authorization": f"Bearer {key}"})[0] == 200
     assert call(live, {"api-key": key})[0] == 200
     assert sum("request user=t-alice" in line for line in live["lines"]) == 3
+
+
+def test_recreated_account_gets_a_new_scope_for_the_same_repository(live):
+    store = live["store"]
+    store.create_user("fixture-admin", PASSWORD)
+    name = "fixture-user"
+
+    def account_scope():
+        token = sign_in(live, name)["access_token"]
+        key = store.mint_key(name)
+        for credential in (token, key):
+            headers = {"Authorization": f"Bearer {credential}", "X-Ragon-Share-Scope": "repo"}
+            assert call(live, headers)[0] == 200
+        token_scope, key_scope = Engine.scopes[-2:]
+        assert token_scope and token_scope == key_scope
+        return token_scope
+
+    original = account_scope()
+    store.remove_user(name)
+    assert account_scope() != original
+
+
+@pytest.mark.parametrize("subject", [None, "", " ", 42, "a\0b"])
+def test_userinfo_without_a_valid_subject_cannot_supply_a_cache_scope(tmp_path, subject):
+    auth = ModelGateAuth(str(tmp_path), ("accounts.invalid", 1))
+
+    async def fetch(_target, _bearer):
+        info = {"preferred_username": "fixture-user"}
+        if subject is not None:
+            info["sub"] = subject
+        return 200, info
+
+    auth.fetch = fetch
+    result = asyncio.run(auth.check_credential("sk-ragon-fixture", []))
+    assert result.get("status") == 401
 
 
 def test_no_credential_is_served_logged_and_counted_when_not_enforcing(live):
