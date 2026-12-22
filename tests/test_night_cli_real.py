@@ -165,7 +165,7 @@ def test_night_every_cli_add_list_drop_round_trips_through_rust_automation_store
 
     # Audit row 158: `--days 3` is rejected by real NightShiftAutomations (requires weekdays).
     assert _run_cli(["night", "every", "add", "--days", "3", "--", "Invalid", "days"]) == 1
-    assert "weekday" in capsys.readouterr().out.lower()
+    assert "mon, tue, wed, thu, fri, sat, sun" in capsys.readouterr().out.lower()
     assert not (codex_home / "automations").exists()
 
     assert (
