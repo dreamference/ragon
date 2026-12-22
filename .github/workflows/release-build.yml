@@ -622,6 +622,9 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
           python -m pytest tests/test_remote_control_t15.py -q -rs
+          # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
+          # against the same ragon: under the release gate a missing binary fails instead of skipping.
+          RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
