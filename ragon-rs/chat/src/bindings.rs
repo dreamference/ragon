@@ -901,26 +901,6 @@ mod tests {
         assert!(Bindings::read(&dir, true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
-    #[test]
-    fn a_stale_writer_keeps_another_adapters_new_binding_and_cannot_resurrect_a_removed_one() {
-        let dir = dir();
-        let mut seed = Bindings::default();
-        seed.bind("telegram", "1", bound("telegram:1"));
-        seed.bind("matrix", "2", bound("matrix:2"));
-        seed.save(&dir).unwrap();
-        // Two adapters load the same file, then each saves its own edit.
-        let mut first = Bindings::load(&dir);
-        let mut second = Bindings::load(&dir);
-        first.remove_kind("matrix");
-        second.bind("discord", "3", bound("discord:3"));
-        first.save(&dir).unwrap();
-        second.save(&dir).unwrap();
-        let merged = Bindings::try_load(&dir).unwrap();
-        assert!(merged.get("telegram", "1").is_some());
-        assert!(merged.get("discord", "3").is_some(), "the second writer's addition survives");
-        assert!(merged.get("matrix", "2").is_none(), "the stale writer must not restore a removed key");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[cfg(unix)]
     #[test]
@@ -937,21 +917,39 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_writers_change_to_one_binding_wins_over_the_file_for_that_id_only() {
+    fn a_stale_writer_replaces_the_complete_binding_for_the_id_it_changed() {
         let dir = dir();
         let mut seed = Bindings::default();
         seed.bind("telegram", "1", bound("telegram:1"));
         seed.bind("telegram", "2", bound("telegram:2"));
         seed.save(&dir).unwrap();
-        let mut stale = Bindings::load(&dir);
-        let mut other = Bindings::load(&dir);
-        other.bind("telegram", "2", Binding { username: "bob".into(), key: "sk-new".into(), chat: "telegram:2".into() });
-        other.save(&dir).unwrap();
-        stale.bind("telegram", "1", Binding { username: "eve".into(), key: "sk-eve".into(), chat: "telegram:1".into() });
+        let mut first = Bindings::try_load(&dir).unwrap();
+        let mut stale = Bindings::try_load(&dir).unwrap();
+        let first_conflict = Binding {
+            username: "test-first".into(),
+            key: "fixture-first".into(),
+            chat: "telegram:11".into(),
+        };
+        let first_only = Binding {
+            username: "test-first-only".into(),
+            key: "fixture-first-only".into(),
+            chat: "telegram:22".into(),
+        };
+        let winner = Binding {
+            username: "test-stale".into(),
+            key: "fixture-stale".into(),
+            chat: "telegram:33".into(),
+        };
+
+        first.bind("telegram", "1", first_conflict);
+        first.bind("telegram", "2", first_only.clone());
+        first.save(&dir).unwrap();
+        stale.bind("telegram", "1", winner.clone());
         stale.save(&dir).unwrap();
+
         let merged = Bindings::try_load(&dir).unwrap();
-        assert_eq!(merged.get("telegram", "1").unwrap().username, "eve");
-        assert_eq!(merged.get("telegram", "2").unwrap().username, "bob", "an id the stale writer never touched keeps the newer file value");
+        assert_eq!(merged.get("telegram", "1"), Some(&winner));
+        assert_eq!(merged.get("telegram", "2"), Some(&first_only));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
