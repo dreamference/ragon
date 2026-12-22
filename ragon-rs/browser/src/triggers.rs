@@ -365,6 +365,27 @@ fn is_clickable(target: &ActionTarget) -> bool {
         || is_submit_control(target)
 }
 
+/// The category of Enter in an editor. In a multi-line one (a `<textarea>` or an editable
+/// element) Enter only does more than add a line when the page's own handler sends the text, as
+/// chat boxes do, so it is at least a send. That handler may use a connection that is already
+/// open (a WebSocket), which request interception never pauses: this question is the only gate.
+fn classify_enter_in_editor(target: &ActionTarget, page_url: &str) -> Option<Category> {
+    let floor = if target.tag.eq_ignore_ascii_case("input") {
+        Category::Submit
+    } else {
+        Category::Send
+    };
+    classify_target(target, true, page_url).max(Some(floor))
+}
+
+/// A focused frame element: the key goes to a document this server could not look into.
+fn is_opaque_frame(target: &ActionTarget) -> bool {
+    matches!(
+        target.tag.to_ascii_lowercase().as_str(),
+        "iframe" | "frame" | "object" | "embed"
+    )
+}
+
 fn classify_action_on_controls(action: &PlannedAction, page_url: &str) -> Option<Category> {
     match action {
         // Any role, not only the usual clickable ones: a `div role=tab` named "Delete" still is.
@@ -375,7 +396,7 @@ fn classify_action_on_controls(action: &PlannedAction, page_url: &str) -> Option
             submit: true,
             target,
             ..
-        } => classify_target(target, true, page_url).or(Some(Category::Submit)),
+        } => classify_enter_in_editor(target, page_url),
         PlannedAction::Press {
             key,
             focused: Some(target),
@@ -386,7 +407,9 @@ fn classify_action_on_controls(action: &PlannedAction, page_url: &str) -> Option
             let enter_submits = parsed.can_submit_form()
                 && target.in_form
                 && (target.tag.eq_ignore_ascii_case("input") || parsed.has_modifier());
-            if enter_submits {
+            if parsed.can_submit_form() && (target.editable || is_opaque_frame(target)) {
+                classify_enter_in_editor(target, page_url)
+            } else if enter_submits {
                 classify_target(target, true, page_url)
             } else if parsed.can_activate_button() && on_button {
                 classify_target(target, is_submit_control(target), page_url)
@@ -458,6 +481,7 @@ mod tests {
             input_type: None,
             role: "button".to_owned(),
             accessible_name: name.to_owned(),
+            editable: matches!(tag, "input" | "textarea"),
             in_form: action.is_some(),
             form_action: action.map(str::to_owned),
             form_method: action.map(|_| "post".to_owned()),
@@ -692,6 +716,60 @@ mod tests {
             classify_action(&click(custom), page),
             Some(Category::Delete)
         );
+    }
+
+    #[test]
+    fn enter_in_an_editor_asks_like_type_with_submit_with_or_without_a_form() {
+        let page = "https://chat.example/room";
+        let editor = |tag: &str, name: &str, action| ActionTarget {
+            role: "textbox".to_owned(),
+            editable: true,
+            ..target(tag, name, action)
+        };
+        for (field, want) in [
+            (editor("textarea", "Write here", None), Category::Send),
+            (editor("textarea", "Write here", Some("/room")), Category::Send),
+            (editor("div", "Write here", None), Category::Send),
+            (editor("input", "Write here", None), Category::Submit),
+            (editor("input", "Write here", Some("/send")), Category::Send),
+            (editor("textarea", "Order notes", None), Category::Purchase),
+        ] {
+            for key in ["Enter", "Return", "NumpadEnter", "Shift+Enter", "Meta+Enter"] {
+                assert_eq!(
+                    classify_action(&press(key, field.clone()), page),
+                    Some(want),
+                    "{key} in {field:?}"
+                );
+            }
+            let typed = PlannedAction::Type {
+                reference: "e1".to_owned(),
+                text: "hi".to_owned(),
+                submit: true,
+                target: field.clone(),
+            };
+            assert_eq!(classify_action(&typed, page), Some(want), "{field:?}");
+            for key in ["a", "Space", "ArrowUp", "Backspace"] {
+                assert_eq!(classify_action(&press(key, field.clone()), page), None, "{key}");
+            }
+        }
+        // An editable element that calls itself a button is still an editor.
+        let disguised = ActionTarget {
+            editable: true,
+            ..target("div", "Next", None)
+        };
+        assert_eq!(classify_action(&press("Enter", disguised), page), Some(Category::Send));
+        // A focused frame hides which control gets the key.
+        let frame = ActionTarget {
+            role: "Iframe".to_owned(),
+            ..target("iframe", "Support", None)
+        };
+        assert_eq!(classify_action(&press("Enter", frame), page), Some(Category::Send));
+        // A control that takes no text keeps its own rule.
+        let list = ActionTarget {
+            role: "combobox".to_owned(),
+            ..target("div", "Country", None)
+        };
+        assert_eq!(classify_action(&press("Enter", list), page), None);
     }
 
     #[test]

@@ -69,6 +69,9 @@ pub struct ActionTarget {
     pub input_type: Option<String>,
     pub role: String,
     pub accessible_name: String,
+    /// The control takes typed text: a text `<input>`, a `<textarea>` or an editable element.
+    /// Enter there can send the text through the page's own key handler, with or without a form.
+    pub editable: bool,
     /// The control belongs to an HTML `<form>` (enclosing or through its `form` attribute), so
     /// activating it can submit even when the form has no `action` (it then goes to the page).
     pub in_form: bool,
@@ -754,7 +757,15 @@ impl<A: ActionGate> ActDispatcher<A> {
             let focused_target = inspection
                 .focused_backend_id
                 .and_then(|id| inspection.controls.get(&id))
-                .map(|ctrl| inspection.build_action_target(ctrl, None));
+                .map(|ctrl| {
+                    // Enter can send the focused field's text: the prompt shows that text even
+                    // when no form lists the field.
+                    let sent = (parsed_key.can_submit_form()
+                        && ctrl.is_text_editor()
+                        && ctrl.secret_kind().is_none())
+                    .then(|| (ctrl.backend_node_id, ctrl.current_value().unwrap_or_default()));
+                    inspection.build_action_target(ctrl, sent)
+                });
             let planned = PlannedAction::Press {
                 key: raw_key.to_owned(),
                 focused: focused_target,
@@ -1090,6 +1101,7 @@ impl PageInspection {
             input_type: ctrl.attr("type").map(str::to_owned),
             role: ctrl.role.clone(),
             accessible_name: ctrl.accessible_name.clone(),
+            editable: ctrl.is_text_editor(),
             in_form,
             form_action: if in_form { form_action } else { None },
             form_method: in_form.then(|| normalize_form_method(method_raw)),
@@ -1191,6 +1203,33 @@ impl ControlInfo {
                 || v.eq_ignore_ascii_case("true")
                 || v.eq_ignore_ascii_case("plaintext-only")
         })
+    }
+
+    /// Whether a key press types into this control. A select-only combobox is not an editor:
+    /// Enter opens or picks from its list.
+    fn is_text_editor(&self) -> bool {
+        match self.tag.as_str() {
+            "input" => !matches!(
+                self.input_type_lower().as_str(),
+                "checkbox"
+                    | "radio"
+                    | "button"
+                    | "submit"
+                    | "reset"
+                    | "image"
+                    | "file"
+                    | "hidden"
+                    | "range"
+                    | "color"
+            ),
+            "textarea" => true,
+            "select" => false,
+            _ => {
+                self.ax_editable
+                    || self.is_contenteditable_attr()
+                    || matches!(self.role.as_str(), "textbox" | "searchbox" | "spinbutton")
+            }
+        }
     }
 
     fn is_single_line_input(&self) -> bool {
@@ -6129,6 +6168,92 @@ mod tests {
             .filter(|(_, m, _)| m == method)
             .map(|(_, _, p)| p.clone())
             .collect()
+    }
+
+    /// The mutation fixture with a loose chat editor (backend id 30) that has the focus and
+    /// already holds a draft, as after `browser_type` with `submit: false`.
+    fn chat_fixture(tag: &str, attrs: &[(&str, &str)], role: &str) -> MutationFixture {
+        let fixture = mutation_fixture();
+        {
+            let mut state = fixture.2.lock().unwrap();
+            let page = state.current_page.as_mut().unwrap();
+            page.ax_nodes[0]["childIds"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("30"));
+            page.ax_nodes
+                .push(ax_labeled(30, role, "Write to the team", true, &[]));
+            page.dom_root = dom_doc(vec![dom_el(30, tag, attrs, vec![])]);
+            page.field_values.insert(30, "draft for the team".to_owned());
+            page.focused_id = Some(30);
+        }
+        fixture
+    }
+
+    fn enter_presses(recorded: &RecordedCalls) -> usize {
+        calls(recorded, "Input.dispatchKeyEvent")
+            .iter()
+            .filter(|p| p["key"] == "Enter" && p["type"] != "keyUp")
+            .count()
+    }
+
+    const CHAT_EDITORS: [(&str, &[(&str, &str)], &str); 3] = [
+        ("textarea", &[], "textbox"),
+        ("div", &[("contenteditable", "true"), ("role", "textbox")], "textbox"),
+        ("div", &[("contenteditable", "")], "generic"),
+    ];
+
+    #[test]
+    fn enter_in_a_chat_editor_asks_first_and_a_denial_sends_no_key() {
+        for (tag, attrs, role) in CHAT_EDITORS {
+            for key in ["Enter", "NumpadEnter", "Control+Enter"] {
+                let (rd, ad, _state, recorded, _dir, channel, _turn) =
+                    chat_fixture(tag, attrs, role);
+                let (result, prompts) = call_with_answers(
+                    &rd,
+                    &ad,
+                    &channel,
+                    "turn-1",
+                    "browser_press",
+                    json!({"key": key}),
+                    |_| "deny",
+                );
+                assert_eq!(prompts.len(), 1, "<{tag}> {role} {key}: {prompts:?}");
+                assert!(prompts[0].to_lowercase().contains("send"), "{prompts:?}");
+                assert!(prompts[0].contains("draft for the team"), "{prompts:?}");
+                assert_eq!(result["result"]["isError"], true, "{result}");
+                assert!(
+                    calls(&recorded, "Input.dispatchKeyEvent").is_empty(),
+                    "<{tag}> {role} {key}: a key reached the page before the approval"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn enter_in_a_chat_editor_is_sent_once_approved_and_other_keys_never_ask() {
+        for (tag, attrs, role) in CHAT_EDITORS {
+            let (rd, ad, _state, recorded, _dir, channel, _turn) = chat_fixture(tag, attrs, role);
+            let press = |key: &'static str| {
+                call_with_answers(
+                    &rd,
+                    &ad,
+                    &channel,
+                    "turn-1",
+                    "browser_press",
+                    json!({"key": key}),
+                    |_| "once",
+                )
+            };
+            let (result, prompts) = press("a");
+            assert_eq!(result["result"]["isError"], false, "{result}");
+            assert!(prompts.is_empty(), "{prompts:?}");
+            assert_eq!(enter_presses(&recorded), 0);
+            let (result, prompts) = press("Enter");
+            assert_eq!(result["result"]["isError"], false, "{result}");
+            assert_eq!(prompts.len(), 1, "{prompts:?}");
+            assert_eq!(enter_presses(&recorded), 1);
+        }
     }
 
     /// Mail is read, then another origin is opened: the questions asked and the results.

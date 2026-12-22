@@ -127,6 +127,9 @@ fn html(body: String) -> Option<(String, Vec<(String, String)>, Vec<u8>)> {
     Some(("text/html; charset=utf-8".to_owned(), Vec::new(), body.into_bytes()))
 }
 
+const CHAT_SCRIPT: &str = "<script>const box=document.getElementById('box');box.focus();\
+    box.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();fetch('/chat-sent')}})</script>";
+
 fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(String, String)>, Vec<u8>)> + Send + Sync + 'static {
     move |_method, path| match path {
         "/form" => html(format!(
@@ -144,6 +147,15 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
              <input type=\"text\" autocomplete=\"one-time-code\" aria-label=\"Login code\" value=\"123456\">\
              <input type=\"month\" autocomplete=\"cc-exp\" aria-label=\"Card expiry\" value=\"2029-08\">".into(),
         ),
+        // Chat boxes outside any form. The send is a plain GET, which request interception lets
+        // through like a message on an open WebSocket: only the question before the key stops it.
+        "/chat-area" => html(format!(
+            "<!doctype html><title>Chat</title><h1>Chat</h1><textarea id=\"box\">hi team</textarea>{CHAT_SCRIPT}"
+        )),
+        "/chat-editable" => html(format!(
+            "<!doctype html><title>Chat</title><h1>Chat</h1><div id=\"box\" contenteditable>hi team</div>{CHAT_SCRIPT}"
+        )),
+        "/chat-sent" => html("sent".into()),
         "/buy" => html("<!doctype html><title>Bought</title><h1>Bought</h1>".into()),
         "/delete" => html("deleted".into()),
         "/report.bin" => Some((
@@ -541,6 +553,26 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
     settle();
     assert!(client.prompts.len() > asked, "the second click was not asked again");
     assert_eq!(main.count("POST", "/buy"), 2);
+
+    // 4c. Enter in a chat box asks before the key is sent: denied sends nothing, approved sends once.
+    for (sent_before, page) in ["/chat-area", "/chat-editable"].into_iter().enumerate() {
+        client.answer = "deny".into();
+        let _ = client.call("browser_open", json!({"url": format!("{main_origin}{page}")}));
+        let asked = client.prompts.len();
+        let result = client.call("browser_press", json!({"key": "Enter"}));
+        eprintln!("denied Enter on {page}: {result}");
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "no question for Enter on {page}");
+        assert!(client.prompts[asked].contains("hi team"), "{}", client.prompts[asked]);
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(main.count("GET", "/chat-sent"), sent_before, "denied message was sent on {page}");
+        client.answer = "once".into();
+        let result = client.call("browser_press", json!({"key": "Enter"}));
+        eprintln!("approved Enter on {page}: {result}");
+        settle();
+        assert_eq!(client.prompts.len(), asked + 2, "no question for the approved Enter on {page}");
+        assert_eq!(main.count("GET", "/chat-sent"), sent_before + 1, "approved message on {page}");
+    }
 
     // 5. Downloads: denied saves nothing; approved once streams to ~/Downloads/Ragon, 0600.
     client.answer = "deny".into();
