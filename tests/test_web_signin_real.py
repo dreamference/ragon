@@ -15,6 +15,8 @@ import json
 import os
 import subprocess
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from conftest import own_lan_address, reach_own_lan_address
 
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.config.config_path_resolver import ConfigPathResolver
 
 NODE = os.environ.get("RAGON_WEB_SIGNIN_NODE", "")
 needs_node = pytest.mark.skipif(
@@ -56,7 +59,7 @@ class Client:
             name, _, rest = line.partition("=")
             self.cookies[name.strip()] = rest.split(";")[0]
         conn.close()
-        return answer.status, data, set_cookies, dict(answer.headers)
+        return answer.status, data, set_cookies, {k.lower(): v for k, v in answer.headers.items()}
 
     def sign_in(self, name: str, password: str, **more):
         """What the page does (login.js): POST access/logins, then access/session with the refresh token."""
@@ -72,11 +75,11 @@ class Client:
         except ValueError:
             tokens = {}
         self.bearer = tokens.get("access_token")
-        status, data2, _, session_headers = self.call(
+        status, data2, attached, session_headers = self.call(
             "POST", "/api/admin/v1/access/session", {"refresh_token": tokens.get("refresh_token")}
         )
         return (
-            (status, data, cookies, headers)
+            (status, data, cookies + attached, headers)
             if status == 200
             else (status, data2, [], session_headers)
         )
@@ -85,14 +88,15 @@ class Client:
         return self.call("GET", "/")[0] == 200
 
 
-@pytest.fixture
-def world(tmp_path):
-    base = tmp_path / "web-signin"
-    store = AccountsStore(base / "accounts.db", "node-a")
+@contextmanager
+def signin_world(base: Path, throttle_clock: Callable[[], float] | None = None) -> Iterator[dict]:
+    """The real accounts service and the real web server; the clock drives the shared password lock."""
+    store = AccountsStore(base / "accounts.db", "node-a", throttle_clock=throttle_clock)
     store.create_user("t-fixture-owner", password())
     oauth = AccountsService.build(store)
     httpd = AccountsService.server(oauth, 0)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
     log = base / "web.log"
     lan = own_lan_address()
     try:
@@ -116,7 +120,26 @@ def world(tmp_path):
                 proc.kill()
     finally:
         httpd.shutdown()
+        thread.join()
         httpd.server_close()
+        store.db.close()
+
+
+@pytest.fixture
+def world(tmp_path):
+    with signin_world(tmp_path / "web-signin") as started:
+        yield started
+
+
+@pytest.fixture
+def throttled_world(tmp_path, monkeypatch):
+    """The same with `[accounts] shared_throttle` on and a clock the test moves."""
+    config = tmp_path / "config.toml"
+    config.write_text("[accounts]\nshared_throttle = true\n")
+    monkeypatch.setattr(ConfigPathResolver, "user_path", lambda: config)
+    now = [1_000_000.0]
+    with signin_world(tmp_path / "web-signin", lambda: now[0]) as started:
+        yield {**started, "clock": now}
 
 
 def password() -> str:
@@ -172,6 +195,9 @@ def test_signing_in_sets_an_httponly_samesite_session_cookie(world):
     status, _, cookies, _ = loopback(world).sign_in("t-real-cookie", secret, remember_device=True)
     assert status == 200 and cookies, "no Set-Cookie"
     assert all("httponly" in c.lower() and "samesite" in c.lower() for c in cookies)
+    device = [c.lower() for c in cookies if c.startswith("ragon_browser_device=")]
+    assert len(device) == 1
+    assert "samesite=strict" in device[0]
 
 
 @needs_node
@@ -181,6 +207,7 @@ def test_a_signed_in_browser_is_signed_in_and_two_browsers_of_one_account_are_in
     assert not one.signed_in()
     assert one.sign_in("t-real-two", secret, remember_device=True)[0] == 200
     assert two.sign_in("t-real-two", secret, remember_device=True)[0] == 200
+    one.bearer = two.bearer = None  # the cookie alone carries the session from here
     assert one.signed_in() and two.signed_in()
     assert one.call("DELETE", "/api/admin/v1/access/session")[0] == 200
     assert not one.signed_in()
@@ -207,6 +234,7 @@ def test_a_removed_account_is_signed_out_at_its_next_request(world):
     secret = account(world, "t-real-gone")
     browser = loopback(world)
     assert browser.sign_in("t-real-gone", secret, remember_device=True)[0] == 200
+    browser.bearer = None
     assert browser.signed_in()
     world["store"].remove_user("t-real-gone")
     assert not browser.signed_in()
@@ -231,12 +259,20 @@ def test_a_reset_account_must_set_a_new_password_at_its_next_sign_in(world):
 def test_no_pairing_route_exists(world):
     secret = account(world, "t-real-no-pairing")
     browser = loopback(world)
+    paths = ("/pair", "/pair.js", "/devices/pair")
+    payload = {"code": "ABCD1234ABCD", "name": "x"}
+    for path in paths:
+        status, page, _, headers = browser.call("GET", path, extra={"Accept": "text/html"})
+        assert status == 401, path
+        assert headers["content-type"].startswith("text/html")
+        assert "Sign in" in page
+    assert browser.call("POST", "/pair", payload)[0] == 401
     # Reach the router's fallback beyond the sign-in guard.
     assert browser.sign_in("t-real-no-pairing", secret, remember_device=True)[0] == 200
     assert browser.signed_in()
-    for path in ("/pair", "/pair.js", "/devices/pair"):
+    for path in paths:
         assert browser.call("GET", path)[0] in (404, 410), path
-    assert browser.call("POST", "/pair", {"code": "ABCD1234ABCD", "name": "x"})[0] in (404, 410)
+    assert browser.call("POST", "/pair", payload)[0] in (404, 410)
 
 
 @needs_node
@@ -269,10 +305,38 @@ def _lock_from(lan: str, world, secret: str) -> None:
     for headers in ({}, {"X-Forwarded-For": "203.0.113.250"}):
         status, _, _, reply = Client(lan, world["port"], headers).sign_in("t-real-lock", secret)
         assert status == 400, "a right password is refused while locked"
-        retry_after = next(
-            (value for name, value in reply.items() if name.lower() == "retry-after"), "0"
-        )
-        assert 0 < int(retry_after) <= 900
+        assert 0 < int(reply.get("retry-after", "0")) <= 900
+
+
+@needs_node
+def test_ten_wrong_tries_from_one_proxied_address_lock_it_even_with_forged_forwarding(
+    throttled_world,
+):
+    world = throttled_world
+    secret = account(world, "t-real-lock")
+    source = "192.0.2.1"
+
+    def proxied(forged, seen=source):
+        # The proxy appends its observed peer after the value supplied by the browser.
+        return Client("127.0.0.1", world["port"], {"X-Forwarded-For": f"{forged}, {seen}"})
+
+    def retry_after(reply):
+        assert reply[0] == 400
+        assert json.loads(reply[1])["error"]["code"] == "invalid_grant"
+        return int(reply[3]["retry-after"])
+
+    for n in range(10):
+        failed = proxied(f"203.0.113.{n}").sign_in("t-real-lock", password())
+        wait = retry_after(failed)
+        assert wait == (900 if n == 9 else 2**n)
+        if n < 9:
+            world["clock"][0] += wait
+
+    assert retry_after(proxied("203.0.113.250").sign_in("t-real-lock", secret)) == 900
+    assert proxied("203.0.113.250", "192.0.2.2").sign_in("t-real-lock", secret)[0] == 200
+    assert loopback(world).sign_in("t-real-lock", secret)[0] == 200
+    world["clock"][0] += 900
+    assert proxied("203.0.113.250").sign_in("t-real-lock", secret)[0] == 200
 
 
 @needs_node

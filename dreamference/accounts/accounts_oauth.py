@@ -178,7 +178,7 @@ Route = Callable[[dict[str, str], bytes], Answer]
 class AccountsOauth:
     """Answers `/oauth/*`, `/.well-known/*` and `/ragon/v1/users*` for one primary."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - service options have independent defaults
         self,
         store: AccountsStore,
         signer: AccountsJwt,
@@ -186,6 +186,8 @@ class AccountsOauth:
         device: AccountsDevice | None = None,
         on_first: Callable[[], None] | None = None,
         limiter: AccountsLimiter | None = None,
+        *,
+        shared_throttle: bool = False,
     ) -> None:
         """Binds the handler to its store and signer.
 
@@ -195,9 +197,11 @@ class AccountsOauth:
             log: Receives operational lines (never a secret); defaults to nowhere.
             device: The table of device and authorization codes; one is made when absent.
             on_first: Runs once the node's first account exists (it makes the node the primary).
-            limiter: The sign-in lockout and rate limits; a new one over the store when None.
+            limiter: The legacy sign-in lockout and other rate limits; created when None.
+            shared_throttle: Use the same stored password throttle for every password client.
         """
         self.store = store
+        self.shared_throttle = shared_throttle
         self.signer = signer
         self.log = log or (lambda _line: None)
         self.on_first = on_first or (lambda: None)
@@ -207,10 +211,10 @@ class AccountsOauth:
         self.device = device or AccountsDevice(
             issuer, f"{self.web_root}/device", forgejo=store.forgejo_client
         )
-        unlocks = AccountsUnlocks(store)
-        unlocks.reset_locks()
+        self.unlocks = AccountsUnlocks(store)
+        self.unlocks.reset_locks()
         self.limiter = limiter or AccountsLimiter(
-            store.audit, unlocks=unlocks.count, lock_note=unlocks.note_lock
+            store.audit, unlocks=self.unlocks.count, lock_note=self.unlocks.note_lock
         )
         self.limits = AccountsLimitRoutes(self)
         self.device.on_cancel = lambda: store.audit(DEVICE, "-", "-", LIMIT_LOCKED)
@@ -562,11 +566,14 @@ class AccountsOauth:
         answer = self._password_session(
             fields, source, username, password, client_id, browser_or_desktop
         )
-        if browser_or_desktop:
+        if browser_or_desktop or self.shared_throttle:
             status, headers, result = answer
             outcome = "ok" if status == HTTPStatus.OK else result.get("error", "refused")
             self.store.audit(
-                "signin", username, "web", "rate-limited" if RETRY_AFTER in headers else outcome
+                "signin",
+                username,
+                "web" if browser_or_desktop else "ragon",
+                "rate-limited" if RETRY_AFTER in headers else outcome,
             )
         return answer
 
@@ -585,7 +592,9 @@ class AccountsOauth:
             refused = self.create_for_grant(source, username, password)
             if refused is not None:
                 return refused
-        if browser_or_desktop:
+        if self.shared_throttle:
+            user, wait = self.store.password_sign_in(username, password, source, shared=True)
+        elif browser_or_desktop:
             user, wait = self.store.browser_password(username, password, source)
         else:
             user, wait = self.limits.sign_in(source, username, password)

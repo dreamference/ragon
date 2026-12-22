@@ -13,6 +13,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tomllib
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -28,6 +29,7 @@ from dreamference.accounts.accounts_oauth import POST, AccountsOauth
 from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.ports import ACCOUNTS_PORT, DEFAULT_MODEL_PORT
 from dreamference.node.node_identity import NodeIdentity
 
@@ -52,6 +54,16 @@ class AccountsService:
         return f"https://{primary_name}.local:{DEFAULT_MODEL_PORT}"
 
     @classmethod
+    def shared_throttle_enabled(cls) -> bool:
+        """Reads the primary operator's default-off password throttle switch."""
+        try:
+            settings = tomllib.loads(ConfigPathResolver.user_path().read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            return False
+        accounts = settings.get("accounts")
+        return isinstance(accounts, dict) and accounts.get("shared_throttle") is True
+
+    @classmethod
     def build(cls, store: AccountsStore, key_path: Path | None = None) -> AccountsOauth:
         """Builds the handler for a store, its key beside the store unless named.
 
@@ -73,7 +85,13 @@ class AccountsService:
         AccountsKeySet.ensure_envelope(signer.key_path)  # before any rollover can change the key
         signer.keyset.journal = store.audit_sink
         signer.keyset.members = AccountsKeyAdmin.paired_members
-        return AccountsOauth(store, signer, log=cls.log, on_first=lambda: cls.first_account(store))
+        return AccountsOauth(
+            store,
+            signer,
+            log=cls.log,
+            on_first=lambda: cls.first_account(store),
+            shared_throttle=cls.shared_throttle_enabled(),
+        )
 
     @classmethod
     def first_account(cls, store: AccountsStore) -> None:

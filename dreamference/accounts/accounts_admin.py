@@ -167,6 +167,7 @@ class AccountsAdmin:
     @classmethod
     def run_unlock(cls, args: argparse.Namespace, store: AccountsStore | None = None) -> int:
         """Clears one account's sign-in lock, on the primary."""
+        from dreamference.accounts.accounts_service import AccountsService
         from dreamference.node.node_settings import NodeSettings
 
         pinned = NodeSettings.pinned_primary()
@@ -180,7 +181,9 @@ class AccountsAdmin:
         if args.name.lower() not in {user["username"].lower() for user in store.list_users()}:
             cls._say(f"❌ No account named {args.name}.")
             return 1
-        AccountsUnlocks(store).record(args.name)
+        AccountsUnlocks(store).record(
+            args.name, shared_throttle=AccountsService.shared_throttle_enabled()
+        )
         cls._say(f"✅ {args.name} may sign in again.")
         return 0
 

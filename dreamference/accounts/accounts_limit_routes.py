@@ -105,5 +105,8 @@ class AccountsLimitRoutes:
         if not isinstance(name, str) or not name:
             return self.oauth.api_error(400, "invalid_request", "Send the username.")
         self.oauth.limiter.unlock(name)
+        if self.oauth.shared_throttle:
+            with self.oauth.store.db:
+                self.oauth.unlocks.clear_shared(name)
         self.oauth.store.audit("unlock", name, "admin-api", "ok")
         return 200, {}, {"unlocked": True}
