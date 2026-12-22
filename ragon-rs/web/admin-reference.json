@@ -1758,6 +1758,45 @@
   },
   {
    "page": "keys",
+   "id": "admin.key.mint",
+   "kind": "action",
+   "action": "admin.key.mint",
+   "perNode": false
+  },
+  {
+   "page": "keys",
+   "id": "admin.key.mint.actions",
+   "kind": "field",
+   "action": "admin.key.mint",
+   "field": "actions",
+   "perNode": false
+  },
+  {
+   "page": "keys",
+   "id": "admin.key.mint.expires",
+   "kind": "field",
+   "action": "admin.key.mint",
+   "field": "expires",
+   "perNode": false
+  },
+  {
+   "page": "keys",
+   "id": "admin.key.mint.name",
+   "kind": "field",
+   "action": "admin.key.mint",
+   "field": "name",
+   "perNode": false
+  },
+  {
+   "page": "keys",
+   "id": "admin.key.mint.scope",
+   "kind": "field",
+   "action": "admin.key.mint",
+   "field": "scope",
+   "perNode": false
+  },
+  {
+   "page": "keys",
    "id": "admin.key.revoke",
    "kind": "action",
    "action": "admin.key.revoke",
@@ -13626,7 +13665,7 @@
      "helpKey": "admin.key.mint.expires"
     }
    },
-   "scope": "node",
+   "scope": "primary",
    "flags": {
     "long": false,
     "cuts": false,
@@ -13634,8 +13673,16 @@
     "root": "none",
     "noKey": true
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "keys"
+   ],
+   "controls": [
+    "keys/admin.key.mint",
+    "keys/admin.key.mint.actions",
+    "keys/admin.key.mint.expires",
+    "keys/admin.key.mint.name",
+    "keys/admin.key.mint.scope"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -13650,7 +13697,7 @@
    "undo": null,
    "proposable": false,
    "helpKey": "admin.key.mint",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "notProposable": "create Admin API keys directly on the Keys page"
   },
   {
    "id": "admin.key.list",
