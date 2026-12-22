@@ -523,7 +523,8 @@ def test_the_patches_stay_small():
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 832
-    assert sum(sizes.values()) - sign_in_growth < 132_500
+    # #879: both cloud task loggers write under CODEX_HOME, never into the user's checkout (+901 bytes).
+    assert sum(sizes.values()) - sign_in_growth < 133_300
 
 
 def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primary():
