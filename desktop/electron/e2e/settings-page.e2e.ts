@@ -197,7 +197,9 @@ test("desktop control shows pairing, lists and revokes devices, and stays disabl
       const controls = page.getByRole("group", { name: "Control this computer" });
       const access = controls.getByRole("checkbox", { name: "Allow remote control" });
       await expect(access).not.toBeChecked();
-      await access.check();
+      // The switch follows the app server's answer, so it moves after the click returns.
+      await access.click();
+      await expect(access).toBeChecked();
       await expect(controls.getByRole("status")).toHaveText("Connected");
       await controls.getByRole("button", { name: "Get pairing code" }).click();
       await expect(controls.getByText("ABCD-EFGH")).toBeVisible();
@@ -205,7 +207,8 @@ test("desktop control shows pairing, lists and revokes devices, and stays disabl
       await expect(controls.getByText("Second device")).toBeVisible();
       await controls.getByRole("button", { name: "Revoke Second device" }).click();
       await expect(controls.getByText("No paired devices.")).toBeVisible();
-      await access.uncheck();
+      await access.click();
+      await expect(access).not.toBeChecked();
       await expect(controls.getByRole("status")).toHaveText("Disabled");
     } finally {
       await started.close();
