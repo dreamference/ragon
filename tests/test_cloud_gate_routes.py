@@ -165,7 +165,7 @@ def test_installed_cloud_diff_selects_attempt_without_touching_checkout(
             saved = store.load()
             saved["tasks"][identifier]["sibling_attempts"] = [{**GOOD, "diff": diffs[1]}]
             store.save(saved)
-            gate = f"http://127.0.0.1:{c.nodes['P']['port']}"
+            gate = f"http://{model_gate.ENGINE_BIND_ADDRESS}:{c.nodes['P']['port']}"
             env = {
                 "PATH": os.environ["PATH"],
                 "HOME": str(cli_home),
