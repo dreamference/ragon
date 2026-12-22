@@ -12,7 +12,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { FAILED as DESKTOP_FAILED } from "../../../desktop/electron/src/api";
 import type { PromptSource, WorkspaceSandbox } from "../../../desktop/shared/policy";
 import { automationsEnabledByRequirements, requirementsFiles } from "../../../desktop/electron/src/ask";
-import { EditorPrompts, FAILED, POLICY, PolicyFilter, TEXT, isRefusal, promptToCompose, type FromPanel } from "./policy";
+import { registered } from "../test/mocks/vscode";
+import { EditorPrompts, FAILED, MAX_PLACES, POLICY, PolicyFilter, TEXT, isRefusal, promptToCompose, type FromPanel } from "./policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
 const NO_EXTRAS: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
@@ -241,8 +242,8 @@ describe("the extension's policy", () => {
     for (const name of POLICY.scratchPrompts) {
       const start = { id: 1, method: "thread/start", params: { prompt: name } };
       expect(promptToCompose(start), name).toBeNull();
-      expect(new PolicyFilter().fromPanel(start, editor(false, { name, text: "T" })), name).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
-      expect(new PolicyFilter().fromPanel(start, editor(false)), name).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
+      expect(new PolicyFilter().fromPanel(start, editor(false, { name, text: "T" })), name).toEqual({ refuse: { [FAILED]: "Open Ask in the Ragon app to start an Ask thread." } });
+      expect(new PolicyFilter().fromPanel(start, editor(false)), name).toEqual({ refuse: { [FAILED]: "Open Ask in the Ragon app to start an Ask thread." } });
     }
     for (const name of POLICY.repoPrompts) {
       const start = { id: 1, method: "thread/start", params: { prompt: name, cwd: "/work/repo" } };
@@ -251,7 +252,7 @@ describe("the extension's policy", () => {
     }
     const swe = { id: 1, method: "thread/start", params: { prompt: "high-swe" } };
     expect(promptToCompose(swe)).toBe("high-swe");
-    expect(new PolicyFilter().fromPanel(swe, editor(false))).toEqual({ refuse: { [FAILED]: TEXT.noPrompt("high-swe") } });
+    expect(new PolicyFilter().fromPanel(swe, editor(false))).toEqual({ refuse: { [FAILED]: "The prompt high-swe could not be composed." } });
     expect((sent(new PolicyFilter().fromPanel(swe, editor(false, { name: "high-swe", text: "SWE" }))).params as Record<string, unknown>).baseInstructions).toBe("SWE");
     const prompts = editor(false);
     expect(prompts.isBridge()).toBe(false);
@@ -292,4 +293,25 @@ describe("the extension's policy", () => {
     expect(filter.placeOf("t2")).toBe("/work/other");
     expect(filter.pendingRequests()).toEqual([]);
   });
+});
+
+it("stops remembering thread folders at the bound, and still follows the threads it knows", () => {
+  const filter = new PolicyFilter();
+  const line = (thread: string) => JSON.stringify({ method: "thread/started", params: { thread: { id: thread, cwd: "/w" } } });
+  for (let i = 0; i < MAX_PLACES; i++) expect(filter.fromServer(line(`t${i}`))).toHaveProperty("deliver");
+  expect(filter.fromServer(line("t0"))).toHaveProperty("deliver");
+  expect(filter.fromServer(line("one-more"))).toEqual({ stateLimit: true });
+});
+
+it("returns the editor-language refusal when a named prompt is unavailable", () => {
+  const request = { id: 8, method: "thread/start", params: { prompt: "high-swe" } };
+  const previous = registered.language;
+  try {
+    registered.language = "fr-CA";
+    expect(new PolicyFilter().fromPanel(request, editor(false))).toEqual({
+      refuse: { [FAILED]: "Impossible de préparer l’invite high-swe." },
+    });
+  } finally {
+    registered.language = previous;
+  }
 });

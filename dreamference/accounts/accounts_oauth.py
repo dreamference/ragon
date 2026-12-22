@@ -84,6 +84,14 @@ from dreamference.accounts.accounts_store import (
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.refresh_rotation import RefreshRotation
+from dreamference.node.join_transport import (
+    PAIRING_APPROVE_PATH,
+    PAIRING_COMPLETE_PATH,
+    PAIRING_PREPARE_PATH,
+    PAIRING_REQUESTS_PATH,
+    PAIRING_STATUS_PATH,
+)
+from dreamference.node.pairing_requests import PairingRequests
 
 WEB_SURFACE: Final[str] = "web"
 PASSWORD_SURFACE: Final[str] = "x-ragon-password-surface"
@@ -209,6 +217,7 @@ class AccountsOauth:
         self.usage = AccountsUsage(store)
         self.rotation = RefreshRotation(store)
         self.plugins = AccountsPluginMirror(self)
+        self.pairing = PairingRequests(store)
         # The fixed routes: path -> (the methods allowed, the answer).
         self.routes: dict[str, tuple[tuple[str, ...], Route]] = {
             "/.well-known/jwks.json": ((GET,), lambda _h, _b: (200, {}, self.signer.jwks())),
@@ -235,6 +244,11 @@ class AccountsOauth:
             FEEDBACK_PATH: ((GET, POST), self.remote_policy.feedback_route),
             UPDATE_PATH: ((GET, POST), self.remote_policy.update_route),
             NODES_PATH: ((POST,), self.register_node),
+            PAIRING_REQUESTS_PATH: ((GET, POST), self.pairing_queue),
+            PAIRING_STATUS_PATH: ((POST,), self.pairing_status),
+            PAIRING_APPROVE_PATH: ((POST,), self.pairing_approve),
+            PAIRING_PREPARE_PATH: ((POST,), self.pairing_completion),
+            PAIRING_COMPLETE_PATH: ((POST,), self.pairing_completion),
             FORGEJO_CLIENTS_PATH: ((POST,), self.register_forgejo),
             BINDINGS_PATH: ((GET, POST), self.bindings_root),
             BINDINGS_PATH + "/redeem": ((POST,), self.redeem_binding),
@@ -399,12 +413,16 @@ class AccountsOauth:
         if self.query_has_secret(path):
             return self.unauthorized()
         # Pseudo-headers (as HTTP/2 has them, so no real header collides) carry what a route needs.
-        headers = {**headers, ":method": method, ":query": urllib.parse.urlsplit(path).query}
+        headers = {
+            **headers,
+            ":method": method,
+            ":query": urllib.parse.urlsplit(path).query,
+            ":path": route,
+        }
         headers[":source"] = AccountsSource.of(headers, self.limits.member_key)
         fixed = self.routes.get(route)
         if fixed is not None:
-            allowed, answer = fixed
-            return self.only(method, *allowed) or answer(headers, body)
+            return self._answer_fixed(route, fixed, method, headers, body)
         if route.startswith(BINDINGS_PATH + "/"):
             return self.only(method, DELETE) or self.remove_binding(
                 headers, route[len(BINDINGS_PATH) + 1 :]
@@ -414,6 +432,26 @@ class AccountsOauth:
         if AccountsPluginMirror.handles(route):
             return self.plugins.handle(method, route, headers)
         return self.api_error(404, "unknown_url", f"Unknown path {route}.")
+
+    def _answer_fixed(
+        self,
+        route: str,
+        fixed: tuple[tuple[str, ...], Route],
+        method: str,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> Answer:
+        pairing_route = route in (
+            PAIRING_REQUESTS_PATH,
+            PAIRING_STATUS_PATH,
+            PAIRING_APPROVE_PATH,
+            PAIRING_PREPARE_PATH,
+            PAIRING_COMPLETE_PATH,
+        )
+        if pairing_route and not self.pairing.enabled():
+            return self.api_error(404, "unknown_url", "Node pairing requests are unavailable.")
+        allowed, answer = fixed
+        return self.only(method, *allowed) or answer(headers, body)
 
     @classmethod
     def only(cls, method: str, *allowed: str) -> Answer | None:
@@ -1304,6 +1342,59 @@ class AccountsOauth:
         if not removed:
             return self.api_error(404, "not_found", "No such binding.")
         return 200, {}, {"deleted": True}
+
+    def _pairing_admin(self, headers: dict[str, str]) -> tuple[str, int] | None:
+        caller = self.caller(headers)
+        if caller is not None:
+            user, session = caller
+            user_id = str(user["user_id"])
+            if session is not None and self.pairing.admin(user_id, session) is not None:
+                return user_id, session
+        return None
+
+    def pairing_queue(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Receives a new secondary request or displays the queue to a signed-in admin."""
+        if headers[":method"] == GET:
+            if self._pairing_admin(headers) is None:
+                return self.api_error(403, "forbidden", "An admin session is required.")
+            return HTTPStatus.OK, {}, self.pairing.pending()
+        fields = self.parse_body(headers, body) or {}
+        status, answer = self.pairing.submit(fields)
+        if answer:
+            return status, {}, answer
+        return self.api_error(status, "request_refused", "The pairing request was refused.")
+
+    def pairing_status(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Returns the status of an unexpired request to its submitting secondary."""
+        fields = self.parse_body(headers, body) or {}
+        answer = self.pairing.status(fields.get("receipt"))
+        if answer is None:
+            return self.api_error(404, "request_missing", "The pairing request is unavailable.")
+        return HTTPStatus.OK, {}, answer
+
+    def pairing_approve(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Records the signed-in admin's decision and authorizes the submitted key once."""
+        actor = self._pairing_admin(headers)
+        if actor is None:
+            return self.api_error(403, "forbidden", "An admin session is required.")
+        fields = self.parse_body(headers, body) or {}
+        status = self.pairing.approve(fields.get("id"), *actor)
+        if status != HTTPStatus.OK:
+            return self.api_error(
+                status, "approval_refused", "The pairing request was not approved."
+            )
+        return status, {}, {"status": "approved", "id": fields["id"]}
+
+    def pairing_completion(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Prepares or completes an exact, receipt-bound approved pairing."""
+        fields = self.parse_body(headers, body) or {}
+        if headers[":path"] == PAIRING_PREPARE_PATH:
+            status, answer = self.pairing.prepare_completion(fields)
+        else:
+            status, answer = self.pairing.complete(fields)
+        if answer:
+            return status, {}, answer
+        return self.api_error(status, "completion_refused", "The pairing could not be completed.")
 
     def register_node(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/nodes`: creates a node's service account; a key only the first time.

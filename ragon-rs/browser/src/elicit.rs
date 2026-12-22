@@ -101,6 +101,8 @@ pub enum DenyReason {
     TurnEnded,
     /// Policy or reviewer settings forbade asking (§7.2, §7.4).
     PolicyDenied,
+    /// An unattended run: nobody can answer, so nothing is asked and nothing is allowed (BR-2).
+    Unattended,
 }
 
 /// Result of checking or eliciting an approval.
@@ -922,6 +924,8 @@ pub struct Elicitor {
     inner: Arc<(Mutex<ElicitorState>, Condvar)>,
     timeout: Duration,
     reviewer_is_user: bool,
+    /// Set in an unattended run: every approval is denied without asking, and logged.
+    unattended: Option<Arc<crate::unattended::Denials>>,
 }
 
 impl Default for Elicitor {
@@ -936,6 +940,26 @@ impl Elicitor {
             inner: Arc::new((Mutex::new(ElicitorState::default()), Condvar::new())),
             timeout,
             reviewer_is_user: true,
+            unattended: None,
+        }
+    }
+
+    /// An unattended run (BR-2): `authorize` and `elicit_handoff` deny at once, send nothing and
+    /// record each denial for the MCP result.
+    #[cfg(unix)]
+    pub(crate) fn with_unattended(mut self, log: Arc<crate::unattended::Denials>) -> Self {
+        self.unattended = Some(log);
+        self
+    }
+
+    /// In an unattended run, records one denied action and returns `true`; otherwise `false`.
+    pub fn deny_unattended(&self, category: &str, origin: &str) -> bool {
+        match &self.unattended {
+            Some(log) => {
+                log.approval(category, origin);
+                true
+            }
+            None => false,
         }
     }
 
@@ -1107,6 +1131,20 @@ impl Elicitor {
         prompt: &ApprovalPrompt,
         mut send: impl FnMut(&Value) -> io::Result<()>,
     ) -> Outcome {
+        if let Some(log) = &self.unattended {
+            // Before any stored grant, any reviewer check and any message to the client.
+            let (category, origin) = match prompt.key() {
+                Some(ApprovalKey::OriginAccess { origin }) => ("open origin".to_owned(), origin.clone()),
+                Some(ApprovalKey::CarryOver { source_origin, target_origin }) => {
+                    ("carry-over".to_owned(), format!("{source_origin} to {target_origin}"))
+                }
+                Some(ApprovalKey::Download { origin }) => ("download".to_owned(), origin.clone()),
+                Some(ApprovalKey::Mutation { origin, category }) => ((*category).to_owned(), origin.clone()),
+                None => ("approval".to_owned(), String::new()),
+            };
+            log.approval(&category, &origin);
+            return Outcome::Denied(DenyReason::Unattended);
+        }
         if !self.reviewer_is_user {
             return Outcome::Denied(DenyReason::PolicyDenied);
         }
@@ -1158,6 +1196,10 @@ impl Elicitor {
         step: HandoffStep,
         mut send: impl FnMut(&Value) -> io::Result<()>,
     ) -> HandoffOutcome {
+        if let Some(log) = &self.unattended {
+            log.approval("hand-off", origin);
+            return HandoffOutcome::Cancelled(DenyReason::Unattended);
+        }
         if !self.reviewer_is_user {
             return HandoffOutcome::Cancelled(DenyReason::PolicyDenied);
         }

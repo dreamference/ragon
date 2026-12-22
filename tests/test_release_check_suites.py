@@ -86,7 +86,12 @@ def test_the_workflow_runs_the_script_on_a_node_and_never_for_a_pull_request() -
     assert "vars.RELEASE_CHECK_NODE_RUNNER" in job["runs-on"]
     assert any("release_check_suites.py" in s.get("run", "") for s in job["steps"])
     assert not any(s.get("continue-on-error") for s in job["steps"])
-    assert data["jobs"]["not-armed"]["steps"][0]["run"].rstrip().endswith("exit 1")
+    not_armed = data["jobs"]["not-armed"]
+    assert not_armed["steps"][0]["run"].rstrip().endswith("exit 1")
+    # It must run exactly when the suites job is skipped for lack of a runner; a gate that never
+    # starts leaves the called workflow skipped, which release.yml lets publish.
+    assert not_armed["if"] == "${{ vars.RELEASE_CHECK_NODE_RUNNER == '' }}"
+    assert "vars.RELEASE_CHECK_NODE_RUNNER != ''" in job["if"]
 
 
 def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> None:
@@ -311,3 +316,18 @@ def test_the_browser_suite_needs_both_switches_and_the_binary_is_checked_as_the_
         rcs.identity_error(suite, {**armed, "RAGON_CANDIDATE_VERSION": "9.9.9"}) or ""
     )
     assert rcs.identity_error(suite, {**armed, "RAGON_CANDIDATE_VERSION": "1.2.3"}) is None
+
+
+def test_the_plugin_mirror_proof_with_a_real_codex_is_in_the_gate(tmp_path: Path) -> None:
+    """Nothing armed it, so the one case that runs a real client was skipped in every release."""
+    suite = next(s for s in rcs.SUITES if s.name == "plugin-mirror")
+    assert suite.targets == ("tests/test_plugin_mirror_proof.py",) and suite.needs == (
+        "RAGON_CONFORM_CODEX",
+    )
+    assert rcs.unarmed(suite, {}) == ["RAGON_CONFORM_CODEX"]
+    assert rcs.unarmed(suite, {"RAGON_CONFORM_CODEX": str(tmp_path / "absent")}) == [
+        "RAGON_CONFORM_CODEX"
+    ]
+    codex = tmp_path / "codex"
+    codex.write_text("")
+    assert rcs.unarmed(suite, {"RAGON_CONFORM_CODEX": str(codex)}) == []

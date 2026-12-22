@@ -1,0 +1,237 @@
+"""Check release queue issue references and audit the raw identities in a proof range."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Final
+
+SHA: Final = re.compile(r"[0-9a-f]{40}")
+TRACKER_REFERENCE: Final = re.compile(
+    r"(?<![\w/.-])(?:dreamference/ragon-tracker#[1-9][0-9]*"
+    r"|https://github\.com/dreamference/ragon-tracker/issues/[1-9][0-9]*)(?![\w/#-])",
+    re.IGNORECASE,
+)
+MARKDOWN: Final = re.compile(
+    r"^ {0,3}(?P<fence>`{3,})[^`\n]*\n.*?"
+    r"(?:^ {0,3}(?P=fence)`*[ \t]*$|\Z)"
+    r"|(?<!`)(?P<span>`+)(?!`).+?(?<!`)(?P=span)(?!`)"
+    r"|(?P<comment><!--.*?-->)",
+    re.DOTALL | re.MULTILINE,
+)
+GITHUB_IDENTITY: Final = "GitHub <noreply@github.com>"
+BOT_IDENTITY: Final = re.compile(
+    r"(?P<login>[a-z0-9]+(?:-[a-z0-9]+)*\[bot\]) "
+    r"<[1-9][0-9]*\+(?P=login)@users\.noreply\.github\.com>"
+)
+GITHUB_MERGE_SUBJECT: Final = re.compile(r"Merge pull request #[1-9][0-9]* from [^\s/]+/\S+")
+CONVENTIONAL_TITLE: Final = re.compile(
+    r"(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?:\s+\S.*"
+)
+PERSONAL_TRAILER: Final = re.compile(
+    r"\s*(?:signed-off|reviewed|acked|tested|reported|helped)-by\s*:", re.IGNORECASE
+)
+TRAILER: Final = re.compile(r"\s*[\w.-]+\s*:")
+RAGON_TRAILER: Final = re.compile(r"Ragon-Tokens: [0-9]+|Made-with: ragon")
+RAGON_TRAILER_KEY: Final = re.compile(r"\s*(?:Ragon-Tokens|Made-with)\s*:", re.IGNORECASE)
+OPEN: Final = "open"
+MERGE_PARENT_COUNT: Final = 2
+MERGE_TITLE_LINE: Final = 2
+PULL_REQUEST: Final = "pull_request"
+MERGE_GROUP: Final = "merge_group"
+CHECK: Final = "check"
+
+
+class QueueCheckError(ValueError):
+    """An issue-reference or audit failure safe to print in a log."""
+
+
+def has_tracker_reference(title: str, body: str | None) -> bool:
+    """Find a canonical tracker reference outside HTML comments."""
+    return any(
+        TRACKER_REFERENCE.search(
+            MARKDOWN.sub(lambda match: "\n" if match["comment"] else match[0], field)
+        )
+        for field in (title, body or "")
+    )
+
+
+def github_get(path: str) -> dict[str, Any]:
+    """Read one GitHub object without exposing credentials or body text on failure."""
+    result = subprocess.run(
+        ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def group_pull_request(group: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the queued PR and verify that it matches the tested merge commit."""
+    base = group["base_ref"].removeprefix("refs/heads/")
+    queue_ref = group["head_ref"].removeprefix("refs/heads/")
+    match = re.fullmatch(
+        rf"gh-readonly-queue/{re.escape(base)}/pr-([1-9][0-9]*)-[0-9a-f]{{40}}", queue_ref
+    )
+    head = group["head_sha"]
+    if match is None or not SHA.fullmatch(head):
+        raise QueueCheckError("Unrecognized merge group ref or commit.")
+    pull = github_get(f"pulls/{match[1]}")
+    merge = github_get(f"git/commits/{head}")
+    parents = merge["parents"]
+    if (
+        pull["state"] != OPEN
+        or pull["base"]["ref"] != base
+        or len(parents) != MERGE_PARENT_COUNT
+        or parents[1]["sha"] != pull["head"]["sha"]
+    ):
+        raise QueueCheckError("The live pull request does not match the queued merge commit.")
+    return pull
+
+
+def check_event(event_name: str, event: dict[str, Any]) -> None:
+    """Require a tracker reference on the pull request or its current queue entry."""
+    if event_name == PULL_REQUEST:
+        pull = event["pull_request"]
+    elif event_name == MERGE_GROUP:
+        pull = group_pull_request(event["merge_group"])
+    else:
+        raise QueueCheckError("Unsupported GitHub Actions event.")
+    if not has_tracker_reference(pull["title"], pull["body"]):
+        raise QueueCheckError(
+            "Name an issue as dreamference/ragon-tracker#123 or use its full GitHub URL."
+        )
+
+
+def git(*args: str) -> str:
+    """Read Git data from a local proof checkout."""
+    return subprocess.run(
+        ["git", "--no-replace-objects", *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def check_commit_message(
+    message: str, github_merge: bool, stripped_lines: tuple[re.Pattern[str], ...]
+) -> None:
+    """Reject attribution anywhere and validate the final trailer paragraph."""
+    lines = message.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    final_paragraph = max((i + 1 for i, line in enumerate(lines) if not line.strip()), default=1)
+    for i, line in enumerate(lines):
+        if PERSONAL_TRAILER.match(line) or any(rule.search(line) for rule in stripped_lines):
+            raise QueueCheckError("unapproved trailer or attribution")
+        if (
+            i == MERGE_TITLE_LINE
+            and github_merge
+            and GITHUB_MERGE_SUBJECT.fullmatch(lines[0])
+            and not lines[1].strip()
+            and CONVENTIONAL_TITLE.fullmatch(line)
+        ):
+            continue
+        if not (RAGON_TRAILER_KEY.match(line) or (i >= final_paragraph and TRAILER.match(line))):
+            continue
+        if i < final_paragraph or not RAGON_TRAILER.fullmatch(line):
+            raise QueueCheckError("unapproved trailer")
+        # A trailer continuation or mixed paragraph would change the approved value.
+        if not all(RAGON_TRAILER.fullmatch(value) for value in lines[final_paragraph:]):
+            raise QueueCheckError("unapproved trailer block")
+        break
+
+
+def commits_in_range(base: str, head: str) -> list[str]:
+    """List commits introduced by a forward, non-empty proof range."""
+    if not SHA.fullmatch(base) or not SHA.fullmatch(head):
+        raise QueueCheckError("Supply the full base and head commit SHAs.")
+    git("merge-base", "--is-ancestor", base, head)
+    introduced = git("rev-list", f"{base}..{head}").splitlines()
+    if not introduced:
+        raise QueueCheckError("The queue proof range is empty.")
+    return introduced
+
+
+def audit_range(base: str, head: str, allowed_identities: list[str]) -> int:
+    """Check all commits introduced since base and return the audited commit count."""
+    # The GitHub Actions check uses only the standard library.
+    if __package__:
+        from .as_team import STRIPPED_LINES, MessageGuard, Refusal
+    else:
+        from as_team import STRIPPED_LINES, MessageGuard, Refusal
+
+    if any(
+        value != GITHUB_IDENTITY and not BOT_IDENTITY.fullmatch(value)
+        for value in allowed_identities
+    ):
+        raise QueueCheckError(
+            "Unapproved --allow-identity value. Supply a GitHub App bot identity."
+        )
+    introduced = commits_in_range(base, head)
+    allowed = {GITHUB_IDENTITY, *allowed_identities}
+    guard = MessageGuard()
+    guard.lists = [path for path in guard.lists if path.exists()]
+    for sha in introduced:
+        author, committer, parents, message = git(
+            "show", "-s", "--format=%an <%ae>%x00%cn <%ce>%x00%P%x00%B", sha
+        ).split("\0", maxsplit=3)
+        if author not in allowed:
+            raise QueueCheckError(
+                f"{sha}: unapproved author identity. Stop and return to the owner."
+            )
+        if committer not in allowed:
+            raise QueueCheckError(
+                f"{sha}: unapproved committer identity. Stop and return to the owner."
+            )
+        try:
+            for value in (author, committer, message):
+                guard.refuse_named(value)
+            check_commit_message(
+                message,
+                committer == GITHUB_IDENTITY and len(parents.split()) == MERGE_PARENT_COUNT,
+                STRIPPED_LINES,
+            )
+        except Refusal:
+            raise QueueCheckError(
+                f"{sha}: anonymity denylist check failed. Stop and return to the owner."
+            ) from None
+        except QueueCheckError as error:
+            raise QueueCheckError(f"{sha}: {error}. Stop and return to the owner.") from None
+    return len(introduced)
+
+
+def main() -> int:
+    """Run the workflow check or audit a fetched proof range."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(CHECK, help="check the GitHub Actions event")
+    audit = commands.add_parser("audit", help="audit all commits from BASE to HEAD")
+    audit.add_argument("base")
+    audit.add_argument("head")
+    audit.add_argument("--allow-identity", action="append", default=[], metavar="NAME <EMAIL>")
+    args = parser.parse_args()
+    try:
+        if args.command == CHECK:
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+            check_event(os.environ["GITHUB_EVENT_NAME"], event)
+            print("Release queue issue reference passed.")  # noqa: T201 - CLI output
+        else:
+            count = audit_range(args.base, args.head, args.allow_identity)
+            print(f"Audited {count} commits.")  # noqa: T201 - CLI output
+    except QueueCheckError as error:
+        print(error, file=sys.stderr)  # noqa: T201 - CLI diagnostic
+        return 1
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        print("Could not verify the release queue input.", file=sys.stderr)  # noqa: T201
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

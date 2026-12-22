@@ -1256,3 +1256,180 @@ fn doctor_reports_tick_age_stale_never_invalid_requirements_and_memory() {
     assert!(full_txt.stdout.contains("forbids approval_policy = \"never\""));
     assert!(full_txt.stdout.contains("memory.md is"));
 }
+
+fn fixture_cli(h: &Harness) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-automations"));
+    command
+        .env_clear()
+        .env("HOME", &h.env.home)
+        .env("CODEX_HOME", &h.env.codex_home)
+        .env("RAGON_AUTOMATIONS_NODE", &h.env.machine)
+        .env("RAGON_AUTOMATIONS_TZ", "UTC")
+        .current_dir(&h.env.cwd);
+    command
+}
+
+fn fixture_json(command: &mut std::process::Command) -> Value {
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn fixture_ca() -> rcgen::CertifiedIssuer<'static, rcgen::KeyPair> {
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    rcgen::CertifiedIssuer::self_signed(params, rcgen::KeyPair::generate().unwrap()).unwrap()
+}
+
+fn primary_tls_fixture(
+    ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>,
+    san: String,
+) -> (String, std::sync::mpsc::Receiver<Option<String>>) {
+    use std::io::{BufRead, BufReader};
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec![san])
+        .unwrap()
+        .signed_by(&key, ca)
+        .unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.der().clone()],
+        key.serialize_der().try_into().unwrap(),
+    )
+    .unwrap();
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let (observed, request) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        tcp.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+        let mut tls = rustls::StreamOwned::new(connection, tcp);
+        let mut headers = String::new();
+        let mut reader = BufReader::new(&mut tls);
+        loop {
+            let start = headers.len();
+            match reader.read_line(&mut headers) {
+                Ok(n) if n > 0 && &headers[start..] == "\r\n" => break,
+                Ok(n) if n > 0 && headers.len() < 4096 => {}
+                _ => {
+                    observed.send(None).unwrap();
+                    return;
+                }
+            }
+        }
+        let payload = r#"{"automations":[{"id":"tls-only-job","owner":"fixture-primary"}]}"#;
+        write!(
+            tls,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )
+        .unwrap();
+        tls.conn.send_close_notify();
+        tls.flush().unwrap();
+        observed.send(Some(headers)).unwrap();
+    });
+    (url, request)
+}
+
+#[test]
+fn cli_uses_only_the_pinned_ca_and_valid_primary_name() {
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    let h = Harness::new();
+    let web = h.env.codex_home.join("web");
+    std::fs::create_dir(&web).unwrap();
+    let pin = web.join("primary-ca.pem");
+    let ca = fixture_ca();
+    let other_ca = fixture_ca();
+    let mut cli = fixture_cli(&h);
+    cli.args(["list", "--json"])
+        .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture");
+
+    let no_pin_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    no_pin_listener.set_nonblocking(true).unwrap();
+    cli.env(
+        "RAGON_AUTOMATIONS_API_URL",
+        format!("https://{}", no_pin_listener.local_addr().unwrap()),
+    );
+    assert_eq!(fixture_json(&mut cli)["automations"], json!([]));
+    assert_eq!(
+        no_pin_listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    std::fs::write(&pin, ca.pem()).unwrap();
+    let (url, request) = primary_tls_fixture(&ca, Ipv4Addr::LOCALHOST.to_string());
+    cli.env("RAGON_AUTOMATIONS_API_URL", &url);
+    let list = fixture_json(&mut cli);
+    assert_eq!(list["automations"][0]["id"], "tls-only-job");
+    assert_eq!(list["automations"][0]["foreign"], true);
+    let headers = request
+        .recv_timeout(Duration::from_secs(6))
+        .unwrap()
+        .unwrap();
+    assert!(headers.starts_with("GET /api/automations HTTP/1.1\r\n"));
+    assert!(headers.contains(&format!("\r\nOrigin: {url}\r\n")));
+    assert!(headers.contains("\r\nCookie: ragon_device=synthetic-fixture\r\n"));
+
+    for (issuer, san) in [
+        (&other_ca, Ipv4Addr::LOCALHOST.to_string()),
+        (&ca, "other.invalid".to_string()),
+    ] {
+        let (url, request) = primary_tls_fixture(issuer, san);
+        cli.env("RAGON_AUTOMATIONS_API_URL", url);
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]));
+        assert_eq!(request.recv_timeout(Duration::from_secs(6)).unwrap(), None);
+    }
+}
+
+#[test]
+fn cli_run_uses_the_port_in_local_server_json() {
+    let h = Harness::new();
+    let created = fixture_json(fixture_cli(&h).args([
+        "add",
+        "--name",
+        "Local job",
+        "--rrule",
+        "FREQ=DAILY",
+        "--cwd",
+        ".",
+        "--prompt",
+        "fixture only",
+        "--json",
+    ]));
+    let id = created["id"].as_str().unwrap();
+    let (port, calls) = spawn_http_fixture("ragon_session=local-fixture", |_, _, _| ApiResponse {
+        status: 202,
+        body: json!({"accepted": true, "run_id": "run-from-server-json"}),
+    });
+    let web = h.env.codex_home.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join("server.json"), json!({"port": port}).to_string()).unwrap();
+
+    let result = fixture_json(
+        fixture_cli(&h)
+            .args(["run", id, "--json"])
+            .env("RAGON_AUTOMATIONS_COOKIE", "ragon_session=local-fixture"),
+    );
+    assert_eq!(result["run_id"], "run-from-server-json");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [("POST".into(), format!("/api/automations/{id}/run"))]
+    );
+}

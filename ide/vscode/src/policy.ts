@@ -5,7 +5,7 @@
 // vetted by `vetOutgoing`; an answer goes only to a request the server is still waiting on; a thread
 // opener loses the dropped thread fields; what is refused at `/airgapped on` is refused here too.
 // A refusal is answered the way the desktop app answers it (`{ __ragonFailed: message }`).
-// No editor API here, so this tests on its own.
+// The editor supplies its display language for panel messages.
 
 import path from "node:path";
 import {
@@ -21,6 +21,8 @@ import {
   type WorkspaceSandbox,
 } from "../../../desktop/shared/policy";
 // Plain Node, no Electron: the desktop app's own reading of the Ask folders, so both hosts tell an Ask thread the same way.
+import { env } from "vscode";
+import { stringsFor } from "./strings";
 import { automationsEnabledByRequirements, folderOf, isWorkFolder } from "../../../desktop/electron/src/ask";
 
 export { POLICY, airgapThread, levelMatters, namedPrompt };
@@ -32,12 +34,6 @@ export const FAILED = "__ragonFailed";
 
 /** A refused frame's answer to the panel. */
 export type Refusal = { [FAILED]: string };
-
-/** The messages this module can put in front of the user. */
-export const TEXT = {
-  noAskThreads: "the editor's panel starts no Ask thread: open Ask in the Ragon app",
-  noPrompt: (name: string) => `the prompt ${name} could not be composed`,
-} as const;
 
 const isObject = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -87,14 +83,14 @@ export class EditorPrompts implements PromptSource {
   constructor(private readonly options: EditorPromptsOptions) {}
 
   composed(name: string): string {
-    if (POLICY.scratchPrompts.has(name)) throw new Error(TEXT.noAskThreads);
+    if (POLICY.scratchPrompts.has(name)) throw new Error(stringsFor(env.language).noAskThreads);
     const prompt = this.options.prompt;
     if (prompt && prompt.name === name) return prompt.text;
-    throw new Error(TEXT.noPrompt(name));
+    throw new Error(stringsFor(env.language).noPrompt.replace("{name}", () => name));
   }
 
   newScratchFolder(): string {
-    throw new Error(TEXT.noAskThreads);
+    throw new Error(stringsFor(env.language).noAskThreads);
   }
 
   scratchFolderOf(threadId: string): string | null {
@@ -136,10 +132,15 @@ export class EditorPrompts implements PromptSource {
 }
 
 /** What the child wrote, after the filter: a frame for the panel, or a line that is not the protocol. */
-export type FromServer = { deliver: JsonObject } | { protocolError: string };
+export type FromServer = { deliver: JsonObject } | { protocolError: string } | { stateLimit: true };
 
 /** What the panel sent, after the filter: a frame for the child, or the refusal the panel gets instead. */
 export type FromPanel = { send: JsonObject } | { refuse: Refusal };
+
+/** Bounds on what a child's output can make the host remember. */
+export const MAX_PLACES = 4096;
+export const MAX_PENDING = 256;
+export const STATE_LIMIT = "app-server state limit exceeded";
 
 /**
  * The filter of one `ragon app-server` child: the server's requests still waiting on an answer and
@@ -181,6 +182,12 @@ export class PolicyFilter {
     const hasId = "id" in value;
     if (method === undefined && !(hasId && ("result" in value || "error" in value))) return { protocolError: line };
     const place = threadPlace(value);
+    if (
+      (place && !this.places.has(place.thread) && this.places.size >= MAX_PLACES) ||
+      (method !== undefined && hasId && this.pending.size >= MAX_PENDING)
+    ) {
+      return { stateLimit: true };
+    }
     if (place) this.places.set(place.thread, place.cwd);
     if (method !== undefined && hasId) this.pending.add(JSON.stringify(value.id));
     if (method === "serverRequest/resolved" && !hasId && isObject(value.params) && "requestId" in value.params) {

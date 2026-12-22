@@ -14,8 +14,8 @@ when the release check sets the variables below; without them they skip.
 from __future__ import annotations
 
 import os
-import re
 import shlex
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -111,9 +111,93 @@ def test_the_chat_driver_fails_when_no_node_answers() -> None:
     modules = os.environ.get("RAGON_BROWSER_E2E_MODULES")
     if not modules:
         pytest.skip("needs playwright: set RAGON_BROWSER_E2E_MODULES")
-    run = _chat("http://127.0.0.1:9", "echo http://127.0.0.1:9/login?code=none", modules)
+    # Reserve the port without listening, so Chromium sees a refusal and no other server can race us.
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{reserved.getsockname()[1]}"
+        run = _chat(url, f"echo {url}/login?code=none", modules)
     assert run.returncode == 1, run.stdout + run.stderr
-    # The failure is the refused connection, not an unrelated startup error (a missing module, a bad flag).
-    assert re.search(
-        r"ECONNREFUSED|ERR_CONNECTION_REFUSED|connect|refused", run.stdout + run.stderr, re.I
-    ), run.stdout + run.stderr
+    assert "net::ERR_CONNECTION_REFUSED" in run.stdout, run.stdout + run.stderr
+
+
+@pytest.mark.installed_binary
+def test_the_chat_driver_never_prints_the_sign_in_link_of_a_failed_navigation(
+    tmp_path: Path,
+) -> None:
+    """A navigation error names its URL; the driver reports the stage, never the link."""
+    package = tmp_path / "node_modules" / "playwright"
+    package.mkdir(parents=True)
+    (tmp_path / "package.json").write_text("{}")
+    (package / "index.js").write_text(
+        "const page = { setDefaultTimeout() {}, goto: async url => {"
+        " throw new Error('net::ERR at ' + url); } };\n"
+        "const context = { newPage: async () => page };\n"
+        "exports.chromium = { launch: async () => ({"
+        " newContext: async () => context, close: async () => {} }) };\n"
+    )
+    secret = "http://127.0.0.1:9/login?code=SECRET-ONE-TIME"
+    run = _chat("http://127.0.0.1:9", f"echo {secret}", str(tmp_path))
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "SECRET-ONE-TIME" not in run.stdout + run.stderr
+    assert "failed at the step" in run.stdout
+
+
+def _quote(*words: str) -> str:
+    """One command line for the driver's shell: cmd.exe rules on Windows, POSIX quoting elsewhere."""
+    return subprocess.list2cmdline(list(words)) if sys.platform == "win32" else shlex.join(words)
+
+
+@pytest.mark.installed_binary
+def test_the_chat_driver_does_not_forward_the_login_commands_stderr(tmp_path: Path) -> None:
+    """A login helper that prints the link on stderr, even on success, never reaches either stream.
+
+    Independent markers show the helper ran and its link reached the navigation, so a login that
+    fails for any other reason cannot satisfy the redaction asserts.
+    """
+    package = tmp_path / "node_modules" / "playwright"
+    package.mkdir(parents=True)
+    (tmp_path / "package.json").write_text("{}")
+    visited = tmp_path / "visited.txt"
+    ran = tmp_path / "helper-ran.txt"
+    (package / "index.js").write_text(
+        "const fs = require('fs');\n"
+        "const page = { setDefaultTimeout() {}, goto: async url => {"
+        f" fs.writeFileSync({str(visited)!r}, url); throw new Error('stop'); }} }};\n"
+        "const context = { newPage: async () => page };\n"
+        "exports.chromium = { launch: async () => ({"
+        " newContext: async () => context, close: async () => {} }) };\n"
+    )
+    script = tmp_path / "login.js"
+    script.write_text(
+        f"require('fs').writeFileSync({str(ran)!r}, 'ran');\n"
+        "console.error('diagnostic: http://127.0.0.1:9/login?code=SECRET-STDERR');\n"
+        "console.log('http://127.0.0.1:9/login');\n"
+    )
+    run = _chat("http://127.0.0.1:9", _quote(_node(), str(script)), str(tmp_path))
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert ran.read_text() == "ran", "the login helper never ran"
+    assert visited.read_text() == "http://127.0.0.1:9/login", (
+        "the helper's link did not reach the navigation"
+    )
+    assert "SECRET-STDERR" not in run.stdout + run.stderr
+
+
+@pytest.mark.installed_binary
+def test_the_chat_driver_keeps_the_network_error_code_but_not_the_link(tmp_path: Path) -> None:
+    """A refused connection reports its code (ECONNREFUSED, net::ERR_*), still without the URL."""
+    package = tmp_path / "node_modules" / "playwright"
+    package.mkdir(parents=True)
+    (tmp_path / "package.json").write_text("{}")
+    (package / "index.js").write_text(
+        "const page = { setDefaultTimeout() {}, goto: async url => {"
+        " const e = new Error('page.goto: net::ERR_CONNECTION_REFUSED at ' + url); throw e; } };\n"
+        "const context = { newPage: async () => page };\n"
+        "exports.chromium = { launch: async () => ({"
+        " newContext: async () => context, close: async () => {} }) };\n"
+    )
+    run = _chat(
+        "http://127.0.0.1:9", "echo http://127.0.0.1:9/login?code=SECRET-CODE", str(tmp_path)
+    )
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "ERR_CONNECTION_REFUSED" in run.stdout
+    assert "SECRET-CODE" not in run.stdout + run.stderr

@@ -134,11 +134,21 @@ describe("the bridge", () => {
     expect(findRagon(resources, env, "linux")).toBeNull();
     fs.writeFileSync(path.join(bin, "ragon"), "");
     expect(findRagon(resources, env, "linux")).toBe(path.join(bin, "ragon"));
+    // Packaged audit (`bundledOnly: true`) refuses PATH and ~/.local/bin fallbacks when resources/ragon is missing,
+    // while still honoring an explicit RAGON_BIN override (e.g. egress_audit.py).
+    const localBin = path.join(dir, ".local", "bin");
+    fs.mkdirSync(localBin, { recursive: true });
+    fs.writeFileSync(path.join(localBin, "ragon"), "");
+    expect(findRagon(resources, env, "linux", { bundledOnly: true })).toBeNull();
+    expect(findRagon(resources, { ...env, RAGON_BIN: path.join(bin, "ragon") }, "linux", { bundledOnly: true })).toBe(path.join(bin, "ragon"));
+    expect(findRagon(resources, { ...env, RAGON_BIN: path.join(bin, "missing") }, "linux", { bundledOnly: true })).toBeNull();
     fs.writeFileSync(path.join(resources, "ragon"), "");
     expect(findRagon(resources, env, "linux")).toBe(path.join(resources, "ragon"));
+    expect(findRagon(resources, env, "linux", { bundledOnly: true })).toBe(path.join(resources, "ragon"));
     expect(findRagon(resources, { ...env, RAGON_BIN: path.join(bin, "ragon") }, "linux")).toBe(path.join(bin, "ragon"));
     // Windows (Phase 3 item 12): ragon.exe, bundled or where install.ps1 puts it.
     fs.writeFileSync(path.join(bin, "ragon.exe"), "");
+    expect(findRagon(resources, { LOCALAPPDATA: dir, PATH: bin, RAGON_INSTALL_DIR: bin }, "win32", { bundledOnly: true })).toBeNull();
     expect(findRagon(null, { LOCALAPPDATA: "/nowhere", PATH: bin }, "win32")).toBe(path.join(bin, "ragon.exe"));
     expect(findRagon(null, { RAGON_INSTALL_DIR: bin }, "win32")).toBe(path.join(bin, "ragon.exe"));
     expect(findRagon(null, { PATH: "/nowhere" }, "win32")).toBeNull();

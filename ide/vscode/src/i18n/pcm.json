@@ -1,0 +1,17 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: open am for editor tab",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon dey load.",
+  "notInstalled": "Dem never install Ragon for dis device",
+  "noAskThreads": "Open Ask for di Ragon app to start Ask chat.",
+  "noPrompt": "Di prompt {name} no fit form.",
+  "unsupportedMessage": "Di Ragon panel no fit send {type}.",
+  "description": "Write code for your editor wit Ragon, your local coding partner.",
+  "executableMustBeAbsolute": "ragon.executable must be full path (~ no dey expand)",
+  "executableNotRunnable": "ragon.executable no be file wey fit run",
+  "executableSetting": "Di full path to di `ragon` program (`~` no dey expand). Leave am empty make e find am for PATH or for di installer folders. Na machine setting: workspace no fit set am.",
+  "containerNoRagon": "Ragon no dey installed for dis container. Install am here wit di command wey dey below, den reload di window.",
+  "copyInstallCommand": "Copy di install command"
+}

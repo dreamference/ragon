@@ -121,7 +121,15 @@
     return fetch(url, { method: method || "POST", headers: headers, body: body ? JSON.stringify(body) : undefined })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; }); });
   }
+  // The next person on this tab must not send what the last one typed: empty both password fields
+  // and hide the new-password one, on every sign-in, at Sign out and when the account name changes.
+  function forgetPasswords() {
+    if ($("password")) $("password").value = "";
+    if ($("new-password")) $("new-password").value = "";
+    if ($("new-password-row")) $("new-password-row").hidden = true;
+  }
   function store(set) {
+    forgetPasswords();
     var session = { access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now() };
     localStorage.setItem(KEY, JSON.stringify(session));
     if (!useAppSession) {
@@ -243,6 +251,7 @@
       return;
     }
     localStorage.removeItem(KEY);
+    forgetPasswords();
     if (s && s.access_token) post(BASE + "/session", null, s.access_token, "DELETE");
     say(UI.signedOut, false);
     show("signin");
@@ -250,6 +259,7 @@
   if ($("signin-form")) {
     $("signin-form").addEventListener("submit", function (ev) { ev.preventDefault(); signIn(false); });
   }
+  if ($("username")) $("username").addEventListener("input", forgetPasswords);
   if ($("do-create")) $("do-create").addEventListener("click", function () { signIn(true); });
   ["do-logout", "do-device-logout", "do-authorize-logout"].forEach(function (id) {
     if ($(id)) $(id).addEventListener("click", signOut);

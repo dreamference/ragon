@@ -1,6 +1,7 @@
 # Ship only named extension files.
 **
 !dist/extension.js
+!dist/release-version.txt
 !dist/ipc.js
 !dist/context.js
 !package.json
@@ -23,11 +24,11 @@
 !package.nls.ja.json
 !package.nls.mr.json
 !package.nls.pcm.json
-!package.nls.pt-br.json
+!package.nls.pt.json
 !package.nls.ru.json
 !package.nls.sw.json
 !package.nls.te.json
 !package.nls.tr.json
 !package.nls.ur.json
 !package.nls.vi.json
-!package.nls.zh-cn.json
+!package.nls.zh.json

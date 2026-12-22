@@ -71,12 +71,8 @@ jobs:
       # b-file-05, the copy-paste commands in the docs parse on the built launcher.
       - name: b-file-05 docs commands run on the built ragon
         continue-on-error: true
-        # The test reads RAGON_DOCS_BIN as "the launcher", but the launcher itself reads that variable as the
-        # path of ragon-docs, so the launcher handed to the test is a wrapper that points it at ragon-docs (finding on tracker 23).
         run: |
-          printf '#!/bin/sh\nRAGON_DOCS_BIN="%s"\nexport RAGON_DOCS_BIN\nexec "%s" "$@"\n' "$RAGON_DIR/ragon-docs" "$RAGON_BIN" > "$RUNNER_TEMP/ragon-docs-wrapper"
-          chmod +x "$RUNNER_TEMP/ragon-docs-wrapper"
-          RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs-wrapper" python -m pytest tests/test_docs_commands_run.py -q -rs
+          RAGON_LAUNCHER_UNDER_TEST="$RAGON_BIN" RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" python -m pytest tests/test_docs_commands_run.py -q -rs
       # b-auto-02, tracker #43: an automation run through the real app-server.
       - name: b-auto-02 automation run through the real app-server (tracker 43)
         continue-on-error: true
@@ -119,7 +115,32 @@ jobs:
           npm ci
           RAGON_RELEASE_GATE=1 RAGON_BIN="$RAGON_BIN" npx vitest run src/nodes.discovery.real.test.ts
 
-  # b-ide-01 and b-ide-02 (no issues yet): the VS Code extension's suites, never run by a workflow.
+      # b-ide-02, tracker #152: the VS Code extension against the built ragon and the CI mock model.
+      # RAGON_RELEASE_GATE=1 makes a missing ragon fail these cases instead of skipping them.
+      - name: b-ide-02 extension message, air-gap, sign-in and disconnect against the real app-server (tracker 152)
+        continue-on-error: true
+        working-directory: ide/vscode
+        run: |
+          npm ci --ignore-scripts
+          RAGON_RELEASE_GATE=1 RAGON_REAL_BIN="$RAGON_BIN" npx --no-install vitest run src/node.test.ts src/account.test.ts
+      # The same in a real VS Code host, at the oldest version the extension supports (engines.vscode).
+      - name: b-ide-01 and b-ide-02 ide-link suite in a real VS Code host (tracker 152)
+        continue-on-error: true
+        working-directory: ide/vscode
+        env:
+          VSCODE_URL: https://update.code.visualstudio.com/1.96.0/linux-x64/stable
+          VSCODE_SHA256: f35335d59b7c35f290bcb809e7a323cff217b66e6a40932b7697ddcc3db8761d
+        run: |
+          command -v xvfb-run || sudo apt-get install -y --no-install-recommends xvfb
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/vscode.tar.gz" "$VSCODE_URL"
+          echo "$VSCODE_SHA256  $RUNNER_TEMP/vscode.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/vscode"
+          tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP/vscode" --strip-components=1
+          npm ci --ignore-scripts
+          RAGON_VSCODE_BIN="$RUNNER_TEMP/vscode/code" xvfb-run -a npm run test:ide-link:app-server
+
+  # b-ide-01 (no issue yet): the VS Code extension's suites that need no ragon; the cases that do
+  # (b-ide-02) skip here and run in built-ragon.
   ide-vscode:
     name: VS Code extension suites (non-blocking)
     runs-on: ubuntu-latest
@@ -137,14 +158,9 @@ jobs:
       - name: b-ide-01 typecheck
         continue-on-error: true
         run: npm run typecheck
-      - name: b-ide-01 and b-ide-02 vitest (panel, context, account, node, bundle)
+      - name: b-ide-01 vitest (panel, context, account, node, bundle)
         continue-on-error: true
         run: npm test
-      - name: b-ide-01 ide-link suite in a real VS Code host
-        continue-on-error: true
-        run: |
-          command -v xvfb-run || sudo apt-get install -y --no-install-recommends xvfb
-          xvfb-run -a npm run test:ide-link
 
   # b-ide-03 (no issue yet): the JetBrains plugin core.
   ide-jetbrains:
