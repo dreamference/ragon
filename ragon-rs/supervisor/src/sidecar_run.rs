@@ -1536,6 +1536,11 @@ mod tests {
             assert!(owner.program.is_some());
         }
         drop(held);
+        // A child that a parallel test has just forked shares the socket until it execs.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while check_port(port, Bind::Loopback).is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(check_port(port, Bind::Loopback), None);
     }
 
