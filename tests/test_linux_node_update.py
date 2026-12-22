@@ -83,9 +83,7 @@ def _release_proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
     paths: list[str] = []
-    # Every fixture runs a versioned launcher newer than this release, so a release lookup
-    # succeeds without asset downloads. Tests of signed asset replacement live separately.
-    body = json.dumps({"tag_name": "v0.0.1", "draft": False, "prerelease": False}).encode()
+    invalid_stamps: list[str] = []
 
     class ReleaseHandler(BaseHTTPRequestHandler):
         timeout = 10
@@ -104,6 +102,19 @@ def _release_proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
             if self.path != LATEST_PATH or "Authorization" in self.headers:
                 self.send_error(403)
                 return
+            # The updater's User-Agent uses the compile-time stamp. The CLI's --version
+            # can also show a Cargo version for a source build.
+            agent = self.headers.get("User-Agent", "")
+            major = agent.removeprefix("ragon/").partition(".")[0]
+            if not agent.startswith("ragon/") or not major.isascii() or not major.isdecimal():
+                invalid_stamps.append(agent)
+                self.send_error(400)
+                return
+            # Stay within the same major, including x.0.0 and its release candidates.
+            # This synthetic tag is older, so the updater can proceed without release assets.
+            body = json.dumps(
+                {"tag_name": f"v{major}.0.0-0", "draft": False, "prerelease": False}
+            ).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -139,6 +150,11 @@ def _release_proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
         finally:
             server.shutdown()
             worker.join(timeout=5)
+            if invalid_stamps:
+                pytest.fail(
+                    f"{LAUNCHER_ENV} must be built with RAGON_VERSION set. "
+                    f"The updater sent {invalid_stamps[0]!r}."
+                )
 
 
 def _run_admin(action: str) -> dict[str, Any]:
@@ -171,6 +187,12 @@ def _installer_environment(
         encoding="utf-8",
     )
     systemctl.chmod(0o755)
+    systemd_run = fake_bin / "systemd-run"
+    systemd_run.write_text(
+        '#!/bin/sh\n[ "$*" = "--user --wait --pipe --quiet --collect -- bwrap --ro-bind / / --unshare-net true" ]\n',
+        encoding="utf-8",
+    )
+    systemd_run.chmod(0o755)
     monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.setenv("PYTHONNOUSERSITE", "1")
     monkeypatch.setenv("PATH", env["PATH"])
