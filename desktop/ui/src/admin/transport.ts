@@ -37,6 +37,7 @@ import {
   mockKeysStopAction,
   registerKeysHelp,
   type AdminKeyEntry,
+  type AdminKeyScope,
   type KeysRegularEntry,
   type MockKeysState,
 } from "./pages/keys/keys";
@@ -246,6 +247,7 @@ export interface AdminTransport {
   nodes: NodeInfo[];
   primary: string;
   catalogue(node: string): Action[];
+  adminKeyGrants?(scope: AdminKeyScope): readonly string[];
   picks(node: string, list: string): string[];
   fetchPicks?(node: string, list: string): Promise<string[]>;
   preview?: boolean;
