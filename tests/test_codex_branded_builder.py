@@ -22,16 +22,25 @@ from dreamference.runner.codex_branded_builder import (
 )
 from dreamference.runner.codex_installer import CodexInstaller
 
-# This runs at collection, before any test has its own home: a rustup `rustc` without a toolchain
-# home would create an empty `.rustup` in the real one, so it is not asked then.
-RUSTC_WORKS = (
-    shutil.which("rustc") is not None
-    and (
-        shutil.which("rustup") is None
-        or Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup").is_dir()
-    )
-    and subprocess.run(["rustc", "--version"], capture_output=True).returncode == 0
-)
+
+def _rustc_works() -> bool:
+    """Whether the `rustc` first on PATH runs; asking never creates a `.rustup` in the real home.
+
+    It can be a standalone compiler or a rustup proxy. A proxy without a toolchain home would create
+    one, so it is then given an empty temporary one (and fails there).
+    """
+    if shutil.which("rustc") is None:
+        return False
+    home = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
+    with tempfile.TemporaryDirectory() as empty:
+        env = dict(os.environ)
+        if not home.is_dir():
+            env.update(RUSTUP_HOME=empty, RUSTUP_AUTO_INSTALL="0")
+        return subprocess.run(["rustc", "--version"], env=env, capture_output=True).returncode == 0
+
+
+# This runs at collection, before any test has its own home.
+RUSTC_WORKS = _rustc_works()
 SUBMODULE_PRESENT = Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
 
 
@@ -2510,3 +2519,14 @@ def test_the_export_has_one_workspace_root(stand_in_codex):
         assert "[workspace]" not in text
         assert f'name = "{name}"' in text
     assert "[workspace]" in (ragon / "other" / "Cargo.toml").read_text(encoding="utf-8")
+
+
+def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
+    # rustup is installed elsewhere and has no home; the compiler on PATH does not need it.
+    bin_dir = tmp_path / "bin"
+    _write_python_standin(bin_dir, "rustup", "raise SystemExit(1)\n")
+    _write_python_standin(bin_dir, "rustc", "print('rustc 1.0.0')\n")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("RUSTUP_HOME", str(tmp_path / "no-such-home"))
+    assert _rustc_works()
+    assert not (tmp_path / "no-such-home").exists()
