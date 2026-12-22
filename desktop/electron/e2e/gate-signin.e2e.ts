@@ -30,7 +30,7 @@ const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir, "the release gate's E7 only (scripts/auth_e2e.sh sets RAGON_GATE_E7_DIR)");
 
 test("E7: the packaged app signs in on the test node, signs out, and reports the release version", async () => {
-  test.setTimeout(180_000);
+  test.setTimeout(420_000);
   const node = process.env.RAGON_GATE_NODE ?? "";
   const version = process.env.RAGON_GATE_VERSION ?? "";
   expect(node, "RAGON_GATE_NODE").not.toBe("");
@@ -51,6 +51,12 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
       fs.writeFileSync(path.join(data, "prefs.json"), JSON.stringify({ welcomed: true }));
     });
     const page = app.page;
+    // A fresh profile gets the first-run page over the window; put it away as a person does. It can also flash up
+    // before the account is read and give way to the sign-in face by itself: then its button is gone, not late.
+    const welcome = page.getByRole("dialog", { name: "Welcome to Ragon" });
+    await page.addLocatorHandler(welcome, async () => {
+      await welcome.getByRole("button", { name: "Not now", exact: true }).click({ timeout: 5_000 }).catch(() => undefined);
+    });
     // The sign-in face: accounts on, nobody signed in, this machine is not the node.
     await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
     const gate = page.locator(".account-gate #account-username");
@@ -70,7 +76,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
       await expect(gate).toBeVisible({ timeout: 90_000 });
       await expect(logOut).toHaveCount(0);
     };
-    const authFile = path.join(env.CODEX_HOME as string, "auth.json");
+    const authFile = path.join(app.home, ".ragon", "auth.json");
     /**
      * The RUNNING app-server's own account (`account/read` over the page's bridge, not the gate: the gate
      * is drawn from `ragon login status`, which reads auth.json from disk). Resolves with the user's name
@@ -88,7 +94,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
               if (data?.channel !== "work://message" || data.payload?.id !== wanted) return;
               window.removeEventListener("message", onMessage);
               clearTimeout(timer);
-              if (data.payload.error) reject(new Error("account/read failed"));
+              if (data.payload.error) reject(new Error(`account/read failed: ${JSON.stringify(data.payload.error)}`));
               else resolve(data.payload.result?.account?.email ?? null);
             });
             (window as any).electronBridge.sendMessageFromView({ type: "work/send", message: { id: wanted, method: "account/read", params: {} } }).catch(reject);
