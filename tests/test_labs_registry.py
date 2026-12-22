@@ -15,7 +15,7 @@ from dreamference.config.labs_switch import LabsSwitch
 def test_registry_constants():
     assert TABLE == "labs"
     assert DIFFUSION_SIDECAR == "diffusion_sidecar"
-    assert len(SWITCHES) == 1
+    assert [switch.name for switch in SWITCHES] == [DIFFUSION_SIDECAR, "ask_context_at_tail"]
     switch = SWITCHES[0]
     assert isinstance(switch, LabsSwitch)
     assert switch.name == DIFFUSION_SIDECAR
@@ -52,7 +52,10 @@ def test_enabled_bad_file(tmp_path):
 def test_list_switches(tmp_path):
     path = tmp_path / "config.toml"
     out = LabsRegistry.list_switches(path)
-    [sw] = out["switches"]
+    sw, ask = out["switches"]
+    assert ask["name"] == "ask_context_at_tail"
+    assert ask["on"] is False
+    assert ask["effect"] and ask["rollback"]
     assert sw == {
         "name": DIFFUSION_SIDECAR,
         "on": False,
