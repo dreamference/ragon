@@ -9,7 +9,7 @@ import ai.dreamference.ragon.ide.ApprovalCoordinator
 import ai.dreamference.ragon.ide.ApprovalEvent
 import ai.dreamference.ragon.ide.ApprovalHost
 import ai.dreamference.ragon.ide.ApprovalIdentity
-import ai.dreamference.ragon.ide.ApprovalSource
+import ai.dreamference.ragon.ide.ApprovalKind
 import ai.dreamference.ragon.ide.PendingApproval
 import ai.dreamference.ragon.ide.UndoResult
 import ai.dreamference.ragon.ide.ClientInfo
@@ -113,9 +113,12 @@ class RagonProjectService(private val project: Project) : Disposable {
 
     fun answerApproval(coordinator: ApprovalCoordinator, approval: PendingApproval, decision: String): String? {
         if (coordinator !== approvals) return "The approval belongs to a previous session"
-        val target = ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId)
-        val result = if (approval.command == null) coordinator.answerFileChange(target, decision, ApprovalSource.PANEL)
-        else coordinator.answerCommand(target, decision)
+        val result = when (approval.kind) {
+            ApprovalKind.FILE_CHANGE -> coordinator.answerFileChange(approval, decision)
+            ApprovalKind.COMMAND -> coordinator.answerCommand(
+                ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision,
+            )
+        }
         return when (result) {
             is AnswerResult.Won -> null
             is AnswerResult.Lost -> result.message ?: result.reason

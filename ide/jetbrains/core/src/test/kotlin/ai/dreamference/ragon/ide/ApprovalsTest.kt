@@ -34,19 +34,28 @@ class ApprovalsTest {
             "changes" to listOf(mapOf("path" to path, "kind" to mapOf("type" to "update"), "diff" to diff)))))
     private fun request(rid: Any = 7, item: String = "i1", method: String = "item/fileChange/requestApproval"): Map<String, Any?> =
         mapOf("id" to rid, "method" to method, "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to item, "command" to "ls", "cwd" to "/work/p"))
-    private fun id(rid: Any = 7, item: String = "i1") = ApprovalIdentity(rid, "th", "t1", item)
+    private fun patchUpdated(path: String, patch: String = diff) = mapOf(
+        "method" to "item/fileChange/patchUpdated",
+        "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1",
+            "changes" to listOf(mapOf("path" to path, "kind" to "update", "diff" to patch))),
+    )
+
+    private fun withApprovalDetails(message: Map<String, Any?>, vararg details: Pair<String, Any?>) =
+        message + ("params" to (Json.asObject(message["params"]).orEmpty() + details.toMap()))
 
     private class Rig(val host: Host = Host(), val buffers: Buffers = Buffers(), val disk: Disk = Disk(mutableMapOf("/work/p/f.txt" to "a\nb\n"))) {
         val c = ApprovalCoordinator(host, buffers, { listOf("/work/p") }, disk)
+        fun card(id: Any = 7) = c.pendingFileApprovals().single { it.requestId == id }
     }
 
     @Test fun fileApprovalIsRoutedAndTheFirstAnswerWins() {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
-        assertEquals(listOf("f.txt"), r.c.pendingFileApprovals().single().files)
+        val card = r.card()
+        assertEquals(listOf("f.txt"), card.files)
         val first = r.c.answerFromDiff("th", "i1", "accept", 7, r.c.revisionOf("th", "i1")!!)
         assertTrue(first is AnswerResult.Won)
         assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), r.host.sent)
-        val second = r.c.answerFileChange(id(), "decline", ApprovalSource.PANEL)
+        val second = r.c.answerFileChange(card, "decline")
         assertEquals(AnswerResult.Lost("alreadyResolved"), second)
         assertEquals(1, r.host.sent.size)
         assertTrue(r.host.events.any { it is ApprovalEvent.Resolved && it.source == "diff" })
@@ -55,7 +64,7 @@ class ApprovalsTest {
     @Test fun declineAndCancelNeverNeedACleanBuffer() {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
         r.buffers.dirty.add("/work/p/f.txt")
-        assertTrue(r.c.answerFileChange(id(), "decline", ApprovalSource.PANEL) is AnswerResult.Won)
+        assertTrue(r.c.answerFileChange(r.card(), "decline") is AnswerResult.Won)
     }
 
     @Test fun acceptIsRefusedOverUnsavedEditsThenWorksAfterSave() {
@@ -64,13 +73,13 @@ class ApprovalsTest {
         val view = r.c.pendingFileApprovals().single()
         assertTrue(view.acceptDisabled); assertEquals("Save or revert f.txt first", view.dirtyMessage)
         for (d in listOf("accept", "acceptForSession")) {
-            val lost = r.c.answerFileChange(id(), d, ApprovalSource.DIFF) as AnswerResult.Lost
+            val lost = r.c.answerFromDiff("th", "i1", d, 7, r.c.revisionOf("th", "i1")!!) as AnswerResult.Lost
             assertEquals("dirtyBuffer", lost.reason); assertEquals(listOf("f.txt"), lost.dirtyFiles)
         }
         assertTrue(r.host.sent.isEmpty())
         assertEquals(1, r.c.pendingFileApprovals().size)
         r.buffers.dirty.clear()
-        assertTrue(r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) is AnswerResult.Won)
+        assertTrue(r.c.answerFileChange(r.card(), "accept") is AnswerResult.Won)
         assertEquals(1, r.host.sent.size)
     }
 
@@ -79,40 +88,116 @@ class ApprovalsTest {
         r.c.handleServerMessage(mapOf("method" to "item/started", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf(
             "type" to "fileChange", "id" to "i1", "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update", "move_path" to "g.txt"), "diff" to diff))))))
         r.c.handleServerMessage(request()); r.buffers.dirty.add("/work/p/g.txt")
-        assertEquals("dirtyBuffer", (r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        assertEquals(listOf("f.txt", "g.txt"), r.card().files)
+        assertEquals("dirtyBuffer", (r.c.answerFileChange(r.card(), "accept") as AnswerResult.Lost).reason)
     }
 
     @Test fun aWrongIdentityOrDecisionWritesNothing() {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
-        assertEquals("identityMismatch", (r.c.answerFileChange(ApprovalIdentity(7, "other", "t1", "i1"), "accept", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
-        assertEquals("invalidDecision", (r.c.answerFileChange(id(), "acceptAll", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
-        assertEquals("invalidDecision", (r.c.answerFileChange(id(), "{\"acceptWithExecpolicyAmendment\":1}", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        assertEquals("identityMismatch", (r.c.answerFileChange(r.card().copy(threadId = "other"), "accept") as AnswerResult.Lost).reason)
+        assertEquals("invalidDecision", (r.c.answerFileChange(r.card(), "acceptAll") as AnswerResult.Lost).reason)
+        assertEquals("invalidDecision", (r.c.answerFileChange(r.card(), "{\"acceptWithExecpolicyAmendment\":1}") as AnswerResult.Lost).reason)
         assertTrue(r.host.sent.isEmpty()); assertEquals(1, r.c.pendingFileApprovals().size)
     }
 
     @Test fun aFailedWriteKeepsTheApprovalPending() {
         val r = Rig(Host(ok = false)); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
-        assertEquals("sendFailed", (r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        assertEquals("sendFailed", (r.c.answerFileChange(r.card(), "accept") as AnswerResult.Lost).reason)
         assertEquals(1, r.c.pendingFileApprovals().size)
         r.host.ok = true
-        assertTrue(r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) is AnswerResult.Won)
+        assertTrue(r.c.answerFileChange(r.card(), "accept") is AnswerResult.Won)
     }
 
     @Test fun commandApprovalsAreAnsweredInThePanelOnly() {
         val r = Rig(); r.c.handleServerMessage(request(9, "c1", "item/commandExecution/requestApproval"))
         val p = r.c.pendingCommandApprovals().single()
         assertEquals("ls", p.command); assertEquals("/work/p", p.cwd)
-        assertEquals("alreadyResolved", (r.c.answerFileChange(ApprovalIdentity(9, "th", "t1", "c1"), "accept", ApprovalSource.DIFF) as AnswerResult.Lost).reason)
+        assertEquals("alreadyResolved", (r.c.answerFromDiff("th", "c1", "accept", 9, 1) as AnswerResult.Lost).reason)
         assertTrue(r.c.answerCommand(ApprovalIdentity(9, "th", "t1", "c1"), "decline") is AnswerResult.Won)
         assertEquals(listOf<Pair<Any, Any>>(9 to "decline"), r.host.sent)
     }
 
     @Test fun theServerResolvingARequestClosesIt() {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
+        val card = r.card()
         r.c.handleServerMessage(mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to 7)))
         assertTrue(r.c.pendingFileApprovals().isEmpty())
-        assertEquals("alreadyResolved", (r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        assertEquals("alreadyResolved", (r.c.answerFileChange(card, "accept") as AnswerResult.Lost).reason)
         assertTrue(r.host.sent.isEmpty())
+    }
+
+    @Test fun panelRefreshesItsFileListWhenThePatchChanges() {
+        val r = Rig()
+        r.c.handleServerMessage(change())
+        r.c.handleServerMessage(request())
+        val original = r.card()
+        r.c.handleServerMessage(patchUpdated("other.txt"))
+        val refreshed = r.card()
+        assertEquals(listOf("f.txt"), original.files)
+        assertEquals(listOf("other.txt"), refreshed.files)
+        assertEquals(listOf("Ragon wants to change other.txt"), ApprovalText.cardLines(refreshed))
+        assertEquals(refreshed, r.host.events.filterIsInstance<ApprovalEvent.Updated>().last().approval)
+    }
+
+    @Test fun stalePanelButtonsSendNothingEvenWhenOnlyThePatchTextChanged() {
+        val r = Rig()
+        r.c.handleServerMessage(change())
+        r.c.handleServerMessage(request())
+        val original = r.card()
+        r.c.handleServerMessage(patchUpdated("f.txt", diff.replace("+B", "+C")))
+        for (decision in listOf("accept", "acceptForSession", "decline")) {
+            assertEquals("staleCard", (r.c.answerFileChange(original, decision) as AnswerResult.Lost).reason)
+        }
+        assertTrue(r.host.sent.isEmpty())
+        assertTrue(r.c.answerFileChange(r.card(), "accept") is AnswerResult.Won)
+        assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), r.host.sent)
+    }
+
+    @Test fun patchUpdateDuringTheBufferCheckInvalidatesThePanelAnswer() {
+        val r = Rig()
+        r.c.handleServerMessage(change())
+        r.c.handleServerMessage(request())
+        val original = r.card()
+        r.buffers.onCheck = {
+            r.buffers.onCheck = null
+            r.c.handleServerMessage(patchUpdated("other.txt"))
+        }
+        assertEquals("staleCard", (r.c.answerFileChange(original, "accept") as AnswerResult.Lost).reason)
+        assertTrue(r.host.sent.isEmpty())
+        assertEquals(listOf("other.txt"), r.card().files)
+    }
+
+    @Test fun reusedRequestIdCannotAuthorizeANewCardWithTheSamePatch() {
+        val r = Rig()
+        r.c.handleServerMessage(change())
+        r.c.handleServerMessage(request())
+        val original = r.card()
+        r.c.handleServerMessage(mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to 7)))
+        r.c.handleServerMessage(withApprovalDetails(request(), "grantRoot" to "/work/p/generated"))
+        assertEquals("staleCard", (r.c.answerFileChange(original, "accept") as AnswerResult.Lost).reason)
+        assertTrue(r.host.sent.isEmpty())
+    }
+
+    @Test fun fileCardShowsTheReasonAndWriteGrant() {
+        val r = Rig()
+        r.c.handleServerMessage(change())
+        r.c.handleServerMessage(withApprovalDetails(request(), "reason" to "Regenerate sources", "grantRoot" to "/work/p/generated"))
+        assertEquals(listOf("Ragon wants to change f.txt", "Reason: Regenerate sources", "Grant write access to: /work/p/generated"),
+            ApprovalText.cardLines(r.card()))
+    }
+
+    @Test fun networkCardShowsHostAndReasonWithoutAnEmptyCommand() {
+        val r = Rig()
+        val message = request(9, "c1", "item/commandExecution/requestApproval")
+        r.c.handleServerMessage(withApprovalDetails(message,
+            "command" to null, "cwd" to null, "reason" to "Fetch dependencies",
+            "networkApprovalContext" to mapOf("host" to "packages.example.test:443", "protocol" to "https"),
+        ))
+        val card = r.c.pendingCommandApprovals().single()
+        assertEquals(ApprovalKind.COMMAND, card.kind)
+        assertEquals(listOf("Ragon requests network access to packages.example.test:443 (https)", "Reason: Fetch dependencies"),
+            ApprovalText.cardLines(card))
+        assertTrue(r.c.answerCommand(ApprovalIdentity(9, "th", "t1", "c1"), "accept") is AnswerResult.Won)
     }
 
     @Test fun proposedAndBeforeViews() {
@@ -176,8 +261,10 @@ class ApprovalsTest {
     }
 
     @Test fun anAnswerToAnApprovalAfterAResetLoses() {
-        val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request()); r.c.reset()
-        assertEquals("alreadyResolved", (r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
+        val card = r.card()
+        r.c.reset()
+        assertEquals("alreadyResolved", (r.c.answerFileChange(card, "accept") as AnswerResult.Lost).reason)
     }
 
     // ── w2-fx140: the cross-family findings of PR #140 ───────────────────────────────────────
@@ -188,7 +275,7 @@ class ApprovalsTest {
         for (i in 0..256) r.c.handleServerMessage(request(i))
         assertEquals(256, r.c.pendingFileApprovals().size)
         assertTrue(r.c.pendingFileApprovals().all { it.acceptDisabled })
-        assertTrue(r.c.answerFileChange(id(1), "accept", ApprovalSource.PANEL) is AnswerResult.Lost)
+        assertTrue(r.c.answerFileChange(r.card(1), "accept") is AnswerResult.Lost)
         assertTrue(r.host.sent.isEmpty())
     }
 
@@ -217,7 +304,7 @@ class ApprovalsTest {
             r.c.handleServerMessage(mapOf("method" to "item/fileChange/patchUpdated", "params" to
                 mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1", "changes" to listOf(valid, invalid))))
             assertTrue(r.c.pendingFileApprovals().single().acceptDisabled)
-            assertTrue(r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) is AnswerResult.Lost)
+            assertTrue(r.c.answerFileChange(r.card(), "accept") is AnswerResult.Lost)
             assertTrue(r.host.sent.isEmpty())
         }
     }
@@ -267,9 +354,9 @@ class ApprovalsTest {
         val r = Rig(); r.c.handleServerMessage(request())
         val view = r.c.pendingFileApprovals().single()
         assertTrue(view.acceptDisabled); assertEquals(ApprovalText.WAITING_FOR_DETAILS, view.dirtyMessage)
-        for (d in listOf("accept", "acceptForSession")) assertEquals("noChangeDetails", (r.c.answerFileChange(id(), d, ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        for (d in listOf("accept", "acceptForSession")) assertEquals("noChangeDetails", (r.c.answerFileChange(r.card(), d) as AnswerResult.Lost).reason)
         assertTrue(r.host.sent.isEmpty())
-        assertTrue(r.c.answerFileChange(id(), "decline", ApprovalSource.PANEL) is AnswerResult.Won)   // refusing never needs details
+        assertTrue(r.c.answerFileChange(r.card(), "decline") is AnswerResult.Won)   // refusing never needs details
     }
 
     @Test fun detailsThatArriveLaterEnableAcceptAndIncompleteOnesDoNot() {
@@ -284,7 +371,7 @@ class ApprovalsTest {
         assertTrue(o.c.pendingFileApprovals().single().acceptDisabled)
         val x = Rig(); x.c.handleServerMessage(request()); x.c.handleServerMessage(change(path = "/outside/example.txt"))
         assertTrue(x.c.pendingFileApprovals().single().acceptDisabled)
-        assertEquals("noChangeDetails", (x.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        assertEquals("noChangeDetails", (x.c.answerFileChange(x.card(), "accept") as AnswerResult.Lost).reason)
         assertTrue(x.host.sent.isEmpty())
         assertNull(x.c.preview("th", "i1"))
     }

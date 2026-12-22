@@ -1,6 +1,7 @@
 package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.ApprovalEvent
+import ai.dreamference.ragon.ide.ApprovalKind
 import ai.dreamference.ragon.ide.ApprovalCoordinator
 import ai.dreamference.ragon.ide.ApprovalText
 import ai.dreamference.ragon.ide.FAILED
@@ -141,10 +142,15 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
 
     /** One approval: what it asks, then Open diff (file changes), Accept and Decline. Accept is off while a file it touches has unsaved edits. */
     private fun card(coordinator: ApprovalCoordinator, a: PendingApproval): JPanel {
-        val row = JPanel(FlowLayout(FlowLayout.LEFT))
-        val file = a.command == null
-        row.add(JBLabel(if (file) "Ragon wants to change " + a.files.joinToString().ifEmpty { "files" } else "Ragon wants to run ${a.command} in ${a.cwd}"))
-        a.dirtyMessage?.let { row.add(JBLabel(it)) }
+        val row = JPanel(BorderLayout())
+        val details = JBTextArea(ApprovalText.cardLines(a).joinToString("\n")).apply {
+            isEditable = false
+            isOpaque = false
+            lineWrap = true
+            wrapStyleWord = true
+        }
+        row.add(details, BorderLayout.CENTER)
+        val buttons = JPanel(FlowLayout(FlowLayout.LEFT))
         val accept = JButton("Accept").apply { isEnabled = !a.acceptDisabled }
         val decline = JButton("Decline")
         fun answer(d: String) {
@@ -154,8 +160,14 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         }
         accept.addActionListener { answer("accept") }
         decline.addActionListener { answer("decline") }
-        if (file) JButton("Open diff").also { b -> b.addActionListener { service.openDiff(coordinator, a.threadId, a.itemId) }; row.add(b) }
-        row.add(accept); row.add(decline)
+        if (a.kind == ApprovalKind.FILE_CHANGE) {
+            val diff = JButton("Open diff")
+            diff.addActionListener { service.openDiff(coordinator, a.threadId, a.itemId) }
+            buttons.add(diff)
+        }
+        buttons.add(accept)
+        buttons.add(decline)
+        row.add(buttons, BorderLayout.SOUTH)
         return row
     }
 
