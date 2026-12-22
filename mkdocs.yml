@@ -95,6 +95,7 @@ nav:
           - Subagents: extend/subagents.md
           - Skills: extend/skills.md
           - Your documents: extend/documents.md
+          - MCP servers, plugins and hooks: extend/mcp-and-plugins.md
       - Model server:
           - Overview: models/overview.md
           - Changing models: models/changing-models.md
