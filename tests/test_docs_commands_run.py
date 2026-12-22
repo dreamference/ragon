@@ -1,7 +1,8 @@
 """Every copy-paste `ragon ...` command in the docs is parsed by the real launcher.
 
 The launcher's help must describe the documented command path and flags. The release check sets
-RAGON_LAUNCHER_UNDER_TEST to the fresh build; without it the launcher checks skip.
+RAGON_LAUNCHER_UNDER_TEST to the fresh build; without it the launcher checks skip, or fail where a
+workflow step sets RAGON_RELEASE_GATE=1.
 """
 
 from __future__ import annotations
@@ -62,7 +63,9 @@ def documented_commands() -> list[tuple[str, int, list[str]]]:
 def launcher() -> str:
     binary = os.environ.get("RAGON_LAUNCHER_UNDER_TEST")
     if not binary:
-        pytest.skip("set RAGON_LAUNCHER_UNDER_TEST to the launcher built from this checkout")
+        missing = "set RAGON_LAUNCHER_UNDER_TEST to the launcher built from this checkout"
+        # A gate step exists to run these checks: there a skip would read as a pass.
+        (pytest.fail if os.environ.get("RAGON_RELEASE_GATE") == "1" else pytest.skip)(missing)
     return binary
 
 
@@ -281,6 +284,18 @@ def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[st
     return bad
 
 
+def test_a_missing_launcher_fails_a_gate_step_instead_of_skipping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RAGON_LAUNCHER_UNDER_TEST", "")
+    monkeypatch.delenv("RAGON_RELEASE_GATE", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        launcher()
+    monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
+    with pytest.raises(pytest.fail.Exception, match="RAGON_LAUNCHER_UNDER_TEST"):
+        launcher()
+
+
 def test_the_docs_hold_runnable_commands() -> None:
     commands = documented_commands()
     assert len(commands) > 20, f"found only {len(commands)} documented commands"
@@ -464,3 +479,6 @@ def test_workflow_docs_binary_callers_also_set_the_launcher() -> None:
                     "RAGON_LAUNCHER_UNDER_TEST=" in command or "RAGON_LAUNCHER_UNDER_TEST" in env
                 )
                 assert has_launcher, (workflow.name, name)
+            if "tests/test_docs_commands_run.py" in command:
+                gated = "RAGON_RELEASE_GATE=1" in command or env.get("RAGON_RELEASE_GATE") == "1"
+                assert gated, (workflow.name, name)
