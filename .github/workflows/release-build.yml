@@ -526,15 +526,25 @@ jobs:
           ELECTRON_DISABLE_SANDBOX: "1"
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends strace xvfb xauth
+          sudo apt-get install -y --no-install-recommends bubblewrap strace xvfb xauth
           pip install -e .
           deb=$(ls desktop/electron/out/make/deb/*/*.deb | head -1)
-          fresh=$(mktemp -d)
+          fresh=$(mktemp -d "${RUNNER_TEMP:?}/app-egress.XXXXXXXX")
+          trap 'rm -rf -- "$fresh"' EXIT
           dpkg-deb -x "$deb" "$fresh"
           app="$fresh/usr/lib/ragon/Ragon"
           ragon="$fresh/usr/lib/ragon/resources/ragon"
-          xvfb-run -a python .github/scripts/app_egress_ci.py clean "$app" "$ragon"
-          xvfb-run -a python .github/scripts/app_egress_ci.py fetch "$app" "$ragon"
+          # Keep the runner's LAN, display sockets and user services outside both traces.
+          # strace still records failed connection attempts inside the namespace.
+          bwrap --die-with-parent --unshare-net --unshare-ipc --bind / / --dev /dev \
+            --proc /proc --tmpfs /tmp --tmpfs /run --ro-bind "$fresh" "$fresh" \
+            --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv XDG_RUNTIME_DIR \
+            -- bash -e -c '
+              app=$1
+              ragon=$2
+              xvfb-run -a python .github/scripts/app_egress_ci.py clean "$app" "$ragon"
+              xvfb-run -a python .github/scripts/app_egress_ci.py fetch "$app" "$ragon"
+            ' app-egress "$app" "$ragon"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-bundles-${{ matrix.arch }}
