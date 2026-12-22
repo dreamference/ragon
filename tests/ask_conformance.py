@@ -128,10 +128,19 @@ CHANGES = {
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
+def control_bindings() -> dict[str, str]:
+    """Bind the Models row to its field when the generated reference exposes that control."""
+    bound: dict[str, str] = json.loads(BINDINGS_PATH.read_text(encoding="utf-8"))
+    ids = json.loads(CASES_PATH.with_name("reference_ids.json").read_text(encoding="utf-8"))
+    if "main-model.set.modelName" in ids["controls"]:
+        bound["models.model-name"] = "main-model.set.modelName"
+    return bound
+
+
 def load_cases(path: Path = CASES_PATH) -> list[dict[str, Any]]:
     """The cases, with their symbolic control names replaced by the reference's ids."""
     cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
-    bound = json.loads(BINDINGS_PATH.read_text(encoding="utf-8"))
+    bound = control_bindings()
     for case in cases:
         expect = case["expect"]
         if expect.get("target"):
