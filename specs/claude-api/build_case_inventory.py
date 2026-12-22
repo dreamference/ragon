@@ -17,6 +17,7 @@ CLAUDE_ROUTE = re.compile(r"^\*\*(GET|POST|DELETE|PATCH|PUT|HEAD|OPTIONS)\*\* `(
 BULLET = re.compile(r"^( *)[-*] `([^\x60]+)`(?: \(HTTP status (\d{3})\))?\s*$")
 NAME = re.compile(r'^"?([\w.$@/-]+)"?:\s+(.+)$')
 OBJECT = re.compile(r"^([\w.]+) object$")
+TYPE = re.compile(r"\b[A-Z][A-Za-z0-9]+\b")
 HEADING = re.compile(r"^#+ (.+)$")
 BETA = re.compile(r"\b[a-z][a-z0-9-]+-20\d\d-\d\d-\d\d\b")
 HTTP_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
@@ -256,6 +257,78 @@ def claude_state(route, kind, path):
     return UNSUPPORTED
 
 
+class Field:
+    """One bullet of a Claude reference page and the bullets nested in it."""
+
+    def __init__(self, name, kind="", route="", types=()):
+        self.name = name
+        self.kind = kind
+        self.route = route
+        self.types = types
+        self.children = []
+
+
+def claude_field(label, status):
+    """Return a bullet's case name and the reference types it names, or None for prose."""
+    if status:
+        return f"{status}:{label}", ()
+    if field := NAME.fullmatch(label):
+        types = () if field[2].startswith('"') else tuple(dict.fromkeys(TYPE.findall(field[2])))
+        return field[1], types
+    if variant := OBJECT.fullmatch(label):
+        return f"<{variant[1]}>", (variant[1],)
+    if re.fullmatch(r'"[\w.+/-]+"', label):
+        return "=" + label.strip('"'), ()
+    return None
+
+
+def claude_types(fields):
+    """Index the page's written-out types.
+
+    The reference writes out a type once per page. Later fields of the same type
+    carry its name with no nested bullets.
+    """
+    types = {}
+    pending = list(reversed(fields))
+    while pending:
+        field = pending.pop()
+        if field.children and len(field.types) == 1:
+            types.setdefault(field.types[0], field.children)
+        pending.extend(reversed(field.children))
+    return types
+
+
+def claude_paths(field, types, prefix="", active=()):
+    """Yield every path below a field, writing out types the page only names.
+
+    A type nested in itself ends at its own row.
+    """
+    path = f"{prefix}.{field.name}" if prefix else field.name
+    yield path, field.name
+    children = field.children
+    if not children and len(field.types) == 1 and field.types[0] not in active:
+        children = types.get(field.types[0], ())
+    elif not children and len(field.types) > 1:
+        children = [Field(f"<{name}>", types=(name,)) for name in field.types if name in types]
+    for child in children:
+        yield from claude_paths(child, types, path, (*active, *field.types))
+
+
+def claude_page_rows(fields, rows, betas):
+    types = claude_types(fields)
+    for top in fields:
+        for path, name in claude_paths(top, types):
+            if path.startswith("anthropic-beta.="):
+                betas.add(name.removeprefix("="))
+                continue
+            target = claude_state(top.route, top.kind, path)
+            if top.route.split("?")[0] not in CLAUDE_TARGETS:
+                variant_path = re.search(r"<[^<>]+>(?:\.[^<>]+)?$", path)
+                if variant_path:
+                    path = variant_path[0]
+            rows["claude", top.kind, top.route, path] = target
+
+
 def claude_rows(source):
     rows = {}
     betas = set()
@@ -264,8 +337,11 @@ def claude_rows(source):
     kind = ""
     fence = False
     stack = []
+    fields = []
     for line in source.splitlines():
         if line.startswith("url: "):
+            claude_page_rows(fields, rows, betas)
+            fields = []
             page = line.removeprefix("url: ").split("?")[0]
             route = kind = ""
             fence = False
@@ -319,38 +395,15 @@ def claude_rows(source):
             continue
         indent, label, status = bullet.groups()
         depth = len(indent)
-        if status:
-            field = f"{status}:{label}"
-        else:
-            if kind == "error":
-                continue
-            field_match = NAME.fullmatch(label)
-            variant = OBJECT.fullmatch(label)
-            if field_match:
-                field = field_match[1]
-            elif variant:
-                field = f"<{variant[1]}>"
-            elif (
-                label.startswith('"')
-                and label.endswith('"')
-                and re.fullmatch(r'"[\w.+/-]+"', label)
-            ):
-                field = "=" + label.strip('"')
-            else:
-                continue
+        named = claude_field(label, status)
+        if not named or (kind == "error" and not status):
+            continue
         while stack and stack[-1][0] >= depth:
             stack.pop()
+        field = Field(named[0], kind, route, named[1])
+        (stack[-1][1].children if stack else fields).append(field)
         stack.append((depth, field))
-        path = ".".join(member for _, member in stack)
-        if path.startswith("anthropic-beta.="):
-            betas.add(field.removeprefix("="))
-            continue
-        target = claude_state(route, kind, path)
-        if route.split("?")[0] not in CLAUDE_TARGETS:
-            variant_path = re.search(r"<[^<>]+>(?:\.[^<>]+)?$", path)
-            if variant_path:
-                path = variant_path[0]
-        rows["claude", kind, route, path] = target
+    claude_page_rows(fields, rows, betas)
     for beta in betas:
         rows["claude", "beta", "anthropic-beta", beta] = claude_beta_state(beta)
     return rows
@@ -446,6 +499,15 @@ def openai_rows(source):
                 f"{path}/={constant}",
                 state(scope, supported, kind, constant, path + "/" + constant),
             )
+        for name, header in node.get("headers", {}).items():
+            field = f"{path}/header/{name}"
+            add(
+                "response-header",
+                scope,
+                field if path else name,
+                state(scope, supported, "response-header", name, name),
+            )
+            walk(header, scope, field, supported, "response-header")
         for media_type, value in node.get("content", {}).items():
             walk(value, scope, f"{path}/{media_type}", supported, kind)
         if "schema" in node:
@@ -472,19 +534,12 @@ def openai_rows(source):
                     state(route, supported, "status", str(status), str(status)),
                 )
                 walk(response, route, f"/response/{status}", supported, "response")
-                for name, header in response.get("headers", {}).items():
+                for name in response.get("headers", {}):
                     add(
                         "response-header",
                         route,
                         name,
                         state(route, supported, "response-header", name, name),
-                    )
-                    walk(
-                        header,
-                        route,
-                        f"/response/{status}/header/{name}",
-                        supported,
-                        "response-header",
                     )
     for category in ("schemas", "parameters", "headers", "responses", "requestBodies"):
         for name, definition in components.get(category, {}).items():

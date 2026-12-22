@@ -1,10 +1,12 @@
 """Check the CA0 target inventory and the sanitized client request fixtures."""
 
 from collections import defaultdict
+from collections.abc import Iterator
 from csv import DictReader
 from json import loads
 from pathlib import Path
-from re import fullmatch
+from re import fullmatch, sub
+from runpy import run_path
 from typing import Final
 from unittest import TestCase
 
@@ -16,12 +18,50 @@ CLAUDE_CLIENTS: Final = {"claude-code", "claude-agent-python", "claude-agent-typ
 CLAUDE_API_CLIENTS: Final = {"anthropic-python", "anthropic-typescript"}
 OPENAI_API_CLIENTS: Final = {"openai-python", "openai-typescript"}
 MESSAGE_ROUTE: Final = "POST /v1/messages"
+BETA_MESSAGE_ROUTE: Final = f"{MESSAGE_ROUTE}?beta=true"
+BUILDER: Final = Path(__file__).parents[1] / "specs" / "claude-api" / "build_case_inventory.py"
+CLAUDE_PAGE: Final = """url: https://platform.claude.com/docs/en/api/beta/messages/create
+**POST** `/v1/messages`
+## Body parameters
+- `fallbacks: optional array of BetaFallbackParam`
+  - `output_config: optional BetaOutputConfig or null`
+    - `effort: optional "low" or "high"`
+      - `"low"`
+- `messages: array of BetaBlock`
+  - `content: string or array of BetaBlock`
+- `output_config: optional BetaOutputConfig`
+"""
+OPENAI_SPEC: Final = """
+paths:
+  /responses:
+    post:
+      responses:
+        "429": {$ref: "#/components/responses/Limited"}
+        "503":
+          headers: {Retry-After: {schema: {type: integer}}}
+components:
+  responses:
+    Limited:
+      headers: {Retry-After: {schema: {type: integer}}}
+"""
+
+
+def body_paths(shape: object, prefix: str = "") -> Iterator[str]:
+    """Yield the field paths of a recorded body, without entering a tool's own input schema."""
+    if isinstance(shape, list):
+        for value in shape:
+            yield from body_paths(value, prefix)
+    elif isinstance(shape, dict) and prefix != "tools.input_schema":
+        for name, value in shape.items():
+            path = f"{prefix}.{name}" if prefix else name
+            yield path
+            yield from body_paths(value, path)
 
 
 class TestCa0Inventory(TestCase):
     """Test that later adapter work can consume the case and observation data."""
 
-    def test_inventory_indexes_both_references(self) -> None:
+    def read_cases(self) -> dict[tuple[str, str, str, str], str]:
         """Resolve grouped rows back to distinct vendor, scope, kind and case keys."""
         with (FIXTURES / "scopes.tsv").open(encoding="utf-8", newline="") as file:
             scopes = {
@@ -42,9 +82,17 @@ class TestCa0Inventory(TestCase):
                     cases[key] = row["target"]
                     used.add(scope_id)
         self.assertEqual(used, set(scopes))
+        return cases
+
+    def test_inventory_indexes_both_references(self) -> None:
+        """Find known routes, fields, events and errors of both references."""
+        cases = self.read_cases()
         examples = {
             ("claude", MESSAGE_ROUTE, "route", "-"): "partly",
-            ("claude", f"{MESSAGE_ROUTE}?beta=true", "route", "-"): "partly",
+            ("claude", BETA_MESSAGE_ROUTE, "route", "-"): "partly",
+            ("claude", BETA_MESSAGE_ROUTE, "body", "output_config.effort.=high"): "partly",
+            ("claude", BETA_MESSAGE_ROUTE, "body", "output_config.format.type"): "partly",
+            ("claude", BETA_MESSAGE_ROUTE, "body", "output_config.format.schema"): "partly",
             ("claude", MESSAGE_ROUTE, "body", "model"): "partly",
             ("claude", MESSAGE_ROUTE, "body", "cache_control"): "not supported",
             ("claude", MESSAGE_ROUTE, "event", "message_start"): "works",
@@ -67,6 +115,61 @@ class TestCa0Inventory(TestCase):
             self.assertTrue(
                 {"route", "body", "response", "error", "response-header"} <= vendor_kinds
             )
+
+    def test_every_recorded_claude_body_field_has_a_case(self) -> None:
+        """Join each field the released clients sent to the cases of the route they called."""
+        known: dict[str, set[str]] = defaultdict(set)
+        for vendor, scope, kind, case in self.read_cases():
+            if (vendor, kind) == ("claude", "body"):
+                known[scope].add(sub(r"\.?<[^<>]+>", "", case).removeprefix("."))
+        captures = loads((FIXTURES / "requests.json").read_text(encoding="utf-8"))
+        checked = 0
+        for capture in captures:
+            if capture["client"] not in CLAUDE_CLIENTS | CLAUDE_API_CLIENTS:
+                continue
+            for request in capture["requests"]:
+                route = f"{request['method']} {request['path']}"
+                if request["query"].get("beta"):
+                    route += "?beta=true"
+                sent = set(body_paths(request["body"]))
+                checked += len(sent)
+                with self.subTest(client=capture["client"], route=route):
+                    self.assertEqual(sent - known[route], set())
+        self.assertGreater(checked, 0)
+
+    def test_responses_retry_header_follows_the_status_reference(self) -> None:
+        """Reach Retry-After from the 429 and 503 answers of the Responses route."""
+        cases = self.read_cases()
+        for status, name in (("429", "RateLimited"), ("503", "ServiceUnavailable")):
+            with self.subTest(status=status):
+                component = f"responses/Inference{name}"
+                reference = f"/response/{status}/{component}"
+                self.assertEqual(
+                    cases.get(("openai", "POST /v1/responses", "ref", reference)), "partly"
+                )
+                header = ("openai", component, "response-header", "Retry-After")
+                self.assertEqual(cases.get(header), "partly")
+
+    def test_builder_writes_out_types_the_page_only_names(self) -> None:
+        """Repeat a type's fields where the page names it again, and stop at recursion."""
+        rows = run_path(str(BUILDER))["claude_rows"](CLAUDE_PAGE)
+        body = {
+            case for _, kind, scope, case in rows if (kind, scope) == ("body", BETA_MESSAGE_ROUTE)
+        }
+        self.assertLessEqual({"output_config.effort", "output_config.effort.=low"}, body)
+        self.assertIn("messages.content", body)
+        self.assertNotIn("messages.content.content", body)
+
+    def test_builder_keeps_headers_of_inline_and_referenced_responses(self) -> None:
+        """Visit response headers behind a component reference and keep the inline status."""
+        rows = run_path(str(BUILDER))["openai_rows"](OPENAI_SPEC)
+        headers = {(scope, case) for _, kind, scope, case in rows if kind == "response-header"}
+        expected = {
+            ("responses/Limited", "Retry-After"),
+            ("POST /v1/responses", "Retry-After"),
+            ("POST /v1/responses", "/response/503/header/Retry-After"),
+        }
+        self.assertEqual(headers, expected)
 
     def test_current_clients_reached_only_the_recorded_routes(self) -> None:
         """Require released SDK variants and both terminal clients in the fixture."""
