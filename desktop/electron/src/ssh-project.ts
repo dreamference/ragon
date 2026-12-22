@@ -1,0 +1,255 @@
+import fs from "node:fs";
+import path from "node:path";
+import { parse } from "smol-toml";
+import { ChildProcess } from "../../shared/server";
+
+export function sshProjectsEnabled(home: string | null): boolean {
+  if (!home) return false;
+  try {
+    const features = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
+    return record(features).remote_sessions === true;
+  } catch {
+    return false;
+  }
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+export function sshProjectTarget(host: unknown, cwd: unknown): { host: string; cwd: string } {
+  if (typeof host !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}$/.test(host)) {
+    throw new Error("Enter a host name or an alias from your SSH configuration.");
+  }
+  if (typeof cwd !== "string" || !cwd.startsWith("/") || cwd.length > 4096 || /[\u0000-\u001f\u007f]/u.test(cwd)) {
+    throw new Error("Enter an absolute path on the SSH host.");
+  }
+  return { host, cwd };
+}
+
+const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
+const cwdMarker = "RAGON_PROJECT_CWD=";
+const bootstrap = [
+  'cd -P "$1" || exit',
+  'project_cwd=$PWD; cd "$HOME" || exit',
+  'export PATH="$HOME/.local/bin:$PATH"',
+  // Start also bootstraps a missing managed daemon. It reuses a running one, preserving active turns.
+  "ragon app-server daemon start </dev/null >/dev/null || exit",
+  `printf '${cwdMarker}%s\\n' "$project_cwd"`,
+  "exec ragon app-server proxy",
+].join("\n");
+
+function sshArgs(host: string, cwd: string): string[] {
+  return [
+    "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10",
+    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+    "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
+    "-o", "PermitLocalCommand=no", "-o", "RemoteCommand=none", "-o", "ControlPath=none",
+    "--", host, `sh -lc ${quote(bootstrap)} ragon-ssh-project ${quote(cwd)}`,
+  ];
+}
+
+const approvalMethods = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]);
+
+/** A project's proxy has its own request IDs, subscriptions and lifetime. */
+export class SshProject {
+  private child: ChildProcess | null = null;
+  private cwd: string | null = null;
+  private thread: string | null = null;
+  private openRequest: string | null = null;
+  private readonly lists = new Set<string>();
+  private readonly threads = new Set<string>();
+  private readonly approvals = new Set<string>();
+  private failOpen: ((error: Error) => void) | null = null;
+
+  constructor(
+    private readonly home: string | null,
+    private readonly message: (message: unknown) => void,
+    private readonly disconnected: (detail: string) => void,
+  ) {}
+
+  async open(ssh: string, hostValue: unknown, cwdValue: unknown): Promise<string> {
+    this.checkEnabled();
+    if (this.child) throw new Error("This window already has an SSH project.");
+    const { host, cwd } = sshProjectTarget(hostValue, cwdValue);
+    return new Promise((resolve, reject) => {
+      let diagnostic = "";
+      const timer = setTimeout(() => {
+        this.close();
+      }, 45_000);
+      this.failOpen = (error) => {
+        clearTimeout(timer);
+        reject(error);
+      };
+      const child = new ChildProcess({ file: ssh, args: sshArgs(host, cwd) }, {
+        line: (line) => {
+          if (this.cwd !== null) {
+            this.receive(line);
+          } else if (line.startsWith(cwdMarker)) {
+            try {
+              this.cwd = sshProjectTarget(host, line.slice(cwdMarker.length)).cwd;
+            } catch {
+              this.close("The SSH host returned an invalid project folder.");
+              return;
+            }
+            this.failOpen = null;
+            clearTimeout(timer);
+            resolve(this.cwd);
+          }
+        },
+        stderr: (line) => { if (line.trim()) diagnostic = line.slice(0, 400); },
+        exit: () => {
+          if (this.child !== child) return;
+          const detail = diagnostic || "The SSH project disconnected.";
+          const opening = this.failOpen;
+          this.close(detail);
+          if (!opening) this.disconnected(detail);
+        },
+      });
+      this.child = child;
+      child.start();
+    });
+  }
+
+  send(value: unknown): void {
+    this.checkEnabled();
+    if (!this.child?.running || this.cwd === null) throw new Error("The SSH project is disconnected.");
+    const message = record(value);
+    const id = message.id;
+    const params = record(message.params);
+    if (message.method === "initialized" && id === undefined) {
+      this.write({ method: "initialized" });
+      return;
+    }
+    if (!Number.isSafeInteger(id) && typeof id !== "string") throw new Error("Invalid SSH project request ID.");
+    const key = JSON.stringify(id);
+    switch (message.method) {
+      case undefined: {
+        const { decision } = record(message.result);
+        if ((decision !== "accept" && decision !== "decline") || !this.approvals.delete(key)) {
+          throw new Error("This SSH approval is no longer waiting.");
+        }
+        this.write({ id, result: { decision } });
+        return;
+      }
+      case "initialize":
+        this.request(id, message.method, { clientInfo: { name: "ragon-desktop-ssh", title: "Ragon Desktop", version: "1" } });
+        return;
+      case "thread/list":
+        this.request(id, message.method, { cwd: this.cwd, cursor: typeof params.cursor === "string" ? params.cursor : null, limit: 50 });
+        this.lists.add(key);
+        return;
+      case "thread/start":
+      case "thread/resume": {
+        if (this.openRequest !== null || this.thread !== null) throw new Error("Disconnect before opening another SSH thread.");
+        const { threadId } = params;
+        const resume = message.method === "thread/resume";
+        if (resume && (typeof threadId !== "string" || !this.threads.has(threadId))) {
+          throw new Error("Select a thread from this SSH project.");
+        }
+        this.request(id, message.method, {
+          ...(resume ? { threadId } : {}),
+          cwd: this.cwd,
+          sandbox: "workspace-write",
+          approvalPolicy: "on-request",
+        });
+        this.openRequest = key;
+        return;
+      }
+      case "turn/start": {
+        this.checkThread(params.threadId);
+        const input = Array.isArray(params.input) && params.input.length === 1 ? record(params.input[0]) : {};
+        if (input.type !== "text" || typeof input.text !== "string" || !input.text.trim()) throw new Error("Enter a text message.");
+        this.request(id, message.method, { threadId: this.thread, input: [{ type: "text", text: input.text, text_elements: [] }] });
+        return;
+      }
+      case "turn/interrupt":
+        this.checkThread(params.threadId);
+        if (typeof params.turnId !== "string") throw new Error("Missing turn ID.");
+        this.request(id, message.method, { threadId: this.thread, turnId: params.turnId });
+        return;
+      default:
+        throw new Error("This action is unavailable in an SSH project.");
+    }
+  }
+
+  close(detail = "The SSH connection was closed or timed out."): void {
+    const child = this.child;
+    this.child = null;
+    child?.stop();
+    this.cwd = null;
+    this.thread = null;
+    this.openRequest = null;
+    this.lists.clear();
+    this.threads.clear();
+    this.approvals.clear();
+    this.failOpen?.(new Error(detail));
+    this.failOpen = null;
+  }
+
+  private checkEnabled(): void {
+    if (!sshProjectsEnabled(this.home)) {
+      this.close();
+      throw new Error("SSH projects are disabled. Set features.remote_sessions to true in your Ragon configuration.");
+    }
+  }
+
+  private checkThread(id: unknown): void {
+    if (this.thread === null || id !== this.thread) throw new Error("Select an SSH project thread.");
+  }
+
+  private request(id: unknown, method: string, params: object): void {
+    this.write({ id, method, params });
+  }
+
+  private write(message: object): void {
+    if (!this.child?.write(message)) throw new Error("The SSH project is disconnected.");
+  }
+
+  private receive(line: string): void {
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const message = record(value);
+    const key = JSON.stringify(message.id);
+    const params = record(message.params);
+    if (typeof message.method === "string") {
+      const current = this.thread !== null && params.threadId === this.thread;
+      if ("id" in message) {
+        if (!current || !approvalMethods.has(message.method)) {
+          this.child?.write({ id: message.id, error: { code: -32601, message: "This SSH project cannot answer that request." } });
+          return;
+        }
+        this.approvals.add(key);
+      } else {
+        if (!current) return;
+        if (message.method === "serverRequest/resolved") this.approvals.delete(JSON.stringify(params.requestId));
+      }
+    } else {
+      const result = record(message.result);
+      if (this.lists.delete(key) && Array.isArray(result.data)) {
+        const threads = result.data.filter((entry) => record(entry).cwd === this.cwd);
+        for (const entry of threads) {
+          const { id } = record(entry);
+          if (typeof id === "string") this.threads.add(id);
+        }
+        value = { ...message, result: { ...result, data: threads } };
+      }
+      if (key === this.openRequest) {
+        this.openRequest = null;
+        if (!message.error) {
+          const thread = record(result.thread);
+          if (typeof thread.id !== "string" || thread.cwd !== this.cwd) {
+            this.message({ id: message.id, error: { code: -32000, message: "The agent did not open the selected remote folder." } });
+            return;
+          }
+          this.thread = thread.id;
+        }
+      }
+    }
+    this.message(value);
+  }
+}

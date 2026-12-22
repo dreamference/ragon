@@ -28,6 +28,10 @@ export const CHUNK_BYTES = 1 << 20;
 
 /** What the page sends. `work/send` carries one protocol message for `ragon app-server`. */
 export type FromView =
+  | { type: "ssh-project/enabled" }
+  | { type: "ssh-project/open"; host: string; cwd: string }
+  | { type: "ssh-project/send"; message: unknown }
+  | { type: "ssh-project/close" }
   | { type: "work/start" }
   | { type: "work/send"; message: unknown }
   | { type: "work/stop" }
@@ -84,6 +88,9 @@ export type FromView =
   | { type: "worktree/restore"; sourceCwd: string; snapshot: string; root: string | null }
   | { type: "worktree/branch"; checkout: string; name: string }
   | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string; local: string; root: string | null; thread: string }
+  | { type: "handoff/enabled" }
+  | { type: "handoff/send"; thread: string; cwd: string }
+  | { type: "handoff/receive" }
   | { type: "git/branches"; root: string }
   /** Local environments (environments.ts): read from .codex/ and .ragon/, written to .ragon/ only. */
   | { type: "env/list"; project: string }
@@ -112,12 +119,18 @@ export type FromView =
   | { type: "editor/open"; root: string; path: string; line: number | null; editor: string | null }
   /** A file's size before a file tab asks the server for it whole (DESKTOP_PARITY §2.8); null when there is no such file. */
   | { type: "file/size"; path: string }
+  | { type: "connections/awake-available" }
+  | { type: "file/editable"; path: string }
+  | { type: "file/save-edit"; path: string; expected: string; text: string }
   /** The window's own preferences (prefs.ts): read whole, or some keys written. */
   | { type: "prefs/read" }
   | { type: "prefs/write"; values: Record<string, unknown> }
   /** Quick Entry's shortcut: on or off, registered or why not (quick.ts), for Settings › General. */
   | { type: "quick/status" }
   /** A link in an answer, opened in the system's browser after the page asked (links.ts); refused at /airgapped on. */
+  | { type: "mcp/signin-available" }
+  | { type: "mcp/signin-start" | "mcp/signin-open"; name: string; thread: string | null; cwd: string | null }
+  | { type: "mcp/signout"; name: string }
   | { type: "open/url"; url: string; thread: string | null }
   | { type: "window/minimize" }
   | { type: "window/maximize" }
@@ -235,6 +248,8 @@ export type FromView =
 
 /** What the page hears, re-dispatched by the preload as `MessageEvent`s whose `data` is one of these. */
 export type ForView =
+  | { channel: "ssh-project://message"; payload: unknown }
+  | { channel: "ssh-project://exit"; payload: string }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
   | { channel: "work://protocol-error"; payload: string }

@@ -1,8 +1,12 @@
 # Node monitoring
 
-A Ragon node watches itself. The node monitor, `ragon-node-monitor`, checks the model server, the gate in front of it, memory, disk, the GPU, the services Ragon runs and the node's own certificates and keys. It reports what it finds; it does not change anything on the machine. Everything stays on the node.
+Your node checks its own health, so you see a problem (model server, memory, disk, GPU, services, certificates) before it stops your work. It only reports; it changes nothing, and the results stay on the node.
 
-## What you can look at today
+```bash
+ragon-admin monitor status
+```
+
+## Where to see it
 
 **From a terminal**, on the node:
 
@@ -19,17 +23,18 @@ ragon-admin monitor status --json   # the monitor's JSON, unchanged
 
 ## How it runs
 
-`ragon-node-monitor` runs as the user service `ragon-node-monitor.service`. `ragon-admin node enable` installs and enables the unit, with a small memory cap and a watchdog. The service samples the node's checks at fixed intervals and writes the samples to a local database:
+`ragon-admin node enable` installs the monitor as the user service `ragon-node-monitor.service`, with a
+small memory limit. It samples the checks at fixed intervals and writes them to a local database:
 
 ```text
 ~/.local/share/dreamference/monitor/node/monitor.sqlite
 ```
 
-The monitor reads the node's state from the machine and from the model server's own counters. It has no network access of its own, no message channel and no way to restart a unit or power-cycle the machine.
+It has no network access of its own and cannot restart or power off anything.
 
-## History, fleet monitoring and messenger alerts
+## History, several nodes and alerts
 
-- **Stored history and Dashboard charts**: read stored check series from a terminal with `ragon-admin monitor history` (`--window 30m`, `6h`, `2d`, or `--item <name>`), or view live CPU, memory, GPU, power and model-server history charts in [Admin mode](../apps/admin.md) (**Admin › Dashboard**).
+- **Stored history and Dashboard charts**: read stored check series from a terminal with `ragon-admin monitor history` (`--window 30m`, `6h`, `2d`, or `--item <name>`), or see CPU, memory, GPU, power and model-server charts in [Admin mode](../apps/admin.md) (**Admin › Dashboard**).
 - **Power, reboot and model-port checks**: the monitor records unexpected reboots and power events and verifies model-port reachability alongside local unit health.
 - **Fleet monitoring (`fleet.toml`)**: inspect and validate paired nodes and clients with `ragon-admin monitor fleet show` and `ragon-admin monitor fleet check`, surfaced across nodes on **Admin › Dashboard**.
 - **Admin messenger notices**: when a paired admin bridge (Signal, Matrix, Telegram or Discord) is enabled, state transitions on the node or fleet send concise notices automatically.

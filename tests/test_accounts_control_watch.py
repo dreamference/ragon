@@ -2,13 +2,20 @@
 
 import csv
 import json
+import os
 import stat
 import sys
 import urllib.parse
 
 import pytest
 
-from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.accounts import (
+    AccountsJwt,
+    AccountsOauth,
+    AccountsService,
+    AccountsStore,
+    accounts_control_watch,
+)
 from dreamference.accounts.accounts_control_watch import (
     ACTION_END,
     ACTION_START,
@@ -201,6 +208,39 @@ def test_the_watch_gets_no_id_when_the_start_line_cannot_be_written(oauth, store
     status, body = post(oauth, WATCH_PATH, watch_fields(store), token(oauth, "t-admin", ADMIN_PW))
     assert status == 503 and "watch" not in body
     assert oauth.control_watch.open == {}
+
+
+@pytest.mark.parametrize(
+    "directory",
+    [False, pytest.param(True, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX sync"))],
+    ids=["file-sync", "directory-sync"],
+)
+def test_watch_start_refuses_to_issue_an_id_when_recovery_sync_fails(
+    oauth, store, tmp_path, clock, monkeypatch, directory
+):
+    admin = token(oauth, "t-admin", ADMIN_PW)
+    real_fsync = os.fsync
+
+    def fail_sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode) == directory:
+            raise OSError("recovery sync failed")
+        real_fsync(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts_control_watch.os, "fsync", fail_sync)
+        status, body = post(oauth, WATCH_PATH, watch_fields(store), admin)
+    assert status == 503
+    assert "watch" not in body and "id" not in body
+    [start] = lines(tmp_path)
+    assert start["action"] == ACTION_START
+    assert list(oauth.control_watch.path.parent.glob(".control-watches.json.*")) == []
+
+    clock.t += LOST_AFTER_S + 1
+    assert oauth.control_watch.sweep() == 1
+    end = lines(tmp_path)[-1]
+    assert end["action"] == ACTION_END
+    assert end["inputs"]["watch"] == start["inputs"]["watch"]
+    assert end["inputs"]["reason"] == "lost"
 
 
 def test_check_keeps_an_admin_watch_and_end_writes_one_end_line(oauth, started, tmp_path):

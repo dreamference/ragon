@@ -1,0 +1,167 @@
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { RpcClient } from "../../ui/src/rpc";
+import type { ServerNotification } from "../../ui/src/protocol/ServerNotification";
+import { SshProject } from "./ssh-project";
+
+const folders: string[] = [];
+const folder = async (parent = os.tmpdir()) => {
+  const name = await fs.mkdtemp(path.join(parent, "ragon-ssh-"));
+  folders.push(name);
+  return name;
+};
+afterEach(async () => {
+  for (const name of folders.splice(0).reverse()) await fs.rm(name, { recursive: true, force: true });
+});
+
+it("keeps SSH execution disabled even if the project explicitly requests it", async () => {
+  const home = await folder();
+  const project = new SshProject(home, () => {}, () => {});
+  for (const config of ["", "[features]\nremote_sessions = false\n"]) {
+    await fs.writeFile(path.join(home, "config.toml"), config);
+    await expect(project.open("unused-ssh", "fixture", "/project")).rejects.toThrow("SSH projects are disabled");
+  }
+});
+
+const binary = process.env.RAGON_SSH_PROOF_BIN;
+const fixtureHome = process.env.RAGON_SSH_PROOF_HOME;
+
+// This opt-in proof must run in a disposable account and a private network namespace.
+// The runner supplies its passwd home and may bind a job-local sshd runtime directory.
+it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its fixture and resumes the same thread", async () => {
+  const home = fixtureHome as string;
+  expect(os.userInfo().homedir).toBe(home);
+  const remote = path.join(home, "project's files");
+  const backing = await folder(home);
+  await fs.mkdir(remote);
+  const local = path.join(remote, "fixture.txt");
+  const remoteFixture = path.join(backing, "fixture.txt");
+  await fs.writeFile(local, "LOCAL ONLY");
+  await fs.writeFile(remoteFixture, "REMOTE ORIGINAL");
+  const appHome = await folder(home);
+  await fs.writeFile(path.join(appHome, "config.toml"), "[features]\nremote_sessions = true\n");
+  const agentHome = path.join(home, ".ragon");
+  await fs.mkdir(agentHome);
+  await fs.writeFile(path.join(agentHome, "config.toml"), 'approval_policy = "on-request"\n[projects.' + JSON.stringify(remote) + ']\ntrust_level = "trusted"\n');
+  await fs.mkdir(path.join(home, ".local", "bin"), { recursive: true });
+  await fs.symlink(binary as string, path.join(home, ".local", "bin", "ragon"));
+
+  const outputs: string[] = [];
+  let requests = 0;
+  const model = http.createServer(async (req, res) => {
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data: [{ id: "fixture-model", object: "model", max_model_len: 32768 }] }));
+      return;
+    }
+    if (req.method !== "POST" || req.url !== "/v1/responses") {
+      res.writeHead(404).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const input = JSON.parse(Buffer.concat(chunks).toString()).input as Array<{ type: string; output?: unknown }>;
+    const output = input.slice().reverse().find((entry) => entry.type.endsWith("call_output"));
+    if (output) outputs.push(JSON.stringify(output.output));
+    const index = ++requests;
+    const item = index === 1 ? {
+      type: "function_call", name: "exec_command", call_id: "fixture-call",
+      arguments: JSON.stringify({ cmd: "cat fixture.txt && printf 'REMOTE UPDATED' > fixture.txt" }),
+    } : {
+      type: "message", role: "assistant", id: `msg-${index}`, content: [{ type: "output_text", text: "Fixture updated." }],
+    };
+    const id = `response-${index}`;
+    const events = [
+      { type: "response.created", response: { id } },
+      { type: "response.output_item.done", item },
+      { type: "response.completed", response: { id, usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15, input_tokens_details: null, output_tokens_details: null } } },
+    ];
+    res.writeHead(200, { "Content-Type": "text/event-stream" }).end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+  });
+  const serving = once(model, "listening");
+  model.listen(0, "127.0.0.1");
+  await serving;
+  const endpoint = `127.0.0.1:${(model.address() as AddressInfo).port}`;
+  const sessions: SshProject[] = [];
+  try {
+    const keys = await folder(home);
+    for (const name of ["host", "client"]) {
+      execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", path.join(keys, name)]);
+    }
+    await fs.copyFile(path.join(keys, "client.pub"), path.join(keys, "authorized_keys"));
+    await fs.chmod(path.join(keys, "authorized_keys"), 0o600);
+    const pin = (await fs.readFile(path.join(keys, "host.pub"), "utf8")).split(" ").slice(0, 2).join(" ");
+    await fs.writeFile(path.join(keys, "known_hosts"), `fixture ${pin}\n`);
+    await fs.writeFile(path.join(keys, "sshd_config"), [
+      `HostKey ${keys}/host`, `AuthorizedKeysFile ${keys}/authorized_keys`, "AuthenticationMethods publickey",
+      "PasswordAuthentication no", "KbdInteractiveAuthentication no", "UsePAM no", "PermitRootLogin prohibit-password",
+      `SetEnv DREAMFERENCE_VLLM_HOST=${endpoint} CODEX_HOME=${agentHome} DREAMFERENCE_ACCOUNTS_ENABLED=0`,
+    ].join("\n") + "\n");
+    // Give sshd a different file at the very same absolute path. A local agent using the requested
+    // cwd would see the sentinel, even if it otherwise behaved exactly like the remote agent.
+    const proxy = path.join(keys, "proxy");
+    await fs.writeFile(proxy,
+      `#!/bin/sh\nexec bwrap --ro-bind / / --bind /tmp /tmp --bind "${home}" "${home}" --bind "${backing}" "${remote}" -- /usr/sbin/sshd -i -e -f "${keys}/sshd_config"\n`,
+      { mode: 0o700 },
+    );
+    await fs.writeFile(path.join(keys, "ssh_config"), [
+      "Host fixture", `User ${os.userInfo().username}`, `IdentityFile ${keys}/client`, `UserKnownHostsFile ${keys}/known_hosts`,
+      "GlobalKnownHostsFile /dev/null", "IdentitiesOnly yes",
+      `ProxyCommand ${proxy}`,
+    ].join("\n") + "\n");
+    const ssh = path.join(keys, "ssh");
+    await fs.writeFile(ssh, `#!/bin/sh\nexec /usr/bin/ssh -F "${keys}/ssh_config" "$@"\n`, { mode: 0o700 });
+
+    const attach = async () => {
+      const client = new RpcClient({ send: async (message) => project.send(message) });
+      const project = new SshProject(appHome, (message) => client.receive(message), (reason) => client.fail(reason));
+      sessions.push(project);
+      expect(await project.open(ssh, "fixture", remote)).toBe(remote);
+      await client.request("initialize", { clientInfo: { name: "fixture", title: null, version: "1" }, capabilities: null });
+      await client.initialized();
+      return { client, project };
+    };
+    const first = await attach();
+    const { thread } = await first.client.request("thread/start", {});
+    expect(thread.cwd).toBe(remote);
+    const finished = new Promise<Extract<ServerNotification, { method: "turn/completed" }>["params"]["turn"]>((resolve) => {
+      first.client.onNotification = (event) => {
+        if (event.method === "turn/completed") resolve(event.params.turn);
+      };
+    });
+    first.client.onServerRequest = (request) => {
+      if (request.method === "item/commandExecution/requestApproval") void first.client.respond(request.id, { decision: "accept" });
+    };
+    await first.client.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "Read and update the fixture.", text_elements: [] }] });
+    const turn = await finished;
+    expect(turn.status, turn.error?.message).toBe("completed");
+    expect(outputs.join("\n")).toContain("REMOTE ORIGINAL");
+    expect(await fs.readFile(remoteFixture, "utf8")).toBe("REMOTE UPDATED");
+    expect(await fs.readFile(local, "utf8")).toBe("LOCAL ONLY");
+    first.project.close();
+
+    const second = await attach();
+    expect((await second.client.request("thread/list", {})).data.map((entry) => entry.id)).toContain(thread.id);
+    const resumed = await second.client.request("thread/resume", { threadId: thread.id });
+    expect(resumed.thread.id).toBe(thread.id);
+    expect(resumed.thread.turns.map((entry) => entry.id)).toContain(turn.id);
+  } finally {
+    for (const session of sessions) session.close();
+    try {
+      execFileSync(binary as string, ["app-server", "daemon", "stop"], {
+        env: { ...process.env, HOME: home, CODEX_HOME: agentHome, DREAMFERENCE_VLLM_HOST: endpoint },
+        timeout: 15_000, stdio: "ignore",
+      });
+    } catch {
+      // The private PID namespace is torn down even if bootstrap failed partway.
+    }
+    model.closeAllConnections();
+    model.close();
+  }
+}, 120_000);
