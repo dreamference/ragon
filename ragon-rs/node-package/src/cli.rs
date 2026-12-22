@@ -235,4 +235,16 @@ mod tests {
         assert!(!crate::models::pending(&store));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn options_pairs_flags_with_values_and_refuses_a_bare_word_or_a_dangling_flag() {
+        let o = options(&args(&["--archive", "a.zip", "--sums", "s", "--archive", "b.zip"])).unwrap();
+        assert_eq!(o.get("archive").map(String::as_str), Some("b.zip"), "a repeated flag keeps the last value");
+        assert_eq!(o.get("sums").map(String::as_str), Some("s"));
+        assert!(options(&[]).unwrap().is_empty());
+        assert_eq!(options(&args(&["archive", "a.zip"])).unwrap_err(), "unexpected argument archive");
+        assert_eq!(options(&args(&["--tree"])).unwrap_err(), "--tree needs a value");
+        // A flag swallows the next word even when that word looks like a flag.
+        assert_eq!(options(&args(&["--tree", "--archive"])).unwrap().get("tree").map(String::as_str), Some("--archive"));
+    }
 }

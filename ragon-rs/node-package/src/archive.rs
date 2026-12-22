@@ -477,6 +477,22 @@ mod tests {
         assert_eq!(std::fs::read(tree.join("bin/ragon.exe")).unwrap(), b"release");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn read_capped_accepts_exactly_the_cap_and_refuses_one_byte_more() {
+        assert_eq!(read_capped(&b"abcd"[..], 4, "the list").unwrap(), "abcd");
+        let err = read_capped(&b"abcde"[..], 4, "the list").unwrap_err();
+        assert_eq!(err, "the list is larger than 4 bytes");
+        let err = read_capped(&[0xff, 0xfe][..], 4, "the list").unwrap_err();
+        assert!(err.starts_with("could not read the list"), "{err}");
+    }
+
+    #[test]
+    fn join_splits_a_manifest_path_into_native_components() {
+        let root = Path::new("root");
+        assert_eq!(join(root, "bin/voice/a.dll"), root.join("bin").join("voice").join("a.dll"));
+        assert_eq!(join(root, "bin"), root.join("bin"));
+    }
 }
 
 #[cfg(test)]

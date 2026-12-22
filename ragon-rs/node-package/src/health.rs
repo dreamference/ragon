@@ -347,6 +347,19 @@ mod tests {
     }
 
     #[test]
+    fn classify_reads_hold_reason_and_line_in_that_order() {
+        let v = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert!(matches!(classify(None, "voice"), Seen::Waiting(m) if m == "voice: not in the supervisor's list yet"));
+        // Switched off wins over everything else, even a running state.
+        assert!(matches!(classify(Some(&v(r#"{"enabled":false,"state":"running"}"#)), "x"), Seen::Off));
+        assert!(matches!(classify(Some(&v(r#"{"state":"running"}"#)), "x"), Seen::Healthy));
+        assert!(matches!(classify(Some(&v(r#"{"state":"stopped","hold":"demand"}"#)), "x"), Seen::OnDemand));
+        assert!(matches!(classify(Some(&v(r#"{"state":"stopped","reason":"on demand: idle"}"#)), "x"), Seen::OnDemand));
+        assert!(matches!(classify(Some(&v(r#"{"state":"stopped","reason":"crashed"}"#)), "x"), Seen::Waiting(m) if m == "x: stopped"));
+        assert!(matches!(classify(Some(&v(r#"{"state":"starting","line":"Voice: starting"}"#)), "x"), Seen::Waiting(m) if m == "Voice: starting"));
+    }
+
+    #[test]
     fn the_node_probe_reads_the_state_file_and_treats_a_missing_one_as_none() {
         let dir = std::env::temp_dir().join(format!("ragon-probe-{}-{}", std::process::id(), crate::unique_suffix()));
         std::fs::create_dir_all(&dir).unwrap();
