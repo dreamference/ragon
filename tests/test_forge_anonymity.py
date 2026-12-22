@@ -163,7 +163,7 @@ def test_a_hook_rewrite_that_fails_leaves_the_old_hook_whole(tmp_path, monkeypat
     monkeypatch.setattr(ForgeAnonymity, "hook_script", classmethod(lambda cls, *a: "\udc80"))
     with pytest.raises(UnicodeEncodeError):
         ForgeAnonymity.install(repository, "full", [], True, trigger=False)
-    assert hook.read_text() == before, "a push meanwhile still runs the whole check"
+    assert hook.read_text(encoding="utf-8") == before, "a push meanwhile still runs the whole check"
     import os
 
     assert hook.is_file() if os.name == "nt" else stat.S_IMODE(hook.stat().st_mode) == 0o755

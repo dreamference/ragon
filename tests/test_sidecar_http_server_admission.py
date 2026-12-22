@@ -1,5 +1,6 @@
 """The admission lock of the sidecar HTTP server: one request at a time, the rest get a 503."""
 
+import contextlib
 import json
 import socket
 import threading
@@ -86,7 +87,10 @@ def test_lock_is_released_when_the_handler_fails(monkeypatch):
     serving.start()
     try:
         for _ in range(3):
-            _ask(server.server_address)
+            # The handler never reads the request, so the close may reach the client as a reset
+            # (Windows: ConnectionAbortedError). Only the lock is under test here.
+            with contextlib.suppress(ConnectionError):
+                _ask(server.server_address)
         assert server._active.acquire(timeout=1)
         server._active.release()
     finally:

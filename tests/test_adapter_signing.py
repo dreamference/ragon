@@ -703,7 +703,7 @@ def test_the_entry_is_added_to_the_catalogue_and_a_version_resigned_replaces_its
     copy.write_text(original, encoding="utf-8")
     (tmp_path / "entry.json").write_text(json.dumps(entry("1.0.0", PUBLISHED)), encoding="utf-8")
     assert signer.main(["catalog", str(tmp_path / "entry.json"), "--catalog-file", str(copy)]) == 0
-    assert copy.read_text() == first
+    assert copy.read_text(encoding="utf-8") == first
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows checks the ACL, not the mode")

@@ -251,27 +251,40 @@ def test_run_sh_stages_every_module_the_gate_itself_stages():
 
 def test_run_sh_leaves_the_nodes_alone_when_its_preflight_fails(tmp_path):
     """A refused start (its port busy: another run's gate) must not stop that gate or delete its folder."""
+    import os
     import shutil
     import subprocess
 
-    if shutil.which("bash") is None:
+    bash = shutil.which("bash")  # the path: Windows would start System32's WSL `bash`
+    if bash is None:
         return
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "ssh.log"
     ssh = bin_dir / "ssh"
     ssh.write_text(
-        f'#!/bin/bash\necho "$*" >> {log}\ncase "$*" in *"sys.version_info"*) exit 1 ;; esac\nexit 0\n'
+        f'#!/bin/bash\necho "$*" >> "{log.as_posix()}"\ncase "$*" in *"sys.version_info"*) exit 1 ;; esac\nexit 0\n',
+        encoding="utf-8",
+        newline="\n",
     )
     ssh.chmod(0o755)
     script = Path(__file__).resolve().parents[1] / "scripts" / "router_proof" / "run.sh"
+    command = [bash]
+    if os.name == "nt":
+        # Git's `bash.exe` puts `/usr/bin`, with its own `ssh`, in front of what it inherits, so
+        # the stand-in's folder is put first from inside.
+        command += ["-c", 'PATH="$(cygpath -u "$0"):$PATH" exec bash "$@"', str(bin_dir)]
     done = subprocess.run(
-        ["bash", str(script), "--primary", "p.example", "--secondary", "s.example", "--model", "m"],
+        [*command, script.as_posix(), "--primary", "p.example", "--secondary", "s.example", "--model", "m"],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        env=(
+            {**os.environ, "HOME": str(tmp_path)}  # Windows programs need the system's variables
+            if os.name == "nt"
+            else {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+        ),
     )
     assert done.returncode == 2, done.stdout + done.stderr
     calls = log.read_text()
