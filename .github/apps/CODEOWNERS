@@ -922,3 +922,6 @@
 /scripts/admin_style_shots.mjs                    @dreamference/quality
 /desktop/electron/e2e/admin-style-shots.e2e.ts    @dreamference/desktop
 /scripts/admin_style_app_shots.sh                 @dreamference/quality
+/ragon-rs/automations-runner/src/desk.rs         @dreamference/agent
+/ragon-rs/web/src/desk_phone.rs                  @dreamference/web
+/tests/test_desk_send_verbs.py                   @dreamference/quality
