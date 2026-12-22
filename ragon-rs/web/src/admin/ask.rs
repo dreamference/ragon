@@ -34,6 +34,8 @@ use crate::policy::AdminLists;
 
 /// The second pass on every reply (owner ruling 12-19).
 pub mod check;
+/// The typed reply of advisor mode (`[features] ask_typed_reply`).
+pub mod typed;
 
 /// The generated reference, carried in the binary like `policy.json`.
 pub const REFERENCE_JSON: &str = include_str!("../../admin-reference.json");
@@ -642,6 +644,12 @@ pub trait Model: Send + Sync {
         let _ = tokens;
         self.complete(messages)
     }
+    /// A completion held to `format`, the chat request's `response_format` (`typed`); a plain one where a
+    /// model takes no format, so the caller checks what comes back.
+    fn complete_as<'a>(&'a self, messages: Vec<Value>, format: typed::Format) -> BoxFuture<'a, Result<String, ModelError>> {
+        let _ = format;
+        self.complete(messages)
+    }
 }
 
 /// The node's model gate: the engine's public port on loopback (the gate on a Linux node, which
@@ -664,8 +672,18 @@ pub fn is_loopback(authority: &str) -> bool {
     matches!(host.trim_matches(['[', ']']), "127.0.0.1" | "localhost" | "::1")
 }
 
+const CHAT: &str = "/v1/chat/completions";
+
+/// A chat request held to a reply format; written from here, so the format keeps its order.
+#[derive(serde::Serialize)]
+struct Held<'a> {
+    #[serde(flatten)]
+    body: &'a Value,
+    response_format: typed::Format,
+}
+
 impl LoopbackModel {
-    async fn exchange(&self, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Result<(u16, Value), ModelError> {
+    async fn exchange(&self, method: &str, path: &str, body: Option<&str>, limit: Duration) -> Result<(u16, Value), ModelError> {
         let addr = self.addr.as_deref().filter(|addr| is_loopback(addr)).ok_or(ModelError::Down)?;
         let left = |cap: Duration| self.deadline.map_or(cap, |deadline| cap.min(deadline.saturating_duration_since(tokio::time::Instant::now())));
         if left(limit).is_zero() {
@@ -675,7 +693,7 @@ impl LoopbackModel {
             Ok(Ok(stream)) => stream,
             _ => return Err(ModelError::Down),
         };
-        let payload = body.map(Value::to_string).unwrap_or_default();
+        let payload = body.unwrap_or_default();
         let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\n");
         if let Some(bearer) = self.bearer.as_deref().filter(|bearer| !bearer.contains(['\r', '\n'])) {
             head.push_str(&format!("Authorization: Bearer {bearer}\r\n"));
@@ -699,9 +717,38 @@ impl LoopbackModel {
         let (status, bytes) = crate::sidecars::parse_response(&raw).map_err(|_| ModelError::Down)?;
         match status {
             200..=299 => Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))),
+            // The request itself was refused: the caller may ask in another way; without content it is `Down`.
+            400 => Ok((status, Value::Null)),
             429 | 503 => Err(ModelError::Busy),
             _ => Err(ModelError::Down),
         }
+    }
+
+    async fn chat(&self, messages: Vec<Value>, tokens: u64, format: Option<typed::Format>) -> Result<String, ModelError> {
+        // Ask the server which model it serves, never the configuration.
+        let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
+        let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
+        let mut body = completion_body(&model, messages);
+        body["max_tokens"] = json!(tokens.min(MODEL_ANSWER_TOKENS));
+        let plain = body.to_string();
+        let (status, answer) = match format {
+            None => self.exchange("POST", CHAT, Some(&plain), MODEL_TIMEOUT).await?,
+            Some(response_format) => {
+                let held = serde_json::to_string(&Held { body: &body, response_format }).map_err(|_| ModelError::Down)?;
+                match self.exchange("POST", CHAT, Some(&held), MODEL_TIMEOUT).await? {
+                    (400, _) => {
+                        // The engine does not take the schema. It generated nothing; the reply is checked all the same.
+                        eprintln!("ragon web: ask: the model server refused the reply schema; asked again without it");
+                        self.exchange("POST", CHAT, Some(&plain), MODEL_TIMEOUT).await?
+                    }
+                    answered => answered,
+                }
+            }
+        };
+        if status == 400 {
+            return Err(ModelError::Down);
+        }
+        answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
     }
 }
 
@@ -725,15 +772,11 @@ impl Model for LoopbackModel {
     }
 
     fn complete_short<'a>(&'a self, messages: Vec<Value>, tokens: u64) -> BoxFuture<'a, Result<String, ModelError>> {
-        Box::pin(async move {
-            // Ask the server which model it serves, never the configuration.
-            let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
-            let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
-            let mut body = completion_body(&model, messages);
-            body["max_tokens"] = json!(tokens.min(MODEL_ANSWER_TOKENS));
-            let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), MODEL_TIMEOUT).await?;
-            answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
-        })
+        Box::pin(self.chat(messages, tokens, None))
+    }
+
+    fn complete_as<'a>(&'a self, messages: Vec<Value>, format: typed::Format) -> BoxFuture<'a, Result<String, ModelError>> {
+        Box::pin(self.chat(messages, MODEL_ANSWER_TOKENS, Some(format)))
     }
 }
 
@@ -1399,12 +1442,14 @@ pub async fn answer_in_mode(model: &dyn Model, reference: &Reference, catalogue:
     }
     // A checked question back can still come from a model that overlooked the supplied role, duration
     // or selected group. Only the matched request gets the Accounts control. Errors and refusals pass through.
-    let reply = if reply.body.get("clarify").is_some() && explicit_invite(question) {
-        advised(reference, &question.node, "node.user.invite")
-    } else {
-        as_advice(reference, reply)
-    };
-    let kept = kept.map(|_| history_turn(&reply));
+    if reply.body.get("clarify").is_some() && explicit_invite(question) {
+        let reply = advised(reference, &question.node, "node.user.invite");
+        let kept = kept.map(|_| history_turn(&reply));
+        return (reply, kept);
+    }
+    let reply = as_advice(reference, reply);
+    // The typed reply keeps the change it named, in its own shape for the next question.
+    let kept = if settings.typed_reply().is_some() { kept } else { kept.map(|_| history_turn(&reply)) };
     (reply, kept)
 }
 
@@ -2275,6 +2320,11 @@ fn citation_of(fact: &Fact) -> Value {
     citation
 }
 
+/// The box's own answer to a request for a change that `fact` shows already made.
+fn nothing_to_change(fact: &Fact) -> String {
+    format!("Nothing to change: {}, as last read on this node.", fact.value)
+}
+
 /// The fact that shows the change `action` would make already made on `node`: the forge turned on while it
 /// is on and running, or off while it is off and not running. Turning on a forge that is on but not running
 /// still starts it, so that stays a change to make.
@@ -2428,7 +2478,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let settled = proposal.as_ref().and_then(|proposed| already_in_place(question, &proposed.action, &proposed.node));
     if let Some(fact) = settled {
         proposal = None;
-        answer = format!("Nothing to change: {}, as last read on this node.", fact.value);
+        answer = nothing_to_change(fact);
         let citation = citation_of(fact);
         if !citations.contains(&citation) {
             citations.push(citation);
@@ -2748,14 +2798,27 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
     (reply, kept)
 }
 
-/// `answer`, with the text the model wrote (empty when it was not asked or did not answer): the second pass
-/// (check.rs) reads there which change an incomplete proposal was for.
-async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>, String) {
+/// The box's question when the words name nothing but "it" and nothing says what that is.
+fn asks_what_it_is(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<Reply> {
     // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
     // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
     // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
-    if matches!(question.page.as_str(), "dashboard" | "nodes") && history.is_empty() && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words) {
-        let reply = checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#);
+    let bare = matches!(question.page.as_str(), "dashboard" | "nodes") && history.is_empty() && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words);
+    bare.then(|| checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#))
+}
+
+/// The box's reply when the model did not answer.
+fn model_error(err: ModelError) -> Reply {
+    match err {
+        ModelError::Busy => retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S),
+        ModelError::Down => error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]),
+    }
+}
+
+/// `answer`, with the text the model wrote (empty when it was not asked or did not answer): the second pass
+/// (check.rs) reads there which change an incomplete proposal was for.
+async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>, String) {
+    if let Some(reply) = asks_what_it_is(reference, catalogue, question, history) {
         let kept = Some(history_turn(&reply));
         return (reply, kept, String::new());
     }
@@ -2765,8 +2828,7 @@ async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &A
             let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
             (reply, kept, raw)
         }
-        Err(ModelError::Busy) => (retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S), None, String::new()),
-        Err(ModelError::Down) => (error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]), None, String::new()),
+        Err(err) => (model_error(err), None, String::new()),
     }
 }
 

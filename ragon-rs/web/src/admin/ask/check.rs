@@ -41,21 +41,30 @@ pub struct Settings {
     pub budget: Duration,
     /// Whether a proposal becomes a review card (`ask::ACTING_ENV`), so that its inputs matter.
     pub acting: bool,
+    /// `[features] ask_typed_reply` (default off): in advisor mode the reply is typed and checked by `typed`
+    /// instead of this pass, and its second attempt may take this long.
+    pub typed: Option<Duration>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { enabled: true, model_check: true, budget: CHECK_BUDGET, acting: true }
+        Settings { enabled: true, model_check: true, budget: CHECK_BUDGET, acting: true, typed: None }
     }
 }
 
 impl Settings {
-    /// The switches of `[ask]` in the configuration's text; what it does not say keeps its default, and
+    /// The budget of the typed reply where this question gets one: the switch is on and Ask is an advisor.
+    pub fn typed_reply(&self) -> Option<Duration> {
+        self.typed.filter(|_| !self.acting)
+    }
+
+    /// The switches of `[ask]` and `[features]` in the configuration's text; what it does not say keeps its default, and
     /// an unreadable file is the defaults.
     pub fn parse(text: &str) -> Settings {
         let table = toml::from_str::<toml::Table>(text).ok();
         let flag = |name: &str, default: bool| table.as_ref().and_then(|table| table.get("ask")?.get(name)?.as_bool()).unwrap_or(default);
-        Settings { enabled: flag("self_check", true), model_check: flag("self_check_model", true), ..Settings::default() }
+        let typed = table.as_ref().and_then(|table| table.get("features")?.get("ask_typed_reply")?.as_bool()) == Some(true);
+        Settings { enabled: flag("self_check", true), model_check: flag("self_check_model", true), typed: typed.then_some(typed::RETRY_BUDGET), ..Settings::default() }
     }
 
     /// The switches of the user's configuration file (`Config::user_config`); the defaults without one.
@@ -1034,23 +1043,32 @@ fn spoken(id: &str) -> String {
     id.chars().flat_map(|c| if c.is_uppercase() { vec![' ', c.to_ascii_lowercase()] } else { vec![c] }).collect()
 }
 
+/// Bare words of confirmation with no review open, which the model met by asking for more.
+fn confirms_nothing(question: &Question, reply: &Reply) -> bool {
+    question.pending.is_none() && confirms_by_words(&question.words) && (reply.body.get("clarify").is_some() || lacks_an_input(reply))
+}
+
+fn nothing_to_confirm(reference: &Reference, catalogue: &AdminCatalogue, question: &Question) -> (Reply, Option<String>) {
+    let reply = checked(
+        reference,
+        catalogue,
+        question,
+        r#"{"answer":"There is no review to confirm. Ask can show you where to make the change.","refuse":true}"#,
+    );
+    let kept = Some(history_turn(&reply));
+    (reply, kept)
+}
+
 /// Answers one question that passed `screen` with `ask::answer`, then makes the second pass on the reply.
 /// What the history keeps is that of the reply shown, never the attempt the pass set aside.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: Settings) -> (Reply, Option<String>) {
+    if let Some(budget) = settings.typed_reply() {
+        let (reply, kept) = typed::answer(model, reference, catalogue, question, history, budget).await;
+        return if confirms_nothing(question, &reply) { nothing_to_confirm(reference, catalogue, question) } else { (reply, kept) };
+    }
     let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
-    if !settings.acting
-        && question.pending.is_none()
-        && confirms_by_words(&question.words)
-        && (first.body.get("clarify").is_some() || lacks_an_input(&first))
-    {
-        let reply = checked(
-            reference,
-            catalogue,
-            question,
-            r#"{"answer":"There is no review to confirm. Ask can show you where to make the change.","refuse":true}"#,
-        );
-        let kept = Some(history_turn(&reply));
-        return (reply, kept);
+    if !settings.acting && confirms_nothing(question, &first) {
+        return nothing_to_confirm(reference, catalogue, question);
     }
     if !settings.enabled || exempt(&first) {
         return (first, kept);
