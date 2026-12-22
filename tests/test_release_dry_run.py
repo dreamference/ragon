@@ -422,7 +422,7 @@ def test_a_scheduled_run_is_skipped_when_main_has_not_moved() -> None:
 
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
     report = workflow("release-dry-run.yml")["jobs"]["report"]
-    assert report["needs"] == ["gate", "build", "suites", "e2e-remote"]
+    assert report["needs"] == ["gate", "build", "suites", "e2e-remote", "codex-tests"]
     assert report["if"].startswith("${{ !cancelled()")
     assert report["env"]["TITLE"] == "Release dry run failing"
     run = str(report["steps"][0]["run"])
@@ -432,6 +432,20 @@ def test_the_report_opens_updates_and_closes_one_issue() -> None:
     assert 'gh issue edit "$number"' in run
     assert 'gh issue close "$number"' in run
     assert '"$GITHUB_REF" == "refs/heads/main"' in run
+
+
+def test_a_failing_codex_test_fails_the_dry_run() -> None:
+    dry = workflow("release-dry-run.yml")
+    job = dry["jobs"]["codex-tests"]
+    assert job["needs"] == "gate" and job["runs-on"] == "ubuntu-24.04-arm"
+    test = job["steps"][-1]
+    # The whole suite: no filter narrows it, and nothing swallows its exit code.
+    assert re.fullmatch(
+        r"ragon-admin codex test --jobs 4 --test-threads 4 --memory-max \d+G", test["run"]
+    )
+    for part in (job, *job["steps"]):
+        assert "continue-on-error" not in part
+    assert "needs.codex-tests.result == 'success'" in dry["jobs"]["report"]["env"]["PASSED"]
 
 
 def test_electron_is_fetched_once_before_any_desktop_test() -> None:
