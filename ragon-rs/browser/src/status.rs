@@ -15,6 +15,7 @@ use crate::attach::{
 use crate::choice::{attach_reason, fallback_notice};
 use crate::policy::{BrowserSetting, MutationPolicy};
 use serde_json::{Value, json};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 /// The first Chromium version with the consented remote-debugging attach (spec U18).
@@ -156,8 +157,15 @@ pub struct Inputs {
     pub screen: bool,
     /// Where the clean browser's executable is, when there is one.
     pub clean_executable: Option<PathBuf>,
-    /// The result of `--test-attach`, when it was asked for: the product, or the reason.
-    pub attach_test: Option<Result<String, String>>,
+    /// The result of `--test-attach`, when it was asked for.
+    pub attach_test: Option<Result<AttachProbe, String>>,
+}
+
+/// The matched profile family and the product reported by its live endpoint.
+#[derive(Clone, Debug)]
+pub struct AttachProbe {
+    pub browser: String,
+    pub product: String,
 }
 
 /// One browser found on this machine.
@@ -200,7 +208,7 @@ pub struct Report {
     /// The page that switches the consent on, for the browser found.
     pub inspect_page: Option<String>,
     pub clean_executable: Option<PathBuf>,
-    pub attach_test: Option<Result<String, String>>,
+    pub attach_test: Option<Result<AttachProbe, String>>,
 }
 
 fn family(name: &str) -> Option<&'static Family> {
@@ -385,31 +393,28 @@ pub fn build(inputs: &Inputs) -> Report {
     };
     let usable = attachable(true).or_else(|| attachable(false));
     // The browser the person most likely means: the first found, to name its inspect page.
-    let hint = usable.or_else(|| browsers.first());
+    let attached = inputs.attach_test.as_ref().and_then(|result| result.as_ref().ok());
+    let hint = attached
+        .and_then(|probe| browsers.iter().find(|browser| browser.name == probe.browser))
+        .or(usable)
+        .or_else(|| browsers.first());
 
-    let mut selection = if inputs.airgapped {
+    let selection = if inputs.airgapped {
         clean_selection("airgapped", true)
     } else if setting == BrowserSetting::Clean {
         clean_selection("browser = \"clean\" in policy.toml", false)
     } else if mode == "node" {
         clean_selection("session on a node", true)
+    } else if let Some(probe) = attached {
+        own_selection(&probe.browser)
     } else if let Some(browser) = usable {
-        Selection {
-            kind: "own",
-            browser: Some(browser.name.clone()),
-            reason: None,
-            notice: None,
+        match &inputs.attach_test {
+            Some(Err(reason)) => clean_selection(reason, true),
+            _ => own_selection(&browser.name),
         }
     } else {
         clean_selection(&no_browser_reason(inputs, &browsers), true)
     };
-    // An explicit test overrides the file-based guess in both directions.
-    if let Some(test) = &inputs.attach_test
-        && selection.kind == "own"
-        && let Err(reason) = test
-    {
-        selection = clean_selection(reason, true);
-    }
     Report {
         os: inputs.os,
         mode,
@@ -421,6 +426,15 @@ pub fn build(inputs: &Inputs) -> Report {
         inspect_page: hint.map(|browser| browser.inspect_page.clone()),
         clean_executable: inputs.clean_executable.clone(),
         attach_test: inputs.attach_test.clone(),
+    }
+}
+
+fn own_selection(browser: &str) -> Selection {
+    Selection {
+        kind: "own",
+        browser: Some(browser.to_owned()),
+        reason: None,
+        notice: None,
     }
 }
 
@@ -466,7 +480,7 @@ impl Report {
             .collect();
         let attach_test = match &self.attach_test {
             None => Value::Null,
-            Some(Ok(product)) => json!({ "attached": true, "product": product }),
+            Some(Ok(probe)) => json!({ "attached": true, "product": probe.product }),
             Some(Err(reason)) => json!({ "attached": false, "reason": reason }),
         };
         json!({
@@ -574,7 +588,7 @@ impl Report {
         }
         match &self.attach_test {
             None => {}
-            Some(Ok(product)) => out.push_str(&format!("attach test: attached to {product}\n")),
+            Some(Ok(probe)) => out.push_str(&format!("attach test: attached to {}\n", probe.product)),
             Some(Err(reason)) => out.push_str(&format!("attach test: not attached ({reason})\n")),
         }
         out
@@ -594,18 +608,7 @@ pub fn live_inputs(test_attach: bool) -> std::io::Result<Inputs> {
     let node = is_node(&home);
     let mut application_dirs = vec![PathBuf::from("/Applications")];
     application_dirs.push(home.join("Applications"));
-    let attach_test = test_attach.then(|| {
-        if node || !screen {
-            return Err("session on a node".to_owned());
-        }
-        let mut options = AttachOptions::for_home(&home);
-        options.interactive = true;
-        match crate::attach::attach(&options) {
-            Ok(attached) => Ok(attached.product),
-            Err(error) => Err(attach_reason(&error)),
-        }
-    });
-    Ok(Inputs {
+    let mut inputs = Inputs {
         os: Os::current(),
         home,
         system_root: PathBuf::from("/"),
@@ -616,8 +619,38 @@ pub fn live_inputs(test_attach: bool) -> std::io::Result<Inputs> {
         node,
         screen,
         clean_executable: crate::read_tools::resolve_clean_browser_executable(&codex_home).ok(),
-        attach_test,
-    })
+        attach_test: None,
+    };
+    if test_attach {
+        let mut options = AttachOptions::for_home(&inputs.home);
+        options.interactive |= std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        inputs.attach_test = Some(probe_attach(&inputs, &options, |options| {
+            crate::attach::attach(options)
+                .map(|attached| AttachProbe { browser: attached.browser, product: attached.product })
+                .map_err(|error| attach_reason(&error))
+        }));
+    }
+    Ok(inputs)
+}
+
+fn probe_attach(
+    inputs: &Inputs,
+    options: &AttachOptions,
+    attach: impl FnOnce(&AttachOptions) -> Result<AttachProbe, String>,
+) -> Result<AttachProbe, String> {
+    if inputs.airgapped {
+        return Err("airgapped".to_owned());
+    }
+    if inputs.user_setting == BrowserSetting::Clean || inputs.managed_setting == BrowserSetting::Clean {
+        return Err("browser = \"clean\" in policy.toml".to_owned());
+    }
+    if inputs.node || !inputs.screen {
+        return Err("session on a node".to_owned());
+    }
+    if !options.interactive {
+        return Err("the invocation is unattended".to_owned());
+    }
+    attach(options)
 }
 
 /// A machine with `~/.config/dreamference/node-id` is a node: it has no user browser (D3).
@@ -1033,11 +1066,65 @@ mod tests {
         assert_eq!(report.selection.kind, "clean");
         assert!(report.selection.notice.as_deref().unwrap().contains("prompt was declined"));
         assert_eq!(report.to_json()["attach_test"]["attached"], false);
-        inputs.attach_test = Some(Ok("Chrome/146.0.1.1".to_owned()));
+        inputs.attach_test = Some(Ok(AttachProbe {
+            browser: "Google Chrome".to_owned(),
+            product: "Chrome/146.0.1.1".to_owned(),
+        }));
         let report = build(&inputs);
         assert_eq!(report.selection.kind, "own");
         assert_eq!(report.to_json()["attach_test"]["product"], "Chrome/146.0.1.1");
         assert!(report.to_text().contains("attach test: attached to Chrome/146.0.1.1"));
+    }
+
+    #[test]
+    fn live_attach_checks_isolation_policy_and_attendance_before_connecting() {
+        let fixture = Fixture::new();
+        let inputs = fixture.inputs(Os::Linux);
+        let clean = BrowserSetting::Clean;
+        let cases = [
+            (Inputs { airgapped: true, ..inputs.clone() }, true, false),
+            (Inputs { user_setting: clean, ..inputs.clone() }, true, false),
+            (Inputs { managed_setting: clean, ..inputs.clone() }, true, false),
+            (inputs.clone(), false, false),
+            (inputs, true, true),
+        ];
+        for (inputs, interactive, allowed) in cases {
+            let options = AttachOptions {
+                interactive,
+                ..AttachOptions::for_home(&inputs.home)
+            };
+            let mut calls = 0;
+            let result = probe_attach(&inputs, &options, |_| {
+                calls += 1;
+                Ok(AttachProbe {
+                    browser: "Google Chrome".to_owned(),
+                    product: "Chrome/146.0.1.1".to_owned(),
+                })
+            });
+            assert_eq!(calls, usize::from(allowed));
+            assert_eq!(result.is_ok(), allowed);
+        }
+    }
+
+    #[test]
+    fn a_successful_confined_attach_selects_the_matched_profile() {
+        let fixture = Fixture::new();
+        fixture.profile(
+            ".var/app/org.chromium.Chromium/config/chromium",
+            Some(true),
+            Some(PORT_FILE),
+            Some("150.0.1.1"),
+        );
+        let mut inputs = fixture.inputs(Os::Linux);
+        inputs.attach_test = Some(Ok(AttachProbe {
+            browser: "Chromium (flatpak)".to_owned(),
+            product: "Chrome/150.0.1.1".to_owned(),
+        }));
+        let report = build(&inputs);
+        assert_eq!(report.selection.kind, "own");
+        assert_eq!(report.selection.browser.as_deref(), Some("Chromium (flatpak)"));
+        assert_eq!(report.selection.reason, None);
+        assert_eq!(report.to_json()["attach_test"]["attached"], true);
     }
 
     #[test]
