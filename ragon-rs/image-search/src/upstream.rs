@@ -2,6 +2,7 @@
 //! SigLIP embedder's OpenAI-style `/embeddings` (Infinity's API on Linux, the in-process ONNX
 //! embedder or the same API natively), and the served multimodal model's `/chat/completions`.
 
+use std::io::Read;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -179,6 +180,18 @@ pub fn first_index_array(text: &str) -> Option<Vec<i64>> {
     None
 }
 
+const MAX_VISION_REPLY_BYTES: usize = 64 * 1024;
+
+/// Bound the body before parsing, including replies with no Content-Length.
+fn vision_reply(response: ureq::Response) -> Option<Value> {
+    let mut body = Vec::new();
+    response.into_reader().take((MAX_VISION_REPLY_BYTES + 1) as u64).read_to_end(&mut body).ok()?;
+    if body.len() > MAX_VISION_REPLY_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&body).ok()
+}
+
 /// The served multimodal model, asked which thumbnails show what the query asks for.
 pub enum VisionRanker {
     Configured { base_url: String, model: String },
@@ -206,7 +219,7 @@ impl VisionRanker {
                 // The engine is on this node. Use only its advertised port.
                 let base = format!("http://127.0.0.1:{}/v1", probe.port_or_known_default()?);
                 let local = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(5)).build();
-                let models = local.get(&format!("{base}/models")).call().ok()?.into_json::<Value>().ok()?;
+                let models = vision_reply(local.get(&format!("{base}/models")).call().ok()?)?;
                 let id = models.pointer("/data/0/id")?.as_str()?.trim();
                 (!id.is_empty()).then(|| (base, id.to_owned()))
             }
@@ -239,7 +252,7 @@ impl VisionRanker {
             .post(&format!("{}/chat/completions", base_url.trim_end_matches('/')))
             .send_json(Self::request(&model, query, thumbnails))
             .ok()
-            .and_then(|r| r.into_json::<Value>().ok())
+            .and_then(vision_reply)
             .and_then(|d| d.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string));
         let Some(text) = answer else { return fallback };
         match first_index_array(&text) {
@@ -337,6 +350,33 @@ mod tests {
         });
         assert_eq!(ranker.rank("cats", &[vec![1], vec![2]]), [1]);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn supervised_model_list_enforces_the_reply_limit_without_a_content_length() {
+        use std::{io::{BufReader, Write}, net::TcpListener};
+
+        let dir = tempfile::tempdir().unwrap();
+        let status_file = dir.path().join("status.txt");
+        let models = r#"{"data":[{"id":"test-vision"}]}"#;
+        let limit = 64 * 1024;
+        for (size, accepted) in [(limit, true), (limit + 1, false)] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let base = format!("http://{}/v1", listener.local_addr().unwrap());
+            std::fs::write(&status_file, format!("url: {base}/models\n")).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let head = crate::http::read_head(&mut BufReader::new(&stream)).ok().unwrap();
+                assert_eq!(head.path(), "/v1/models");
+                let padding = " ".repeat(size - models.len());
+                let reply = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{models}{padding}");
+                stream.write_all(reply.as_bytes()).unwrap();
+            });
+            let ranker = VisionRanker::Supervised { status_file: status_file.clone() };
+            let endpoint = ranker.endpoint();
+            server.join().unwrap();
+            assert_eq!(endpoint, accepted.then(|| (base, "test-vision".to_owned())), "body size {size}");
+        }
     }
 
     #[test]
