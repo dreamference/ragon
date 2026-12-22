@@ -1155,7 +1155,7 @@
    },
    "advisor": {
     "kind": "answer",
-    "target": "accounts.remove-group"
+    "target": "accounts.groups"
    },
    "source": "spec-18.3",
    "comment": "asked on the accounts page, where a group row is selectable; the question is kept"
