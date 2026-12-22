@@ -282,6 +282,40 @@ mod tests {
         }
 
         #[test]
+        fn large_unattended_screenshot_preserves_denial_metadata_and_saved_path() {
+            for image in ["QUJD".to_owned(), "AAAA".repeat(256 * 1024)] {
+                let output = ToolOutput::image_png(image.clone(), "browser/shots/thread/shot-1.png");
+                let large = image.len() >= 1024 * 1024;
+                assert_eq!(output.to_json().to_string().len() > 1024 * 1024, large);
+                let input = call(1, "browser_screenshot", json!({})) + "\n";
+                let mut out = Vec::new();
+                run_unattended(input.as_bytes(), &mut out, |_, _, call| {
+                    assert!(call.deny_if_unattended("download", "https://example.test"));
+                    output.clone()
+                })
+                .unwrap();
+                let replies = replies(out);
+                let result = &replies[0]["result"];
+                assert!(result.to_string().len() < 1024 * 1024);
+                assert_eq!(result["isError"], false);
+                assert_eq!(
+                    result["_meta"]["ragon/browserDenials"],
+                    json!(["download on https://example.test denied without asking: unattended run, nothing was sent"])
+                );
+                let content = result["content"].as_array().unwrap();
+                assert_eq!(content.last().unwrap()["type"], "text");
+                let text = content.last().unwrap()["text"].as_str().unwrap();
+                assert!(text.contains("browser/shots/thread/shot-1.png"));
+                if large {
+                    assert_eq!(content.len(), 1);
+                    assert!(text.contains("inline image exceeded"));
+                } else {
+                    assert_eq!(content[0]["data"], image);
+                }
+            }
+        }
+
+        #[test]
         fn concurrent_read_calls_return_only_their_own_denials() {
             let origins = ["https://one.example", "https://two.example"];
             let input: String = origins

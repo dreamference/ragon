@@ -426,7 +426,13 @@ where
     }
     let final_text = end.final_message.trim().to_owned();
     // BR-2: what the read-only browser refused is part of the report, and worth a look.
-    let report = ctx.browser_report.take().unwrap_or_default();
+    let mut report = ctx.browser_report.take();
+    if let Some(report) = &mut report {
+        if client.skipped_frame() {
+            report.mark_incomplete();
+        }
+    }
+    let report = report.unwrap_or_default();
     if !report.is_complete() && end.state == RunState::Done {
         end.state = RunState::Failed;
         end.error = Some(crate::browser_report::INCOMPLETE.into());

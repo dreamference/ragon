@@ -17,6 +17,10 @@ pub(crate) struct BrowserReport {
 }
 
 impl BrowserReport {
+    pub(crate) fn mark_incomplete(&mut self) {
+        self.incomplete = true;
+    }
+
     pub(crate) fn observe(
         &mut self,
         method: &str,

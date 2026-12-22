@@ -19,6 +19,10 @@ const PROTOCOL_VERSION: &str = "2025-03-26";
 const SCOPE_REQUIRED: &str = "browser tools require a live Codex turn";
 const TOO_MANY_CALLS: &str = "too many concurrent browser calls";
 const MAX_IN_FLIGHT_CALLS: usize = 16;
+// Codex drops MCP result metadata above 1 MiB. Leave room for any fields
+// added when Codex decodes and reserializes the result.
+const UNATTENDED_SCREENSHOT_RESULT_BYTES: usize = 1024 * 1024 - 1024;
+const SCREENSHOT_OMITTED: &str = "The screenshot was saved. Its inline image exceeded the unattended result limit.";
 
 /// Output of one dispatched browser tool call.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -75,6 +79,35 @@ impl ToolOutput {
             "content": content,
         })
     }
+}
+
+fn unattended_screenshot_result(
+    mut output: ToolOutput,
+    denials: &crate::unattended::Denials,
+) -> Value {
+    // Drop an image that cannot fit on its own before building the JSON value.
+    if output.image_png.as_ref().is_some_and(|image| image.len() > UNATTENDED_SCREENSHOT_RESULT_BYTES) {
+        output.image_png = None;
+        output.text.push_str("\n\n");
+        output.text.push_str(SCREENSHOT_OMITTED);
+    }
+    let mut result = denials.finish(output.to_json());
+    if result.to_string().len() <= UNATTENDED_SCREENSHOT_RESULT_BYTES {
+        return result;
+    }
+
+    if output.image_png.take().is_some() {
+        output.text.push_str("\n\n");
+        output.text.push_str(SCREENSHOT_OMITTED);
+        result["content"] = output.to_json()["content"].take();
+    }
+    if result.to_string().len() > UNATTENDED_SCREENSHOT_RESULT_BYTES {
+        result["content"] = json!([{
+            "type": "text",
+            "text": "Screenshot result details exceeded the unattended result limit.",
+        }]);
+    }
+    result
 }
 
 struct SharedWriter<W> {
@@ -589,8 +622,12 @@ where
                         elicitor: call_elicitor.as_ref().unwrap_or(elicitor_ref),
                         remote: None,
                     };
-                    let output = dispatch_ref(&name, &arguments, &call).to_json();
-                    let result = match denials { Some(log) => log.finish(output), None => output };
+                    let output = dispatch_ref(&name, &arguments, &call);
+                    let result = match denials {
+                        Some(log) if name == "browser_screenshot" => unattended_screenshot_result(output, &log),
+                        Some(log) => log.finish(output.to_json()),
+                        None => output.to_json(),
+                    };
                     let _ = writer_ref.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,

@@ -872,6 +872,73 @@ fn a_browser_call_without_its_audit_result_flags_the_report() {
     }
 }
 
+#[cfg(unix)]
+fn run_with_child_frames(
+    browser_on: bool,
+    frames: &[u8],
+) -> ragon_automations::RunRecord {
+    use ragon_automations_runner::appserver::ChildTransport;
+
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "Check the build.", RunMode::Local);
+    set_bridge_browser(&fx, browser_on);
+    let events = fx.project.join("events.jsonl");
+    std::fs::write(&events, frames).unwrap();
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: None,
+        limits: Limits::new(None, None),
+        deadline_override: Some(Duration::from_secs(10)),
+    };
+    let script = r#"
+        read -r line && echo '{"id":1,"result":{}}'
+        read -r line  # initialized
+        read -r line && echo '{"id":2,"result":null}'
+        read -r line && echo '{"id":3,"result":{"config":{"sandbox_mode":"workspace-write"}}}'
+        read -r line && echo '{"id":4,"result":{"thread":{"id":"thr1"}}}'
+        read -r line && echo '{"id":5,"result":{"turn":{"id":"turn1"}}}'
+        cat "$1"
+        echo '{"method":"item/completed","params":{"threadId":"thr1","item":{"type":"agentMessage","text":"Finished"}}}'
+        echo '{"method":"turn/completed","params":{"threadId":"thr1","turn":{"id":"turn1","status":"completed"}}}'
+    "#;
+    run(&input, &FakeHost { airgapped: false }, |cwd, _, unattended_browser| {
+        assert_eq!(unattended_browser, browser_on);
+        let argv = ["sh".into(), "-ec".into(), script.into(), "app-server-stub".into(), events.clone().into_os_string()];
+        ChildTransport::spawn(&argv, &[], cwd).map(Client::new).map_err(|e| e.to_string())
+    })
+}
+
+#[test]
+#[cfg(unix)]
+fn child_transport_accepts_a_full_command_result_with_json_escaping() {
+    let command = json!({"method":"item/completed","params":{"threadId":"thr1","turnId":"turn1",
+        "item":{"type":"commandExecution","id":"cmd1","aggregatedOutput":"\0".repeat(1024 * 1024)}}});
+    let frames = format!("{command}\n");
+    for browser_on in [false, true] {
+        let rec = run_with_child_frames(browser_on, frames.as_bytes());
+        assert_eq!(rec.state, RunState::Done, "{rec:?}");
+        assert_eq!(rec.final_message.as_deref(), Some("Finished"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn child_transport_skips_bad_frames_and_flags_only_the_enabled_browser_report() {
+    for frames in [b"not json\n".to_vec(), [vec![b' '; 9 * 1024 * 1024], b"{}\n".to_vec()].concat()] {
+        let off = run_with_child_frames(false, &frames);
+        assert_eq!(off.state, RunState::Done, "{off:?}");
+        assert_eq!(off.final_message.as_deref(), Some("Finished"));
+        let on = run_with_child_frames(true, &frames);
+        assert_eq!(on.state, RunState::Failed, "{on:?}");
+        assert_eq!(on.error.as_deref(), Some("the browser denial report is incomplete"));
+        assert!(on.final_message.unwrap().starts_with("Finished"));
+    }
+}
+
 #[test]
 fn reporting_never_consumes_an_unowned_replacement() {
     let fx = fixture();
