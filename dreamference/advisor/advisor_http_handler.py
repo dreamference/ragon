@@ -30,7 +30,7 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
-        """`/v1/models`: the model, ready while the peer's link port accepts."""
+        """`/v1/models`: the model, ready while the peer's stage replies."""
         if self.path != MODELS_PATH:
             self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return

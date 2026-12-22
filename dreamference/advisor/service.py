@@ -10,7 +10,7 @@ from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, 
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.state import AdvisorState
-from dreamference.advisor.store import ModelStore
+from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.system import TEXT_TARGET
 
 OFF_HINT = "ragon-admin advisor text-only off"
@@ -34,7 +34,7 @@ class AdvisorService:
         self.store = ModelStore(env.root, env.manifest_sha256)
 
     def setup(self, half: int, peer: str, keep_desktop: bool = False) -> int:
-        """Measures the link, fetches this half, switches to text-only, loads the engine.
+        """Measures the link, fetches the model, switches to text-only, loads the engine.
 
         Returns:
             int: 0 once this box's half listens; 1 when a step failed, with the boot target, the
@@ -53,11 +53,17 @@ class AdvisorService:
             return 1
         link = f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s"
         try:
-            fetched = self.store.fetch(self.env.source, half)
+            fetched = self.store.fetch(self.env.source, half, self.say)
         except ModelHashError as error:
             self.say(f"❌ Model download refused: {error}. Nothing was kept.")
             return 1
+        except STEP_ERRORS as error:
+            self.say(f"❌ The model could not be fetched: {error}. Nothing was switched.")
+            return 1
         with LinkAuthorization.lock(self.env.root):
+            if not self.store.intact():  # a purge takes the same lock, so none can follow this
+                self.say(f"❌ Advisor setup failed: {CHANGED}. Nothing was switched.")
+                return 1
             return self._start(half, peer, keep_desktop, link, len(fetched))
 
     def _start(self, half: int, peer: str, keep_desktop: bool, link: str, fetched: int) -> int:
@@ -160,13 +166,14 @@ class AdvisorService:
 
     def text_only(self, on: bool) -> int:
         """Switches the box to text-only (`on`) or back; records what it changed."""
-        state = AdvisorState.read(self.env.root)
-        self._text_only(state, on=on)
-        state.write(self.env.root)
+        with LinkAuthorization.lock(self.env.root):  # a setup or remove writes the same record
+            state = AdvisorState.read(self.env.root)
+            self._text_only(state, on=on)
+            state.write(self.env.root)
         return 0
 
     def status(self) -> int:
-        """Prints the state. 0 healthy, 1 set up but not answering, 3 not set up."""
+        """Prints the state. 0 healthy, 1 not answering or no model, 3 not set up."""
         state = AdvisorState.read(self.env.root)
         if not state.installed:
             missing = self.env.engine.unavailable()
@@ -178,20 +185,18 @@ class AdvisorService:
             if self.store.present():
                 self.say("model: present (kept from an earlier setup)")
             return 3
-        healthy = self.env.engine.healthy()
+        healthy, present = self.env.engine.healthy(), self.store.present()
         try:
             text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
         except (OSError, subprocess.SubprocessError):
             text_only = None  # status must not need systemctl
         self.say(f"Advisor (Preview): half {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
-        self.say(
-            f"model: {'present' if self.store.present() else 'missing'} ({self.store.size_bytes()} bytes)"
-        )
+        self.say(f"model: {'present' if present else 'missing'} ({self.store.size_bytes()} bytes)")
         self.say(
             f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
         )
-        return 0 if healthy else 1
+        return 0 if healthy and present else 1
 
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
