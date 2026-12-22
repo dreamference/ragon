@@ -139,6 +139,26 @@ describe("the look", () => {
     expect(rules).toMatch(/\.work:has\(> \.page\) > \.thread-pane > :not\(\.bar\):not\(\.toasts\) \{ display: none; \}/);
     expect(rules).toMatch(/\.thread-pane > \.bar \{[^}]*grid-row: 1;/);
   });
+  it("draws a switch as a light track that turns blue, and one ring round the chosen theme and pet (tracker #967)", () => {
+    expect(rules).toMatch(/input\[type="checkbox"\]\.switch \{[^}]*background: color-mix\(in srgb, var\(--text\) 10%, transparent\);/);
+    expect(rules).toMatch(/input\[type="checkbox"\]\.switch:checked \{ background: #3a83f7; \}/);
+    expect(rules).toMatch(/\.segmented \.mode-thumbnail\.selected \{ box-shadow: 0 0 0 2px #3a83f7; \}/);
+    expect(rules).toMatch(/\.pet-look:has\(input:checked\) \{[^}]*box-shadow: 0 0 0 2px #3a83f7;/);
+  });
+  it("sizes the Settings heading, search pill and one-line rows, and scrolls the list in a low window (tracker #967)", () => {
+    expect(rules).toMatch(/\.settings-page h3:first-child \{[^}]*font-size: 28px;/);
+    expect(rules).toMatch(/\.settings-sidebar h2 \{[^}]*font-size: 18px;/);
+    expect(rules).toMatch(/\.settings-search input \{[^}]*height: 36px;[^}]*border-radius: 18px;/);
+    expect(rules).toMatch(/\.settings-view \.settings-nav \{[^}]*overflow-y: auto;/);
+    expect(rules).toMatch(/\.settings-view \.settings-nav button \{[^}]*height: 30px;[^}]*white-space: nowrap;/);
+    expect(rules).toMatch(/\.setting-card \{ margin: 0 0 16px;/);
+    expect(rules).toMatch(/\.profile-avatar \{[^}]*width: 112px; height: 112px;/);
+  });
+  it("shows a sidebar header's tools on hover, focus or while on, and always on a touch screen (tracker #967)", () => {
+    expect(rules).toMatch(/\.section-head \.icon \{[^}]*width: 24px; height: 24px;[^}]*opacity: 0; \}/);
+    expect(rules).toContain('.section-head:is(:hover, :focus-within) .icon, .section-head .icon[aria-pressed="true"] { opacity: 1; }');
+    expect(rules).toMatch(/@media \(hover: none\) \{ \.section-head \.icon \{ opacity: 1; \} \}/);
+  });
   it("sizes the answers' files dialog only: the header's Files button shares its class", () => {
     expect(rules).toMatch(/\.dialog\.ask-files \{[^}]*width: min\(640px/);
     expect(rules).not.toMatch(/(^|[}\n,])\s*\.ask-files\s*[{,]/);

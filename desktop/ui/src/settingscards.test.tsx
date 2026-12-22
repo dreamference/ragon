@@ -1,0 +1,139 @@
+// @vitest-environment happy-dom
+// Settings' pages as a person sees them (tracker #967): every group a card, every on/off a switch row,
+// the navigation with its icons, the profile's head and the pet's picture cards.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as bridge from "./bridge";
+import { DEFAULT_PREFS, type Prefs } from "./prefs";
+import { SettingsDialog, type SettingsPage, type SettingsProps } from "./SettingsDialog";
+
+vi.mock("./bridge", async (original) => ({
+  ...(await original<typeof import("./bridge")>()),
+  git: { available: () => true },
+  preview: { available: () => true, clear: vi.fn() },
+  recall: { available: () => true },
+  memoryFiles: { available: () => true, list: vi.fn(async () => [{ name: "memory_summary.md", about: "the summary", text: "- Prefers tabs.", cut: false }]), save: vi.fn() },
+  nodes: { list: vi.fn(async () => ({ thisMachine: "client", nodes: [], rememberedAway: null, hint: null })), use: vi.fn() },
+  statusText: vi.fn(async () => "Signal: not set up"),
+  remoteAwakeAvailable: vi.fn(async () => false),
+  readPersonal: vi.fn(async () => null),
+  insights: vi.fn(async () => ({ sessions: 3, days: 2, lifetimeTokens: 48210, peakDay: null, currentStreak: 1, longestStreak: 2, longestSession: null })),
+  chooseImage: vi.fn(async () => "/home/you/cat.png"),
+}));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+async function show(page: SettingsPage, extra: Partial<SettingsProps> = {}) {
+  const props: SettingsProps = {
+    page, setPage: vi.fn(), prefs: DEFAULT_PREFS, onChange: vi.fn(), onClose: vi.fn(),
+    worktrees: { root: null, autoCleanup: true, keep: 15, acrossRepos: false } as SettingsProps["worktrees"], onWorktree: vi.fn(),
+    listArchived: async () => [], unarchive: async () => {}, notice: vi.fn(),
+    readConfig: vi.fn(async () => ({ features: { memories: true } })), writeConfig: vi.fn(async () => {}),
+    memoryStatus: async () => ({ v2ConsolidatedThreads: 7, v2Ready: true }), resetMemories: async () => {},
+    ...extra,
+  };
+  await act(async () => root.render(<SettingsDialog {...props} />));
+  return props;
+}
+
+const main = () => host.querySelector("main.settings-page")!;
+const box = (name: string) => main().querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${name}"]`);
+
+describe("every Settings group is the one card", () => {
+  for (const page of ["appearance", "personalization", "notifications", "connections", "documents", "browser", "suggestions", "agents", "pets"] as const) {
+    it(`${page}: no bare fieldset, and every checkbox is a switch in a row`, async () => {
+      await show(page);
+      const groups = [...main().querySelectorAll("fieldset")];
+      expect(groups.length).toBeGreaterThan(0);
+      for (const group of groups) expect(group.classList.contains("setting-card"), group.outerHTML.slice(0, 120)).toBe(true);
+      for (const input of main().querySelectorAll('input[type="checkbox"]')) {
+        expect(input.classList.contains("switch")).toBe(true);
+        expect(input.closest(".setting-row")).not.toBeNull();
+      }
+    });
+  }
+
+  it("Appearance keeps its groups in order and its theme tools one size, by name", async () => {
+    const props = await show("appearance", { prefs: { ...DEFAULT_PREFS, appearance: { accent: "#7c3aed" } } });
+    expect([...main().querySelectorAll("legend")].map((legend) => legend.textContent)).toEqual(["Mode", "Theme", "Accent", "Background", "Foreground", "Font", "Advanced"]);
+    const tools = [...main().querySelectorAll<HTMLButtonElement>(".theme-tools > button.icon")];
+    expect(tools.map((tool) => tool.getAttribute("aria-label"))).toEqual(["Import", "Copy to a file", "Back to Ragon's own"]);
+    const picker = main().querySelector<HTMLInputElement>('input[aria-label="Import a theme file"]')!;
+    const picked = vi.spyOn(picker, "click");
+    act(() => tools[0].click());
+    expect(picked).toHaveBeenCalledTimes(1);
+    act(() => tools[2].click());
+    expect(props.onChange).toHaveBeenCalledWith({ appearance: {} });
+  });
+
+  it("the memory switches write their own keys, the outside one inverted", async () => {
+    const props = await show("personalization");
+    expect(box("Memories")?.checked).toBe(true);
+    await act(async () => box("Include chats that used the web or an MCP server")!.click());
+    expect(props.writeConfig).toHaveBeenCalledWith("memories.disable_on_external_context", true);
+    await act(async () => box("Let the agent search your earlier Ask questions")!.click());
+    expect(props.onChange).toHaveBeenCalledWith({ recallQuestions: true });
+    expect(main().textContent).toContain("7 chats remembered");
+    expect([...main().querySelectorAll("h4")].map((h) => h.textContent)).toEqual(["Memory", "Custom instructions"]);
+  });
+
+  it("with memories off the three switches under it wait", async () => {
+    await show("personalization", { readConfig: async () => ({}) });
+    expect(box("Memories")?.disabled).toBe(false);
+    for (const name of ["New chats use what is remembered", "Chats add to the memories", "Include chats that used the web or an MCP server"]) expect(box(name)?.disabled, name).toBe(true);
+  });
+});
+
+describe("the Settings navigation, the profile and the pet", () => {
+  it("puts an icon before every page's name and a search pill above them", async () => {
+    await show("general");
+    const rows = [...host.querySelectorAll(".settings-nav button")];
+    expect(rows.length).toBeGreaterThan(15);
+    for (const row of rows) expect(row.firstElementChild?.classList.contains("icon-svg"), row.textContent ?? "").toBe(true);
+    expect(host.querySelector('.settings-search input[type="search"]')).not.toBeNull();
+  });
+
+  it("Profile opens with who is signed in, and says Profile when nobody is", async () => {
+    await show("profile", { profile: { name: "sam", line: "Signed in as sam (admin)" } });
+    expect(main().classList.contains("profile-page")).toBe(true);
+    expect(main().querySelector(".profile-avatar")?.textContent).toBe("S");
+    expect(main().querySelector("h3")?.textContent).toBe("sam");
+    expect(main().querySelector(".profile-handle")?.textContent).toBe("Signed in as sam (admin)");
+    expect(main().querySelector(".info-rows")?.textContent).toContain("48,210");
+    await show("profile", { profile: null });
+    expect(main().querySelector("h3")?.textContent).toBe("Profile");
+    expect(main().querySelector(".profile-handle")).toBeNull();
+  });
+
+  it("Profile keeps its head when there are no session files", async () => {
+    vi.mocked(bridge.insights).mockResolvedValueOnce(null as never);
+    await show("profile", { profile: { name: "sam", line: "sam" } });
+    expect(main().querySelector("h3")?.textContent).toBe("sam");
+    expect(main().textContent).toContain("No session files were found.");
+  });
+
+  it("the pet's looks are picture cards that still are radios", async () => {
+    const props = await show("pets", { prefs: { ...DEFAULT_PREFS, petImage: "/home/you/dog.png" } as Prefs });
+    const cards = [...main().querySelectorAll(".pet-look")];
+    expect(cards).toHaveLength(2);
+    for (const card of cards) expect(card.querySelector('input[type="radio"]') && card.querySelector(".pet-picture svg") && card.querySelector(".pet-name")).toBeTruthy();
+    expect(cards[1].querySelector<HTMLInputElement>("input")?.checked).toBe(true);
+    expect(cards[1].textContent).toContain("dog.png");
+    act(() => cards[0].querySelector("input")!.click());
+    expect(props.onChange).toHaveBeenCalledWith({ petImage: null });
+  });
+});
