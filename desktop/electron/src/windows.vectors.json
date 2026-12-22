@@ -336,6 +336,7 @@
   },
   {
    "name": "a thread open in two windows has one composer: the first to show it; the other may read but not send",
+   "stopCleansBackgroundTerminals": true,
    "steps": [
     {
      "open": "1",

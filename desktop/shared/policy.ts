@@ -93,6 +93,7 @@ function turnSandboxPolicy(workspace: WorkspaceSandbox, readOnly: boolean): Json
 
 /** The rules of `policy.json`. */
 export interface Policy {
+  stopCleansBackgroundTerminals: boolean;
   allowedRequests: ReadonlySet<string>;
   /** The requests a phone bridge may send: opening, reading and naming threads and their turns. */
   bridgeAllowedRequests: ReadonlySet<string>;
@@ -207,6 +208,7 @@ function appendDynamicTool(tools: unknown[], spec: unknown): void {
 export function parsePolicy(value: unknown): Policy {
   if (!isObject(value)) throw new Error("policy.json: not an object");
   const policy: Policy = {
+    stopCleansBackgroundTerminals: isObject(value.releaseSwitches) && value.releaseSwitches.stopCleansBackgroundTerminals === true,
     allowedRequests: new Set(strings(value, "allowedRequests")),
     bridgeAllowedRequests: new Set(strings(value, "bridgeAllowedRequests")),
     allowedNotifications: new Set(strings(value, "allowedNotifications")),
@@ -900,6 +902,9 @@ export function vetOutgoing(message: unknown, pending: Set<string>, prompts: Pro
   if (method !== undefined && key !== undefined) {
     if (!policy.allowedRequests.has(method)) throw new Error(`the Ragon UI does not send ${method}`);
     if (prompts.isBridge() && !policy.bridgeAllowedRequests.has(method)) throw new Error(`a phone bridge does not send ${method}`);
+    if (method === "thread/backgroundTerminals/clean" && !policy.stopCleansBackgroundTerminals) {
+      throw new Error("background terminal cleanup is disabled");
+    }
     if (policy.airgappedRefusedRequests.has(method) && prompts.airgappedOn(threadIdOf(object))) {
       throw new Error(policy.airgappedRefusalReasons.get(method) ?? `airgapped is on: ${method} fetches a plugin or a marketplace with git outside the sandbox. Run ragon airgapped default off to install one.`);
     }

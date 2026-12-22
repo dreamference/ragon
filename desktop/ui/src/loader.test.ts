@@ -54,9 +54,25 @@ describe("the thread loader", () => {
 });
 
 describe("interrupting a turn", () => {
+  it("only interrupts when terminal cleanup is off", async () => {
+    const send = vi.fn<Transport["send"]>().mockImplementation(async (message) => {
+      if ("method" in message && message.method !== "turn/interrupt") {
+        throw new Error("unexpected request: " + message.method);
+      }
+    });
+    const client = new RpcClient({ send }, false);
+    const stopping = client.interruptTurn("t1", "u1");
+    client.receive({ id: 1, result: {} });
+
+    await stopping;
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      id: 1, method: "turn/interrupt", params: { threadId: "t1", turnId: "u1" },
+    });
+  });
+
   it("waits for the interrupt response before cleaning up the same thread", async () => {
     const send = vi.fn<Transport["send"]>().mockResolvedValue(undefined);
-    const client = new RpcClient({ send });
+    const client = new RpcClient({ send }, true);
     const stopping = client.interruptTurn("t1", "u1");
 
     expect(send.mock.calls).toEqual([
@@ -73,7 +89,7 @@ describe("interrupting a turn", () => {
 
   it("reports an interrupt rejection without sending cleanup", async () => {
     const send = vi.fn<Transport["send"]>().mockResolvedValue(undefined);
-    const client = new RpcClient({ send });
+    const client = new RpcClient({ send }, true);
     const stopping = client.interruptTurn("t1", "u1");
     client.receive({ id: 1, error: { code: -1, message: "no active turn" } });
 

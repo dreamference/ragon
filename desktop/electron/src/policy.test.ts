@@ -59,6 +59,17 @@ describe("the policy", () => {
     }
   });
 
+  it("allows terminal cleanup for the owner only when the release switch is on", () => {
+    const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
+    const policy = (enabled: boolean) => parsePolicy({
+      ...file, releaseSwitches: { ...file.releaseSwitches, stopCleansBackgroundTerminals: enabled },
+    });
+    const clean = { id: 1, method: "thread/backgroundTerminals/clean", params: { threadId: "t1" } };
+    expect(() => vetOutgoing(clean, new Set(), PLAIN, policy(false))).toThrow("background terminal cleanup is disabled");
+    expect(vetOutgoing(clean, new Set(), PLAIN, policy(true))).toEqual(clean);
+    expect(() => vetOutgoing(clean, new Set(), { ...PLAIN, isBridge: () => true }, policy(true))).toThrow("a phone bridge");
+  });
+
   it("holds every conformance case", () => {
     const vectors = JSON.parse(fs.readFileSync(path.join(WEB, "vectors", "outgoing.json"), "utf8")) as { cases: Case[] };
     expect(vectors.cases.length).toBeGreaterThanOrEqual(25);

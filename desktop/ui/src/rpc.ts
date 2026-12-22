@@ -4,6 +4,8 @@
 // Types come from src/protocol, generated from the pinned Codex (dreamference/chat/
 // desktop_protocol_types.py), so a protocol change is a compile error here.
 
+import policyFile from "../../../ragon-rs/web/policy.json";
+
 import type { ClientRequest } from "./protocol/ClientRequest";
 import type { InitializeResponse } from "./protocol/InitializeResponse";
 import type { RequestId } from "./protocol/RequestId";
@@ -77,7 +79,10 @@ export class RpcClient {
   onServerRequest: (request: ServerRequest) => void = () => {};
   private readonly transport: Transport;
 
-  constructor(transport: Transport) {
+  constructor(
+    transport: Transport,
+    private readonly stopCleansBackgroundTerminals = policyFile.releaseSwitches.stopCleansBackgroundTerminals === true,
+  ) {
     this.transport = transport;
   }
 
@@ -100,7 +105,9 @@ export class RpcClient {
   /** Stops the turn before closing unified exec sessions, which can outlive it. */
   async interruptTurn(threadId: string, turnId: string): Promise<void> {
     await this.request("turn/interrupt", { threadId, turnId });
-    await this.request("thread/backgroundTerminals/clean", { threadId });
+    if (this.stopCleansBackgroundTerminals) {
+      await this.request("thread/backgroundTerminals/clean", { threadId });
+    }
   }
 
   private send<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResponseOf<M>> {

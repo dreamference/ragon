@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
+import { POLICY, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
 import { RequestRouter, WindowHub, type WindowKind } from "./windows";
 import routing from "./windows.vectors.json";
 
@@ -48,10 +48,12 @@ function stubs(airgappedOn: () => boolean = () => false, repo: RepoContext = { r
 }
 
 /** One window's message the way main.ts and server.ts handle it: routed, then vetted. */
-function fromWindow(hub: WindowHub, window: string, message: unknown, pending: Set<string>, prompts: PromptSource) {
+function fromWindow(
+  hub: WindowHub, window: string, message: unknown, pending: Set<string>, prompts: PromptSource, policy = POLICY,
+) {
   const routed = hub.outgoing(window, message);
   if (routed.send === null) return { send: null, reply: routed.reply };
-  return { send: vetOutgoing(routed.send, pending, prompts), reply: routed.reply };
+  return { send: vetOutgoing(routed.send, pending, prompts, policy), reply: routed.reply };
 }
 
 /** A message from the app-server the way server.ts and main.ts handle it. */
@@ -63,11 +65,14 @@ function fromServer(hub: WindowHub, message: Record<string, unknown>, pending: S
 }
 
 describe("the window routing cases", () => {
-  for (const scenario of (routing as { scenarios: { name: string; steps: Step[] }[] }).scenarios) {
+  for (const scenario of (routing as { scenarios: { name: string; steps: Step[]; stopCleansBackgroundTerminals?: boolean }[] }).scenarios) {
     it(scenario.name, () => {
       const hub = new WindowHub();
       const pending = new Set<string>();
       const prompts = stubs();
+      const policy = {
+        ...POLICY, stopCleansBackgroundTerminals: scenario.stopCleansBackgroundTerminals ?? POLICY.stopCleansBackgroundTerminals,
+      };
       scenario.steps.forEach((step, index) => {
         const where = `${scenario.name}, step ${index + 1}`;
         if (step.open !== undefined) hub.open(step.open, step.kind ?? "full");
