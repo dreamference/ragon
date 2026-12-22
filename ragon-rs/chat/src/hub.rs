@@ -1148,6 +1148,11 @@ impl Hub {
                     ),
                 );
             }
+            "/desk" => {
+                // After the command word, which may carry the bot's name in a group (`/desk@Bot`).
+                let rest = text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
+                self.desk(chat, &rest).await;
+            }
             "/push" => self.repo_confirm(chat, RefusedAction::Push).await,
             "/merge" => self.repo_confirm(chat, RefusedAction::Merge).await,
             "/night" => {
@@ -1160,6 +1165,9 @@ impl Hub {
                 let rest = text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
                 self.auto_command(chat, &rest).await;
             }
+            "/help" | "/start" if self.config.settings.desk_work => self.notice(
+                chat, format!("{HELP}\n/desk <task> — work in the desk folder on your machine."),
+            ),
             "/help" | "/start" => self.notice(chat, HELP),
             "/pair" => self.notice(chat, "This chat is already paired."),
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
@@ -1349,6 +1357,60 @@ impl Hub {
             }
         };
         self.deliver(chat, &thread, text_input(text)).await;
+    }
+
+    /// `/desk <task>` (DESK_WORK DK-7, row DW6): a new thread that works in the folder the user chose
+    /// on the primary. The phone names no folder and no fallback exists: `ragon web` refuses the
+    /// start when nothing usable is chosen, and the refusal is what the phone reads. Only the
+    /// owner's chat, and not at `/airgapped on`, since the result is offered back through the
+    /// messenger. What the task makes comes back through `offer_files` like any file: named in the
+    /// answer, sent only after the user taps "Send it".
+    async fn desk(&mut self, chat: &str, task: &str) {
+        if !self.config.settings.desk_work {
+            self.notice(chat, ragon_web_server::desk_phone::DISABLED);
+            return;
+        }
+        if task.is_empty() {
+            self.notice(chat, "Say the task after the command: /desk make a one-page summary of notes.docx");
+            return;
+        }
+        if self.chat_refused(chat) || !self.owner_bound(chat) {
+            self.notice(chat, "Desk work from the phone is for the owner of this machine's account.");
+            return;
+        }
+        if self.airgapped {
+            self.notice(chat, "The air gap is on, so desk work from the phone is off: its files could not be sent back.");
+            return;
+        }
+        self.fresh_after_silence(chat);
+        if !self.current_open_here(chat).await {
+            return;
+        }
+        let started = self.agent_for(chat).request("thread/start", json!({ "prompt": "desk-work" })).await;
+        let thread = match started.as_ref().map(|result| result.pointer("/thread/id").and_then(Value::as_str)) {
+            Ok(Some(id)) => id.to_string(),
+            Ok(None) => {
+                self.notice(chat, "Desk work did not start: Ragon named no thread.");
+                return;
+            }
+            Err(err) if err.contains(crate::agent::FORBIDDEN_ERROR) => {
+                self.other_account(chat);
+                return;
+            }
+            Err(err) => {
+                self.notice(chat, format!("Desk work did not start: {err}"));
+                return;
+            }
+        };
+        self.subscribed.insert(thread.clone());
+        let name = thread_name(task);
+        let _ = self.agent_for(chat).request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
+        if topic_of(chat).is_some() {
+            self.send(Outbound::ThreadNamed { chat: chat.to_string(), name: name.clone() });
+        }
+        self.threads.started(chat, ThreadRef { id: thread.clone(), name }, self.config.max_threads);
+        self.save_threads(Some(chat));
+        self.deliver(chat, &thread, text_input(task)).await;
     }
 
     /// A message with attachments: each goes into the thread's folder through `ragon web`, then the

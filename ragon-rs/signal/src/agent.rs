@@ -465,6 +465,8 @@ pub struct ChatSettings {
     pub answer_ms: Option<u64>,
     pub tool_calls: Option<u32>,
     pub command_ms: Option<u64>,
+    /// Whether the primary opts into the desk features.
+    pub desk_work: bool,
     /// Whether Night Shift's morning report comes here (`[chat] night_report_to`; §19.7).
     pub night_reports: bool,
     /// Whether scheduled automation reports come here (`[chat] automation_report_to`; AUTOMATIONS §4.7).
@@ -494,6 +496,7 @@ impl ChatSettings {
             .and_then(Value::as_array)
             .map_or(night_reports, |to| to.iter().any(|m| m.as_str() == Some("signal")));
         ChatSettings {
+            desk_work: value["deskWork"].as_bool().unwrap_or(false),
             new_thread_after_ms: millis("newThreadAfterSeconds", crate::bridge::NEW_THREAD_AFTER_MS / 1000),
             answer_ms: millis("answerSeconds", 180),
             command_ms: millis("commandSeconds", 60),

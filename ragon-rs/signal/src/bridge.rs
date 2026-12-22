@@ -479,6 +479,9 @@ pub enum Action {
     StartThread,
     /// The same with `ask`, for a `ragon web` that does not know `chat`.
     StartAskThread,
+    /// `thread/start` with the desk prompt: the folder is the one chosen on the node, never named
+    /// here, and a refusal is shown as it came: no other prompt takes the task instead.
+    StartDeskThread,
     ResumeThread(String),
     /// Tell the running turn something (`turn/steer`): the bounds' "answer now".
     Steer { thread: String, turn: String, text: String },
@@ -643,6 +646,10 @@ pub struct Bridge {
     queue: VecDeque<OwnerMessage>,
     approvals: VecDeque<Approval>,
     airgapped_since: Option<u64>,
+    pub desk_work: bool,
+    /// The thread the next `begin` opens is a desk thread (`/desk`, DESK_WORK DK-7): set and
+    /// taken in one call of `on_message`, never left over for an ordinary question.
+    desk_opening: bool,
     missed_while_airgapped: u64,
     down_since: Option<u64>,
     down_notified: bool,
@@ -723,6 +730,8 @@ impl Bridge {
             queue: VecDeque::new(),
             approvals: VecDeque::new(),
             airgapped_since: None,
+            desk_work: false,
+            desk_opening: false,
             missed_while_airgapped: 0,
             down_since: None,
             down_notified: false,
@@ -885,6 +894,9 @@ impl Bridge {
                 Some(thread) => actions.push(Action::CheckUse { thread: thread.id, title: thread.title }),
                 None => actions.push(Action::Notice(format!("There is no thread {n}. /threads lists them."))),
             },
+            Input::Help if self.desk_work => actions.push(Action::Notice(format!(
+                "{}\n/desk <task> — work in the desk folder on your machine.", command::HELP,
+            ))),
             Input::Help => actions.push(Action::Notice(command::HELP.to_string())),
             Input::Night(rest) => {
                 let (verb, task) = rest.split_once(char::is_whitespace).map(|(v, t)| (v, t.trim())).unwrap_or((rest.as_str(), ""));
@@ -895,6 +907,23 @@ impl Bridge {
                     }
                     "status" | "list" => actions.push(Action::NightStatus),
                     _ => actions.push(Action::Notice("/night add <task> queues a task for Night Shift tonight; /night status shows the queue.".to_string())),
+                }
+            }
+            Input::Desk(_) if !self.desk_work => {
+                actions.push(Action::Notice("Desk work from the phone is off in the primary configuration.".to_string()));
+            }
+            Input::Desk(task) => {
+                if task.is_empty() {
+                    actions.push(Action::Notice("Say the task after the command: /desk make a one-page summary of notes.docx".to_string()));
+                } else if self.is_busy() || !self.queue.is_empty() || !self.connected || self.approval_pending() {
+                    actions.push(Action::Notice("Desk work starts a thread of its own: wait for the current answer (or /stop it), then send /desk again.".to_string()));
+                } else {
+                    self.current = None;
+                    self.desk_opening = true;
+                    let desk = OwnerMessage { text: task, attachments: Vec::new(), timestamp: message.timestamp };
+                    actions.push(Action::Save);
+                    actions.extend(self.question(desk, now));
+                    self.desk_opening = false;
                 }
             }
             Input::Auto(rest) => match parse_auto_op(&rest) {
@@ -953,7 +982,7 @@ impl Bridge {
             None => {
                 self.phase = Phase::Opening { message, fresh: true };
                 actions.extend(typing);
-                actions.push(Action::StartThread);
+                actions.push(if self.desk_opening { Action::StartDeskThread } else { Action::StartThread });
             }
             Some(thread) if !self.loaded.contains(&thread) => {
                 self.phase = Phase::Opening { message, fresh: false };
@@ -2594,6 +2623,66 @@ mod tests {
         assert_eq!(notices(&b.on_message(msg("no", 3), 13)), vec!["Not sent; it stays in the thread's folder."]);
         b.on_airgap(true, 14);
         assert!(b.on_agent(AgentEvent::Made { thread: "t1".to_string(), files: vec![("report.md".to_string(), 1)], answer: "report.md".to_string() }, 15).is_empty());
+    }
+
+    /// Desk work from the phone (DESK_WORK DK-7, row DW6): `/desk` opens a desk thread (never the
+    /// `chat` one, no folder named) with the task as its first turn, a refusal is shown with no
+    /// fallback thread, a file it makes is offered like any other and sent only on YES, and an
+    /// ordinary question afterwards is not a desk start.
+    #[test]
+    fn a_desk_task_opens_a_desk_thread_and_its_file_is_sent_only_on_yes() {
+        let actions = connected().on_message(msg("/desk summarise notes.docx", 1), 0);
+        assert!(notices(&actions)[0].contains("Desk work from the phone is off"));
+        assert!(!actions.contains(&Action::StartDeskThread));
+
+        let mut b = connected();
+        b.desk_work = true;
+        let first = b.on_message(msg("/desk summarise notes.docx", 1), 0);
+        assert!(first.contains(&Action::StartDeskThread) && !first.contains(&Action::StartThread), "{first:?}");
+        let ready = b.on_agent(AgentEvent::ThreadReady { thread: "d1".to_string() }, 1);
+        assert!(ready.iter().any(|a| matches!(a, Action::StartTurn { thread, text, .. } if thread == "d1" && text == "summarise notes.docx")), "{ready:?}");
+        b.on_agent(AgentEvent::Delta { thread: "d1".to_string(), text: "The summary is in report.docx.".to_string() }, 5);
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "d1".to_string(), error: None }, 9);
+        assert!(done.iter().any(|a| matches!(a, Action::FindFiles { thread, .. } if thread == "d1")), "{done:?}");
+        let offered = b.on_agent(AgentEvent::Made { thread: "d1".to_string(), files: vec![("report.docx".to_string(), 4096)], answer: "The summary is in report.docx.".to_string() }, 10);
+        assert_eq!(notices(&offered), vec!["Ragon made report.docx (4 KB). Reply YES to get it here, or NO."]);
+        assert!(!offered.iter().any(|a| matches!(a, Action::SendFile { .. })), "nothing is sent before YES");
+        assert!(b.on_message(msg("yes", 2), 11).contains(&Action::SendFile { thread: "d1".to_string(), name: "report.docx".to_string() }));
+        // The next ordinary question is the desk thread's follow-up, never a new desk start.
+        let next = b.on_message(msg("and shorter", 3), 12);
+        assert!(!next.contains(&Action::StartDeskThread), "{next:?}");
+    }
+
+    #[test]
+    fn a_desk_refusal_is_shown_and_no_other_thread_takes_the_task() {
+        let mut b = connected();
+        b.desk_work = true;
+        assert!(b.on_message(msg("/desk summarise notes.docx", 1), 0).contains(&Action::StartDeskThread));
+        let refused = b.on_agent(AgentEvent::ThreadFailed { error: "No desk folder is chosen on the primary".to_string() }, 1);
+        assert_eq!(notices(&refused), vec!["Couldn't open the thread: No desk folder is chosen on the primary"]);
+        assert!(!refused.iter().any(|a| matches!(a, Action::StartThread | Action::StartAskThread | Action::StartDeskThread | Action::StartTurn { .. })), "{refused:?}");
+        // An older `ragon web` that does not know the prompt is a refusal too, not an Ask thread.
+        let mut old = connected();
+        old.desk_work = true;
+        old.on_message(msg("/desk summarise notes.docx", 1), 0);
+        let none = old.on_agent(AgentEvent::ThreadFailed { error: "no prompt named \"desk-work\" may be chosen here".to_string() }, 1);
+        assert!(!none.iter().any(|a| matches!(a, Action::StartAskThread | Action::StartThread)), "{none:?}");
+        // The next ordinary question opens an ordinary thread.
+        assert!(b.on_message(msg("hello", 2), 3).contains(&Action::StartThread));
+    }
+
+    #[test]
+    fn a_desk_task_waits_for_an_idle_bridge_and_is_ignored_at_air_gap_on() {
+        let mut b = connected();
+        b.desk_work = true;
+        b.on_message(msg("a question", 1), 0);
+        let busy = b.on_message(msg("/desk summarise notes.docx", 2), 1);
+        assert!(!busy.contains(&Action::StartDeskThread) && notices(&busy)[0].starts_with("Desk work starts a thread of its own"), "{busy:?}");
+        assert!(notices(&b.on_message(msg("/desk", 1), 0))[0].starts_with("Say the task"));
+        let mut gapped = connected();
+        gapped.desk_work = true;
+        gapped.on_airgap(true, 1);
+        assert!(gapped.on_message(msg("/desk summarise notes.docx", 2), 2).is_empty());
     }
 
     /// Night Shift from the phone (§19.7): `/night add` carries the last exchange, is confirmed

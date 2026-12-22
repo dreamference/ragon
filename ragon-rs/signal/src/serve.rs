@@ -491,6 +491,7 @@ impl Daemon {
     /// web` without them leaves the defaults.
     async fn poll_settings(&mut self) {
         if let Ok(settings) = agent::chat_settings(self.config.port, &self.cookie).await {
+            self.bridge.desk_work = settings.desk_work;
             self.bridge.new_thread_after_ms = settings.new_thread_after_ms;
             self.bridge.limits = crate::limits::Limits::from_settings(&settings);
             self.night_reports = settings.night_reports;
@@ -1050,6 +1051,7 @@ impl Daemon {
                 }
             }
             Action::StartThread => self.request("thread/start", json!({ "prompt": "chat", "windowTools": ["automation_update"] }), Pending::OpenThread).await,
+            Action::StartDeskThread => self.request("thread/start", json!({ "prompt": "desk-work" }), Pending::OpenThread).await,
             Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenThread).await,
             Action::NightRepos { task } => {
                 let repos = match agent::web_json(self.config.port, &self.cookie, "/api/night/repos", None).await {
