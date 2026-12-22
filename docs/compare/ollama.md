@@ -7,7 +7,7 @@ description: Compare Ragon and Ollama for local coding, model choice, and cloud 
 
 This page shows whether you need a finished coding agent (Ragon) or a model runtime to build on (Ollama).
 
-Ragon is a coding agent that runs entirely on your own hardware (an NVIDIA DGX Spark, an AMD Ryzen AI Max PC or an Apple silicon Mac), with no cloud. It is open source under the AGPL. Ollama runs models locally and provides an API for applications and integrations for coding agents. [Ragon overview](https://ragon.dreamference.ai/docs/), [Ollama overview](https://docs.ollama.com/).
+An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. Ollama runs models locally and provides an API for applications and integrations for coding agents. [Ragon overview](https://ragon.dreamference.ai/docs/), [Ollama overview](https://docs.ollama.com/).
 
 This page is written by the Ragon project, which builds Ragon.
 
