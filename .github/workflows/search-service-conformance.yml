@@ -66,9 +66,12 @@ jobs:
           docker pull "$image"
       - name: Run the live sidecar gate
         run: |
-          python tests/sidecar_conformance_live.py \
-            --web ragon-rs/target/debug/examples/sidecar_conformance \
-            --search ragon-rs/search-service/target/debug/examples/conformance_server \
-            --supervisor ragon-rs/target/debug/ragon-supervisor \
-            --engine ragon-rs/target/debug/ragon-standin-engine \
+          gate_args=(
+            --web ragon-rs/target/debug/examples/sidecar_conformance
+            --search ragon-rs/search-service/target/debug/examples/conformance_server
+            --supervisor ragon-rs/target/debug/ragon-supervisor
+            --engine ragon-rs/target/debug/ragon-standin-engine
             --search-client ragon-web-rs/target/debug/ragon-search
+          )
+          python tests/sidecar_conformance_live.py "${gate_args[@]}"
+          python tests/sidecar_conformance_controls.py -- "${gate_args[@]}"
