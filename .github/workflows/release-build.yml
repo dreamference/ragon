@@ -590,16 +590,28 @@ jobs:
         working-directory: desktop/electron
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright" npx playwright install --with-deps chromium
       - name: Test the web pages in a real browser
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
           RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
           RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
+      # Use the same candidate and Chromium as the page tests, with a disposable identity provider.
+      - name: Test company sign-in with Keycloak
+        env:
+          RAGON_CANDIDATE_VERSION: ${{ inputs.version }}
+        run: |
+          image="$(PYTHONPATH="$GITHUB_WORKSPACE/tests" python -c 'from test_accounts_enterprise_keycloak import IMAGE; print(IMAGE)')"
+          docker pull "$image"
+          export RAGON_E2E_RAGON="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          export RAGON_E2E_PLAYWRIGHT_DIR="$GITHUB_WORKSPACE/desktop/electron"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+          python scripts/release_check_suites.py --only keycloak keycloak-browser
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
       # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
       # binary test is a failure here.
