@@ -44,7 +44,7 @@ import urllib.request
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, cast
 
 try:  # Pillow is the one third-party need; every use degrades without it.
     from PIL import Image
@@ -64,12 +64,14 @@ HTTP_OK: Final[int] = 200
 HTTP_REDIRECT_STATUSES: Final[tuple[int, ...]] = (301, 302, 303, 307, 308)
 HTTP_PORT: Final[int] = 80
 HTTPS_PORT: Final[int] = 443
+HTTP_SCHEME: Final[str] = "http"
+LOCALHOST: Final[str] = "localhost"
 HTTPS_SCHEME: Final[str] = "https"
 FILE_ID_KEY: Final[str] = "file_id"
 THUMB_EDGE_PIXELS: Final[int] = 256
 HEALTH_PATH: Final[str] = "/health"
 SEARCH_PATH: Final[str] = "/search"
-ALLOWED_SCHEMES: Final[tuple[str, ...]] = ("http", HTTPS_SCHEME)
+ALLOWED_SCHEMES: Final[tuple[str, ...]] = (HTTP_SCHEME, HTTPS_SCHEME)
 PHASH_HAMMING_MAX: Final[int] = 8
 
 # Thumbnails are fetched in memory and deliberately small; full images are bounded too, because
@@ -687,6 +689,34 @@ class VisionRanker:
         self.api_key = api_key
         self.ca_file = ca_file
 
+    def _may_send_key(self) -> bool:
+        """Allow the model key over TLS or direct HTTP to loopback."""
+        url = urllib.parse.urlsplit(self.base_url)
+        if url.scheme == HTTPS_SCHEME:
+            return True
+        if url.scheme != HTTP_SCHEME or not url.hostname:
+            return False
+        if url.hostname == LOCALHOST:
+            return True
+        try:
+            return ipaddress.ip_address(url.hostname).is_loopback
+        except ValueError:
+            return False
+
+    def _complete(self, request: urllib.request.Request) -> str:
+        context = ssl.create_default_context(cafile=self.ca_file or None)
+        if self.api_key and self._may_send_key():
+            request.add_unredirected_header("Authorization", f"Bearer {self.api_key}")
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
+            )
+            response = opener.open(request, timeout=120)
+        else:
+            response = urllib.request.urlopen(request, timeout=120, context=context)
+        with response:
+            data = json.loads(response.read().decode())
+        return cast(str, data["choices"][0]["message"]["content"])
+
     def rank(self, query: str, thumbnails: list[bytes]) -> list[int]:
         """Asks the model to order thumbnails by relevance.
 
@@ -731,17 +761,11 @@ class VisionRanker:
                     "temperature": 0,
                 }
             ).encode(),
-            headers={
-                "Content-Type": "application/json",
-                **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}),
-            },
+            headers={"Content-Type": "application/json"},
         )
         fallback = list(range(len(thumbnails)))
         try:
-            context = ssl.create_default_context(cafile=self.ca_file or None)
-            with urllib.request.urlopen(request, timeout=120, context=context) as response:
-                data = json.loads(response.read().decode())
-            text = data["choices"][0]["message"]["content"]
+            text = self._complete(request)
             match = re.search(r"\[[\d,\s]*\]", text)
             order = json.loads(match.group(0)) if match else []
         except Exception:  # noqa: BLE001 - any ranker fault falls back to the funnel order
