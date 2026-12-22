@@ -43,7 +43,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::hub::Inbound;
 use crate::hub::Outbound;
-use crate::hub::WecomRequest;
+use crate::hub::{WecomGroupInput, WecomRequest};
 use crate::groups::{Groups, Role};
 pub use crate::lines::Lang;
 use crate::lines::Line;
@@ -274,7 +274,7 @@ fn paired(dir: &Path, config: &WecomConfig, accounts: bool, member: &str) -> boo
 }
 
 pub(crate) fn group_member(dir: &Path, chat: &str, member: &str) -> bool {
-    Groups::load(dir).role(chat, member, false) == Role::Member
+    group_of(chat).is_some() && Groups::load(dir).role(chat, member, false) == Role::Member
 }
 
 fn allowed(dir: &Path, config: &WecomConfig, accounts: bool, chat: &str, member: &str) -> bool {
@@ -773,8 +773,23 @@ impl Handler {
         }
         let request = WecomRequest { id: message.req_id.clone(), member: message.from.clone() };
         match read_approval_reply(&self.shared, &chat, &text) {
-            Reading::Forward(text) => self.send_to_hub(Inbound::WecomText { chat, request, text }),
-            Reading::Answer { approval, choice } => self.send_to_hub(Inbound::WecomAnswer { chat, request, approval, choice }),
+            Reading::Forward(text) => {
+                let inbound = if group_of(&chat).is_some() {
+                    let input = if text == "/stop" { WecomGroupInput::Stop } else { WecomGroupInput::Text(text) };
+                    Inbound::WecomGroup { chat, request, input }
+                } else {
+                    Inbound::WecomText { chat, request, text }
+                };
+                self.send_to_hub(inbound);
+            }
+            Reading::Answer { approval, choice } => {
+                let inbound = if group_of(&chat).is_some() {
+                    Inbound::WecomGroup { chat, request, input: WecomGroupInput::Answer { approval, choice } }
+                } else {
+                    Inbound::WecomAnswer { chat, request, approval, choice }
+                };
+                self.send_to_hub(inbound);
+            }
             Reading::Refused => {
                 if self.refusal_due(&format!("{chat}/{}", message.from)) {
                     let body = render(&Line::NothingPending, self.lang(&text));
@@ -1240,11 +1255,47 @@ mod tests {
             }).await;
         }
         for (id, member) in [("r0", "first"), ("r2", "second")] {
-            assert_eq!(inbound.try_recv().unwrap(), Inbound::WecomText {
+            assert_eq!(inbound.try_recv().unwrap(), Inbound::WecomGroup {
                 chat: "wecom:~team".into(), request: WecomRequest { id: id.into(), member: member.into() },
-                text: "hello".into(),
+                input: WecomGroupInput::Text("hello".into()),
             });
         }
+        assert!(inbound.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn group_stops_and_approval_answers_remain_group_input() {
+        use crate::groups::Change;
+        let dir = tempfile::tempdir().unwrap();
+        WecomConfig {
+            bot_id: "bot".into(), secret: "secret".into(), consented: 1,
+            bot_name: "Ragon".into(), users: vec!["member".into()],
+        }.save(dir.path()).unwrap();
+        let chat = "wecom:~team";
+        assert!(Groups::apply(dir.path(), &Change::Allow { chat, name: "Team" }).unwrap());
+        assert!(Groups::apply(dir.path(), &Change::AddMember { chat, user: "member" }).unwrap());
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let (frames, _frames) = mpsc::channel(8);
+        let shared = SharedRef::default();
+        lock(&shared).approvals.insert(chat.into(), vec![Open {
+            nonce: "approval".into(), code: "1234".into(), options: 2,
+        }]);
+        let mut handler = Handler::new(dir.path().into(), hub, shared, Replier::new(frames, &Timing::default()), false);
+        for (index, group, text) in [
+            (0, None, "direct control"),
+            (1, Some("team"), "@Ragon /stop"),
+            (2, Some("team"), "@Ragon yes 1234"),
+        ] {
+            handler.handle(Incoming {
+                req_id: format!("r{index}"), msgid: format!("m{index}"),
+                group: group.map(str::to_string), from: "member".into(), text: text.into(), unsupported: false,
+            }).await;
+        }
+        assert!(matches!(inbound.try_recv().unwrap(), Inbound::WecomText { .. }));
+        assert!(matches!(inbound.try_recv().unwrap(), Inbound::WecomGroup { input: WecomGroupInput::Stop, .. }));
+        assert!(matches!(inbound.try_recv().unwrap(), Inbound::WecomGroup {
+            input: WecomGroupInput::Answer { choice: 0, .. }, ..
+        }));
         assert!(inbound.try_recv().is_err());
     }
 

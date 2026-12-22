@@ -44,11 +44,20 @@ pub struct WecomRequest {
     pub member: String,
 }
 
+/// A WeCom group callback stays on the group ingress path, including stops and approval answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WecomGroupInput {
+    Text(String),
+    Stop,
+    Answer { approval: String, choice: usize },
+}
+
 /// What an adapter hands the hub, from a paired user only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
     WecomText { chat: String, request: WecomRequest, text: String },
     WecomAnswer { chat: String, request: WecomRequest, approval: String, choice: usize },
+    WecomGroup { chat: String, request: WecomRequest, input: WecomGroupInput },
     /// A message, or a command (`/new`, …).
     Text { chat: String, text: String },
     /// A message with attachments (its caption as `text`), and what the adapter could not take,
@@ -909,8 +918,8 @@ impl Hub {
         // A group is only spoken to through `Inbound::Group`: any other message naming an allowed
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
-            Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
-            Inbound::WecomText { .. } | Inbound::WecomAnswer { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
+            Inbound::WecomText { chat, .. } | Inbound::WecomAnswer { chat, .. } | Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
         };
         if let Some(chat) = named
             && (crate::wecom::group_of(chat).is_some() || Groups::load(&self.config.dir).is_allowed(chat))
@@ -919,25 +928,25 @@ impl Hub {
         }
         match message {
             Inbound::WecomText { chat, request, text } => {
-                let sender = request.member.clone();
                 self.send(Outbound::WecomCallback { chat: chat.clone(), request });
-                if crate::wecom::group_of(&chat).is_some() {
-                    if crate::wecom::group_member(&self.config.dir, &chat, &sender) {
-                        if text == "/stop" {
-                            if !self.airgapped { self.stop(&chat).await; }
-                        } else {
-                            self.group_message(&chat, &sender, true, &text).await;
-                        }
-                    }
-                } else {
-                    self.on_text(chat, text).await;
-                }
+                self.on_text(chat, text).await;
             }
             Inbound::WecomAnswer { chat, request, approval, choice } => {
-                let group_authorized = crate::wecom::group_of(&chat).is_none()
-                    || (!self.airgapped && crate::wecom::group_member(&self.config.dir, &chat, &request.member));
                 self.send(Outbound::WecomCallback { chat: chat.clone(), request });
-                if group_authorized { self.answer(&chat, &approval, choice); }
+                self.answer(&chat, &approval, choice);
+            }
+            Inbound::WecomGroup { chat, request, input } => {
+                let sender = request.member.clone();
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                if !crate::wecom::group_member(&self.config.dir, &chat, &sender) {
+                    return;
+                }
+                match input {
+                    WecomGroupInput::Text(text) => self.group_message(&chat, &sender, true, &text).await,
+                    WecomGroupInput::Stop if !self.airgapped => self.stop(&chat).await,
+                    WecomGroupInput::Answer { approval, choice } if !self.airgapped => self.answer(&chat, &approval, choice),
+                    WecomGroupInput::Stop | WecomGroupInput::Answer { .. } => {}
+                }
             }
             Inbound::Text { chat, text } => self.on_text(chat, text).await,
             Inbound::Media { chat, text, attachments, dropped } => {

@@ -600,7 +600,8 @@ async fn named_members_must_mention_this_bot_before_dispatch() {
     rig.deliver(callback("unmentioned", "m1", NAMED, Some(GROUP), "start a task"));
     rig.deliver(callback("wrong-target", "m2", NAMED, Some(GROUP), "@Elsewhere start a task"));
     rig.deliver(callback("marker", "m3", NAMED, Some(GROUP), "@Ragon tagged question"));
-    until("the tagged message was handled", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "marker")).await;
+    until("the tagged message was handled", || !rig.turn_starts().is_empty()
+        && rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "marker")).await;
     assert_eq!(rig.turn_starts().len(), 1);
     assert!(rig.stand.responses().iter().all(|f| f["headers"]["req_id"] == "marker"));
 }
