@@ -170,13 +170,16 @@ class AccountsEnterpriseFlow:
         Returns:
             dict[str, Any]: As `start`.
         """
+        endpoint = config["endpoints"]["authorization_endpoint"]
+        if self.airgapped():
+            EnterpriseHttp.require_local_destination(endpoint)
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(made["verifier"].encode()).digest())
             .decode()
             .rstrip("=")
         )
         url = self.provider.authorization_url(
-            config["endpoints"]["authorization_endpoint"],
+            endpoint,
             config["client_id"],
             self.redirect_uri(config, self.state.accounts.primary_name),
             made["state"],

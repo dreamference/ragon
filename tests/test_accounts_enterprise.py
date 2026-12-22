@@ -5,9 +5,11 @@ Deterministic clocks and keys, and an in-process provider (tests/enterprise_fake
 
 import argparse
 import io
+import ipaddress
 import json
 import os
 import secrets
+import socket
 import time
 import urllib.parse
 
@@ -119,6 +121,59 @@ def test_the_redirect_carries_the_code_flow_with_s256_state_and_nonce(node):
     assert len(query["state"]) >= 40
     assert len(query["nonce"]) >= 40
     assert len(query["code_challenge"]) == 43
+
+
+@pytest.mark.parametrize("purpose", ["signin", "test"])
+@pytest.mark.parametrize(
+    ("level", "destination", "error"),
+    [
+        ("on", "public", "airgapped"),
+        ("on", "mixed", "airgapped"),
+        ("on", "unresolved", "provider-unreachable"),
+        ("on", "internal", None),
+        ("off", "public", None),
+    ],
+)
+def test_air_gap_applies_to_provider_redirects(
+    node, monkeypatch, purpose, level, destination, error
+):
+    node.pass_test()
+    fields = {"purpose": purpose}
+    if purpose == "test":
+        fields["ticket"] = node.state.make_ticket(node.state.config("active")["revision"])
+
+    local = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+    global_unicast = str(ipaddress.IPv6Address(1 << 125))
+    answers = {
+        "internal": [(socket.AF_INET, local)],
+        "public": [(socket.AF_INET6, global_unicast)],
+        "mixed": [(socket.AF_INET, local), (socket.AF_INET6, global_unicast)],
+    }
+
+    def lookup(host, port, **kwargs):
+        assert host == urllib.parse.urlsplit(ISSUER).hostname
+        assert port == 443
+        assert kwargs == {"type": socket.SOCK_STREAM}
+        assert level == "on", "Switching the air gap off should not require DNS for a redirect"
+        if destination == "unresolved":
+            raise socket.gaierror(socket.EAI_NONAME, "synthetic lookup failed")
+        return [
+            (family, socket.SOCK_STREAM, 0, "", (address, port))
+            for family, address in answers[destination]
+        ]
+
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", level)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    status, answer = node.post("start", **fields)
+
+    if error is None:
+        assert status == 200
+        assert answer["authorization_url"].startswith(ISSUER + "/auth?")
+    else:
+        assert status == 400
+        assert answer["error"] == error
+        assert "authorization_url" not in answer
+        assert "handle" not in answer
 
 
 def test_a_passing_test_activates_the_revision_and_makes_nothing_else(node):
