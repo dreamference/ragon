@@ -225,7 +225,6 @@ def test_spawned_pty_resize_matches_the_pinned_server(tmp_path, quiet, signed_in
     assert got == want, (want, got)
 
 
-
 async def pipe_stdin(attach, home, _model):
     """Write and close the owner's pipe after a second connection is refused."""
     owner = await attach()
