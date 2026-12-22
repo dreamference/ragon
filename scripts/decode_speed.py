@@ -276,6 +276,16 @@ def bars_from_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
     return {BAR_TTFT: ttft, BAR_STEADY: steady, BAR_CONCURRENT: concurrent}
 
 
+def _refuse_unproven(ours: dict[str, Any], other: dict[str, Any]) -> None:
+    """Refuse a pair without the same passed quality check on both arms."""
+    for arm in (ours, other):
+        quality = arm.get("quality") or {}
+        if quality.get("passed") is not True:
+            raise ValueError(f"quality proof missing or failed for {arm.get('engine', '?')}")
+    if (ours.get("quality") or {}).get("check") != (other.get("quality") or {}).get("check"):
+        raise ValueError("quality check differs: both arms must pass the same check")
+
+
 def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
     """Refuse a comparison whose two arms are not like for like.
 
@@ -299,12 +309,7 @@ def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
         raise ValueError(
             f"model differs: {ours['model']!r} v {other['model']!r} with no recorded reason"
         )
-    for arm in (ours, other):
-        quality = arm.get("quality") or {}
-        if quality.get("passed") is not True:
-            raise ValueError(f"quality proof missing or failed for {arm.get('engine', '?')}")
-    if (ours.get("quality") or {}).get("check") != (other.get("quality") or {}).get("check"):
-        raise ValueError("quality check differs: both arms must pass the same check")
+    _refuse_unproven(ours, other)
     if ours.get("precision") != other.get("precision") and not reason:
         raise ValueError(
             f"precision differs ({ours.get('precision')} v {other.get('precision')}) "
