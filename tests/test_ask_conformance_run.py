@@ -11,7 +11,6 @@ import sqlite3
 import subprocess
 import sys
 import threading
-import urllib.error
 from pathlib import Path
 from typing import ClassVar
 
