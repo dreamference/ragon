@@ -161,6 +161,53 @@ def test_fresh_install_accepts_gradle_archive_root(installer, bundle):
     assert (plugins / "ragon/lib/plugin.jar").is_file()
 
 
+@pytest.mark.parametrize("existing", [False, True], ids=["fresh", "replacement"])
+@pytest.mark.parametrize("foreign_jar", ["large", "unreadable"])
+def test_install_tolerates_unrelated_jars(installer, bundle, monkeypatch, existing, foreign_jar):
+    plugin, _, _, plugins = bundle
+    if existing:
+        make_zip(plugin, version="0.9.10", top="plugin")
+        with zipfile.ZipFile(plugin) as archive:
+            archive.extractall(plugins)
+    make_zip(plugin, top="plugin")
+    with zipfile.ZipFile(plugin) as archive:
+        expected = archive.read("plugin/lib/plugin.jar")
+
+    jar = plugins / "foreign/lib/foreign.jar"
+    jar.parent.mkdir(parents=True)
+    if foreign_jar == "large":
+        limit = plugin.stat().st_size
+        monkeypatch.setattr(installer, "MAX_ARCHIVE", limit)
+        with zipfile.ZipFile(jar, "w") as archive:
+            archive.writestr(installer.DESCRIPTOR, "<idea-plugin><id>foreign</id></idea-plugin>")
+            archive.writestr("payload.bin", b" " * limit)
+        assert jar.stat().st_size > limit
+    else:
+        jar.write_bytes(b"")
+    original = jar.read_bytes()
+
+    assert run_install(installer, bundle) == 0
+    destination = plugins / ("plugin" if existing else "ragon")
+    assert set(plugins.iterdir()) == {destination, plugins / "foreign"}
+    assert (destination / "lib/plugin.jar").read_bytes() == expected
+    assert jar.read_bytes() == original
+
+
+def test_refusal_names_plugin_with_oversized_descriptor(installer, bundle, monkeypatch, capsys):
+    _, _, _, plugins = bundle
+    jar = plugins / "foreign/lib/foreign.jar"
+    jar.parent.mkdir(parents=True)
+    monkeypatch.setattr(installer, "MAX_SMALL_FILE", 1024)
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr(installer.DESCRIPTOR, b" " * 1025)
+
+    assert run_install(installer, bundle) == 1
+    assert "cannot inspect installed plugin 'foreign': oversized plugin descriptor" in (
+        capsys.readouterr().err
+    )
+    assert list(plugins.iterdir()) == [plugins / "foreign"]
+
+
 def test_install_does_not_require_pathlib_is_reserved(installer, bundle, monkeypatch):
     unavailable = Mock(side_effect=AttributeError("is_reserved"))
     monkeypatch.setattr(PureWindowsPath, "is_reserved", unavailable, raising=False)

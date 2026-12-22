@@ -132,11 +132,11 @@ def validate_members(archive: zipfile.ZipFile) -> None:
                 raise PackagingError("plugin archive contains conflicting paths")
 
 
-def plugin_ids(path: Path) -> list[str]:
+def plugin_ids(path: Path, *, installed: bool = False) -> list[str]:
     """Read plugin IDs from a plugin directory or a standalone JAR."""
     if not path.is_dir():
         return (
-            list(jar_plugin_ids(path.resolve()))
+            list(jar_plugin_ids(path.resolve(), installed=installed))
             if path.suffix.lower() == JAR_SUFFIX and path.is_file()
             else []
         )
@@ -156,16 +156,22 @@ def plugin_ids(path: Path) -> list[str]:
             if index >= MAX_ENTRIES:
                 raise PackagingError("too many entries in the installed plugin")
             if file.suffix.lower() in (JAR_SUFFIX, ".zip") and file.is_file():
-                ids.extend(jar_plugin_ids(file.resolve()))
+                ids.extend(jar_plugin_ids(file.resolve(), installed=installed))
     return ids
 
 
-def jar_plugin_ids(file: Path) -> Iterator[str]:
+def jar_plugin_ids(file: Path, *, installed: bool) -> Iterator[str]:
     """Read the identity of each bounded descriptor in a single regular JAR."""
     info = file.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARCHIVE:
-        raise PackagingError("invalid JAR in the installed plugin")
-    with zipfile.ZipFile(file) as jar:
+    if not stat.S_ISREG(info.st_mode) or (not installed and info.st_size > MAX_ARCHIVE):
+        raise PackagingError("invalid plugin JAR")
+    try:
+        jar = zipfile.ZipFile(file)
+    except (OSError, zipfile.BadZipFile):
+        if installed:
+            return
+        raise
+    with jar:
         for entry in jar.infolist():
             if entry.filename != DESCRIPTOR:
                 continue
@@ -173,6 +179,21 @@ def jar_plugin_ids(file: Path) -> Iterator[str]:
                 raise PackagingError("oversized plugin descriptor")
             xml = jar.read(entry)
             yield (ElementTree.fromstring(xml).findtext("id") or "").strip()
+
+
+def installed_plugin_ids(path: Path) -> list[str]:
+    """Name the existing plugin when scanning its descriptors fails."""
+    try:
+        return plugin_ids(path, installed=True)
+    except (
+        OSError,
+        ValueError,
+        zipfile.BadZipFile,
+        ElementTree.ParseError,
+        PackagingError,
+        RuntimeError,
+    ) as error:
+        raise PackagingError(f"cannot inspect installed plugin {path.name!r}: {error}") from error
 
 
 @contextmanager
@@ -216,7 +237,7 @@ def install_destination(plugins: Path) -> Path:
     root = plugins.resolve()
     matches = []
     for child in plugins.iterdir():
-        ids = plugin_ids(child)
+        ids = installed_plugin_ids(child)
         if PLUGIN_ID not in ids:
             continue
         if ids != [PLUGIN_ID] or not child.is_dir() or child.resolve() != root / child.name:
@@ -229,7 +250,7 @@ def install_destination(plugins: Path) -> Path:
         return matches[0]
     dest = plugins / "ragon"
     if os.path.lexists(dest):
-        raise PackagingError("another plugin occupies the installation directory")
+        raise PackagingError(f"another plugin occupies the installation directory {dest.name!r}")
     return dest
 
 
@@ -244,7 +265,9 @@ def replace_plugin(plugins: Path, plugin: Path, top: str) -> str:
             raise PackagingError("archive must contain exactly one Ragon plugin descriptor")
         dest = install_destination(plugins)
         if os.path.lexists(dest):
-            if dest.resolve() != plugins.resolve() / dest.name or plugin_ids(dest) != [PLUGIN_ID]:
+            if dest.resolve() != plugins.resolve() / dest.name or installed_plugin_ids(dest) != [
+                PLUGIN_ID
+            ]:
                 raise PackagingError(f"installation directory changed: {dest.name!r}")
             dest.rename(backup)
         try:
