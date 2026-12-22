@@ -518,10 +518,14 @@ jobs:
       # fetches what it loads (PDFium, ONNX Runtime, its model), pinned; none of that is packaged.
       - name: Build ragon
         run: ragon-admin codex build --force
+      - name: Check app-server daemon lifecycle
+        run: |
+          python -m pip install pytest
+          export RAGON_DAEMON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          python -m pytest -q tests/test_codex_daemon_lifecycle.py
       - name: Check sync pairing, session lifecycle and egress
         run: |
           sudo apt-get install -y --no-install-recommends strace
-          python -m pip install pytest
           export RAGON_E2E_RAGON="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_E2E_RAGON"
           python -m pytest -q tests/test_sync_cli_lifecycle.py
