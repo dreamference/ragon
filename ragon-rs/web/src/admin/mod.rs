@@ -1441,7 +1441,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
             server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
-        let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "job" | "pick")
+        let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "job" | "pick" | "pairingRequests")
             || resource.is_some_and(|op| matches!(op.id.as_str(), "nodes" | "operations" | "getOperation" | "choices"));
         if !unlocking && !passive_read && (method != Method::GET || rest == "catalogue") {
             state.active(&caller.user_id, now);
@@ -1589,8 +1589,8 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         return not_found();
     }
     // Legacy routes that exist are charged (a `run` already is); the reads a page makes by POST are reads.
-    let legacy_read = matches!(rest.as_str(), "catalogue" | "nodes" | "pick" | "jobs" | "job") || jobs::download_job(&rest).is_some();
-    let legacy_known = legacy_read || matches!(rest.as_str(), "logTicket" | "cancel" | "stepUp" | "unlock" | "audit");
+    let legacy_read = matches!(rest.as_str(), "catalogue" | "nodes" | "pick" | "jobs" | "job" | "pairingRequests") || jobs::download_job(&rest).is_some();
+    let legacy_known = legacy_read || matches!(rest.as_str(), "logTicket" | "cancel" | "stepUp" | "unlock" | "audit" | "pairingApprove");
     if legacy_known && !(method == Method::POST && rest == "run") {
         let write = !matches!(method, Method::GET | Method::HEAD) && !legacy_read;
         if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
@@ -1598,6 +1598,30 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         }
     }
     match (&method, rest.as_str()) {
+        (&Method::GET, "pairingRequests") if head.uri.query().is_none() => {
+            pairing(&server, &caller, &headers, None).await
+        }
+        (&Method::POST, "pairingRequests" | "pairingApprove") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            let Ok(fields) = serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes) else {
+                return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body");
+            };
+            if rest == "pairingRequests" && fields.is_empty() {
+                pairing(&server, &caller, &headers, None).await
+            } else if rest == "pairingApprove" && fields.len() == 1
+                && let Some(id) = fields.get("id").and_then(Value::as_str)
+                && id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                pairing(&server, &caller, &headers, Some(id)).await
+            } else {
+                refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body")
+            }
+        }
         (&Method::GET, "catalogue") => catalogue(&server),
         (&Method::GET, "nodes") => nodes(&server),
         (&Method::GET, "pick") => {
@@ -1712,6 +1736,21 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
             }
         }
         _ => not_found(),
+    }
+}
+
+/// The primary account service owns the feature gate, live admin check and approval audit.
+async fn pairing(server: &Server, caller: &Caller, headers: &HeaderMap, id: Option<&str>) -> Response {
+    let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)).filter(|_| !caller.owner) else {
+        return not_found();
+    };
+    let (method, path, body) = match id {
+        Some(id) => ("POST", "/ragon/v1/nodes/pairing/approve", Some(json!({ "id": id }))),
+        None => ("GET", "/ragon/v1/nodes/pairing/requests", None),
+    };
+    match server.login.as_user(method, path, token, body.as_ref()).await {
+        Ok((status, body)) => answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
+        Err(_) => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
     }
 }
 
