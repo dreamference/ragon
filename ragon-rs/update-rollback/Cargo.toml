@@ -1,0 +1,19 @@
+# The kept version, the record and the offline way back of specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md
+# (tracker #216, Linux). A crate of its own with no path dependency: `ragon-rescue` must work without
+# the launcher, Python or a web service. No installed program uses it yet: adoption (R1 of §8) has no
+# design, so only the fixtures under tests/ and examples/ can create a record.
+[package]
+name = "ragon-update-rollback"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3.23.0"
