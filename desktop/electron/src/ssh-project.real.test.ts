@@ -8,7 +8,8 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { RpcClient } from "../../ui/src/rpc";
 import type { ServerNotification } from "../../ui/src/protocol/ServerNotification";
-import { SshProject } from "./ssh-project";
+import { requireReal } from "./real-ragon";
+import { SshProject, sshProjectTarget } from "./ssh-project";
 
 const folders: string[] = [];
 const folder = async (parent = os.tmpdir()) => {
@@ -29,11 +30,23 @@ it("keeps SSH execution disabled even if the project explicitly requests it", as
   }
 });
 
+it("takes every alias OpenSSH does, never an option", () => {
+  for (const host of ["fixture", "_fixture", "gb10.lan", "a_b-c"]) {
+    expect(sshProjectTarget(host, "/project")).toEqual({ host, cwd: "/project" });
+  }
+  for (const host of ["-oProxyCommand=x", ".hidden", "user@host", "a b", ""]) {
+    expect(() => sshProjectTarget(host, "/project")).toThrow("Enter a host name");
+  }
+});
+
 const binary = process.env.RAGON_SSH_PROOF_BIN;
 const fixtureHome = process.env.RAGON_SSH_PROOF_HOME;
+if (requireReal() && !(binary && fixtureHome)) {
+  throw new Error("RAGON_REQUIRE_REAL=1 but RAGON_SSH_PROOF_BIN and RAGON_SSH_PROOF_HOME are not both set");
+}
 
 // This opt-in proof must run in a disposable account and a private network namespace.
-// The runner supplies its passwd home and may bind a job-local sshd runtime directory.
+// scripts/ci/ssh_project_proof.sh is that runner: it supplies the passwd home and the sshd runtime directory.
 it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its fixture and resumes the same thread", async () => {
   const home = fixtureHome as string;
   expect(os.userInfo().homedir).toBe(home);
@@ -87,7 +100,7 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
   const serving = once(model, "listening");
   model.listen(0, "127.0.0.1");
   await serving;
-  const endpoint = `127.0.0.1:${(model.address() as AddressInfo).port}`;
+  const endpoint = `http://127.0.0.1:${(model.address() as AddressInfo).port}`;
   const sessions: SshProject[] = [];
   try {
     const keys = await folder(home);
@@ -107,7 +120,7 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
     // cwd would see the sentinel, even if it otherwise behaved exactly like the remote agent.
     const proxy = path.join(keys, "proxy");
     await fs.writeFile(proxy,
-      `#!/bin/sh\nexec bwrap --ro-bind / / --bind /tmp /tmp --bind "${home}" "${home}" --bind "${backing}" "${remote}" -- /usr/sbin/sshd -i -e -f "${keys}/sshd_config"\n`,
+      `#!/bin/sh\nexec bwrap --ro-bind / / --dev-bind /dev /dev --bind /proc /proc --bind /tmp /tmp --bind "${home}" "${home}" --bind "${backing}" "${remote}" -- /usr/sbin/sshd -i -e -f "${keys}/sshd_config"\n`,
       { mode: 0o700 },
     );
     await fs.writeFile(path.join(keys, "ssh_config"), [
@@ -127,7 +140,9 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
       await client.initialized();
       return { client, project };
     };
-    const first = await attach();
+    // Two windows open the host at once: neither a missing agent nor its first start may be raced.
+    const [first, other] = await Promise.all([attach(), attach()]);
+    other.project.close();
     const { thread } = await first.client.request("thread/start", {});
     expect(thread.cwd).toBe(remote);
     const finished = new Promise<Extract<ServerNotification, { method: "turn/completed" }>["params"]["turn"]>((resolve) => {
