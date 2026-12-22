@@ -648,9 +648,15 @@ fn spawn_http_fixture(
                 }
             }
 
-            if method == "GET" && target.starts_with("/login?code=") {
+            if method == "GET" && let Some(query) = target.strip_prefix("/login?code=") {
+                // Like ragon web, redirect either way and issue a cookie only for a bridge.
+                let cookie = if query.split('&').skip(1).any(|param| param == "bridge=1") {
+                    format!("Set-Cookie: {cookie_expected}; HttpOnly; Path=/\r\n")
+                } else {
+                    String::new()
+                };
                 let resp = format!(
-                    "HTTP/1.1 303 See Other\r\nLocation: /\r\nSet-Cookie: {cookie_expected}; HttpOnly; Path=/\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    "HTTP/1.1 303 See Other\r\nLocation: /\r\n{cookie}Connection: close\r\nContent-Length: 0\r\n\r\n"
                 );
                 let _ = stream.write_all(resp.as_bytes());
                 continue;

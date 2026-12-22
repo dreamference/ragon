@@ -419,7 +419,7 @@ fn loopback_sign_in(web_state: &Path, addr: SocketAddr, authority: &str) -> Resu
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     verify_connected_peer(true, None, stream.peer_addr().map_err(|err| err.to_string())?)?;
     let code = issue_login_code(web_state)?;
-    let req = format!("GET /login?code={code} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
+    let req = format!("GET /login?code={code}&bridge=1 HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).map_err(|err| err.to_string())?;
     let raw = read_bounded(&mut stream)?;
     let (status, headers, _body) = split_http_response(&raw)?;
