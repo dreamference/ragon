@@ -328,6 +328,27 @@ def check_engine_allowance(node: Node, *, forge_running: bool) -> None:
             raise AssertionError("C3: the pre-load probe escaped the download boundary")
 
 
+def health(node: Node, role: str) -> None:
+    if role == "web":
+        token = (node.home / "ragon/web/token").read_text().strip()
+        case = {"method": "GET", "path": "/healthz", "status": 200, "equals_at": {"ok": True}}
+        response = sc.request_full(
+            base(node.ports[role]), case, {"Authorization": f"Bearer {token}"}
+        )
+        assert not sc.case_errors(case, *response), "web health check failed"
+    else:
+        cases = DATA["sidecars"][role]["cases"]
+        replay(node.ports[role], [next(case for case in cases if case["name"] == "health")])
+
+
+def assert_closed(node: Node, role: str) -> None:
+    try:
+        with socket.create_connection((sc.LOOPBACK, node.ports[role]), timeout=1):
+            raise AssertionError(f"C4: {role} still accepts connections after stop")
+    except ConnectionRefusedError:
+        pass
+
+
 def check_outages(node: Node) -> None:
     node.status()
     replay(node.ports["web"], [GIT_CASE])
@@ -338,7 +359,12 @@ def check_outages(node: Node) -> None:
         stopped = node.wait_for(role, "stopped", "stopped (stop request)")
         assert stopped["pid"] is None, f"C4: {role} still has a process"
         node.status(stopped=role)
+        assert_closed(node, role)
+        for sibling in ROLES:
+            if sibling != role:
+                health(node, sibling)
         if role == "forge":
+            assert_closed(node, "ssh")
             replay(node.ports["web"], [{**GIT_CASE, "status": 404, "text_has": ["No forge here"]}])
             check_engine_allowance(node, forge_running=False)
         elif role == "search":

@@ -919,3 +919,4 @@
 /scripts/admin_style_app_shots.sh                 @dreamference/quality
 /ragon-rs/web/examples/sidecar_conformance.rs     @dreamference/web
 /tests/sidecar_conformance_live.py               @dreamference/quality
+/tests/sidecar_conformance_controls.py           @dreamference/quality
