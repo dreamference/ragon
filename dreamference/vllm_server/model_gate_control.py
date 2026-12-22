@@ -549,44 +549,50 @@ class ModelGateControl:
         except (PermissionError, ConnectionError):
             await self.answer_json(writer, 403, {"detail": "This host is not available to you"})
             return
-        if not await self.accept(writer, headers):
+        client = None
+        try:
+            if not await self.accept(writer, headers):
+                await self.answer_json(writer, 400, {"detail": "Missing Sec-WebSocket-Key"})
+                return
+            client = WsLink(reader, writer, server_side=True)
+            self.log(f"remote control attached host={host.server_id}")
+            await self.race(
+                [self.from_controller(host, client, link), self.to_controller(link, client)]
+            )
+        finally:
+            # Also when the upgrade cannot be written or this is cancelled: a stream left open would
+            # count against the host's limit for as long as the host stays linked.
             await link.close()
-            await self.answer_json(writer, 400, {"detail": "Missing Sec-WebSocket-Key"})
-            return
-        client = WsLink(reader, writer, server_side=True)
-        self.log(f"remote control attached host={host.server_id}")
+            if client is not None:
+                with contextlib.suppress(OSError, ConnectionError):
+                    await client.close()
+                self.log(f"remote control closed host={host.server_id}")
 
-        async def up() -> None:
-            while (message := await client.recv()) is not None:
-                method = message.get("method")
-                if (
-                    host.paired_only
-                    and isinstance(method, str)
-                    and method.startswith("remoteControl/")
-                ):
-                    if "id" in message:
-                        await client.send(
-                            {
-                                "jsonrpc": "2.0",
-                                "id": message["id"],
-                                "error": {
-                                    "code": -32600,
-                                    "message": "Manage remote access from the desktop.",
-                                },
-                            }
-                        )
-                    continue
-                await link.send(message)
+    @staticmethod
+    async def from_controller(host: RelayHost, client: WsLink, link: Any) -> None:  # noqa: ANN401
+        """The controller's messages; a paired-only desktop keeps its remote access to itself."""
+        while (message := await client.recv()) is not None:
+            method = message.get("method")
+            if host.paired_only and isinstance(method, str) and method.startswith("remoteControl/"):
+                if "id" in message:
+                    await client.send(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "error": {
+                                "code": -32600,
+                                "message": "Manage remote access from the desktop.",
+                            },
+                        }
+                    )
+                continue
+            await link.send(message)
 
-        async def down() -> None:
-            while (message := await link.recv()) is not None:
-                await client.send(message)
-
-        await self.race([up(), down()])
-        await link.close()
-        with contextlib.suppress(OSError, ConnectionError):
-            await client.close()
-        self.log(f"remote control closed host={host.server_id}")
+    @staticmethod
+    async def to_controller(link: Any, client: WsLink) -> None:  # noqa: ANN401
+        """The host's messages, until its stream ends."""
+        while (message := await link.recv()) is not None:
+            await client.send(message)
 
     @staticmethod
     async def race(work: list[Awaitable[Any]]) -> Any:  # noqa: ANN401
