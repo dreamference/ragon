@@ -1793,3 +1793,798 @@ async fn a_local_pairing_does_not_copy_the_secret_store_token_into_telegram_json
     let after = std::fs::read_to_string(TelegramConfig::path(&dir)).unwrap();
     assert!(!after.contains("rotated-secret"), "the secret-store token was copied into telegram.json: {after}");
 }
+
+/// Real `ragon app-server` command-approval gate driven through the production Telegram bridge
+/// (`Poller` + `Renderer` + `Hub` + `run_link` + `ragon web` with `Policy::embedded()`) against a
+/// deterministic loopback model server:
+/// - Pressing the rendered Telegram `Decline` button correlates the exact pending approval request
+///   ID with `{"decision": "decline"}`, closes the chat approval as `"Declined."`, finishes the
+///   turn, and leaves the proposed command unrun.
+/// - Pressing the rendered Telegram `Approve once` button correlates the exact pending approval
+///   request ID with `{"decision": "accept"}`, closes the chat approval as `"Approved."`, finishes
+///   the turn, and runs the proposed command.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs() {
+    use futures::{SinkExt, StreamExt};
+    use ragon_chat::agent::{AgentCommand, AgentHandle, WebTarget};
+    use ragon_chat::hub::{Hub, HubConfig};
+    use ragon_web_server::app_server::Launch;
+    use ragon_web_server::auth;
+    use ragon_web_server::server::{self, Config, Server};
+    use std::path::{Path, PathBuf};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
+
+    fn real_ragon_binary() -> PathBuf {
+        if let Some(explicit) = std::env::var_os("RAGON_TEST_BIN") {
+            let path = PathBuf::from(explicit);
+            assert!(path.is_file(), "RAGON_TEST_BIN does not point to a file: {}", path.display());
+            return path;
+        }
+        let exe = std::env::current_exe().expect("current test executable");
+        let profile_dir = exe
+            .parent()
+            .and_then(Path::parent)
+            .expect("cargo test binary under <target>/<profile>/deps");
+        let suffix = std::env::consts::EXE_SUFFIX;
+        for stem in ["ragon", "codex"] {
+            let candidate = profile_dir.join(format!("{stem}{suffix}"));
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        panic!(
+            "built ragon/codex binary not found in {} (or RAGON_TEST_BIN); build codex-cli first",
+            profile_dir.display()
+        );
+    }
+
+    fn git_sync(cwd: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", cwd)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "protocol.file.allow=always"])
+            .current_dir(cwd)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+    }
+
+    fn make_bare_repo(root: &Path, org_repo: &str) -> PathBuf {
+        let bare = root.join("forge-bares").join(format!("{org_repo}.git"));
+        std::fs::create_dir_all(&bare).unwrap();
+        git_sync(&bare, &["init", "--bare", "--initial-branch=main"]);
+
+        let work = root.join("seed-work").join(org_repo.replace('/', "_"));
+        std::fs::create_dir_all(&work).unwrap();
+        git_sync(&work, &["init", "--initial-branch=main"]);
+        git_sync(&work, &["config", "user.email", "dev@127.0.0.1"]);
+        git_sync(&work, &["config", "user.name", "dev"]);
+        std::fs::write(work.join("README.md"), "# Demo\n").unwrap();
+        git_sync(&work, &["add", "README.md"]);
+        git_sync(&work, &["commit", "-m", "initial commit"]);
+        git_sync(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git_sync(&work, &["push", "origin", "main"]);
+        bare
+    }
+
+    struct RoomyHost;
+    impl ragon_web_server::chat_repos::HostProbe for RoomyHost {
+        fn free_bytes(&self, _path: &Path) -> Result<u64, String> {
+            Ok(1 << 50)
+        }
+        fn swe_night_running(&self) -> bool {
+            false
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct ModelFixture {
+        call_id: String,
+        command: String,
+        final_reply: String,
+        call_outputs: Vec<(String, String)>,
+    }
+
+    async fn start_deterministic_model(state: Arc<Mutex<ModelFixture>>) -> u16 {
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                axum::routing::get(|| async {
+                    Json(json!({
+                        "object": "list",
+                        "data": [{
+                            "id": "stub-model",
+                            "object": "model",
+                            "owned_by": "ci",
+                            "max_model_len": 32768
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/responses",
+                axum::routing::post(move |Json(request): Json<Value>| {
+                    let state = state.clone();
+                    async move {
+                        let (call_id, command, final_reply, matched_output) = {
+                            let mut guard = state.lock().unwrap();
+                            let cid = guard.call_id.clone();
+                            let found = request
+                                .get("input")
+                                .and_then(Value::as_array)
+                                .and_then(|items| {
+                                    items.iter().find_map(|item| {
+                                        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+                                        let id_matches = item.get("call_id").and_then(Value::as_str) == Some(cid.as_str());
+                                        (kind.ends_with("call_output") && id_matches).then(|| {
+                                            item.get("output")
+                                                .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                                                .unwrap_or_default()
+                                        })
+                                    })
+                                });
+                            if let Some(output) = &found {
+                                guard.call_outputs.push((cid.clone(), output.clone()));
+                            }
+                            (cid, guard.command.clone(), guard.final_reply.clone(), found)
+                        };
+
+                        let usage = json!({
+                            "input_tokens": 1,
+                            "input_tokens_details": null,
+                            "output_tokens": 1,
+                            "output_tokens_details": null,
+                            "total_tokens": 2
+                        });
+                        let mut events = vec![json!({
+                            "type": "response.created",
+                            "response": { "id": format!("resp-{call_id}") }
+                        })];
+                        if matched_output.is_none() && !call_id.is_empty() {
+                            let tool_names: Vec<&str> = request
+                                .get("tools")
+                                .and_then(Value::as_array)
+                                .map(|tools| {
+                                    tools
+                                        .iter()
+                                        .filter_map(|t| t.get("name").and_then(Value::as_str))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let (tool_name, args) = if tool_names.contains(&"exec_command") {
+                                (
+                                    "exec_command",
+                                    json!({
+                                        "cmd": command,
+                                        "sandbox_permissions": "require_escalated",
+                                        "justification": "verify messenger approval gate"
+                                    }),
+                                )
+                            } else if tool_names.contains(&"shell_command") {
+                                (
+                                    "shell_command",
+                                    json!({
+                                        "command": command,
+                                        "sandbox_permissions": "require_escalated",
+                                        "justification": "verify messenger approval gate"
+                                    }),
+                                )
+                            } else {
+                                panic!("app-server offered neither exec_command nor shell_command: {tool_names:?}");
+                            };
+                            events.push(json!({
+                                "type": "response.output_item.done",
+                                "item": {
+                                    "type": "function_call",
+                                    "id": format!("fc-{call_id}"),
+                                    "call_id": call_id,
+                                    "name": tool_name,
+                                    "arguments": args.to_string()
+                                }
+                            }));
+                        } else {
+                            let msg_id = format!("msg-{call_id}");
+                            events.push(json!({
+                                "type": "response.output_item.added",
+                                "item": {
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "id": msg_id,
+                                    "content": []
+                                }
+                            }));
+                            events.push(json!({
+                                "type": "response.output_text.delta",
+                                "item_id": format!("msg-{call_id}"),
+                                "delta": final_reply
+                            }));
+                            events.push(json!({
+                                "type": "response.output_item.done",
+                                "item": {
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "id": format!("msg-{call_id}"),
+                                    "content": [{ "type": "output_text", "text": final_reply }]
+                                }
+                            }));
+                        }
+                        events.push(json!({
+                            "type": "response.completed",
+                            "response": { "id": format!("resp-{call_id}"), "usage": usage }
+                        }));
+                        let sse: String = events
+                            .into_iter()
+                            .map(|ev| format!("event: {}\ndata: {}\n\n", ev["type"].as_str().unwrap(), ev))
+                            .collect();
+                        (StatusCode::OK, [("content-type", "text/event-stream")], sse)
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        port
+    }
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let root = scratch("real-approval-gate");
+    let _cleanup = Cleanup(root.clone());
+    let ragon_bin = real_ragon_binary();
+    let model_state = Arc::new(Mutex::new(ModelFixture::default()));
+    let model_port = start_deterministic_model(model_state.clone()).await;
+
+    let bare = make_bare_repo(&root, "org/app");
+    let repos_json = json!([{
+        "full_name": "org/app",
+        "default_branch": "main",
+        "private": false,
+        "archived": false,
+        "mirror": false,
+        "updated_at": "2015-10-20T12:00:00Z",
+        "permissions": { "push": true },
+        "clone_url": format!("file://{}", bare.display())
+    }]);
+    let forge_app = Router::new()
+        .route(
+            "/api/v1/version",
+            axum::routing::get(|| async {
+                (StatusCode::OK, [("content-type", "application/json")], "{\"version\":\"1.22.0\"}")
+            }),
+        )
+        .route(
+            "/api/v1/repos/search",
+            axum::routing::get(move |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| {
+                let repos = repos_json.clone();
+                async move {
+                    let page = q.get("page").and_then(|p| p.parse::<usize>().ok()).unwrap_or(1);
+                    let body = if page == 1 {
+                        json!({ "ok": true, "data": repos })
+                    } else {
+                        json!({ "ok": true, "data": [] })
+                    };
+                    (StatusCode::OK, [("content-type", "application/json")], body.to_string())
+                }
+            }),
+        );
+    let forge_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let forge_url = format!("http://127.0.0.1:{}", forge_listener.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(forge_listener, forge_app).await.unwrap() });
+
+    let codex_home = root.join("codex-home");
+    let state_dir = auth::state_dir(&codex_home);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    auth::write_private(&state_dir.join("forge-phone-token"), "forge-test-token\n").unwrap();
+
+    let user_home = root.join("user-home");
+    let runtime_dir = root.join("runtime");
+    auth::private_dir(&runtime_dir).unwrap();
+    let user_config = user_home.join(".config/dreamference/config.toml");
+    std::fs::create_dir_all(user_config.parent().unwrap()).unwrap();
+    std::fs::write(&user_config, "").unwrap();
+    std::fs::write(
+        user_home.join(".gitconfig"),
+        "[user]\n\tname = owner\n\temail = owner@127.0.0.1\n",
+    )
+    .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let socket_path = runtime_dir.join("app-server.sock");
+    let launch_env = vec![
+        ("HOME".to_string(), user_home.display().to_string()),
+        ("CODEX_HOME".to_string(), codex_home.display().to_string()),
+        ("XDG_RUNTIME_DIR".to_string(), runtime_dir.display().to_string()),
+        ("DREAMFERENCE_VLLM_HOST".to_string(), format!("http://127.0.0.1:{model_port}")),
+        ("DREAMFERENCE_RAGON_GMAIL".to_string(), "0".to_string()),
+        ("DREAMFERENCE_RAGON_CODE_TOOLS".to_string(), "0".to_string()),
+        ("DREAMFERENCE_RAGON_DOCS".to_string(), "0".to_string()),
+    ];
+    let config = Config {
+        socket: socket_path,
+        launch: Launch { ragon: ragon_bin, env: launch_env, log: state_dir.join("app-server.log") },
+        user_config: Some(user_config),
+        forge_url: Some(forge_url),
+        ..Config::for_test(&root, codex_home.clone(), port)
+    };
+    let server = Server::new(config).unwrap();
+    server.chat_repos.set_probe(Arc::new(RoomyHost));
+    server.chat_repos.set_allow_file_protocol(true);
+    std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+    let (stop_web, stopped_web) = tokio::sync::oneshot::channel::<()>();
+    let web_task = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped_web.await;
+    }));
+
+    // Open a real `chat-work` thread (`approvalPolicy: "on-request"`) on the real `ragon app-server`.
+    // The page's credential is the node's own session (a paired browser's cookie opens nothing).
+    let page_cookie = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+    let origin = format!("http://127.0.0.1:{port}");
+    let http = reqwest::Client::new();
+    let opened: Value = http
+        .post(format!("{origin}/api/repos/open"))
+        .header("Origin", &origin)
+        .header("Cookie", &page_cookie)
+        .json(&json!({ "repo": "org/app", "bridge": "matrix", "chat": "!seed:local" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let repo_cwd = opened["cwd"].as_str().unwrap_or_else(|| panic!("open failed: {opened}")).to_string();
+
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut ws_req = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+    ws_req.headers_mut().insert(header::ORIGIN, HeaderValue::from_str(&origin).unwrap());
+    ws_req.headers_mut().insert(header::COOKIE, HeaderValue::from_str(&page_cookie).unwrap());
+    let (mut setup_ws, _) = tokio_tungstenite::client_async(ws_req, tcp).await.unwrap();
+
+    setup_ws
+        .send(Message::Text(json!({ "call": 1, "message": { "type": "work/start" } }).to_string().into()))
+        .await
+        .unwrap();
+    while let Some(Ok(Message::Text(txt))) = tokio::time::timeout(Duration::from_secs(60), setup_ws.next())
+        .await
+        .expect("timed out waiting for real ragon app-server to start")
+    {
+        let frame: Value = serde_json::from_str(&txt).unwrap();
+        if frame.get("answer").and_then(Value::as_u64) == Some(1) {
+            assert!(frame.get("error").is_none(), "work/start failed: {frame}");
+            break;
+        }
+    }
+    setup_ws
+        .send(Message::Text(
+            json!({
+                "call": 2,
+                "message": {
+                    "type": "work/send",
+                    "message": {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": { "clientInfo": { "name": "setup", "title": null, "version": "0.1.0" } }
+                    }
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    while let Some(Ok(Message::Text(txt))) = tokio::time::timeout(Duration::from_secs(30), setup_ws.next())
+        .await
+        .expect("initialize timed out")
+    {
+        let frame: Value = serde_json::from_str(&txt).unwrap();
+        if frame.pointer("/event/payload/id").and_then(Value::as_u64) == Some(1) {
+            break;
+        }
+    }
+    setup_ws
+        .send(Message::Text(
+            json!({
+                "call": 3,
+                "message": { "type": "work/send", "message": { "jsonrpc": "2.0", "method": "initialized" } }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    setup_ws
+        .send(Message::Text(
+            json!({
+                "call": 4,
+                "message": {
+                    "type": "work/send",
+                    "message": {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "thread/start",
+                        "params": { "prompt": "chat-work", "cwd": repo_cwd }
+                    }
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let app_thread_id = loop {
+        let Some(Ok(Message::Text(txt))) = tokio::time::timeout(Duration::from_secs(60), setup_ws.next())
+            .await
+            .expect("thread/start timed out")
+        else {
+            panic!("setup websocket closed before thread/start response");
+        };
+        let frame: Value = serde_json::from_str(&txt).unwrap();
+        if frame.get("answer").and_then(Value::as_u64) == Some(4) {
+            assert!(frame.get("error").is_none(), "thread/start refused: {frame}");
+        }
+        if frame.pointer("/event/payload/id").and_then(Value::as_u64) == Some(2) {
+            assert!(frame.pointer("/event/payload/error").is_none(), "thread/start error: {frame}");
+            break frame
+                .pointer("/event/payload/result/thread/id")
+                .and_then(Value::as_str)
+                .expect("real thread id")
+                .to_string();
+        }
+    };
+    // One plain turn: the app-server saves a thread with its first turn, and the bridge resumes it.
+    model_state.lock().unwrap().final_reply = "SEED_TURN_DONE".to_string();
+    setup_ws
+        .send(Message::Text(
+            json!({
+                "call": 5,
+                "message": {
+                    "type": "work/send",
+                    "message": {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "turn/start",
+                        "params": { "threadId": app_thread_id, "input": [{ "type": "text", "text": "hello" }] }
+                    }
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    loop {
+        let Some(Ok(Message::Text(txt))) = tokio::time::timeout(Duration::from_secs(60), setup_ws.next())
+            .await
+            .expect("the seed turn timed out")
+        else {
+            panic!("setup websocket closed before the seed turn completed");
+        };
+        let frame: Value = serde_json::from_str(&txt).unwrap();
+        if frame.get("answer").and_then(Value::as_u64) == Some(5) {
+            assert!(frame.get("error").is_none(), "turn/start refused: {frame}");
+        }
+        if frame.pointer("/event/payload/id").and_then(Value::as_u64) == Some(3) {
+            assert!(frame.pointer("/event/payload/error").is_none(), "turn/start error: {frame}");
+        }
+        if frame.pointer("/event/payload/method").and_then(Value::as_str) == Some("turn/completed") {
+            assert_eq!(frame["event"]["payload"]["params"]["turn"]["status"], "completed", "{frame}");
+            break;
+        }
+    }
+    let _ = setup_ws.close(None).await;
+
+    // Bind the Telegram chat to that real `on-request` thread and wire the production bridge.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut threads = store::Threads::default();
+    threads.chats.insert(
+        "telegram:111".to_string(),
+        store::ChatThreads {
+            current: Some(app_thread_id.clone()),
+            recent: vec![store::ThreadRef { id: app_thread_id.clone(), name: "org/app".to_string() }],
+            last_ms: Some(now_ms),
+            last_topic: None,
+        },
+    );
+    threads.save(&root).unwrap();
+
+    let next_msg_id = Arc::new(std::sync::atomic::AtomicI64::new(900));
+    let next_msg_id_stand = next_msg_id.clone();
+    let tg_answer: Answer = Arc::new(move |method, _, _| match method {
+        "sendMessage" => {
+            let id = next_msg_id_stand.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ok(json!({ "message_id": id }))
+        }
+        "getMe" => ok(json!({ "id": 1, "username": "my_ragon_bot" })),
+        _ => ok(json!(true)),
+    });
+    let (tg_stand, tg_api) = stand_in(tg_answer).await;
+
+    let (hub_agent, mut from_hub) = AgentHandle::channel();
+    let (to_link_tx, link_commands) = mpsc::unbounded_channel::<AgentCommand>();
+    let seen_responds: Arc<Mutex<Vec<(Value, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_responds_tap = seen_responds.clone();
+    tokio::spawn(async move {
+        while let Some(cmd) = from_hub.recv().await {
+            if let AgentCommand::Respond { id, result } = &cmd {
+                seen_responds_tap.lock().unwrap().push((id.clone(), result.clone()));
+            }
+            if to_link_tx.send(cmd).is_err() {
+                break;
+            }
+        }
+    });
+
+    let (link_events_tx, mut from_link) = mpsc::unbounded_channel::<Value>();
+    let (hub_events_tx, hub_events_rx) = mpsc::unbounded_channel::<Value>();
+    let (connected_tx, mut connected_rx) = mpsc::unbounded_channel::<()>();
+    let seen_requests: Arc<Mutex<Vec<(Value, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_requests_tap = seen_requests.clone();
+    tokio::spawn(async move {
+        while let Some(event) = from_link.recv().await {
+            let is_connected = event["method"] == ragon_chat::agent::CONNECTED;
+            if event["method"] == "item/commandExecution/requestApproval" {
+                seen_requests_tap
+                    .lock()
+                    .unwrap()
+                    .push((event["id"].clone(), event["params"].clone()));
+            }
+            if hub_events_tx.send(event).is_err() {
+                break;
+            }
+            if is_connected {
+                let _ = connected_tx.send(());
+            }
+        }
+    });
+
+    tokio::spawn(ragon_chat::agent::run_link(
+        WebTarget { state: state_dir.clone(), ragon: None, key: None },
+        link_commands,
+        link_events_tx,
+    ));
+
+    let mut hub = Hub::new(HubConfig::new(root.clone()), hub_agent, Box::new(|| false));
+    let (tg_out_tx, mut tg_out_rx) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", tg_out_tx);
+    let tg_renderer = Renderer::new(tg_api.clone()).with_dir(root.clone());
+    tokio::spawn(async move {
+        while let Some(out) = tg_out_rx.recv().await {
+            tg_renderer.render(out).await;
+        }
+    });
+    let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(tg_api, root.clone(), inbound_tx);
+    tokio::spawn(hub.run(inbound_rx, hub_events_rx));
+
+    tokio::time::timeout(Duration::from_secs(30), connected_rx.recv())
+        .await
+        .expect("bridge link never connected")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let markers_dir = root.join("markers");
+    std::fs::create_dir_all(&markers_dir).unwrap();
+
+    // --- Turn 1: Decline via Telegram inline button (`callback_query`) ---
+    let declined_marker = markers_dir.join("declined-marker.txt");
+    {
+        let mut guard = model_state.lock().unwrap();
+        guard.call_id = "call-decline".to_string();
+        guard.command = format!("touch {}", declined_marker.display());
+        guard.final_reply = "REAL_OUTCOME_AFTER_DECLINE".to_string();
+    }
+    poller.handle(&private_message(111, "propose first command")).await;
+
+    let decline_callback = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            if let Some(msg) = tg_stand.bodies("sendMessage").into_iter().find(|body| {
+                body.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("declined-marker.txt"))
+                    && body.pointer("/reply_markup/inline_keyboard").is_some()
+            }) {
+                let buttons: Vec<(String, String)> = msg["reply_markup"]["inline_keyboard"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|row| row.as_array().unwrap())
+                    .map(|btn| {
+                        (
+                            btn["text"].as_str().unwrap().to_string(),
+                            btn["callback_data"].as_str().unwrap().to_string(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(buttons.len(), 2, "expected Approve/Decline buttons: {buttons:?}");
+                assert_eq!(buttons[0].0, "Approve once");
+                assert_eq!(buttons[1].0, "Decline");
+                break buttons[1].1.clone();
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for Telegram approval buttons; sendMessage calls: {:?}",
+                tg_stand.bodies("sendMessage")
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    assert!(!declined_marker.exists(), "command must not run before approval decision");
+
+    poller.handle(&callback(111, &decline_callback)).await;
+
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            let closed = tg_stand.bodies("editMessageText").into_iter().any(|body| {
+                body.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.ends_with("<i>Declined.</i>"))
+                    && body.pointer("/reply_markup/inline_keyboard/0/0/text").and_then(Value::as_str)
+                        == Some("Declined")
+            });
+            let answered = tg_stand.bodies("sendMessage").into_iter().any(|body| {
+                body.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("REAL_OUTCOME_AFTER_DECLINE"))
+            });
+            if closed && answered {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for declined turn completion; edits={:?}, sends={:?}",
+                tg_stand.bodies("editMessageText"),
+                tg_stand.bodies("sendMessage")
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    assert!(!declined_marker.exists(), "declined command must stay unrun by real app-server");
+    let (declined_req_id, declined_req_params) = {
+        let reqs = seen_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1, "expected 1 real approval request so far: {reqs:?}");
+        reqs[0].clone()
+    };
+    assert!(
+        declined_req_params["command"]
+            .as_str()
+            .is_some_and(|cmd| cmd.contains("declined-marker.txt")),
+        "unexpected approval params: {declined_req_params}"
+    );
+    assert_eq!(
+        *seen_responds.lock().unwrap(),
+        vec![(declined_req_id.clone(), json!({ "decision": "decline" }))],
+        "decline reply must correlate to the exact real app-server request id"
+    );
+
+    // --- Turn 2: Approve via Telegram inline button (`callback_query`) ---
+    let approved_marker = markers_dir.join("approved-marker.txt");
+    {
+        let mut guard = model_state.lock().unwrap();
+        guard.call_id = "call-approve".to_string();
+        guard.command = format!("touch {}", approved_marker.display());
+        guard.final_reply = "REAL_OUTCOME_AFTER_APPROVE".to_string();
+    }
+    poller.handle(&private_message(111, "propose second command")).await;
+
+    let approve_callback = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            if let Some(msg) = tg_stand.bodies("sendMessage").into_iter().find(|body| {
+                body.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("approved-marker.txt"))
+                    && body.pointer("/reply_markup/inline_keyboard").is_some()
+            }) {
+                let buttons: Vec<(String, String)> = msg["reply_markup"]["inline_keyboard"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|row| row.as_array().unwrap())
+                    .map(|btn| {
+                        (
+                            btn["text"].as_str().unwrap().to_string(),
+                            btn["callback_data"].as_str().unwrap().to_string(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(buttons.len(), 2);
+                assert_eq!(buttons[0].0, "Approve once");
+                assert_eq!(buttons[1].0, "Decline");
+                break buttons[0].1.clone();
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for second Telegram approval buttons"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    assert!(!approved_marker.exists(), "command must not run before pressing Approve once");
+
+    poller.handle(&callback(111, &approve_callback)).await;
+
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            let closed = tg_stand.bodies("editMessageText").into_iter().any(|body| {
+                body.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.ends_with("<i>Approved.</i>"))
+                    && body.pointer("/reply_markup/inline_keyboard/0/0/text").and_then(Value::as_str)
+                        == Some("Approved")
+            });
+            let answered = tg_stand.bodies("sendMessage").into_iter().any(|body| {
+                body.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("REAL_OUTCOME_AFTER_APPROVE"))
+            });
+            if closed && answered {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for approved turn completion; edits={:?}, sends={:?}",
+                tg_stand.bodies("editMessageText"),
+                tg_stand.bodies("sendMessage")
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    assert!(approved_marker.exists(), "approved command must be executed by real app-server");
+    assert!(!declined_marker.exists(), "declined command must still remain unrun");
+    let (approved_req_id, approved_req_params) = {
+        let reqs = seen_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2, "expected 2 real approval requests: {reqs:?}");
+        reqs[1].clone()
+    };
+    assert_ne!(approved_req_id, declined_req_id, "each approval request must carry its own id");
+    assert!(
+        approved_req_params["command"]
+            .as_str()
+            .is_some_and(|cmd| cmd.contains("approved-marker.txt")),
+        "unexpected second approval params: {approved_req_params}"
+    );
+    assert_eq!(
+        *seen_responds.lock().unwrap(),
+        vec![
+            (declined_req_id, json!({ "decision": "decline" })),
+            (approved_req_id, json!({ "decision": "accept" })),
+        ],
+        "both replies must correlate to their exact real app-server request ids"
+    );
+    let call_ids: Vec<String> = model_state
+        .lock()
+        .unwrap()
+        .call_outputs
+        .iter()
+        .map(|(cid, _)| cid.clone())
+        .collect();
+    assert_eq!(
+        call_ids,
+        vec!["call-decline".to_string(), "call-approve".to_string()],
+        "real app-server must feed both declined and approved tool outputs back to the model"
+    );
+
+    server.app_server.stop_child().await;
+    let _ = stop_web.send(());
+    let _ = web_task.await;
+}

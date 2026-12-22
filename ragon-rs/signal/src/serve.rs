@@ -1815,4 +1815,594 @@ mod tests {
         daemon.signal.kill().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn group_reply_during_pending_command_approval_is_ignored_and_expires_declined() {
+        use futures::{SinkExt, StreamExt};
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        fn real_ragon_binary() -> PathBuf {
+            if let Some(explicit) = std::env::var_os("RAGON_TEST_BIN") {
+                let path = PathBuf::from(explicit);
+                assert!(path.is_file(), "RAGON_TEST_BIN is not a file: {}", path.display());
+                return path;
+            }
+            let exe = std::env::current_exe().expect("current test executable");
+            let profile_dir = exe
+                .parent()
+                .and_then(Path::parent)
+                .expect("cargo test binary under <target>/<profile>/deps");
+            let suffix = std::env::consts::EXE_SUFFIX;
+            for stem in ["ragon", "codex"] {
+                let candidate = profile_dir.join(format!("{stem}{suffix}"));
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+            panic!(
+                "built ragon/codex binary not found in {} (or RAGON_TEST_BIN); build codex-cli first",
+                profile_dir.display()
+            );
+        }
+
+        async fn read_http_request(stream: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if n == 0 || raw.len() >= end + 4 + len {
+                        let body_end = (end + 4 + len).min(raw.len());
+                        return (head, raw[end + 4..body_end].to_vec());
+                    }
+                } else if n == 0 {
+                    return (String::from_utf8_lossy(&raw).into_owned(), Vec::new());
+                }
+            }
+        }
+
+        async fn start_model_fixture(command: String, reply_text: &'static str) -> u16 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let command = command.clone();
+                    tokio::spawn(async move {
+                        let (head, body) = read_http_request(&mut stream).await;
+                        let first = head.lines().next().unwrap_or_default();
+                        if first.starts_with("GET /v1/models ") {
+                            let payload = json!({
+                                "object": "list",
+                                "data": [{
+                                    "id": "stub-model",
+                                    "object": "model",
+                                    "owned_by": "ci",
+                                    "max_model_len": 32768
+                                }]
+                            })
+                            .to_string();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                                payload.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            return;
+                        }
+                        if !first.starts_with("POST /v1/responses ") {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                                .await;
+                            return;
+                        }
+                        let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        let has_output = req
+                            .get("input")
+                            .and_then(Value::as_array)
+                            .is_some_and(|items| {
+                                items.iter().any(|item| {
+                                    item.get("type")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|t| t.ends_with("call_output"))
+                                        && item.get("call_id").and_then(Value::as_str) == Some("call-sig-group")
+                                })
+                            });
+                        let usage = json!({
+                            "input_tokens": 1,
+                            "input_tokens_details": null,
+                            "output_tokens": 1,
+                            "output_tokens_details": null,
+                            "total_tokens": 2
+                        });
+                        let mut events = vec![json!({
+                            "type": "response.created",
+                            "response": { "id": "resp-sig-1" }
+                        })];
+                        if !has_output {
+                            let tool_names: Vec<&str> = req
+                                .get("tools")
+                                .and_then(Value::as_array)
+                                .map(|tools| {
+                                    tools
+                                        .iter()
+                                        .filter_map(|t| t.get("name").and_then(Value::as_str))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let (tool_name, args) = if tool_names.contains(&"exec_command") {
+                                (
+                                    "exec_command",
+                                    json!({
+                                        "cmd": command,
+                                        "sandbox_permissions": "require_escalated",
+                                        "justification": "verify Signal group approval refusal"
+                                    }),
+                                )
+                            } else {
+                                (
+                                    "shell_command",
+                                    json!({
+                                        "command": command,
+                                        "sandbox_permissions": "require_escalated",
+                                        "justification": "verify Signal group approval refusal"
+                                    }),
+                                )
+                            };
+                            events.push(json!({
+                                "type": "response.output_item.done",
+                                "item": {
+                                    "type": "function_call",
+                                    "id": "fc-sig-1",
+                                    "call_id": "call-sig-group",
+                                    "name": tool_name,
+                                    "arguments": args.to_string()
+                                }
+                            }));
+                        } else {
+                            events.push(json!({
+                                "type": "response.output_item.added",
+                                "item": {
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "id": "msg-sig-1",
+                                    "content": []
+                                }
+                            }));
+                            events.push(json!({
+                                "type": "response.output_text.delta",
+                                "item_id": "msg-sig-1",
+                                "delta": reply_text
+                            }));
+                            events.push(json!({
+                                "type": "response.output_item.done",
+                                "item": {
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "id": "msg-sig-1",
+                                    "content": [{ "type": "output_text", "text": reply_text }]
+                                }
+                            }));
+                        }
+                        events.push(json!({
+                            "type": "response.completed",
+                            "response": { "id": "resp-sig-1", "usage": usage }
+                        }));
+                        let sse: String = events
+                            .into_iter()
+                            .map(|ev| format!("event: {}\ndata: {}\n\n", ev["type"].as_str().unwrap(), ev))
+                            .collect();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                            sse.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            port
+        }
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("ragon-signal-group-approval-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _cleanup = Cleanup(dir.clone());
+        let state = dir.join("state");
+        std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+        let work_dir = dir.join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let user_home = dir.join("user-home");
+        let codex_home = dir.join("codex-home");
+        let runtime_dir = dir.join("runtime");
+        std::fs::create_dir_all(&user_home).unwrap();
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        std::fs::set_permissions(&runtime_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let group_marker = dir.join("group-approved-marker.txt");
+        let model_port = start_model_fixture(
+            format!("touch {}", group_marker.display()),
+            "SIGNAL_TURN_AFTER_EXPIRY_DECLINE",
+        )
+        .await;
+
+        let socket_path = runtime_dir.join("app-server.sock");
+        let ragon_bin = real_ragon_binary();
+        let mut app_child = tokio::process::Command::new(&ragon_bin)
+            .args([
+                "-c",
+                "features.code_mode_host=true",
+                "-c",
+                "feedback.enabled=false",
+                "-c",
+                "features.realtime_conversation=false",
+                "app-server",
+                "--listen",
+                &format!("unix://{}", socket_path.display()),
+            ])
+            .env("HOME", &user_home)
+            .env("CODEX_HOME", &codex_home)
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env("DREAMFERENCE_VLLM_HOST", format!("http://127.0.0.1:{model_port}"))
+            .env("DREAMFERENCE_RAGON_GMAIL", "0")
+            .env("DREAMFERENCE_RAGON_CODE_TOOLS", "0")
+            .env("DREAMFERENCE_RAGON_DOCS", "0")
+            .env("RUST_LOG", "warn")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn real ragon app-server");
+
+        let start_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            if tokio::net::UnixStream::connect(&socket_path).await.is_ok() {
+                break;
+            }
+            if let Ok(Some(status)) = app_child.try_wait() {
+                panic!("ragon app-server exited early: {status}");
+            }
+            assert!(tokio::time::Instant::now() < start_deadline, "ragon app-server did not listen in time");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let requests_seen: Arc<Mutex<Vec<(Value, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let responses_seen: Arc<Mutex<Vec<(Value, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let requests_tap = requests_seen.clone();
+        let responses_tap = responses_seen.clone();
+        let relay_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = relay_listener.local_addr().unwrap().port();
+        let socket_for_relay = socket_path.clone();
+        let work_for_relay = work_dir.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = relay_listener.accept().await {
+                let socket_path = socket_for_relay.clone();
+                let work_dir = work_for_relay.clone();
+                let requests_tap = requests_tap.clone();
+                let responses_tap = responses_tap.clone();
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 32];
+                    let n = stream.peek(&mut peek).await.unwrap_or(0);
+                    if peek[..n].starts_with(b"GET /api/") {
+                        let mut stream = stream;
+                        let (head, _) = read_http_request(&mut stream).await;
+                        let first = head.lines().next().unwrap_or_default();
+                        let path = first.split_whitespace().nth(1).unwrap_or_default();
+                        let body = if let Some((_, thread)) = path.split_once("/api/airgapped?thread=") {
+                            json!({ "level": "off", "thread": thread }).to_string()
+                        } else if path.starts_with("/api/airgapped") {
+                            json!({ "level": "off", "source": "test" }).to_string()
+                        } else if path.starts_with("/api/ask/files") {
+                            json!({ "files": [] }).to_string()
+                        } else if path.starts_with("/api/chat/settings") {
+                            json!({}).to_string()
+                        } else {
+                            json!({ "reports": [], "notices": [], "latest": 0 }).to_string()
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    let Ok(ws) = tokio_tungstenite::accept_async(stream).await else { return };
+                    let (mut bridge_sink, mut bridge_stream) = ws.split();
+                    let unix = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+                    let (upstream, _) = tokio_tungstenite::client_async("ws://localhost/", unix).await.unwrap();
+                    let (mut up_sink, mut up_stream) = upstream.split();
+
+                    let (to_bridge_tx, mut to_bridge_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+                    tokio::spawn(async move {
+                        while let Some(msg) = to_bridge_rx.recv().await {
+                            if bridge_sink.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    let to_bridge_events = to_bridge_tx.clone();
+                    tokio::spawn(async move {
+                        while let Some(Ok(Message::Text(text))) = up_stream.next().await {
+                            if let Ok(payload) = serde_json::from_str::<Value>(text.as_str()) {
+                                if payload.get("method").and_then(Value::as_str)
+                                    == Some("item/commandExecution/requestApproval")
+                                {
+                                    requests_tap
+                                        .lock()
+                                        .unwrap()
+                                        .push((payload["id"].clone(), payload["params"].clone()));
+                                }
+                                let wrapped = json!({
+                                    "event": { "channel": "work://message", "payload": payload }
+                                });
+                                if to_bridge_events
+                                    .send(Message::Text(wrapped.to_string().into()))
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+
+                    while let Some(Ok(Message::Text(text))) = bridge_stream.next().await {
+                        let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                        let call = frame["call"].clone();
+                        let msg = &frame["message"];
+                        let _ = to_bridge_tx.send(Message::Text(
+                            json!({ "answer": call, "result": {} }).to_string().into(),
+                        ));
+                        if msg.get("type").and_then(Value::as_str) == Some("work/send") {
+                            let mut rpc_msg = msg["message"].clone();
+                            if rpc_msg.get("method").and_then(Value::as_str) == Some("thread/start") {
+                                rpc_msg["params"] = json!({
+                                    "cwd": work_dir.to_str().unwrap(),
+                                    "sandbox": "workspace-write",
+                                    "approvalPolicy": "on-request",
+                                    "approvalsReviewer": "user"
+                                });
+                            }
+                            if rpc_msg.get("method").is_none()
+                                && rpc_msg.get("id").is_some()
+                                && rpc_msg.get("result").is_some()
+                            {
+                                responses_tap
+                                    .lock()
+                                    .unwrap()
+                                    .push((rpc_msg["id"].clone(), rpc_msg["result"].clone()));
+                            }
+                            if up_sink
+                                .send(Message::Text(rpc_msg.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        // The scripted signal-cli logs every call; its `listIdentities` trusts the owner's key.
+        let mut daemon = fake_daemon(&dir, port);
+        daemon.config.own_uuid = Some("owner".to_string());
+        let log = dir.join("sent.log");
+
+        let signal_sends = |log_path: &Path| -> Vec<String> {
+            std::fs::read_to_string(log_path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|v| v["method"] == "send")
+                .filter_map(|v| v["params"]["message"].as_str().map(str::to_string))
+                .collect()
+        };
+
+        daemon.connect().await;
+        let hs_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while daemon.agent.as_ref().is_none_or(|a| a.starting.is_some()) {
+            assert!(tokio::time::Instant::now() < hs_deadline, "signal bridge handshake timed out");
+            let incoming = daemon.agent.as_mut().unwrap().incoming.recv().await.unwrap();
+            daemon.on_incoming(incoming).await;
+        }
+
+        // Start a real turn that triggers a real command approval on `ragon app-server`.
+        let base_ts = now_ms();
+        daemon
+            .on_signal(json!({
+                "envelope": {
+                    "sourceUuid": "owner",
+                    "sourceDevice": 1,
+                    "timestamp": base_ts,
+                    "dataMessage": { "message": "propose guarded command" }
+                }
+            }))
+            .await;
+
+        let approval_deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            if !requests_seen.lock().unwrap().is_empty()
+                && signal_sends(&log)
+                    .iter()
+                    .any(|m| m.contains("group-approved-marker.txt") && m.contains("Reply YES or NO."))
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < approval_deadline,
+                "timed out waiting for real Signal approval prompt; sends={:?}",
+                signal_sends(&log)
+            );
+            if let Ok(Some(incoming)) = tokio::time::timeout(
+                Duration::from_millis(100),
+                daemon.agent.as_mut().unwrap().incoming.recv(),
+            )
+            .await
+            {
+                daemon.on_incoming(incoming).await;
+            }
+        }
+
+        assert!(!group_marker.exists(), "pending command must not run before approval");
+        assert!(responses_seen.lock().unwrap().is_empty(), "no approval reply sent yet");
+        let sends_before_group = signal_sends(&log);
+        let ignored_before = daemon.gate.ignored;
+
+        // Owner replies "yes"/"YES" inside Signal groups (v1 groupInfo, groupV2, sync group, and
+        // linked-mode sync group): `serve.rs::on_signal` + `gate.rs` must silently ignore all of them.
+        for group_reply in [
+            json!({
+                "envelope": {
+                    "sourceUuid": "owner",
+                    "sourceDevice": 1,
+                    "timestamp": base_ts + 10,
+                    "dataMessage": {
+                        "message": "yes",
+                        "groupInfo": { "groupId": "grp-v1" }
+                    }
+                }
+            }),
+            json!({
+                "envelope": {
+                    "sourceUuid": "owner",
+                    "sourceDevice": 1,
+                    "timestamp": base_ts + 11,
+                    "dataMessage": {
+                        "message": "YES",
+                        "groupV2": { "id": "grp-v2" }
+                    }
+                }
+            }),
+            json!({
+                "envelope": {
+                    "sourceUuid": "owner",
+                    "sourceDevice": 1,
+                    "timestamp": base_ts + 12,
+                    "syncMessage": {
+                        "sentMessage": {
+                            "message": "yes",
+                            "groupInfo": { "groupId": "grp-sync" },
+                            "timestamp": base_ts + 12
+                        }
+                    }
+                }
+            }),
+        ]
+        {
+            daemon.on_signal(group_reply).await;
+        }
+
+        // Also exercise linked-mode group sync message during the same pending approval.
+        daemon.config.mode = Mode::Linked { own_device: 2 };
+        daemon
+            .on_signal(json!({
+                "envelope": {
+                    "sourceUuid": "owner",
+                    "sourceDevice": 1,
+                    "timestamp": base_ts + 13,
+                    "syncMessage": {
+                        "sentMessage": {
+                            "destinationUuid": "owner",
+                            "message": "yes",
+                            "groupInfo": { "groupId": "grp-linked" },
+                            "timestamp": base_ts + 13
+                        }
+                    }
+                }
+            }))
+            .await;
+        daemon.config.mode = Mode::Dedicated;
+
+        while let Ok(Some(incoming)) = tokio::time::timeout(
+            Duration::from_millis(150),
+            daemon.agent.as_mut().unwrap().incoming.recv(),
+        )
+        .await
+        {
+            daemon.on_incoming(incoming).await;
+        }
+        assert!(
+            responses_seen.lock().unwrap().is_empty(),
+            "group replies must never accept or answer a pending approval"
+        );
+        assert!(
+            !group_marker.exists(),
+            "group approval reply must never execute the pending command"
+        );
+        assert_eq!(
+            signal_sends(&log),
+            sends_before_group,
+            "Signal must silently ignore group messages without replying"
+        );
+        assert_eq!(daemon.gate.ignored, ignored_before + 3, "each group reply of the dedicated account is only counted");
+
+        // Advance past the 10-minute approval window via the production expiry tick (`bridge.rs:1468-1478`).
+        let expired_actions = daemon.bridge.on_tick(now_ms() + crate::bridge::APPROVAL_MS + 1);
+        daemon.carry_out(expired_actions).await;
+
+        let completion_deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            let sends = signal_sends(&log);
+            if sends.iter().any(|m| m.contains("No reply in 10 minutes, so I declined it."))
+                && sends.iter().any(|m| m.contains("SIGNAL_TURN_AFTER_EXPIRY_DECLINE"))
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < completion_deadline,
+                "timed out waiting for expiry decline and turn completion; sends={sends:?}"
+            );
+            if let Ok(Some(incoming)) = tokio::time::timeout(
+                Duration::from_millis(100),
+                daemon.agent.as_mut().unwrap().incoming.recv(),
+            )
+            .await
+            {
+                daemon.on_incoming(incoming).await;
+            }
+        }
+
+        let (real_req_id, real_req_params) = {
+            let reqs = requests_seen.lock().unwrap();
+            assert_eq!(reqs.len(), 1, "expected 1 real approval request: {reqs:?}");
+            reqs[0].clone()
+        };
+        assert!(
+            real_req_params["command"]
+                .as_str()
+                .is_some_and(|cmd| cmd.contains("group-approved-marker.txt")),
+            "unexpected real approval params: {real_req_params}"
+        );
+        assert_eq!(
+            *responses_seen.lock().unwrap(),
+            vec![(real_req_id, json!({ "decision": "decline" }))],
+            "pending approval must decline via expiry with the exact real request id"
+        );
+        assert!(
+            !group_marker.exists(),
+            "command must remain unrun after group reply and expiry decline"
+        );
+
+        daemon.signal.kill().await;
+        let _ = app_child.kill().await;
+    }
 }

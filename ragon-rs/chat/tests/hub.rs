@@ -442,54 +442,100 @@ async fn a_command_approval_is_answered_with_the_protocols_payload() {
     assert_eq!(rig.log.responses.lock().unwrap().len(), 1);
 }
 
-/// The app server's side of the deal: only an accepted decision runs the command; anything
-/// else leaves it alone.
-fn app_server_runs(request_command: &str, response: &Value, marker: &std::path::Path) {
-    if response["decision"] == "accept" {
-        let cwd = marker.parent().unwrap_or(std::path::Path::new("."));
-        std::process::Command::new("sh").arg("-c").arg(request_command).current_dir(cwd).spawn().unwrap().wait().unwrap();
+/// The app server's side of the deal: requires the exact pending request ID and a strict
+/// `"accept"` or `"decline"` decision payload, running the requested command only on `"accept"`.
+fn app_server_runs(
+    expected_id: &Value,
+    request_params: &Value,
+    actual_id: &Value,
+    response: &Value,
+    cwd: &std::path::Path,
+) {
+    assert_eq!(actual_id, expected_id, "approval reply must match the pending request id");
+    let command = request_params["command"].as_str().expect("requestApproval command");
+    match response.get("decision").and_then(Value::as_str) {
+        Some("accept") => {
+            assert_eq!(response, &json!({ "decision": "accept" }));
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .current_dir(cwd)
+                .status()
+                .unwrap();
+            assert!(status.success(), "approved command failed: {status}");
+        }
+        Some("decline") => {
+            assert_eq!(response, &json!({ "decision": "decline" }));
+        }
+        other => panic!("unexpected command approval decision payload {response} ({other:?})"),
     }
 }
 
 #[tokio::test]
 async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
-    // Declined: the app server never runs the command.
+    // Declined: the app server receives exact id + {"decision": "decline"} and never runs the command.
     let mut declined = rig("gate-declined", default_script(), false, |_| {});
     std::fs::create_dir_all(&declined.dir).unwrap();
     let declined_marker = declined.dir.join("declined-marker.txt");
-    let (declined_id, _, _) = open_approval(
-        &mut declined,
-        "item/commandExecution/requestApproval",
-        json!({ "command": format!("touch {}", declined_marker.display()), "cwd": "/w" }),
-    )
-    .await;
+    let declined_params =
+        json!({ "command": format!("touch {}", declined_marker.display()), "cwd": declined.dir.to_str().unwrap() });
+    let (declined_id, _, _) =
+        open_approval(&mut declined, "item/commandExecution/requestApproval", declined_params.clone()).await;
     declined.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: declined_id.clone(), choice: 1 }).unwrap();
     assert_eq!(
         next_settled(&mut declined.telegram).await,
         Outbound::ApprovalClosed { chat: CHAT.into(), id: declined_id.clone(), outcome: "Declined.".into() }
     );
-    let (_, response) = declined.log.responses.lock().unwrap().last().unwrap().clone();
-    app_server_runs(&format!("touch {}", declined_marker.display()), &response, &declined_marker);
+    let declined_responses = declined.log.responses.lock().unwrap().clone();
+    assert_eq!(declined_responses, vec![(json!(55), json!({ "decision": "decline" }))]);
+    let (actual_declined_id, response) = &declined_responses[0];
+    app_server_runs(&json!(55), &declined_params, actual_declined_id, response, &declined.dir);
     assert!(!declined_marker.exists(), "the declined command must stay unrun");
 
-    // Approved: the app server runs the command.
+    // Approved: the app server receives exact id + {"decision": "accept"} and runs the command.
     let mut approved = rig("gate-approved", default_script(), false, |_| {});
     std::fs::create_dir_all(&approved.dir).unwrap();
     let approved_marker = approved.dir.join("approved-marker.txt");
-    let (approved_id, _, _) = open_approval(
-        &mut approved,
-        "item/commandExecution/requestApproval",
-        json!({ "command": format!("touch {}", approved_marker.display()), "cwd": "/w" }),
-    )
-    .await;
+    let approved_params =
+        json!({ "command": format!("touch {}", approved_marker.display()), "cwd": approved.dir.to_str().unwrap() });
+    let (approved_id, _, _) =
+        open_approval(&mut approved, "item/commandExecution/requestApproval", approved_params.clone()).await;
     approved.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: approved_id.clone(), choice: 0 }).unwrap();
     assert_eq!(
         next_settled(&mut approved.telegram).await,
         Outbound::ApprovalClosed { chat: CHAT.into(), id: approved_id.clone(), outcome: "Approved.".into() }
     );
-    let (_, response) = approved.log.responses.lock().unwrap().last().unwrap().clone();
-    app_server_runs(&format!("touch {}", approved_marker.display()), &response, &approved_marker);
+    let approved_responses = approved.log.responses.lock().unwrap().clone();
+    assert_eq!(approved_responses, vec![(json!(55), json!({ "decision": "accept" }))]);
+    let (actual_approved_id, response) = &approved_responses[0];
+    app_server_runs(&json!(55), &approved_params, actual_approved_id, response, &approved.dir);
     assert!(approved_marker.exists(), "the approved command must run");
+
+    // Negative controls: the strict gate rejects a mismatched request ID or non-protocol decision.
+    let bad_marker = approved.dir.join("bad-marker.txt");
+    let bad_params = json!({ "command": format!("touch {}", bad_marker.display()), "cwd": approved.dir.to_str().unwrap() });
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app_server_runs(&json!(55), &bad_params, &json!(99), &json!({ "decision": "accept" }), &approved.dir);
+        }))
+        .is_err(),
+        "mismatched request ID must fail"
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app_server_runs(&json!(55), &bad_params, &json!(55), &json!({ "decision": "maybe" }), &approved.dir);
+        }))
+        .is_err(),
+        "non-protocol decision value must fail"
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app_server_runs(&json!(55), &bad_params, &json!(55), &json!({ "decision": "accept", "extra": true }), &approved.dir);
+        }))
+        .is_err(),
+        "extra fields on decision payload must fail"
+    );
+    assert!(!bad_marker.exists(), "rejected replies must never execute the command");
 }
 
 #[tokio::test]
