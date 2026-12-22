@@ -25,6 +25,11 @@ pub fn bearer_from_text(text: &str) -> Option<String> {
         }
         None => &doc,
     };
+    bearer_of_entry(entry)
+}
+
+/// The bearer of one `auth.json` entry: its key, else its access token.
+pub(crate) fn bearer_of_entry(entry: &Value) -> Option<String> {
     let key = entry.get("OPENAI_API_KEY").and_then(Value::as_str).filter(|k| !k.is_empty());
     let token = entry.pointer("/tokens/access_token").and_then(Value::as_str).filter(|t| !t.is_empty());
     key.or(token).map(str::to_string)
