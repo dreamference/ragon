@@ -1053,6 +1053,7 @@ pub fn https_only_line(primary: &str, gate: &str) -> String {
 /// What `ragon pair <kind>` says against a node without accounts: the 0.9.7 way to pair.
 pub fn no_accounts_pair_line(kind: &str) -> String {
     match kind {
+        "wecom" => "This node has no accounts. Run `ragon chat wecom add <userid>` on the machine running the bridge.".to_string(),
         "matrix" => "This node has no accounts, so Matrix needs no pairing: the accounts `ragon-admin matrix add-user` makes can talk to the bot.".to_string(),
         _ => format!("This node has no accounts, so {kind} pairs as before: run `ragon chat {kind} pair` on the machine the bridge runs on and send the bot the /pair line it prints."),
     }
@@ -1115,7 +1116,12 @@ pub async fn run_pair_for_platform(
             return Ok(Outcome::done(2));
         }
     }
-    let kinds = ragon_chat::bindings::KINDS;
+    let wecom = profile.is_some_and(|home| {
+        ragon_chat::cli::messenger_groups_enabled(&home.join(".config/dreamference/config.toml"))
+    });
+    let kinds: Vec<_> = ragon_chat::bindings::KINDS.into_iter()
+        .filter(|kind| *kind != "wecom" || wecom)
+        .collect();
     let kind = match args {
         [kind] if kinds.contains(&kind.as_str()) => kind.as_str(),
         _ => {
