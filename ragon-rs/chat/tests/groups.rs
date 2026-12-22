@@ -340,6 +340,40 @@ async fn only_a_member_can_stop_a_groups_turn() {
 }
 
 #[tokio::test]
+async fn only_a_current_wecom_member_can_stop_the_groups_turn_with_airgap_off() {
+    use ragon_chat::hub::{WecomGroupInput, WecomRequest};
+
+    let mut rig = rig("wecom-group-stop", false);
+    let chat = "wecom:~team";
+    let member = "member";
+    assert!(Groups::apply(&rig.dir, &Change::Allow { chat, name: "Team" }).unwrap());
+    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat, user: member }).unwrap());
+
+    let inbound = |sender: &str, request_id: &str, input| Inbound::WecomGroup {
+        chat: chat.into(),
+        request: WecomRequest { id: request_id.into(), member: sender.into() },
+        input,
+    };
+    rig.hub.on_inbound(inbound(member, "start", WecomGroupInput::Text("long job".into()))).await;
+    assert_eq!(rig.texts("turn/start"), vec!["long job"]);
+
+    rig.hub.on_inbound(inbound("unlisted", "unlisted-stop", WecomGroupInput::Stop)).await;
+    assert!(rig.params("turn/interrupt").is_empty());
+    assert!(Groups::apply(&rig.dir, &Change::RemoveMember { chat, user: member }).unwrap());
+    rig.hub.on_inbound(inbound(member, "revoked-stop", WecomGroupInput::Stop)).await;
+    assert!(rig.params("turn/interrupt").is_empty());
+
+    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat, user: member }).unwrap());
+    rig.air.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.hub.on_inbound(inbound(member, "paused-stop", WecomGroupInput::Stop)).await;
+    assert!(rig.params("turn/interrupt").is_empty());
+
+    rig.air.store(false, std::sync::atomic::Ordering::SeqCst);
+    rig.hub.on_inbound(inbound(member, "member-stop", WecomGroupInput::Stop)).await;
+    assert_eq!(rig.params("turn/interrupt"), vec![json!({ "threadId": "th1", "turnId": "tu1" })]);
+}
+
+#[tokio::test]
 async fn a_turn_that_fails_to_start_does_not_strand_the_ones_behind_it() {
     let mut rig = rig("stranded", false);
     rig.allow(&["42"]);

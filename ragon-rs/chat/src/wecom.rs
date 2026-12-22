@@ -185,9 +185,13 @@ fn is_kick(frame: &Value) -> bool {
     frame.get("cmd").and_then(Value::as_str) == Some("aibot_event_callback") && frame.pointer("/body/event/eventtype").and_then(Value::as_str) == Some("disconnected_event")
 }
 
+fn valid_bot_name(name: &str) -> bool {
+    name.len() <= 128 && !name.chars().any(|c| c.is_control() || c == '@')
+}
+
 /// An exact leading mention of the configured bot, followed by whitespace or the end of the text.
 fn tag_rest<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    if name.is_empty() || name.len() > 128 || name.chars().any(|c| c.is_control() || c == '@') {
+    if name.is_empty() || !valid_bot_name(name) {
         return None;
     }
     let rest = text.trim_start().strip_prefix('@')?.strip_prefix(name)?;
@@ -578,6 +582,15 @@ pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut dyn SetupIo) -> S
         return SetupResult::Failed("The userid is missing or has characters a userid does not have.".to_string());
     };
     let bot_name = io.ask("The bot's name as members @-mention it (empty for direct messages only): ", false);
+    let bot_name = bot_name.as_deref().map(str::trim).and_then(|input| {
+        let name = input.strip_prefix('@').unwrap_or(input);
+        if valid_bot_name(name) && (!name.is_empty() || input.is_empty()) {
+            Some(name)
+        } else {
+            io.say("The bot name is invalid. The saved name will be kept.");
+            None
+        }
+    });
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     match open(url, &bot_id, &secret).await {
         Ok((mut socket, Subscribed::Yes)) => {
@@ -598,7 +611,7 @@ pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut dyn SetupIo) -> S
     config.secret = secret;
     config.consented = consented;
     if let Some(name) = bot_name {
-        config.bot_name = name.trim().trim_start_matches('@').to_string();
+        config.bot_name = name.to_string();
     }
     if !config.users.contains(&member) {
         config.users.push(member.clone());
