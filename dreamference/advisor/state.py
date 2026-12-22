@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:\\-]{0,120}\.target")
+STATE_NAME = "state.json"
 PEER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
 
 
@@ -35,7 +36,7 @@ class AdvisorState:
 
     @staticmethod
     def _path(root: Path) -> Path:
-        return root / "state.json"
+        return root / STATE_NAME
 
     @classmethod
     def read(cls, root: Path) -> "AdvisorState":

@@ -1,6 +1,5 @@
 """Advisor setup, status, remove and the text-only switch."""
 
-import os
 import subprocess
 from collections.abc import Callable
 
@@ -9,11 +8,14 @@ from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LinkAuthorization
 from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
 
 OFF_HINT = "ragon-admin advisor text-only off"
+REMOVE_HINT = "ragon-admin advisor remove"
+STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
 
 
 PREVIEW_NOTE = (
@@ -35,7 +37,8 @@ class AdvisorService:
         """Measures the link, fetches this half, switches to text-only, loads the engine.
 
         Returns:
-            int: 0 on success, 1 when a step failed (nothing was switched before the failing step).
+            int: 0 once this box's half listens; 1 when a step failed, with the boot target, the
+                pairing's files and an earlier setup put back.
         """
         missing = self.env.engine.unavailable()
         if missing:
@@ -60,50 +63,72 @@ class AdvisorService:
     def _start(self, half: int, peer: str, keep_desktop: bool, link: str, fetched: int) -> int:
         try:
             peer_node = self.env.peer_id(peer) if self.env.peer_id else ""
-            self._write_link_files(peer_node or peer)
+            own = self.env.keys.private_key().read_bytes()
+            peer_key = self.env.keys.peer_public(peer_node or peer)
         except RuntimeError as error:
             self.say(f"❌ The pair link keys could not be set up: {error}. Nothing was switched.")
             return 1
         what = f"fetched {fetched} file(s)" if fetched else "already here, hashes match"
         self.say(f"Model half {half}: {what}.")
+        before = SetupSnapshot.take(self.env.root, None if keep_desktop else self.env.system)
         state = AdvisorState.read(self.env.root)
+        state.installed = False  # until this half listens
         state.half, state.peer, state.link = half, peer, link
         state.peer_node = peer_node
-        if keep_desktop:
-            self.say("The desktop stays loaded; the Advisor has less memory to work with.")
-        else:
-            self._text_only(state, on=True)
-        state.write(self.env.root)  # the engine reads the peer from here
-        self.env.engine.load(self.store.dir, half)
-        state.url, state.ca_file = self.env.engine.endpoint()
         try:
-            LinkBinding.write(self.env.root, peer, state.url, state.ca_file)
-        except OSError as error:
-            self.say(f"❌ The endpoint could not be bound to the pairing: {error}.")
-            return 1
-        state.installed = True
-        state.write(self.env.root)
+            self._bring_up(state, own, peer_key, keep_desktop)
+        except BaseException as error:
+            self._undo(before, error)
+            if isinstance(error, STEP_ERRORS):
+                return 1
+            raise
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
         self.say(PREVIEW_NOTE)
         return 0
 
-    def _write_link_files(self, peer: str) -> None:
-        """Writes `link.key` (this box's pairing key) and `link.peers` (the peer's public key).
-
-        Both are replaced on every setup, so a re-paired peer is pinned afresh. The private key
-        file is private to the owner.
-        """
-        own = self.env.keys.private_key().read_bytes()
-        peer_key = self.env.keys.peer_public(peer)
+    def _bring_up(self, state: AdvisorState, own: bytes, peer_key: str, keep_desktop: bool) -> None:
+        """Every step that changes this box; `_undo` reverses them."""
+        root, engine = self.env.root, self.env.engine
         # A running stage keeps its old pin in memory. Stop it before replacing that pin.
-        self.env.engine.unload()
-        self.env.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        key = self.env.root / KEY_NAME
-        key.unlink(missing_ok=True)
-        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(own)
-        (self.env.root / PEERS_NAME).write_text(peer_key + "\n", encoding="utf-8")
+        engine.unload()
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        SetupSnapshot.write_private(root / KEY_NAME, own)
+        SetupSnapshot.write_private(root / PEERS_NAME, f"{peer_key}\n".encode())
+        if keep_desktop:
+            self.say("The desktop stays loaded; the Advisor has less memory to work with.")
+        else:
+            self._text_only(state, on=True)
+        state.write(root)  # the engine reads the peer from here
+        self.say("Starting this half; loading the model can take some minutes.")
+        engine.load(self.store.dir, state.half or 0)
+        state.url, state.ca_file = engine.endpoint()
+        LinkBinding.write(root, state.peer, state.url, state.ca_file)
+        state.installed = True
+        state.write(root)
+
+    def _undo(self, before: SetupSnapshot, error: BaseException) -> None:
+        """Puts this box back as it was before a setup that failed, an earlier engine included."""
+        self.say(f"❌ Advisor setup failed: {str(error) or type(error).__name__}.")
+        steps: list[Callable[[], None]] = [
+            self.env.engine.unload,
+            before.restore_files,
+            lambda: before.restore_target(self.env.system),
+        ]
+        half = before.state.half
+        if before.state.installed and half is not None:
+            steps.append(lambda: self.env.engine.load(self.store.dir, half))
+        clean = True
+        for step in steps:
+            try:
+                step()
+            except STEP_ERRORS as problem:
+                clean = False
+                self.say(f"❌ Not everything could be put back: {problem}. Run: {REMOVE_HINT}")
+        if clean:
+            self.say(
+                "The boot target, the pairing files and any earlier setup are as they were before. "
+                "The downloaded model is kept."
+            )
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system

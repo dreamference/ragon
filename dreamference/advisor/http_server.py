@@ -2,6 +2,9 @@
 
 import argparse
 import json
+import signal
+import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,8 +20,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--ckpt", required=True)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args(argv)
-    generator = StageGenerator(json.loads(args.stage_argv), Path(args.ckpt))
-    AdvisorHttpServer(generator, args.port).serve_forever()
+    # A stop unwinds the folder that holds the question being answered.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    with tempfile.TemporaryDirectory(prefix="advisor-", ignore_cleanup_errors=True) as scratch:
+        generator = StageGenerator(json.loads(args.stage_argv), Path(args.ckpt), scratch=scratch)
+        AdvisorHttpServer(generator, args.port).serve_forever()
     return 0
 
 
