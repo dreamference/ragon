@@ -109,6 +109,8 @@ export function writeStandIn(home: string, askRoot: string): string {
 const fs = require("fs");
 fs.appendFileSync(${JSON.stringify(path.join(home, "runs.jsonl"))}, JSON.stringify(process.argv.slice(2)) + "\\n");
 // Airgapped on while the test has left a file saying so (links.e2e.ts).
+// ragon desk shell-path <folder>: nothing printed, as the launcher answers for a code project (the PATH is left alone).
+if (process.argv[2] === "desk") process.exit(0);
 if (process.argv[2] === "airgapped") { console.log('{"level":"' + (fs.existsSync(${JSON.stringify(path.join(home, "airgapped-on"))}) ? "on" : "off") + '","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
 if (process.argv[2] === "docs") {
