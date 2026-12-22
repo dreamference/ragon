@@ -571,6 +571,13 @@ jobs:
           test -x "$RAGON_SANDBOX_TEST"
           RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
             ~/.cargo/bin/cargo test --release --manifest-path "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
+      - name: First answer through ragon-admin init
+        run: |
+          export RAGON_FIRST_RUN_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_FIRST_RUN_BIN"
+          bwrap --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc \
+            --tmpfs /run --tmpfs /tmp \
+            python -m pytest -q -p no:cacheprovider tests/test_first_run_e2e.py
       # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
       # package settings, so they build only as members of it. The build and the steps above are
       # done, so this step lists them as members of the export's workspace (the lockfile may gain
