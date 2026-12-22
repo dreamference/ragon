@@ -147,6 +147,60 @@ def test_a_start_that_did_not_fail_names_no_cause(failed_start):
     assert "failure" not in _logs()
 
 
+@pytest.fixture
+def same_second(monkeypatch):
+    """Every job is stamped in one second; the returned call sets the order the store is listed in."""
+    monkeypatch.setattr(AdminJobs, "stamp", classmethod(lambda cls: "2026-01-01T00:00:00Z"))
+
+    def listed(*records):
+        names = [record["id"] for record in records]
+        monkeypatch.setattr(AdminJobs, "_list_dir_at", lambda store: list(names))
+
+    return listed
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+def test_the_newest_of_two_failures_in_one_second_is_the_one_named(
+    failed_start, same_second, old_first
+):
+    old = failed_start("port is already allocated", inputs={"port": 9000})
+    new = failed_start("CUDA out of memory", inputs={"port": 9001})
+    same_second(*((old, new) if old_first else (new, old)))
+    fields = _logs()
+    assert (fields["failure"], fields["failed_port"]) == ("memory", 9001)
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+def test_a_start_queued_in_the_second_of_a_failure_ends_its_retry(
+    failed_start, same_second, old_first
+):
+    old = failed_start("port is already allocated", inputs={"port": 9000})
+    new = failed_start("", state="queued", inputs={"port": 9001})
+    same_second(*((old, new) if old_first else (new, old)))
+    assert _logs() == {"events": []}
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+def test_old_records_of_one_second_offer_no_retry(failed_start, same_second, old_first):
+    records = [failed_start("port is already allocated", inputs={"port": p}) for p in (9000, 9001)]
+    for record in records:
+        del record["created_ns"]
+        AdminJobs.write(record)
+    same_second(*(records if old_first else records[::-1]))
+    assert _logs() == {"events": []}
+
+
+def test_the_drafter_switch_is_not_filled_in_for_an_ordinary_start():
+    from dreamference.admin.catalogue import load_catalogue
+
+    # The page and the primary fill in a plain `bool` as false, and a node from before the switch
+    # refuses a start that names it; so it travels only when it is asked for.
+    actions = load_catalogue()["actions"]
+    filled = AdminJobs._canonical(actions, "server.start", {"port": 8000})
+    assert filled["noGate"] is False and "noDraft" not in filled
+    assert AdminJobs._canonical(actions, "server.start", {"noDraft": True})["noDraft"] is True
+
+
 def test_an_unreadable_cause_stays_unnamed(failed_start):
     failed_start("exit 1")
     assert "failure" not in _logs()
@@ -173,6 +227,43 @@ def test_the_retry_without_a_drafter_leaves_the_drafter_out():
 def test_the_retry_with_a_smaller_context_passes_it_to_the_engine():
     args = _server_args(max_model_len=8192)
     assert args[args.index("--max-context") + 1] == "8192"
+
+
+def _context(args, flag):
+    return args[args.index(flag) + 1]
+
+
+@pytest.mark.parametrize(
+    ("engine", "flag"), [("ragon", "--max-context"), ("sglang", "--context-length")]
+)
+def test_a_context_above_the_recipes_limit_launches_the_recipes(engine, flag):
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    def launched(cap):
+        with mock.patch.object(VLLMServerManager, "is_docker_available", return_value=True):
+            return VLLMServerManager().build_launch_command(
+                model=DEFAULT_MODEL_ALIAS, engine=engine, max_model_len=cap
+            )
+
+    ordinary = launched(None)
+    limit = int(_context(ordinary, flag))
+    # Above the limit, and at it, the whole command is the ordinary one.
+    assert launched(4_194_304) == ordinary
+    assert launched(limit) == ordinary
+    assert _context(launched(limit - 1), flag) == str(limit - 1)
+    assert _context(launched(8192), flag) == "8192"
+
+
+def test_a_model_without_a_recipe_limit_keeps_the_default_one():
+    from dreamference.vllm_server.vllm_server_manager import (
+        DEFAULT_MAX_MODEL_LEN,
+        VLLMServerManager,
+    )
+
+    capped = VLLMServerManager.with_context_cap
+    assert capped({}, 4_194_304)["max_model_len"] == DEFAULT_MAX_MODEL_LEN
+    assert capped({}, 4096)["max_model_len"] == 4096
 
 
 def test_the_start_command_takes_both_retry_flags():
@@ -281,6 +372,18 @@ def test_start_server_sizes_and_launches_the_smaller_context_without_the_drafter
     assert seen["launch"]["max_model_len"] == 8192 and seen["launch"]["no_draft"] is True
     # Nothing the drafter reads is left to fetch, so the downloader is not asked at all.
     assert seen["downloads"] == {}
+
+
+def test_start_server_sizes_the_recipes_context_when_asked_for_more(monkeypatch, capsys):
+    ordinary = _stubbed_start(monkeypatch)["plan_recipe"]
+    capsys.readouterr()
+    seen = _stubbed_start(monkeypatch, max_context=4_194_304)
+    assert seen["plan_recipe"] == ordinary
+    said = capsys.readouterr().out
+    assert f"context limit is {ordinary['max_model_len']:,} tokens" in said
+    # The recovery offers a context below the one that ran, not below the one asked for.
+    context = start_failure.attempted_context(said, 4_194_304)
+    assert context == ordinary["max_model_len"]
 
 
 def test_start_server_without_the_retry_inputs_changes_nothing(monkeypatch):

@@ -210,7 +210,7 @@
         "engine": "pick:server.engines?",
         "noGate": "bool",
         "maxContext": "int:256..4194304?",
-        "noDraft": "bool",
+        "noDraft": "bool?",
         "draftModel": "model?",
         "numSpeculativeTokens": "int:1..16?",
         "hfToken": "secret?",
