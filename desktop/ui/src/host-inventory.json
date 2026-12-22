@@ -43,6 +43,9 @@
   "config/open": {
    "ide": "none"
   },
+  "connections/awake-available": {
+   "ide": "none"
+  },
   "context-menu": {
    "ide": "stub"
   },
@@ -347,6 +350,18 @@
    "ide": "none"
   },
   "recall/write": {
+   "ide": "none"
+  },
+  "ssh-project/close": {
+   "ide": "none"
+  },
+  "ssh-project/enabled": {
+   "ide": "none"
+  },
+  "ssh-project/open": {
+   "ide": "none"
+  },
+  "ssh-project/send": {
    "ide": "none"
   },
   "status/text": {
