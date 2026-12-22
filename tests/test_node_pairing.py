@@ -537,11 +537,11 @@ def test_node_push_hostname_can_be_monitored(push_recording, monkeypatch):
         assert host == PUSH_HOST and kwargs == {"type": socket.SOCK_STREAM}
         return [
             (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("203.0.113.2", port)),
-            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.168.10.2", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.168.50.2", port)),
         ]
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
-    assert NodePairing.model_probe_addresses([NODE]) == {NODE: ["192.168.10.2:8000"]}
+    assert NodePairing.model_probe_addresses([NODE]) == {NODE: ["192.168.50.2:8000"]}
 
 
 def test_session_reports_literal_brackets_in_authorization_failure(pairing, capsys):
