@@ -1000,7 +1000,9 @@ class NightShiftAutomations:
                 event = json.loads(raw)
             except ValueError:
                 continue
-            tid = event.get("thread_id") if isinstance(event, dict) else None
+            if not isinstance(event, dict):
+                continue
+            tid = event.get("thread_id")
             if event.get("type") == EVENT_THREAD_STARTED and isinstance(tid, str) and tid.strip():
                 return tid.strip()
         return None
