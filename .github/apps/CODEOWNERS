@@ -129,6 +129,8 @@
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
+/ragon-rs/automations-runner/src/browser_report.rs @dreamference/agent
+/contracts/ragon-rs-automations/v1/browser-denial-result.json @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
@@ -267,6 +269,7 @@
 /ragon-rs/web/static/device-session.js           @dreamference/web
 /ragon-rs/names/                                 @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
+/ragon-rs/browser/src/guard.rs                   @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
 /ragon-rs/browser/src/terminal_history.rs        @dreamference/agent
@@ -402,6 +405,8 @@
 /desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop
 /desktop/ui/src/admin/navigation.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/navigation.ts             @dreamference/desktop
+/desktop/electron/e2e/night-shift-real.e2e.ts    @dreamference/desktop
+/desktop/electron/e2e/night-shift-run-fixture.py @dreamference/desktop
 /desktop/electron/e2e/real-command-review.e2e.ts @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
@@ -789,6 +794,8 @@
 /ide/                                            @dreamference/desktop
 /ide/vscode/src/diff-patch.ts                    @dreamference/desktop
 /ide/vscode/src/diff.ts                          @dreamference/desktop
+/scripts/jetbrains_offline_install.py            @dreamference/desktop
+/tests/test_jetbrains_offline_install.py          @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
 /tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security

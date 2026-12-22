@@ -1,0 +1,17 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: открыть во вкладке редактора",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon загружается.",
+  "notInstalled": "На этом устройстве не установлен Ragon",
+  "noAskThreads": "Чтобы начать обсуждение в Ask, откройте Ask в приложении Ragon.",
+  "noPrompt": "Не удалось подготовить запрос {name}.",
+  "unsupportedMessage": "Панель Ragon не может отправить {type}.",
+  "description": "Пишите код в редакторе вместе с Ragon, вашим локальным напарником по программированию.",
+  "executableMustBeAbsolute": "ragon.executable должен быть абсолютным путём (~ не раскрывается)",
+  "executableNotRunnable": "ragon.executable не является исполняемым файлом",
+  "executableSetting": "Абсолютный путь к исполняемому файлу `ragon` (`~` не раскрывается). Оставьте пустым, чтобы искать его в PATH или в папках установщика. Область компьютера: рабочая область не может задать этот параметр.",
+  "containerNoRagon": "Ragon не установлен в этом контейнере. Установите его здесь командой ниже и перезагрузите окно.",
+  "copyInstallCommand": "Скопировать команду установки"
+}

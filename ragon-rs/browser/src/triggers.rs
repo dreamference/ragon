@@ -429,6 +429,23 @@ pub fn action_fields(action: &PlannedAction) -> Vec<FormField> {
     }
 }
 
+/// A control outside a form can trigger a submission elsewhere on the page.
+pub fn action_unscoped_secret(action: &PlannedAction) -> bool {
+    match action {
+        PlannedAction::Click { target, .. }
+        | PlannedAction::Type { target, .. }
+        | PlannedAction::Select { target, .. } => target.unscoped_page_has_filled_secret,
+        PlannedAction::FillForm { fields } => fields
+            .iter()
+            .any(|(_, _, target)| target.unscoped_page_has_filled_secret),
+        PlannedAction::Press {
+            focused: Some(target),
+            ..
+        } => target.unscoped_page_has_filled_secret,
+        _ => false,
+    }
+}
+
 /// The method and address a planned action would send to, resolved against `page_url`. A
 /// control outside any form is a plain `GET` of the page; a form without `action` sends to it.
 pub fn action_endpoint(action: &PlannedAction, page_url: &str) -> (String, String) {
@@ -462,6 +479,7 @@ mod tests {
             form_action: action.map(str::to_owned),
             form_method: action.map(|_| "post".to_owned()),
             form_fields: Vec::new(),
+            unscoped_page_has_filled_secret: false,
         }
     }
 

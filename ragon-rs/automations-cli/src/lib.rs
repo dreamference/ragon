@@ -54,9 +54,9 @@ pub struct Environment {
     pub now_ms: i64,
     /// Editor argv override (`$VISUAL`, `$EDITOR`, else `["vi"]`).
     pub editor: Vec<String>,
-    /// Optional explicit URL of the primary's `ragon web` (`http://host:port`).
+    /// Optional primary web URL (HTTPS, or plain HTTP on loopback).
     pub primary_api_url: Option<String>,
-    /// Optional local `ragon web` port (defaults to `3100`).
+    /// Local web port (override, then server.json, then 3100).
     pub local_web_port: u16,
     /// Optional explicit cookie (`ragon_device=...` or `ragon_session=...`) for `/api/automations`.
     pub api_cookie: Option<String>,

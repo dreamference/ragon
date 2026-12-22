@@ -330,12 +330,13 @@ jobs:
           gunzip -c "dist/ragon-$target.gz" > desktop/electron/resources/ragon
           gunzip -c "dist/codex-code-mode-host-$target.gz" > desktop/electron/resources/codex-code-mode-host
           chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host
-          # The launcher's `automations show|list` dispatch to this companion: stage the one this build made
-          # (outside resources/, which the app ships) so a test never falls back to a published copy.
+          # Stage the test companions from this build outside the resources that the app ships.
           mkdir -p "$RUNNER_TEMP/companions"
           gunzip -c "dist/ragon-automations-$target.gz" > "$RUNNER_TEMP/companions/ragon-automations"
-          chmod 755 "$RUNNER_TEMP/companions/ragon-automations"
+          gunzip -c "dist/ragon-automation-run-one-$target.gz" > "$RUNNER_TEMP/companions/ragon-automation-run-one"
+          chmod 755 "$RUNNER_TEMP/companions/ragon-automations" "$RUNNER_TEMP/companions/ragon-automation-run-one"
           echo "RAGON_AUTOMATIONS_BIN=$RUNNER_TEMP/companions/ragon-automations" >> "$GITHUB_ENV"
+          echo "RAGON_AUTOMATION_RUNNER_BIN=$RUNNER_TEMP/companions/ragon-automation-run-one" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -371,12 +372,23 @@ jobs:
           npm run typecheck
           test -x "$RAGON_REAL_BIN"
           npm test
-          # The air-gap gate against the real launcher must run here, never skip (audit row 108); the flag
-          # is for this one file, the rest of the suite keeps its own skips (no Codex source in this job).
-          RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts
+          # Browse a disposable LAN for the real launcher/desktop contract. The veth pair exists
+          # only inside this namespace and the tests run as the runner user with a clean environment.
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            ip link add ragon-fixture type veth peer name fixture-peer
+            ip addr add 192.0.2.1/24 dev ragon-fixture
+            ip link set ragon-fixture up
+            ip link set fixture-peer up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env -i \
+              PATH="$3" HOME="$4" RAGON_BIN="$5" RAGON_RELEASE_GATE=1 RAGON_NODE_TEST_ISOLATED=1 \
+              ./node_modules/.bin/vitest run src/nodes.discovery.real.test.ts
+          ' bash "$(id -u)" "$(id -g)" "$PATH" "$RUNNER_TEMP" "$RAGON_BIN"
+          # The air-gap (audit row 108) and Automations (tracker #27) tests against the real launcher must
+          # run here, never skip; the flag is for these two files, the rest keeps its own skips.
+          RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts src/automations.real.test.ts
           npm run make
-          # Again, now that the bundles exist: no credential string in the preload or Work's page.
-          npx vitest run src/credentials.test.ts
+          # Scan the bundles inside the packaged app.asar.
           npm run test:bundles
       # The account and local-index calls against the ragon this build bundles, not a stand-in script
       # (fake-tests audit rows 102, 104): a field renamed in `ragon login status --json` fails here.
@@ -391,6 +403,16 @@ jobs:
         working-directory: desktop/electron
         run: |
           test -f .vite/build/early-bootstrap.cjs || { echo "missing .vite/build/early-bootstrap.cjs"; exit 1; }
+      # The Night Shift spec runs a real `ragon-admin night` against the bundled `ragon`: it needs a venv
+      # of this checkout (it calls the `python` next to `ragon-admin`) and the launcher's path.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: ragon-admin for the Night Shift spec
+        run: |
+          python -m venv "$RUNNER_TEMP/night-admin"
+          "$RUNNER_TEMP/night-admin/bin/pip" install -e .
+          test -x "$RUNNER_TEMP/night-admin/bin/ragon-admin"
       - name: Electron e2e specs
         working-directory: desktop/electron
         shell: bash -eo pipefail {0}
@@ -413,6 +435,9 @@ jobs:
           mkdir -p "$RAGON_LOOK_DIR"
           # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
           export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          # night-shift-real.e2e.ts skips without both, and the guard below refuses that skip.
+          export RAGON_E2E_NIGHT_LAUNCHER="$PWD/resources/ragon"
+          export RAGON_E2E_NIGHT_ADMIN="$RUNNER_TEMP/night-admin/bin/ragon-admin"
           xvfb-run -a npm run e2e 2>&1 | tee e2e.log
           # A skipped spec guards nothing. Only the fixture-bound specs may skip here: they need
           # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
@@ -431,8 +456,10 @@ jobs:
           "$app_dir/install-sandbox-profile.sh"
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
           # The approval specs have their own step and count, below.
-          # A skip or a missing spec is a spec that guarded nothing.
-          grep -Eq '^ +11 passed([[:space:]]|$)' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
+          # Every other spec of the real-*.e2e.ts files ran: a skip or a missing spec is a spec that guarded nothing.
+          # real-command-review.e2e.ts has its own opt-in and is not part of the count.
+          expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
+          grep -Eq "^ +$expected passed([[:space:]]|$)" e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
       # Tracker #292: shellApprovalDeny is off by default. Run both switch states, the actual
       # Deny and Allow once replies, and the Read only check with the same package and sandbox.
@@ -611,6 +638,8 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
             -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+      - name: Test the automations CLI against the real implementation
+        run: AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real sh ragon-rs/automations-cli/test.sh --release
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.
@@ -769,6 +798,7 @@ jobs:
     uses: ./.github/workflows/ide-extension.yml
     with:
       version: ${{ inputs.version }}
+      test_installed_vsix: true
 
   # The Windows client (specs/DREAMFERENCE_RAGON_WINDOWS_ARM.md, Phase 1): the same workflow that
   # runs on pushes to windows/** branches, with this release's version compiled in.

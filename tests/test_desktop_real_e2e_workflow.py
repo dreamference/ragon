@@ -6,6 +6,7 @@ built, with the sandbox profile and a display, and fail when they do not run in 
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -54,10 +55,22 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     assert "RAGON_REVIEW_E2E_APP" not in script and "RAGON_REVIEW_E2E_APP" not in step.get(
         "env", {}
     )
-    expected = sum(
-        len(re.findall(r"^\s*test\(", spec.read_text(), re.M))
-        for spec in E2E.glob("real-*.e2e.ts")
-        if spec.name not in ("real-command-review.e2e.ts", "real-gate-approval.e2e.ts")
+    # Every spec of every real-*.e2e.ts file must pass, counted from the files; a skip is a failure.
+    # real-command-review.e2e.ts has its own opt-in and the approval specs their own step.
+    count = re.search(r"^\s*(expected=.*)$", script, re.M)
+    assert count, script
+    counted = subprocess.run(
+        ["bash", "-c", f'{count[1]}; echo "$expected"'],
+        cwd=E2E.parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    own_step = ("real-command-review.e2e.ts", "real-gate-approval.e2e.ts")
+    specs = [s for s in E2E.glob("real-*.e2e.ts") if s.name not in own_step]
+    assert E2E / "real-work-stop-revert.e2e.ts" in specs
+    assert int(counted) == sum(
+        len(re.findall(r"^\s*test\(", spec.read_text(), re.M)) for spec in specs
     )
     # The guard is a command, not the words of an echo: a grep that fails the step on a skip or a failure.
     assert re.search(
@@ -66,9 +79,7 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
         re.M,
     ), script
     assert re.search(
-        r"^\s*grep -Eq '\^ \+"
-        + str(expected)
-        + r" passed\(\[\[:space:\]\]\|\$\)' e2e-real\.log \|\| .*exit 1",
+        r'^\s*grep -Eq "\^ \+\$expected passed\(\[\[:space:\]\]\|\$\)" e2e-real\.log \|\| .*exit 1',
         script,
         re.M,
     ), script

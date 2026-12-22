@@ -1,8 +1,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { setTimeout: delay } = require("node:timers/promises");
 const vscode = require("vscode");
 
 function deadline(promise, message, ms = 20000) {
@@ -111,6 +113,41 @@ async function drive(workspace, enabled, filename, selected) {
   }
 }
 
+async function checkInstalledContext(extension, workspace, filename, selected) {
+  assert.equal(path.dirname(fs.realpathSync(extension.extensionPath)), fs.realpathSync(process.env.RAGON_IE8_INSTALLED_DIR),
+    "VS Code loaded the extension installed from the VSIX");
+  await extension.activate();
+  assert.ok(extension.isActive, "the packaged entry point activated");
+  const { defaultSocketPath, encodeFrame, FrameDecoder } = require(path.join(extension.extensionPath, "dist/ipc.js"));
+  const endpoint = defaultSocketPath();
+  // Activation starts the listener asynchronously. Wait for the Unix socket before sending a frame.
+  for (let attempt = 0; attempt < 100 && !fs.existsSync(endpoint); attempt++) await delay(20);
+  const client = net.createConnection(endpoint);
+  const decoder = new FrameDecoder();
+  try {
+    const reply = await deadline(new Promise((resolve, reject) => {
+      client.on("error", reject);
+      client.on("end", () => reject(new Error("installed extension closed the context socket")));
+      client.on("data", chunk => {
+        try {
+          const [frame] = decoder.push(chunk);
+          if (frame) resolve(frame);
+        } catch (error) { reject(error); }
+      });
+      client.write(encodeFrame({
+        type: "request", requestId: "vsix-smoke", sourceClientId: "codex-tui", version: 0,
+        method: "ide-context", params: { workspaceRoot: workspace },
+      }));
+    }), "installed extension did not answer the context request");
+    assert.equal(reply.requestId, "vsix-smoke");
+    assert.equal(reply.resultType, "success");
+    assert.equal(reply.result.ideContext.activeFile.path, filename);
+    assert.equal(reply.result.ideContext.activeFile.activeSelectionContent, selected);
+  } finally {
+    client.destroy();
+  }
+}
+
 exports.run = async function () {
   const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
   const filename = "sample-" + randomUUID() + ".txt";
@@ -120,9 +157,14 @@ exports.run = async function () {
   const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file));
   editor.selection = new vscode.Selection(1, 0, 1, selected.length);
   const extension = vscode.extensions.getExtension("dreamference.ragon");
-  assert.ok(extension);
-  await extension.activate();
-  await drive(workspace, true, filename, selected);
-  await drive(workspace, false, filename, selected);
+  assert.ok(extension, "VS Code discovered dreamference.ragon");
+  if (process.env.RAGON_IE8_INSTALLED_DIR) {
+    await checkInstalledContext(extension, workspace, filename, selected);
+    console.log("IDE-link passed from the installed VSIX");
+  } else {
+    await extension.activate();
+    await drive(workspace, true, filename, selected);
+    await drive(workspace, false, filename, selected);
+  }
   fs.writeFileSync(path.join(process.env.CODEX_HOME, "passed"), "IE-8", { flag: "wx" });
 };

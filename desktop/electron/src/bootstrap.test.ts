@@ -2,7 +2,7 @@
 // egress.ts: the single-instance lock, the session rules that keep Chromium's permissions and
 // spellcheck quiet, then `main` with what the command line asked for. early-bootstrap.test.ts mocks
 // bootstrap whole, and the session rules were never called by any test (fake-tests audit rows 96, 98).
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = vi.hoisted(() => ({
   setPermissionRequestHandler: vi.fn(),
@@ -30,8 +30,10 @@ type Check = (contents: unknown, permission: string, origin: string, details: ob
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("RAGON_APP_AUDIT", undefined);
   app.requestSingleInstanceLock.mockReturnValue(true);
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("the app once Electron is ready", () => {
   it("applies the session rules, then runs main with the command line", async () => {
@@ -79,7 +81,17 @@ describe("the app once Electron is ready", () => {
     app.requestSingleInstanceLock.mockReturnValue(false);
     await bootstrap();
     expect(app.quit).toHaveBeenCalled();
+    expect(app.exit).not.toHaveBeenCalled();
     expect(main).not.toHaveBeenCalled();
     expect(session.setPermissionRequestHandler).not.toHaveBeenCalled();
+  });
+
+  it("fails the startup audit if another instance holds the lock", async () => {
+    vi.stubEnv("RAGON_APP_AUDIT", "8");
+    app.requestSingleInstanceLock.mockReturnValue(false);
+    await bootstrap();
+    expect(app.exit).toHaveBeenCalledWith(1);
+    expect(app.quit).not.toHaveBeenCalled();
+    expect(main).not.toHaveBeenCalled();
   });
 });

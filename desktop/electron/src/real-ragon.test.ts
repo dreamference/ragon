@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startStub, type Stub } from "../e2e/real-stub";
 import { accountState, runRagon, signOut } from "./account";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
+import { binName, readConfigFromRealAppServer, writeBin } from "../e2e/node-bin";
 
 const RAGON = process.env.RAGON_REAL_BIN ?? "";
 const real = RAGON === "" ? describe.skip : describe;
@@ -85,4 +86,97 @@ withDocs("project knowledge and cited documents, through the real ragon docs", (
     await expect(locate(RAGON, "probe/1")).rejects.toThrow();
     await expect(docsRemove(RAGON, "../x")).rejects.toThrow("not a collection");
   }, 120_000);
+});
+
+describe("readConfigFromRealAppServer isolation and failure reporting", () => {
+  it("passes DREAMFERENCE_VLLM_HOST and the isolated scratch home to the spawned app-server", async () => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cfg-read-")));
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cfg-bin-"));
+    const savedHost = process.env.DREAMFERENCE_VLLM_HOST;
+    const savedNode = process.env.DREAMFERENCE_RAGON_NODE;
+    try {
+      process.env.DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:1";
+      process.env.DREAMFERENCE_RAGON_NODE = "ambient-node";
+      const fake = path.join(binDir, binName("ragon"));
+      writeBin(
+        fake,
+        [
+          "#!/usr/bin/env node",
+          'const path = require("node:path");',
+          'const readline = require("node:readline");',
+          'const expectedCodex = path.join(process.env.HOME || "", ".ragon");',
+          "if (process.argv[2] !== 'app-server') { process.stderr.write('unexpected subcommand'); process.exit(2); }",
+          "if (process.env.DREAMFERENCE_VLLM_HOST !== 'http://127.0.0.1:43210') { process.stderr.write('missing fixture DREAMFERENCE_VLLM_HOST'); process.exit(3); }",
+          "if (process.env.CODEX_HOME !== expectedCodex) { process.stderr.write('unisolated CODEX_HOME'); process.exit(4); }",
+          "if (process.env.DREAMFERENCE_RAGON_NODE) { process.stderr.write('leaked DREAMFERENCE_RAGON_NODE'); process.exit(5); }",
+          'const rl = readline.createInterface({ input: process.stdin });',
+          'rl.on("line", (line) => {',
+          "  const msg = JSON.parse(line);",
+          '  if (msg.id === 1) process.stdout.write(JSON.stringify({ id: 1, result: {} }) + "\\n");',
+          '  if (msg.id === 2) process.stdout.write(JSON.stringify({ id: 2, result: { config: { approval_policy: "never" } } }) + "\\n");',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const config = await readConfigFromRealAppServer(fake, home, "http://127.0.0.1:43210", 5_000);
+      expect(config.approval_policy).toBe("never");
+    } finally {
+      if (savedHost === undefined) delete process.env.DREAMFERENCE_VLLM_HOST;
+      else process.env.DREAMFERENCE_VLLM_HOST = savedHost;
+      if (savedNode === undefined) delete process.env.DREAMFERENCE_RAGON_NODE;
+      else process.env.DREAMFERENCE_RAGON_NODE = savedNode;
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  it("surfaces spawn errors and early app-server exits instead of timing out", async () => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cfg-err-")));
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cfg-errbin-"));
+    try {
+      await expect(
+        readConfigFromRealAppServer(path.join(binDir, "missing-ragon-binary"), home, "http://127.0.0.1:9", 5_000),
+      ).rejects.toThrow(/failed to spawn app-server.*ENOENT/);
+
+      const dying = path.join(binDir, binName("ragon-dying"));
+      writeBin(
+        dying,
+        [
+          "#!/usr/bin/env node",
+          'process.stderr.write("model endpoint unreachable\\n");',
+          "process.exit(1);",
+          "",
+        ].join("\n"),
+      );
+      await expect(
+        readConfigFromRealAppServer(dying, home, "http://127.0.0.1:9", 5_000),
+      ).rejects.toThrow(/app-server exited \(code 1\) before answering config\/read: model endpoint unreachable/);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+});
+
+real("config/read through the real ragon app-server on a scratch CODEX_HOME", () => {
+  it("reports approval_policy written to config.toml and does not report a misspelled key", async () => {
+    const stub = await startStub("pong");
+    const homeOk = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-real-cfg-ok-")));
+    const homeBad = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-real-cfg-bad-")));
+    try {
+      fs.mkdirSync(path.join(homeOk, ".ragon"), { recursive: true });
+      fs.writeFileSync(path.join(homeOk, ".ragon", "config.toml"), 'approval_policy = "never"\n');
+      const okConfig = await readConfigFromRealAppServer(RAGON, homeOk, stub.url, 30_000);
+      expect(okConfig.approval_policy).toBe("never");
+
+      fs.mkdirSync(path.join(homeBad, ".ragon"), { recursive: true });
+      fs.writeFileSync(path.join(homeBad, ".ragon", "config.toml"), 'approval_policy_broken = "never"\n');
+      const badConfig = await readConfigFromRealAppServer(RAGON, homeBad, stub.url, 30_000);
+      expect(badConfig.approval_policy).not.toBe("never");
+    } finally {
+      await stub.close();
+      fs.rmSync(homeOk, { recursive: true, force: true });
+      fs.rmSync(homeBad, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

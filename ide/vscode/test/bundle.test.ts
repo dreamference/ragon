@@ -9,11 +9,14 @@
  *   webview content-security-policy checks without `.vscodeignore` filtering.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 import { buildSync } from "esbuild";
 import { expect, test } from "vitest";
+import { checkCompat, PROTOCOL } from "../src/compat";
+import { extensionReleaseVersion } from "../src/session";
 import { contentSecurityPolicy, webviewHtml } from "../src/webview";
 
 const ROOT = join(__dirname, "..");
@@ -25,6 +28,7 @@ const ROOT = join(__dirname, "..");
 const URL_ALLOWLIST: ReadonlySet<string> = new Set([
   "https://github.com/dreamference/ragon/releases",
   "https://github.com/dreamference/ragon/releases/latest",
+  "https://github.com/dreamference/ragon/releases/latest/download/install.sh",
   "http://www.w3.org/2000/svg",
   "http://schemas.openxmlformats.org/package/2006/content-types",
   "http://schemas.microsoft.com/developer/vsx-schema/2011",
@@ -883,6 +887,30 @@ test.skipIf(!liveVsix && !vsixRequired())(
     auditPackedVsix(readFileSync(vsix));
   },
 );
+
+const packagedRelease = process.env.RAGON_PACKAGED_RELEASE;
+test.skipIf(packagedRelease === undefined)("the packaged release drives the session gate", () => {
+  const vsix = requirePackedVsix(readdirSync(ROOT), process.env);
+  const archive = zipEntries(readFileSync(vsix));
+  const manifestVersion = packedManifest(archive).version as string;
+  const metadata = archive.find((entry) => entry.name === "extension/dist/release-version.txt");
+  const unpacked = mkdtempSync(join(tmpdir(), "ragon-vsix-version-"));
+  try {
+    mkdirSync(join(unpacked, "dist"));
+    if (metadata) writeFileSync(join(unpacked, "dist", "release-version.txt"), metadata.text);
+    const own = extensionReleaseVersion(unpacked, manifestVersion);
+    expect(own).toBe(packagedRelease);
+    const hotfix = /^(\d+\.\d+\.\d+)\.\d+(-.*)?$/.exec(packagedRelease ?? "");
+    if (hotfix) {
+      expect(manifestVersion).toBe(hotfix[1] + (hotfix[2] ?? ""));
+      const range = { ...PROTOCOL, own: own! };
+      expect(checkCompat(`ragon ${packagedRelease}`, range)).toEqual({ level: "ok", message: null });
+      expect(checkCompat(`ragon ${manifestVersion}`, range).level).toBe("warn");
+    }
+  } finally {
+    rmSync(unpacked, { recursive: true, force: true });
+  }
+});
 
 test("the source and media files carry no URL outside the allowlist", () => {
   const entries = sourceEntries();

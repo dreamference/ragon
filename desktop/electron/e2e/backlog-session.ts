@@ -25,6 +25,8 @@ export interface OpenOptions {
   prepare?: (home: string) => void;
   /** More environment for the app (and so for the stand-in it starts). */
   env?: Record<string, string>;
+  /** The real launcher to use for Night Shift commands, if this test needs it. */
+  nightLauncher?: string;
   /** More command-line switches for Electron. */
   args?: string[];
   /** Waits for the stand-in's threads in the sidebar (true unless the stand-in lists none). */
@@ -38,7 +40,7 @@ export async function open(options: OpenOptions = {}): Promise<Session> {
   const { fetcher, website } = projectFolders(home);
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
   options.prepare?.(home);
-  const ragon = writeStandIn(home, askRoot);
+  const ragon = writeStandIn(home, askRoot, options.nightLauncher);
   const app = await launch({
     // E2E_HEADLESS=1 (with any DISPLAY value) runs without a window: nothing opens on a desktop.
     args: [main, ...(process.env.E2E_HEADLESS ? ["--ozone-platform=headless"] : []), ...(options.args ?? [])],

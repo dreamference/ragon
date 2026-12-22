@@ -2,10 +2,11 @@
 // `#!/usr/bin/env node` line is the program. Windows runs no script as a program (the app starts
 // `ragon.exe` directly), so there each stand-in is an `.exe` made once by Node itself
 // (`node --build-sea`): a launcher that runs the `.js` beside it with the arguments it was given.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 
 /** The file name of a stand-in: `.exe` on Windows. */
 export function binName(name: string): string {
@@ -62,4 +63,120 @@ export function writeBin(file: string, source: string): void {
 export function homeEnv(home: string): Record<string, string> {
   if (process.platform !== "win32") return { HOME: home };
   return { HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, ".local", "share"), APPDATA: path.join(home, ".config") };
+}
+
+/**
+ * Starts the real `ragon app-server` against `vllmHost` in the scratch `home` (`<home>/.ragon`),
+ * reads the effective configuration over JSON-RPC (`config/read`) and returns it. Spawn errors
+ * and early exits before `config/read` answers are surfaced with captured stderr.
+ */
+export async function readConfigFromRealAppServer(
+  ragon: string,
+  home: string,
+  vllmHost: string,
+  timeoutMs = 60_000,
+): Promise<Record<string, unknown>> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...homeEnv(home),
+    CODEX_HOME: path.join(home, ".ragon"),
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_DATA_HOME: path.join(home, ".local", "share"),
+    LANG: "en_US.UTF-8",
+    LANGUAGE: "en",
+    DREAMFERENCE_VLLM_HOST: vllmHost,
+  };
+  delete env.DREAMFERENCE_CONFIG_PATH;
+  delete env.DREAMFERENCE_RAGON_NODE;
+  delete env.DREAMFERENCE_RAGON_AIRGAPPED;
+  delete env.RAGON_GATE_E7_DIR;
+  delete env.RAGON_GATE_ADMIN_DIR;
+
+  const child = spawn(ragon, ["app-server"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env,
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString("utf8")).slice(-4096);
+  });
+  const detail = (): string => {
+    const trimmed = stderr.trim();
+    return trimmed ? `: ${trimmed}` : "";
+  };
+  const reader = readline.createInterface({ input: child.stdout });
+  try {
+    return await new Promise<Record<string, unknown>>((resolve, reject) => {
+      let settled = false;
+      let exitTimer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (error: Error | null, config?: Record<string, unknown>) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (exitTimer) clearTimeout(exitTimer);
+        if (error) reject(error);
+        else resolve(config!);
+      };
+      const timer = setTimeout(
+        () => finish(new Error(`app-server did not answer config/read within ${Math.round(timeoutMs / 1000)} s${detail()}`)),
+        timeoutMs,
+      );
+      child.once("error", (error) => {
+        finish(new Error(`failed to spawn app-server (${ragon}): ${error.message}${detail()}`));
+      });
+      child.stdin.on("error", () => {
+        // Broken pipe on early child failure is reported with exit status and stderr by `error`/`close`/`exit`.
+      });
+      const onPrematureExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        const status = code !== null ? `code ${code}` : `signal ${signal ?? "unknown"}`;
+        finish(new Error(`app-server exited (${status}) before answering config/read${detail()}`));
+      };
+      child.once("close", onPrematureExit);
+      child.once("exit", (code, signal) => {
+        exitTimer = setTimeout(() => onPrematureExit(code, signal), 250);
+      });
+      reader.on("line", (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("{")) return;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        const message = parsed as { id?: number; result?: { config?: Record<string, unknown> }; error?: unknown };
+        if (message.id === 1 && message.error !== undefined) {
+          finish(new Error(`initialize failed: ${typeof message.error === "string" ? message.error : JSON.stringify(message.error)}`));
+          return;
+        }
+        if (message.id !== 2) return;
+        if (message.error !== undefined) {
+          finish(new Error(`config/read failed: ${typeof message.error === "string" ? message.error : JSON.stringify(message.error)}`));
+          return;
+        }
+        finish(null, message.result?.config ?? {});
+      });
+
+      const send = (payload: object) => {
+        if (!settled && child.stdin.writable) {
+          child.stdin.write(`${JSON.stringify(payload)}\n`);
+        }
+      };
+      send({
+        id: 1,
+        method: "initialize",
+        params: {
+          clientInfo: { name: "settings-e2e", title: null, version: "0" },
+          capabilities: { experimentalApi: true, requestAttestation: false },
+        },
+      });
+      send({ method: "initialized" });
+      send({ id: 2, method: "config/read", params: { includeLayers: false } });
+    });
+  } finally {
+    reader.close();
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+    }
+  }
 }
