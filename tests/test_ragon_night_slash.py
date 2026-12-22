@@ -1,6 +1,6 @@
 """`/night` typed in the built `ragon`: a task queued from the composer is listed by a later session.
 
-A real terminal session of the real binary; only the model server is a stand-in, which `/night`
+A real terminal session of the real binary on a node; only the model server is a stand-in, which `/night`
 never asks for a turn. A release-gate run (`RAGON_RELEASE_GATE=1`) fails, not skips, when the
 binary or the terminal modules are missing.
 """
@@ -67,7 +67,10 @@ def test_night_add_queues_a_task_that_night_then_lists(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
+    # Only a node queues a task (a client is told nothing there would run it): give this HOME a node id.
+    node = tmp_path / "home" / ".config" / "dreamference"
+    node.mkdir(parents=True)
+    (node / "node-id").write_text("11111111-2222-4333-8444-555555555555\n")
 
     added = _typed(workspace, codex_home, f"/night add {TASK}", "Queued ")
     assert "Place in the queue: 1 of 1 for this repository." in added
