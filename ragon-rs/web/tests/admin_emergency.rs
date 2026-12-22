@@ -521,3 +521,64 @@ async fn the_secondary_page_restarts_and_promotes_through_ragon_admin() {
         String::from_utf8_lossy(&verified.stderr)
     );
 }
+
+/// Linux browser proof. Set RAGON_BROWSER_E2E_MODULES to the Playwright project and
+/// RAGON_EMERGENCY_TEST_PYTHON to the checkout's Python interpreter with its dependencies.
+/// Run with `cargo test --test admin_emergency browser_restart_replaces_the_model -- --ignored`.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "needs Chromium, Playwright and the checkout's Python dependencies"]
+async fn browser_restart_replaces_the_model() {
+    use ragon_web_server::admin::emergency::AdminCommand;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(Config::for_test(dir.path(), home.join(".ragon"), addr.port()))
+        .unwrap();
+    let command = AdminCommand {
+        executable: home.join(".local/bin/ragon-admin"),
+        home: home.clone(),
+    };
+    server.admin.set_parts(move |parts| {
+        parts.emergency = Arc::new(command);
+        parts.fleet = Arc::new(Fleetish {
+            nodes: vec![NodeInfo { id: MEMBER.into(), name: "secondary".into() }],
+            primary: Some(PRIMARY.into()),
+        });
+    });
+    let web = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            server::router(server).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+    let python = std::env::var_os("RAGON_EMERGENCY_TEST_PYTHON")
+        .expect("RAGON_EMERGENCY_TEST_PYTHON must name the checkout's Python interpreter");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/emergency_browser.mjs");
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        tokio::process::Command::new("node")
+            .arg(script)
+            .arg(format!("http://{addr}"))
+            .arg(&home)
+            .arg(python)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    web.abort();
+    let output = result.expect("browser proof timed out").unwrap();
+    assert!(
+        output.status.success(),
+        "browser proof failed:\n{}\n{}\nrestart log: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+        std::fs::read_to_string(home.join(".local/share/dreamference/logs/emergency-restart.log")).unwrap_or_default(),
+    );
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+}
