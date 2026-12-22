@@ -479,3 +479,75 @@ fn ad1_f4_the_records_are_private_hold_no_command_text_and_are_pruned() {
     ragon_advise::store::Store::new(&home).prune(Duration::ZERO);
     assert!(!old.exists() && home.join("calls.jsonl").exists(), "old session files go, the call record stays");
 }
+
+const NO_ANSWER_NOTICE: &str = "The advisor did not answer. Continuing without advice.";
+
+fn set_limit(b: &mut Box_, setting: &str) {
+    b.env.set_time_limit(&setting.parse().unwrap(), Instant::now());
+}
+
+fn assert_notice(output: Option<String>) {
+    let output: Value = serde_json::from_str(&output.expect("one visible notice")).unwrap();
+    assert_eq!(output, json!({"systemMessage": NO_ANSWER_NOTICE}));
+}
+
+#[test]
+fn advisor_time_limit_hung_probe_and_completion_let_the_turn_continue() {
+    for mode in [Mode::Dead, Mode::Never] {
+        let stub = Stub::start(mode, vec![]);
+        let mut b = session_box(&stub);
+        b.env.wait = Duration::from_millis(200);
+        b.env.probe_timeout = Duration::from_secs(5);
+        set_limit(&mut b, "[features]\nadvisor_time_limit = true");
+        let start = Instant::now();
+        assert_notice(hook(&b, Event::Stop, &turn_lines(), false));
+        assert!(start.elapsed() < Duration::from_secs(2), "{mode:?} exceeded the budget");
+        assert_eq!(stub.completions(), usize::from(mode == Mode::Never));
+        assert_eq!(calls(&b).len(), 1);
+    }
+}
+
+#[test]
+fn advisor_time_limit_absent_pair_reports_only_an_attempted_consult() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.url = None;
+    set_limit(&mut b, "[features]\nadvisor_time_limit = true");
+    assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(2), false), None);
+    assert_notice(hook(&b, Event::PostToolUse, &failing_rollout(3), false));
+    assert_eq!(calls(&b).len(), 1);
+    assert_eq!(stub.completions(), 0);
+}
+
+#[test]
+fn advisor_time_limit_refusal_is_one_notice_without_a_queue_retry() {
+    let stub = Stub::start(Mode::Busy, vec![]);
+    let mut b = session_box(&stub);
+    set_limit(&mut b, "[features]\nadvisor_time_limit = true");
+    assert_notice(hook(&b, Event::PostToolUse, &failing_rollout(3), false));
+    assert_eq!(stub.completions(), 1);
+    assert_eq!(calls(&b)[0]["outcome"], "skipped");
+}
+
+#[test]
+fn advisor_time_limit_off_and_missing_keep_the_legacy_wait_and_silence() {
+    for config in ["", "[features]\nadvisor_time_limit = false", "[features]\nadvisor_time_limit = 'true'"] {
+        let stub = Stub::start(Mode::Busy, vec![]);
+        let mut b = session_box(&stub);
+        b.env.wait = Duration::from_secs(1200);
+        set_limit(&mut b, config);
+        assert_eq!(b.env.hook_timeout_secs(), 1230);
+        assert_eq!(hook(&b, Event::Stop, &turn_lines(), false), None);
+        assert!(stub.completions() > 1);
+    }
+}
+
+#[test]
+fn advisor_time_limit_keeps_a_complete_answer_before_the_deadline() {
+    let stub = Stub::start(Mode::Normal, vec!["incomplete".into(), ADVICE.into()]);
+    let mut b = session_box(&stub);
+    set_limit(&mut b, "[features]\nadvisor_time_limit = true");
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/parser.py:12"));
+    assert_eq!(stub.completions(), 2);
+    assert_eq!(calls(&b)[0]["outcome"], "answered");
+}
