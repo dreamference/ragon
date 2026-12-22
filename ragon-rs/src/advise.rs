@@ -11,23 +11,33 @@ use std::path::Path;
 const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
 pub fn run_cli(args: &[String]) -> i32 {
+    use ragon_advise::setup;
     let started = std::time::Instant::now();
-    let mut env = ragon_advise::Env::from_process();
+    let first = args.first().map(String::as_str);
+    let hook = first == Some("--hook");
+    let manual = first.is_some_and(|arg| !arg.starts_with("--"));
+    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    // A hook compares the setup with what its session was handed at start, so a setup changed since
+    // then is not consulted. A by-hand question and `--status` have no session: they take the
+    // current setup.
+    let current = setup::exports(&recorded);
+    let mut env = ragon_advise::Env::from_vars(Some(recorded.clone()), &|name| {
+        if !hook && setup::ALL.contains(&name) {
+            current.iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone())
+        } else {
+            std::env::var(name).ok()
+        }
+    });
     // Air-gap `on` limits a consult to the paired local node. The level is read by the canonical
     // command reader (the thread's own policy, then the root session's, and the seal), exactly as
     // for a command the agent runs, so a child without a policy of its own inherits its parent's
     // restriction. Both entry points, the hook and `ragon advise "<q>"`, take it here (AD1 F3).
     env.airgap = air_gap_on();
-    let consults = match args.first().map(String::as_str) {
-        Some("--hook") => true,
-        Some(question) => !question.starts_with("--"),
-        None => false,
-    };
-    if consults {
+    if manual || hook {
         env.set_time_limit(&crate::compaction::dreamference_settings(), started);
-        bind_trusted_record(&mut env);
+        bind_record(&mut env, &recorded, discover);
     }
-    match args.first().map(String::as_str) {
+    match first {
         Some("--hook") => {
             let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
                 eprintln!("{USAGE}");
@@ -47,7 +57,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             0
         }
         Some("--status") => {
-            println!("{}", status(&env, &discover));
+            println!("{}", status(&env, &recorded, discover));
             0
         }
         Some(question) if !question.starts_with("--") => {
@@ -77,9 +87,9 @@ pub fn air_gap_on() -> bool {
 
 /// What one browse found, split by identity: a node whose identity is pinned is paired; the rest
 /// are advertisements anyone on the network could make (AD1 F1).
-struct Discovery {
-    paired: Vec<(crate::node::Advert, std::path::PathBuf)>,
-    unpaired: Vec<crate::node::Advert>,
+pub struct Discovery {
+    pub paired: Vec<(crate::node::Advert, std::path::PathBuf)>,
+    pub unpaired: Vec<crate::node::Advert>,
 }
 
 fn discover() -> Discovery {
@@ -111,31 +121,55 @@ fn resolve_among(found: &Discovery, env: &ragon_advise::Env, browse: &dyn Fn() -
     resolve::resolve(&resolve::Inputs { config_node: config.as_deref(), remembered: remembered.as_deref(), paired: &paired, browse })
 }
 
-/// The address, the pinned CA and the paired flag all come from ONE record: the paired node that
-/// resolves, with the pin of its own identity. Nothing of them is read from the environment, so a
-/// caller cannot pair an address with another node's CA or mark an address paired. With no paired
-/// advisor the flag is false and no CA is set: only a loopback address can then be called, and not
-/// under air-gap (AD1 F3).
-fn bind_trusted_record(env: &mut ragon_advise::Env) {
+/// True for the address `ragon-admin advisor setup` records: plain http on this machine, no CA.
+fn on_this_box(setup: &ragon_advise::setup::Setup) -> bool {
+    setup.ca_file.is_empty()
+        && ragon_advise::client::parse_url(&setup.url, None)
+            .is_some_and(|endpoint| !endpoint.https && ragon_advise::client::is_loopback(&endpoint.host))
+}
+
+/// The address, the CA and the paired flag a consult uses all come from ONE record, never from the
+/// environment (AD1 F3). The verified setup is that record when it serves on this box: `link.bind`
+/// ties its loopback address to the peer the owner paired, and it advertises nothing, so there is
+/// nothing to browse for. Any other setup must also be the paired node that resolves now, with the
+/// same address and the pin of its own identity; otherwise no address is left to call.
+pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Setup, discover: impl FnOnce() -> Discovery) {
     env.paired = false;
     env.ca_file = None;
+    env.url = None;
+    env.set_up = env.set_up && setup.installed && setup.paired;
+    if !env.set_up {
+        return;
+    }
+    if on_this_box(setup) {
+        env.url = Some(setup.url.clone());
+        env.paired = true;
+        return;
+    }
     let found = discover();
-    let none = || Vec::new();
-    let Some(resolved) = resolve_among(&found, env, &none) else { return };
+    let Some(resolved) = resolve_among(&found, env, &Vec::new) else { return };
     let Some((advert, pin)) = found.paired.iter().find(|(advert, _)| advert.node.name == resolved.peer.name) else { return };
-    env.url = Some(advert.node.model_url().replacen("http://", "https://", 1));
-    env.ca_file = Some(pin.clone());
-    env.paired = true;
+    let url = advert.node.model_url().replacen("http://", "https://", 1);
+    if setup.url == url && Path::new(&setup.ca_file) == pin.as_path() {
+        env.url = Some(url);
+        env.ca_file = Some(pin.clone());
+        env.paired = true;
+    }
 }
 
 /// `ragon advise --status`: the resolved advisor node and the level. `RAGON_ADVISOR_NODE` is the
 /// user's `advisor.node`, which the launcher exports; the level is the one `Env` carries.
 ///
-/// At air-gap `on` it never browses: a browse is multicast DNS, and the desktop app runs this
-/// command by itself for its "Advisor" line, so nobody asked for those packets (#864). It then says
-/// what this machine remembers. A consult still looks for its paired node.
-fn status(env: &ragon_advise::Env, discover: &dyn Fn() -> Discovery) -> String {
+/// A setup on this box answers without a look at the network. At air-gap `on` it never browses either:
+/// a browse is multicast DNS, and the desktop app runs this command by itself for its "Advisor" line,
+/// so nobody asked for those packets (#864). It then says what this machine remembers. A consult still
+/// looks for its paired node.
+pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup, discover: impl FnOnce() -> Discovery) -> String {
     use ragon_advise::resolve;
+    if env.set_up && on_this_box(setup) {
+        let peer = resolve::Peer { name: "this box".to_string(), url: setup.url.clone(), advisor: true };
+        return resolve::status(Some(&resolve::Resolved { peer, source: resolve::Source::Setup }), env.level);
+    }
     if env.airgap {
         return resolve::status_unsearched(resolve::recall(&env.home).as_deref(), env.level);
     }
@@ -148,6 +182,25 @@ fn status(env: &ragon_advise::Env, discover: &dyn Fn() -> Discovery) -> String {
     }
     let suggestion = if resolved.is_none() { unpaired.iter().find(|p| p.advisor).cloned() } else { None };
     resolve::status_with(resolved.as_ref(), env.level, suggestion.as_ref())
+}
+
+/// Hands the session's hooks the advisor's address, CA and paired flag from the setup state alone,
+/// and removes inherited ones when the advisor is not set up. An `advise` command starts no session:
+/// a hook must see what its own session was handed, to notice a setup changed since (`run_cli`).
+pub fn export_setup_env_for(subcommand: Option<&str>) {
+    use ragon_advise::setup;
+    if subcommand == Some("advise") {
+        return;
+    }
+    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    // SAFETY: called once at launcher start, before the session's child processes exist; the
+    // variables are read only by `ragon advise` hooks that Codex starts afterwards.
+    for name in setup::ALL {
+        unsafe { std::env::remove_var(name) };
+    }
+    for (name, value) in setup::exports(&recorded) {
+        unsafe { std::env::set_var(name, value) };
+    }
 }
 
 #[cfg(test)]
@@ -167,12 +220,12 @@ mod tests {
         env.home = home.clone();
 
         env.airgap = true;
-        let on = status(&env, &discover);
+        let on = status(&env, &ragon_advise::setup::Setup::default(), &discover);
         assert_eq!(browses.get(), 0);
         assert!(on.starts_with("advisor node: advisor-box (remembered from the last session)\n"), "{on}");
 
         env.airgap = false;
-        let off = status(&env, &discover);
+        let off = status(&env, &ragon_advise::setup::Setup::default(), &discover);
         assert_eq!(browses.get(), 1);
         assert!(off.starts_with("advisor node: none\n"), "{off}");
         let _ = std::fs::remove_dir_all(home);

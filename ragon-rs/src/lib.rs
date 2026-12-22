@@ -423,6 +423,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         std::process::exit(compat_print::run(&user_args).await);
     }
     let subcommand = first_positional(command, &user_args);
+    // The advisor's variables come from its setup state only, set when a session starts; the
+    // `advise` hook a session starts keeps what its parent handed it (advise.rs).
+    advise::export_setup_env_for(subcommand.map(|index| user_args[index].as_str()));
     if let Some((name, reason)) = removed_command(&user_args, subcommand) {
         bail!("`ragon {name}` is not available: {reason}.");
     }
