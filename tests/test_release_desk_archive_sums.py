@@ -21,7 +21,9 @@ pytestmark = pytest.mark.skipif(
 
 
 def _steps() -> list[tuple[str, dict]]:
-    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8"))["jobs"]
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8"))[
+        "jobs"
+    ]
     return [(job, step) for job, body in jobs.items() for step in body.get("steps", [])]
 
 
