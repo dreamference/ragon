@@ -46,32 +46,34 @@ describe("the profile's statistics", () => {
   });
 });
 
-// Row 111 of the fake-tests audit: the token count read from what `ragon` really writes. The fixture
-// is two `token_count` lines of a real rollout file, as Codex wrote them (nothing of a conversation
-// in them): the first and the last of a 12-minute run. The parser must read the real shape, not a
-// shape this file made up, and must not depend on the usage object having no nested object in it.
 describe("the profile's token count against a real rollout", () => {
-  const real = fs.readFileSync(path.join(__dirname, "fixtures", "rollout-token-count.jsonl"), "utf8");
+  const fixture = path.resolve(__dirname, "../../../ragon-rs/vectors/desktop/rollout-token-count.jsonl");
+  const real = fs.readFileSync(fixture, "utf8");
 
   it("reads the last total of the real lines, also from a tail that starts inside a line", () => {
-    expect(lastTotal(real)).toBe(644847);
-    const [first] = real.split("\n");
-    expect(lastTotal(first + "\n")).toBe(30358);
-    expect(lastTotal(first.slice(40) + "\n" + real.split("\n")[1] + "\n")).toBe(644847);
+    const [first, second, last] = real.trimEnd().split("\n");
+    expect(lastTotal(real)).toBe(144);
+    expect(lastTotal(first + "\n")).toBe(47);
+    expect(lastTotal(second.slice(40) + "\n" + last + "\n")).toBe(144);
     expect(lastTotal("")).toBe(0);
   });
 
-  it("is not thrown by a nested object inside the usage (a breakdown a later Codex adds)", () => {
-    const event = JSON.parse(real.split("\n")[1]);
-    event.payload.info.total_token_usage = { breakdown: { cached: 0 }, input_tokens: 5, total_tokens: 1234 };
-    expect(lastTotal(JSON.stringify(event) + "\n")).toBe(1234);
-  });
-
-  it("counts a real session file in the profile's totals", () => {
+  it("counts a real session whose latest usage has a nested breakdown before total_tokens", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-insights-real-"));
-    const dir = path.join(home, "sessions", "2026", "12", "02");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "rollout-2026-12-02T17-35-07-01a237d3-0957-7e12-8096-f91af2f75a28.jsonl"), real);
-    expect(insights(home, Date.parse("2026-12-02T20:00:00")).lifetimeTokens).toBe(644847);
+    try {
+      const dir = path.join(home, "sessions", "2026", "12", "22");
+      fs.mkdirSync(dir, { recursive: true });
+      const lines = real.trimEnd().split("\n");
+      const event = JSON.parse(lines[lines.length - 1]);
+      event.payload.info.total_token_usage = {
+        breakdown: { cached: 0 },
+        ...event.payload.info.total_token_usage,
+      };
+      lines[lines.length - 1] = JSON.stringify(event);
+      fs.writeFileSync(path.join(dir, "rollout-2026-12-22T02-29-00-fixture.jsonl"), lines.join("\n") + "\n");
+      expect(insights(home, Date.parse("2026-12-22T12:00:00")).lifetimeTokens).toBe(144);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });
