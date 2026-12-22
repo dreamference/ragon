@@ -62,7 +62,9 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0], "-c");
         let root = home.path().join("desk").to_string_lossy().into_owned();
-        assert_eq!(got[1], format!("shell_environment_policy.set.PATH=\"{root}/bin:{root}/extra/bin:/usr/bin\""));
+        // The value is a quoted TOML string, so a Windows home's backslashes are escaped in it.
+        let quoted = root.replace('\\', "\\\\");
+        assert_eq!(got[1], format!("shell_environment_policy.set.PATH=\"{quoted}/bin:{quoted}/extra/bin:/usr/bin\""));
         assert!(overrides(&strings(&["exec", "hi"]), home.path(), code.path(), false, Some("/usr/bin"), Platform::Unix).is_empty());
     }
 
