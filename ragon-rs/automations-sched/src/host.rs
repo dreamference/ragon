@@ -64,6 +64,17 @@ pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
+/// The account's home directory: `HOME`, else `USERPROFILE` (Windows has no `HOME`). Empty values
+/// count as unset.
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+/// [`home_dir`] over given values, so it is testable without touching the environment.
+pub fn home_dir_from(home: Option<OsString>, userprofile: Option<OsString>) -> Option<PathBuf> {
+    [home, userprofile].into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
+}
+
 /// How many times `/proc/locks` is read before a lock counts as not held. The kernel hands the
 /// list out a page at a time; a lock taken or dropped elsewhere between two pages shifts it, so an
 /// entry at a page boundary can be missing from one read (a held lock was missed in 271 of 20,000
@@ -107,17 +118,89 @@ pub fn lock_held(_path: &Path) -> Option<bool> {
     None
 }
 
+/// The lock probe of `automations_wave2`: `lock_held`, and on a Mac `lsof -t -- <file>`, which lists
+/// the processes that hold the file open and, opening nothing, never takes the lock. A missing file
+/// or a missing `lsof` is "cannot tell".
+fn probe_gpu_lock(path: &Path) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        std::fs::metadata(path).ok()?;
+        probe_lock(Command::new("lsof").args(["-t", "--"]).arg(path))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        lock_held(path)
+    }
+}
+
+/// Cap the probe pipe while it is being read, including when a child never closes it after overflow.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn probe_lock(command: &mut Command) -> Option<bool> {
+    let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+    let output = child.stdout.take().and_then(|pipe| read_bounded(pipe, 64 * 1024));
+    if output.is_none() {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    lsof_lock_state(status.code(), &output?)
+}
+
+/// What `lsof -t -- <file>` says: a process id on stdout is a holder, exit 1 with nothing is "no
+/// process has it open"; any other exit (lsof missing, refused) cannot tell.
+pub fn lsof_lock_state(exit_code: Option<i32>, stdout: &str) -> Option<bool> {
+    let holders = stdout.lines().any(|line| !line.trim().is_empty() && line.trim().bytes().all(|b| b.is_ascii_digit()));
+    match exit_code {
+        Some(0) if holders => Some(true),
+        Some(1) if stdout.trim().is_empty() => Some(false),
+        _ => None,
+    }
+}
+
+/// The GPU lock files of a machine: `~/.ragon-gpu.lock`, and on a Mac also the older
+/// `~/ragon-gpu.lock` that the Mac boxes' bench scripts take with `lockf` (`mac-hold`).
+pub fn gpu_lock_files(home: &Path, mac: bool) -> Vec<PathBuf> {
+    let mut files = vec![home.join(".ragon-gpu.lock")];
+    if mac {
+        files.push(home.join("ragon-gpu.lock"));
+    }
+    files
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn gpu_lock_reason(path: &Path, probe: impl FnOnce(&Path) -> Option<bool>) -> Option<&'static str> {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(_) => match probe(path) {
+            Some(true) => Some("the GPU lock is held"),
+            Some(false) => None,
+            None => Some("the GPU lock state is unknown"),
+        },
+        Err(_) => Some("the GPU lock state is unknown"),
+    }
+}
+
 /// Why a benchmark or GPU window holds this machine, or `None` (§4.5): the Night Shift runner lock
-/// held by a benchmark, `ragon-swe-*` units, or `~/.ragon-gpu.lock` held.
-pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
+/// held by a benchmark, `ragon-swe-*` units, or `~/.ragon-gpu.lock` held. With `wave2`
+/// (`[features] automations_wave2`) a Mac probes the locks too, also watches `~/ragon-gpu.lock`, and
+/// a GPU lock file whose state cannot be told holds the machine.
+pub fn benchmark_reason(night_dir: &Path, home: &Path, wave2: bool) -> Option<String> {
+    let probe: fn(&Path) -> Option<bool> = if wave2 { probe_gpu_lock } else { lock_held };
     let runner = night_dir.join("runner.lock");
-    if lock_held(&runner) == Some(true) {
+    if probe(&runner) == Some(true) {
         let holder = std::fs::read_to_string(&runner).unwrap_or_default();
         if holder.to_lowercase().contains(BENCHMARK_HOLDER) {
             return Some(holder.trim().to_string());
         }
     }
-    if lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if wave2 {
+        for path in gpu_lock_files(home, cfg!(target_os = "macos")) {
+            if let Some(reason) = gpu_lock_reason(&path, probe) {
+                return Some(reason.to_owned());
+            }
+        }
+    }
+    if !wave2 && lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
         return Some("the GPU lock is held".to_string());
     }
     let mut cmd = Command::new("systemctl");
@@ -497,7 +580,7 @@ impl Machine for HostMachine {
     }
 
     fn benchmark(&self) -> Option<String> {
-        benchmark_reason(&self.night_dir, &self.home)
+        benchmark_reason(&self.night_dir, &self.home, crate::service::wave2_enabled(&self.codex_home))
     }
 
     fn model_up(&self) -> bool {
@@ -552,7 +635,14 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
 }
@@ -591,5 +681,32 @@ mod lock_tests {
     #[test]
     fn lock_held_is_none_when_a_read_fails() {
         assert_eq!(lock_held_in("00:2a:5678", || None), None);
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn excessive_probe_output_is_unknown_and_an_existing_unknown_lock_defers_runs() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf '123\n'; printf '%070000d' 0"]);
+        assert_eq!(probe_lock(&mut command), None);
+        let lock = tempfile::NamedTempFile::new().unwrap();
+        assert!(gpu_lock_reason(lock.path(), |_| None).is_some());
+        assert!(gpu_lock_reason(lock.path(), |_| Some(false)).is_none());
+        let missing = lock.path().with_extension("absent");
+        assert!(gpu_lock_reason(&missing, |_| panic!("missing locks need no probe")).is_none());
+    }
+
+    #[test]
+    fn a_gpu_lock_that_cannot_be_probed_holds_the_machine_only_with_wave2() {
+        let home = tempfile::TempDir::new().unwrap();
+        let night = home.path().join(".ragon/night");
+        // A dangling link: the lock is there, and no probe can tell its state.
+        std::os::unix::fs::symlink(home.path().join("gone"), home.path().join(".ragon-gpu.lock")).unwrap();
+        assert_eq!(benchmark_reason(&night, home.path(), true).as_deref(), Some("the GPU lock state is unknown"));
+        assert_ne!(benchmark_reason(&night, home.path(), false).as_deref(), Some("the GPU lock state is unknown"));
     }
 }

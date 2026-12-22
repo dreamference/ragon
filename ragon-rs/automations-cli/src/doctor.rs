@@ -185,7 +185,11 @@ pub fn diagnose(env: &Environment, store: &AutomationStore) -> Result<DoctorRepo
         Some(age) => format!("ok ({})", format_age(age)),
     };
 
-    let benchmark_hold = ragon_automations_sched::host::benchmark_reason(&env.codex_home.join("night"), &env.home);
+    let benchmark_hold = ragon_automations_sched::host::benchmark_reason(
+        &env.codex_home.join("night"),
+        &env.home,
+        ragon_automations_sched::service::wave2_enabled(&env.codex_home),
+    );
     let runner_installed = env.find_runner().is_some();
 
     let mut issues = Vec::new();
