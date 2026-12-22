@@ -100,6 +100,9 @@ FORGE_TERMINAL = ("succeeded", "failed", "cancelled")
 FORGE_POLL_S = 0.5
 FORGE_CLOCK = time.monotonic
 FORGE_SLEEP = time.sleep
+# The log of a forge job that never lands: how much of its end is kept, over at most this many pages.
+LOG_TAIL_CHARS = 600
+LOG_PAGES_MAX = 50
 FORGE = {"forge_on": "on", "forge_off": "off"}
 FORGE_ON = "forge_on"
 UNSEEDED = "unstaged-"
@@ -459,8 +462,25 @@ class Run:
                     "job": job,
                     "waited_s": waited,
                     "timeout_s": FORGE_WAIT_S,
+                    "log_tail": self.operation_log_tail(f"/nodes/{node}/operations/{job}"),
                 }
             FORGE_SLEEP(FORGE_POLL_S)
+
+    def operation_log_tail(self, operation: str) -> str:
+        """The end of one operation's log, so a forge job that never lands says why."""
+        lines: list[str] = []
+        page = ""
+        try:
+            for _ in range(LOG_PAGES_MAX):
+                answer = self.read_operation(f"{operation}/log{page}")
+                lines += [str(item.get("text", "")) for item in answer.get("items", [])]
+                token = answer.get("nextPageToken")
+                if not token:
+                    break
+                page = f"?pageToken={urllib.parse.quote(str(token), safe='')}"
+        except (OSError, ValueError) as error:
+            return f"job log not read: {type(error).__name__}"
+        return "\n".join(lines)[-LOG_TAIL_CHARS:] or "no job log"
 
     def forge_target(self, seen: dict[str, Any]) -> str | None:
         """The node the page's forge request names (a held member, not always the primary)."""

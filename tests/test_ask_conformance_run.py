@@ -665,6 +665,19 @@ def test_a_job_not_terminal_in_time_is_an_explicit_timeout(tmp_path, monkeypatch
     assert job["settled"] is False and job["timeout_s"] == glob["FORGE_WAIT_S"]
 
 
+def test_an_unsettled_forge_job_carries_the_tail_of_its_own_log(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    operation_states(run, monkeypatch, "running")
+    state = run.get
+    pages = {
+        "/log": {"items": [{"text": "x" * 900}], "nextPageToken": "1"},
+        "/log?pageToken=1": {"items": [{"text": "Could not start Forge"}]},
+    }
+    run.get = lambda path: pages[path[path.index("/log") :]] if "/log" in path else state(path)
+    tail = run.forge_job_settled(SENT, LINES)["log_tail"]
+    assert tail.endswith("Could not start Forge") and len(tail) == 600
+
+
 def test_a_cold_pull_gets_its_real_budget(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
     glob = operation_states(run, monkeypatch, *["running"] * 10, "succeeded", step=100)
