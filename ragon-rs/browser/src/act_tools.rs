@@ -6,7 +6,7 @@ use crate::elicit::{FormField, HandoffOutcome, HandoffStep, NEEDS_APPROVAL_MESSA
 use crate::mcp::{Call, ToolOutput};
 use crate::read_tools::{
     BrowserDispatcher, BrowserSession, HeldRequest, NavigationGate, ValidatedUrl,
-    default_clean_mode, format_snapshot_frame, origin_for_url, validate_navigation_url,
+    default_clean_mode, snapshot_output, validate_navigation_url,
 };
 use crate::snapshot::{NameTree, SnapshotQuery, ax_string, read_documents};
 use serde_json::{Value, json};
@@ -893,8 +893,12 @@ impl<A: ActionGate> ActDispatcher<A> {
                 pre_origin.clone(),
                 &mut |request| self.action_gate.decide_request(call, request),
             )
+            .map(|(url, title, snap)| {
+                let output = snapshot_output(session.browser_label(), &url, &title, &snap);
+                (url, output)
+            })
         };
-        let (final_url, title, snap) = match captured {
+        let (final_url, output) = match captured {
             Ok(triple) => triple,
             Err(output) => return output,
         };
@@ -933,13 +937,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         if let Ok(session) = read_dispatcher.session().lock() {
             session.record_read_url(call.scope().thread_id.as_deref(), &final_url);
         }
-        let origin = origin_for_url(&final_url);
-        ToolOutput::ok(format_snapshot_frame(
-            &origin,
-            &final_url,
-            Some(&title),
-            &snap,
-        ))
+        output
     }
 }
 

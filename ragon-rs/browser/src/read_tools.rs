@@ -47,6 +47,10 @@ const DRAIN_SLICE: Duration = Duration::from_millis(100);
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const MAX_CONSOLE_ENTRIES: usize = 512;
 const MAX_PENDING_REQUESTS: usize = 256;
+/// The most screenshot files kept for one thread with `browser_summaries` on; a longer thread
+/// stops saving, not working.
+const MAX_SHOTS_PER_THREAD: u64 = 2_000;
+const SHOT_NOT_SAVED: &str = "screenshot not saved: this thread keeps no more files";
 const MAX_SCREENSHOT_BYTES: usize = 24 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const PRIVATE_FILE: FileMode = FileMode::from_bits_truncate(0o600);
@@ -1043,6 +1047,27 @@ impl BrowserSession {
         self.runtime
             .as_ref()
             .is_some_and(BrowserRuntime::is_attached)
+    }
+
+    /// Which browser the calls use, for the terminal line (`BU25`): `your browser` or
+    /// `clean browser`; `None` before the first choice.
+    pub fn browser_label(&self) -> Option<&'static str> {
+        let attached = match &self.runtime {
+            Some(runtime) => runtime.is_attached(),
+            None => {
+                let kind = self
+                    .chooser
+                    .as_ref()
+                    .and_then(|chooser| chooser.lock().ok())
+                    .and_then(|chooser| chooser.kind())?;
+                kind == crate::choice::Kind::Attached
+            }
+        };
+        Some(if attached {
+            "your browser"
+        } else {
+            "clean browser"
+        })
     }
 
     /// Active agent tab's `targetId`, for bringing the window forward on hand-off.
@@ -2749,6 +2774,8 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     /// lock was released: where a concurrent call can move the active tab.
     #[cfg(test)]
     pub(crate) after_read_handler: Mutex<Option<Box<dyn FnOnce(&mut BrowserSession) + Send>>>,
+    #[cfg(test)]
+    after_screenshot_capture: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl BrowserDispatcher<ConfigNavigationGate> {
@@ -2778,6 +2805,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             threads: Mutex::new(HashSet::new()),
             #[cfg(test)]
             after_read_handler: Mutex::new(None),
+            #[cfg(test)]
+            after_screenshot_capture: Mutex::new(None),
             poll_interval: DEFAULT_POLL_INTERVAL,
         }
     }
@@ -2806,6 +2835,16 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
+        self.dispatch_read_tool_with_summaries(name, arguments, call, false)
+    }
+
+    pub(crate) fn dispatch_read_tool_with_summaries<W: Write>(
+        &self,
+        name: &str,
+        arguments: &Value,
+        call: &Call<'_, W>,
+        summaries: bool,
+    ) -> Option<ToolOutput> {
         // Refused here, in front of both the read and the acting tools.
         if name.starts_with("browser_")
             && let Some(refusal) = self.refuse_airgapped(call)
@@ -2820,7 +2859,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             "browser_read" => Some(self.handle_read(call)),
             "browser_wait_for" => Some(self.handle_wait_for(arguments, call)),
             "browser_tabs" => Some(self.handle_tabs(arguments, call)),
-            "browser_screenshot" => Some(self.handle_screenshot(arguments, call)),
+            "browser_screenshot" => Some(self.handle_screenshot(arguments, call, summaries)),
             "browser_console" => Some(self.handle_console(arguments, call)),
             "browser_close" => Some(self.handle_close(call)),
             _ => None,
@@ -3002,7 +3041,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     if error_text == "net::ERR_ABORTED"
                         && let Some(path) = session.take_saved_download()
                     {
-                        return download_saved_output(target.as_str(), &path);
+                        return download_saved_output(target.as_str(), &path)
+                            .at(session.browser_label(), Some(target.as_str()));
                     }
                     return ToolOutput::error(format!("navigation failed: {error_text}"));
                 }
@@ -3018,10 +3058,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return denied;
         }
 
-        let (final_url, title, snap) = {
+        let (final_url, output) = {
             let mut session = self.session.lock().unwrap();
             match session.capture_tab_snapshot(tab_index, None) {
-                Ok(triple) => triple,
+                Ok((url, title, snap)) => {
+                    let output = snapshot_output(session.browser_label(), &url, &title, &snap);
+                    (url, output)
+                }
                 Err(err) => return ToolOutput::error(err.to_string()),
             }
         };
@@ -3038,13 +3081,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
 
         self.record_rendered(call, &final_url);
-        let origin = origin_for_url(&final_url);
-        ToolOutput::ok(format_snapshot_frame(
-            &origin,
-            &final_url,
-            Some(&title),
-            &snap,
-        ))
+        output
     }
 
     /// Records the page a read handler rendered, taking the session lock only for the record.
@@ -3187,7 +3224,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             if intercept.main_frame_denied.is_none()
                 && let Some(path) = session.take_saved_download()
             {
-                return download_saved_output(prev_target.as_str(), &path);
+                return download_saved_output(prev_target.as_str(), &path)
+                    .at(session.browser_label(), Some(prev_target.as_str()));
             }
         }
 
@@ -3196,10 +3234,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return denied;
         }
 
-        let (final_url, title, snap) = {
+        let (final_url, output) = {
             let mut session = self.session.lock().unwrap();
             match session.capture_tab_snapshot(tab_index, None) {
-                Ok(triple) => triple,
+                Ok((url, title, snap)) => {
+                    let output = snapshot_output(session.browser_label(), &url, &title, &snap);
+                    (url, output)
+                }
                 Err(err) => return ToolOutput::error(err.to_string()),
             }
         };
@@ -3216,13 +3257,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
 
         self.record_rendered(call, &final_url);
-        let origin = origin_for_url(&final_url);
-        ToolOutput::ok(format_snapshot_frame(
-            &origin,
-            &final_url,
-            Some(&title),
-            &snap,
-        ))
+        output
     }
 
     fn handle_snapshot<W: Write>(&self, arguments: &Value, call: &Call<'_, W>) -> ToolOutput {
@@ -3240,8 +3275,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         match session.capture_tab_snapshot(tab_index, max_tokens) {
             Ok((url, title, snap)) => {
                 session.record_read_url(call.scope().thread_id.as_deref(), &url);
-                let origin = origin_for_url(&url);
-                ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
+                snapshot_output(session.browser_label(), &url, &title, &snap)
             }
             Err(err) => ToolOutput::error(err.to_string()),
         }
@@ -3321,6 +3355,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             snap.text
         };
         ToolOutput::ok(frame_untrusted_page(&origin, &body))
+            .at(session.browser_label(), Some(&current_url))
     }
 
     fn handle_read<W: Write>(&self, call: &Call<'_, W>) -> ToolOutput {
@@ -3341,6 +3376,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     markdown
                 };
                 ToolOutput::ok(frame_untrusted_page(&origin, &body))
+                    .at(session.browser_label(), Some(&url))
             }
             Err(err) => ToolOutput::error(err.to_string()),
         }
@@ -3390,8 +3426,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return match session.capture_tab_snapshot(tab_index, None) {
                 Ok((url, title, snap)) => {
                     session.record_read_url(call.scope().thread_id.as_deref(), &url);
-                    let origin = origin_for_url(&url);
-                    ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
+                    snapshot_output(session.browser_label(), &url, &title, &snap)
                 }
                 Err(err) => ToolOutput::error(err.to_string()),
             };
@@ -3423,13 +3458,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     .is_none_or(|needle| !combined_haystack.contains(needle));
                 if text_matched && gone_matched {
                     session.record_read_url(call.scope().thread_id.as_deref(), &url);
-                    let origin = origin_for_url(&url);
-                    return ToolOutput::ok(format_snapshot_frame(
-                        &origin,
-                        &url,
-                        Some(&title),
-                        &snap,
-                    ));
+                    return snapshot_output(session.browser_label(), &url, &title, &snap);
                 }
             }
 
@@ -3496,7 +3525,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     return ToolOutput::ok(frame_untrusted_page(
                         "about:blank",
                         "no agent tabs open",
-                    ));
+                    ))
+                    .at(session.browser_label(), None);
                 }
                 let active_idx = session.active_tab;
                 let active_origin = active_idx
@@ -3515,6 +3545,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 let urls: Vec<&str> = session.tabs.iter().map(|tab| tab.url.as_str()).collect();
                 session.record_read_urls(call.scope().thread_id.as_deref(), &urls);
                 ToolOutput::ok(frame_untrusted_page(&active_origin, &lines.join("\n")))
+                    .at(session.browser_label(), session.active_url().ok())
             }
             "new" => {
                 let mut session = self.session.lock().unwrap();
@@ -3532,6 +3563,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     "opened agent tab {idx} ({}/{MAX_AGENT_TABS})",
                     session.tabs.len()
                 ))
+                .at(session.browser_label(), Some(&session.tabs[idx].url))
             }
             "select" => {
                 let idx = match required_tab_index(arguments) {
@@ -3557,8 +3589,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 match session.capture_tab_snapshot(idx, None) {
                     Ok((url, title, snap)) => {
                         session.record_read_url(call.scope().thread_id.as_deref(), &url);
-                        let origin = origin_for_url(&url);
-                        ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
+                        snapshot_output(session.browser_label(), &url, &title, &snap)
                     }
                     Err(err) => ToolOutput::error(err.to_string()),
                 }
@@ -3603,7 +3634,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 ToolOutput::ok(format!(
                     "closed agent tab {idx} ({} remaining)",
                     session.tabs.len()
-                ))
+                )).at(session.browser_label(), Some(&removed.url))
             }
             _ => ToolOutput::error(format!(
                 "invalid browser_tabs action `{action}`: expected list, new, select, or close"
@@ -3611,7 +3642,12 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
     }
 
-    fn handle_screenshot<W: Write>(&self, arguments: &Value, call: &Call<'_, W>) -> ToolOutput {
+    fn handle_screenshot<W: Write>(
+        &self,
+        arguments: &Value,
+        call: &Call<'_, W>,
+        limit_shots: bool,
+    ) -> ToolOutput {
         if let Err(err) = self.check_active(call) {
             return err;
         }
@@ -3627,7 +3663,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return ToolOutput::error("browser_screenshot cannot combine `ref` with `full_page`");
         }
 
-        let png_b64 = {
+        let (png_b64, browser, shot_url) = {
             let mut session = self.session.lock().unwrap();
             let screenshot_params = if let Some(ref_str) = reference.as_deref() {
                 let (_, session_id, backend_node_id) = match session.resolve_active_ref(ref_str) {
@@ -3724,29 +3760,43 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         .iter()
                         .find(|tab| tab.session_id == session_id)
                         .map(|tab| tab.url.clone());
-                    if let Some(url) = shot_url {
-                        session.record_read_url(call.scope().thread_id.as_deref(), &url);
+                    if let Some(url) = &shot_url {
+                        session.record_read_url(call.scope().thread_id.as_deref(), url);
                     }
-                    data.to_owned()
+                    (data.to_owned(), session.browser_label(), shot_url)
                 }
                 _ => return ToolOutput::error("missing PNG data in captureScreenshot reply"),
             }
         };
 
+        #[cfg(test)]
+        {
+            let hook = self.after_screenshot_capture.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         let png_bytes = match decode_and_validate_png(&png_b64) {
             Ok(bytes) => bytes,
             Err(err) => return ToolOutput::error(err.to_string()),
         };
         let canonical_b64 = BASE64_STANDARD.encode(&png_bytes);
         let bucket = sanitized_shot_bucket(call.scope().thread_id.as_deref());
-        let saved_path = match self.write_screenshot_file(&bucket, &png_bytes) {
-            Ok(path) => path,
-            Err(err) => return ToolOutput::error(err.to_string()),
+        let output = match self.write_screenshot_file(&bucket, &png_bytes, limit_shots) {
+            Ok(Some(path)) => ToolOutput::image_png(canonical_b64, path.display().to_string()),
+            Ok(None) => ToolOutput::image_png(canonical_b64, SHOT_NOT_SAVED),
+            Err(err) => ToolOutput::error(err.to_string()),
         };
-        ToolOutput::image_png(canonical_b64, saved_path.display().to_string())
+        output.at(browser, shot_url.as_deref())
     }
 
-    fn write_screenshot_file(&self, bucket: &str, png_bytes: &[u8]) -> io::Result<PathBuf> {
+    /// `None` when the thread already keeps as many files as it may.
+    fn write_screenshot_file(
+        &self,
+        bucket: &str,
+        png_bytes: &[u8],
+        limit_shots: bool,
+    ) -> io::Result<Option<PathBuf>> {
         let mut counters = self.shot_counters.lock().unwrap();
         let home = open_browser_home(&self.codex_home, true)?.expect("creation requested");
         let browser_dir =
@@ -3759,6 +3809,9 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
         let counter = counters.entry(bucket.to_owned()).or_insert(0);
         loop {
+            if *counter >= MAX_SHOTS_PER_THREAD && limit_shots {
+                return Ok(None);
+            }
             *counter = counter
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("screenshot counter exhausted"))?;
@@ -3783,11 +3836,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         return Err(err);
                     }
                     let abs_home = std::path::absolute(&self.codex_home)?;
-                    return Ok(abs_home
-                        .join("browser")
-                        .join("shots")
-                        .join(bucket)
-                        .join(filename));
+                    return Ok(Some(
+                        abs_home
+                            .join("browser")
+                            .join("shots")
+                            .join(bucket)
+                            .join(filename),
+                    ));
                 }
                 Err(Errno::EXIST) => continue,
                 Err(Errno::LOOP | Errno::NOTDIR) => {
@@ -3850,6 +3905,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
         session.record_read_url(call.scope().thread_id.as_deref(), &console_url);
         ToolOutput::ok(frame_untrusted_page(&origin, &output))
+            .at(session.browser_label(), Some(&console_url))
     }
 
     fn handle_close<W: Write>(&self, call: &Call<'_, W>) -> ToolOutput {
@@ -3857,10 +3913,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return err;
         }
         let mut session = self.session.lock().unwrap();
-        match session.close_all() {
+        let browser = session.browser_label();
+        let url = session.active_url().ok().map(str::to_owned);
+        let output = match session.close_all() {
             Ok(()) => ToolOutput::ok("browser closed"),
             Err(err) => ToolOutput::error(err.to_string()),
-        }
+        };
+        output.at(browser, url.as_deref())
     }
 }
 
@@ -3871,7 +3930,21 @@ fn no_open_tab() -> io::Error {
     )
 }
 
-pub(crate) fn format_snapshot_frame(
+/// Build both the model's frame and history metadata from the same captured snapshot.
+pub(crate) fn snapshot_output(
+    browser: Option<&'static str>,
+    url: &str,
+    title: &str,
+    snap: &Snapshot,
+) -> ToolOutput {
+    let origin = origin_for_url(url);
+    let mut output = ToolOutput::ok(format_snapshot_frame(&origin, url, Some(title), snap))
+        .at(browser, Some(url));
+    output.snapshot_counts = Some((snap.rendered_refs, snap.text.trim_end().len()));
+    output
+}
+
+fn format_snapshot_frame(
     origin: &str,
     url: &str,
     title: Option<&str>,
@@ -8433,5 +8506,313 @@ mod tests {
         assert!(!framed.contains(notice));
         let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         assert_eq!(again.text, "opened", "the line comes once");
+    }
+
+    #[test]
+    fn hostile_thread_ids_never_name_a_directory_of_their_own() {
+        for hostile in [
+            "../../etc",
+            "a/b",
+            "a\\b",
+            "",
+            "a\0b",
+            "..",
+            ".",
+            "a b",
+            &"x".repeat(65),
+        ] {
+            assert_eq!(
+                sanitized_shot_bucket(Some(hostile)),
+                "session",
+                "{hostile:?}"
+            );
+        }
+        assert_eq!(sanitized_shot_bucket(None), "session");
+        assert_eq!(sanitized_shot_bucket(Some("thr_42-A")), "thr_42-A");
+    }
+
+    #[test]
+    fn a_thread_saves_a_bounded_number_of_screenshots() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dispatcher = BrowserDispatcher::new(home.clone(), home.join("requirements.toml"));
+        dispatcher
+            .shot_counters
+            .lock()
+            .unwrap()
+            .insert("thr".to_owned(), MAX_SHOTS_PER_THREAD);
+        let save = |bucket, limit| dispatcher.write_screenshot_file(bucket, VALID_PNG, limit).unwrap();
+        assert_eq!(save("thr", true), None);
+        assert!(save("other", true).is_some());
+        assert!(save("thr", false).is_some(), "no cap while the switch is off");
+    }
+
+    struct Live;
+    impl crate::reverse::CallContext for Live {
+        fn session_id(&self) -> &str {
+            "thr"
+        }
+        fn epoch(&self) -> u64 {
+            1
+        }
+        fn live(&self) -> bool {
+            true
+        }
+        fn ask(&self, _: &crate::elicit::ApprovalPrompt) -> crate::elicit::Outcome {
+            crate::elicit::Outcome::Denied(crate::elicit::DenyReason::PolicyDenied)
+        }
+    }
+
+    /// Prepare a node's mock clean browser for calls through the production dispatch closure.
+    fn summary_dispatcher(
+        home: &Path,
+        config: &str,
+        pages: HashMap<String, (String, Vec<Value>)>,
+    ) -> BrowserDispatcher {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let requirements = home.join("requirements.toml");
+        let (mock, ..) = MockChromium::spawn(pages, false);
+        let mock = Mutex::new(Some(mock));
+        let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            |_| Situation {
+                attended: true,
+                screen: false,
+                airgapped: false,
+                setting: crate::policy::BrowserSetting::User,
+            },
+            Seams {
+                attach: Box::new(|| panic!("a node never attaches")),
+                start_browser: Box::new(|_| Ok(())),
+                start_wait: Duration::from_millis(10),
+                clean: Box::new(move |_, _| {
+                    mock.lock()
+                        .unwrap()
+                        .take()
+                        .ok_or_else(|| io::Error::other("none"))
+                }),
+            },
+        ));
+        let gate =
+            ConfigNavigationGate::with_airgap_reader(home.to_path_buf(), requirements.clone(), |_| {
+                ragon_airgapped::Level::Off
+            });
+        let dispatcher = BrowserDispatcher::with_session_and_gate(home.to_path_buf(), session, gate);
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .create_agent_tab(home)
+            .unwrap();
+        dispatcher
+    }
+
+    fn dispatched(config: &str, calls: &[(&str, Value)]) -> Vec<ToolOutput> {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        let dispatcher = summary_dispatcher(&home, config, sample_pages());
+        let dispatch = crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
+        calls
+            .iter()
+            .map(|(name, args)| crate::mcp::run_remote_call(&dispatch, name, args, &Live))
+            .collect()
+    }
+
+    #[test]
+    fn snapshot_summary_uses_rendered_refs_and_bytes_even_with_a_multiline_title() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        let url = "http://127.0.0.1:8080/summary";
+        let title = "Résumé\nsecond title line";
+        let nodes = vec![
+            json!({"nodeId": "root", "frameId": "main-frame", "ignored": false, "role": {"value": "RootWebArea"},
+                "name": {"value": title}, "childIds": ["heading", "button"]}),
+            json!({"nodeId": "heading", "parentId": "root", "ignored": false,
+                "role": {"value": "heading"}, "name": {"value": "A literal [ref=fake] label"}}),
+            json!({"nodeId": "button", "parentId": "root", "ignored": false,
+                "role": {"value": "button"}, "name": {"value": "Café"}, "backendDOMNodeId": 10}),
+        ];
+        let dispatcher = summary_dispatcher(
+            &home,
+            "[features]\nbrowser_summaries = true",
+            HashMap::from([(url.to_owned(), (title.to_owned(), nodes))]),
+        );
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
+        let output =
+            crate::mcp::run_remote_call(&dispatch, "browser_open", &json!({"url": url}), &Live);
+        assert!(
+            output
+                .text
+                .contains(&format!("title: {title}\nmax_tokens: ")),
+            "{}",
+            output.text
+        );
+        let tree = output
+            .text
+            .split_once("\n\n")
+            .unwrap()
+            .1
+            .strip_suffix("</page>")
+            .unwrap();
+        assert!(tree.contains("A literal [ref=fake] label"));
+        assert!(tree.contains("button \"Café\" [ref="));
+        assert!(
+            output.text.contains(&format!(
+                "page: 1 element, {} tokens",
+                tree.trim_end().len()
+            )),
+            "{}",
+            output.text
+        );
+    }
+
+    #[test]
+    fn dispatch_keeps_the_captured_host_if_the_active_tab_changes_before_decoration() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        let dispatcher = summary_dispatcher(
+            &home,
+            "[features]\nbrowser_summaries = true",
+            sample_pages(),
+        );
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            let other = session.create_agent_tab(&home).unwrap();
+            session.tabs[other].url = "https://other.example/".to_owned();
+            session.active_tab = Some(0);
+            *dispatcher.after_read_handler.lock().unwrap() = Some(Box::new(move |session| {
+                session.active_tab = Some(other);
+            }));
+        }
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
+        let first = crate::mcp::run_remote_call(&dispatch, "browser_snapshot", &json!({}), &Live);
+        assert!(
+            first
+                .text
+                .starts_with("browser · clean browser · snapshot · about:blank\n"),
+            "{}",
+            first.text
+        );
+        let next = crate::mcp::run_remote_call(
+            &dispatch,
+            "browser_tabs",
+            &json!({"action": "list"}),
+            &Live,
+        );
+        assert!(
+            next.text
+                .starts_with("browser · clean browser · tabs · other.example\n"),
+            "{}",
+            next.text
+        );
+    }
+
+    #[test]
+    fn a_screenshot_keeps_its_cap_when_another_call_reads_the_switch_off() {
+        let dir = crate::downloads::canonical_tempdir();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = dir.path().join("home");
+        let dispatcher = summary_dispatcher(
+            &home,
+            "[features]\nbrowser_summaries = true",
+            sample_pages(),
+        );
+        dispatcher
+            .shot_counters
+            .lock()
+            .unwrap()
+            .insert("thr".to_owned(), MAX_SHOTS_PER_THREAD);
+        let (captured, at_capture) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        *dispatcher.after_screenshot_capture.lock().unwrap() = Some(Box::new(move || {
+            captured.send(()).unwrap();
+            resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
+        std::thread::scope(|scope| {
+            let shot = scope.spawn(|| {
+                crate::mcp::run_remote_call(&dispatch, "browser_screenshot", &json!({}), &Live)
+            });
+            at_capture.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::fs::write(
+                home.join("config.toml"),
+                "[features]\nbrowser_summaries = false",
+            )
+            .unwrap();
+            let other =
+                crate::mcp::run_remote_call(&dispatch, "browser_screenshot", &json!({}), &Live);
+            resume.send(()).unwrap();
+            let shot = shot.join().unwrap();
+            assert!(other.image_png.is_some(), "{}", other.text);
+            let path = other.text.lines().next().unwrap();
+            assert!(Path::new(path).is_file(), "{}", other.text);
+            assert!(shot.image_png.is_some(), "{}", shot.text);
+            assert!(
+                shot.text
+                    .starts_with("browser · clean browser · screenshot · about:blank\n"),
+                "{}",
+                shot.text
+            );
+            assert!(shot.text.contains(SHOT_NOT_SAVED), "{}", shot.text);
+        });
+    }
+
+    #[test]
+    fn the_summaries_switch_adds_the_terminal_lines_and_off_changes_nothing() {
+        let notice =
+            "the agent uses its own clean browser: session on a node; you are not signed in there";
+        let calls = [
+            ("browser_snapshot", json!({})),
+            ("browser_tabs", json!({"action": "list"})),
+            ("browser_close", json!({})),
+        ];
+        let on = dispatched("[features]\nbrowser_summaries = true", &calls);
+        let lines: Vec<&str> = on[0].text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "browser · clean browser · snapshot · about:blank",
+            "{}",
+            on[0].text
+        );
+        assert_eq!(lines[1], notice);
+        assert!(lines[2].starts_with("page: "), "{}", on[0].text);
+        assert_eq!(on[0].text.matches(notice).count(), 1);
+        assert!(
+            on[1]
+                .text
+                .starts_with("browser · clean browser · tabs · about:blank\n<page origin="),
+            "{}",
+            on[1].text
+        );
+        assert_eq!(
+            on[2].text,
+            "browser · clean browser · close · about:blank\nbrowser closed"
+        );
+
+        for config in ["", "[features]\nbrowser_summaries = false"] {
+            let off = dispatched(config, &calls);
+            assert!(off[0].text.starts_with("<page origin="), "{}", off[0].text);
+            let on_wire = on[0].to_json();
+            let off_wire = off[0].to_json();
+            let on_payload = on_wire["content"][0]["text"].as_str().unwrap();
+            let off_payload = off_wire["content"][0]["text"].as_str().unwrap();
+            let frame = off_payload.strip_suffix(&format!("\n\n{notice}")).unwrap();
+            assert!(on_payload.ends_with(frame), "the full model frame must survive");
+            assert!(off[0].text.ends_with(notice), "{}", off[0].text);
+            assert!(off[1].text.starts_with("<page origin="), "{}", off[1].text);
+            assert_eq!(off[2].text, "browser closed");
+            assert!(
+                off.iter()
+                    .all(|o| !o.text.contains("browser · ") && !o.text.contains("page: "))
+            );
+        }
     }
 }

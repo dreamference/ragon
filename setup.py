@@ -49,6 +49,8 @@ setup(
         # dependency: they were only ever present locally because another package pulled them in.
         "Pillow>=12.3.0",
         "beautifulsoup4>=4.12.0",
+        # Reads and writes the advisor's weight files.
+        "safetensors>=0.5.0",
         # The accounts store hashes passwords with argon2id (specs/DREAMFERENCE_AUTH.md §9).
         "argon2-cffi>=23.1.0",
         # The accounts service signs RS256 tokens (specs/DREAMFERENCE_AUTH.md §5.2).
@@ -72,6 +74,10 @@ setup(
             "pypdfium2==5.15.2; sys_platform != 'win32' or platform_machine != 'ARM64'",
             "reportlab==5.1.2",
             "markdown>=3.7",
+            # The terminal tests of the built `ragon` (tests/test_ragon_node_slash.py and the
+            # slash-command suite).
+            "pexpect>=4.9; sys_platform != 'win32'",
+            "pyte>=0.8.2; sys_platform != 'win32'",
         ],
         # The vendor's Python SDK, unmodified: tests/test_gate_sdk_compat.py (AUTH §18). Never in the node venv.
         "sdk": ["openai>=2.0"],

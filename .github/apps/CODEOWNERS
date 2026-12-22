@@ -42,6 +42,7 @@
 /tests/test_update_rollback_spec.py @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
 /specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
+/specs/DREAMFERENCE_PLATFORMS_PAGE.md            @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_UI.md            @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_REST_API.md             @dreamference/docs
@@ -263,12 +264,14 @@
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
+/ragon-rs/browser/src/terminal_history.rs        @dreamference/agent
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /ragon-rs/tests/node_update_command_host.rs      @dreamference/nodes
 /ragon-rs/tests/advise_cli.rs                        @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
+/codex-patches/0050-browser-history.patch        @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
@@ -372,6 +375,8 @@
 /desktop/ui/src/admin/accessLive.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.real.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.discovery.real.test.ts @dreamference/desktop
+/desktop/electron/src/real-packaged.test.ts       @dreamference/desktop
+/desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
 /dreamference/config/labs_switch.py               @dreamference/agent
 /desktop/electron/src/admin-connection.ts         @dreamference/desktop
@@ -463,6 +468,9 @@
 
 # Nodes & Remote Access
 /dreamference/advisor/                          @dreamference/nodes
+/dreamference/advisor/windows_pair_*.py          @dreamference/nodes
+/dreamference/advisor/packed_advisor_source.py    @dreamference/nodes
+/dreamference/cli/advisor_windows_weights.py      @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
@@ -804,6 +812,8 @@
 /desktop/ui/src/admin/pages/host/                 @dreamference/desktop
 /desktop/ui/src/admin/pages/sidecars/             @dreamference/desktop
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
+/desktop/ui/src/admin/pages/keys/AdminKeyMintForm.tsx @dreamference/desktop
+/desktop/ui/src/admin/pages/keys/AdminKeyMintForm.test.tsx @dreamference/desktop
 /desktop/ui/src/admin/ask/                        @dreamference/desktop
 /desktop/ui/src/admin/ask/AskBox.test.tsx          @dreamference/desktop
 /desktop/ui/src/admin/ask/mode.test.tsx            @dreamference/desktop
@@ -864,6 +874,7 @@
 /tests/test_advisor_state_types.py            @dreamference/nodes
 /tests/test_node_model_sync_native_probe.py   @dreamference/nodes
 /tests/test_model_gate_share_scope.py @dreamference/models @dreamference/nodes
+/tests/test_advisor_windows_pair*.py             @dreamference/nodes
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
 /tests/test_gmail_service_body.py              @dreamference/web
 /tests/test_audit_config_gaps_0911.py        @dreamference/quality
@@ -903,6 +914,7 @@
 /tests/test_sync_cli_lifecycle.py               @dreamference/quality
 /desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
 /desktop/electron/e2e/mcp-real.e2e.ts            @dreamference/desktop
+/desktop/electron/e2e/real-work-stop-revert.e2e.ts @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
 /tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality

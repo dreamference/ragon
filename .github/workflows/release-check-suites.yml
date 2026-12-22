@@ -76,7 +76,13 @@ jobs:
             echo "RAGON_E2E_PLAYWRIGHT_DIR=$PWD"
             echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           } >> "$GITHUB_ENV"
+      # The terminal tests of the built `ragon` render its screen with these; installed beside the job,
+      # not on the node.
+      - name: Terminal emulator for the node-slash suite
+        run: python3 -m pip install --quiet --target "$RUNNER_TEMP/terminal-deps" pexpect==4.9.0 pyte==0.8.2
       - name: Env-gated suites, switched on
+        env:
+          PYTHONPATH: ${{ runner.temp }}/terminal-deps
         run: python3 scripts/release_check_suites.py
       - name: Check packaged Admin entry on the disposable primaries
         working-directory: desktop/electron
