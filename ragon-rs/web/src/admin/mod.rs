@@ -1844,7 +1844,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         // Advisor mode: a proposal becomes its advisory reply here, in code, whatever the model wrote; no
         // review is made, so nothing can be confirmed or sent. The session keeps the advice, not the proposal.
         reply = ask::as_advice(reference, reply);
-        if kept.is_some() {
+        // The typed reply keeps the change it named, in its own shape for the next question.
+        if kept.is_some() && settings.typed_reply().is_none() {
             kept = Some(ask::history_turn(&reply));
         }
     }

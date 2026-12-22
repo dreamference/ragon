@@ -274,6 +274,11 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
 
 /// `env` with the node's model gate at `model` (a closed port by default), so no test reaches a real 127.0.0.1:8000.
 async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model: Option<String>) -> Env {
+    env_with_config(tag, accounts_on, lan_names, model, "").await
+}
+
+/// `env_with_model` with these lines in the user's configuration.
+async fn env_with_config(tag: &str, accounts_on: bool, lan_names: &[&str], model: Option<String>, lines: &str) -> Env {
     let dir = scratch(tag);
     let users: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
     {
@@ -282,9 +287,9 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
         table.insert(BO.into(), profile("u2", "bo", "admin"));
         table.insert(CY.into(), profile("u3", "cy", "user"));
     }
-    let user_config = (!accounts_on).then(|| {
+    let user_config = (!accounts_on || !lines.is_empty()).then(|| {
         let path = dir.0.join("user.toml");
-        std::fs::write(&path, "[accounts]\nenabled = false\n").unwrap();
+        std::fs::write(&path, format!("{}{lines}", if accounts_on { "" } else { "[accounts]\nenabled = false\n" })).unwrap();
         path
     });
     let accounts_requests = Arc::default();
@@ -3490,6 +3495,15 @@ async fn model_gate_with_pause(
     content: &'static str,
     pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
+    model_script(vec![(status, content)], pause).await
+}
+
+/// A model that gives these chat answers in turn, and the last one from then on.
+async fn model_script(
+    answers: Vec<(&'static str, &'static str)>,
+    pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let answers = Arc::new(Mutex::new(std::collections::VecDeque::from(answers)));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -3499,6 +3513,7 @@ async fn model_gate_with_pause(
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let log = log.clone();
             let pause = pause.clone();
+            let answers = answers.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -3528,6 +3543,10 @@ async fn model_gate_with_pause(
                         started.notify_one();
                         resume.notified().await;
                     }
+                    let (status, content) = {
+                        let mut answers = answers.lock().unwrap();
+                        if answers.len() > 1 { answers.pop_front().unwrap() } else { answers[0] }
+                    };
                     (status, json!({ "choices": [{ "message": { "content": content } }] }))
                 };
                 let body = body.to_string();
@@ -4905,6 +4924,82 @@ fn advisor_question(action: &str, page: &str, node: &str) -> Value {
         "forge.on" => json!({ "node": node, "page": page, "question": "Turn on the forge on the second node." }),
         "node.user.invite" => ask_row("group", "night shift"),
         _ => json!({ "node": node, "page": page, "question": "Wipe this node." }),
+    }
+}
+
+/// The chat requests the model got, as it got them.
+fn chats(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    seen.lock().unwrap().iter().filter(|line| line.starts_with("POST /v1/chat/completions")).map(|line| line.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0.to_string()).collect()
+}
+
+const TYPED_ON: &str = "[features]\nask_typed_reply = true\n";
+
+#[tokio::test]
+async fn a_typed_reply_is_asked_with_its_schema_and_a_wrong_kind_once_more_with_the_reason() {
+    let wrong = r#"{"kind": "change", "answer": "", "action": "node.user.invite"}"#;
+    let right = r#"{"kind": "answer", "answer": "Audit lines older than 90 days are removed.", "cite": ["fact.audit.retention"]}"#;
+    let (model, seen) = model_script(vec![("200 OK", wrong), ("200 OK", right)], None).await;
+    let env = env_with_config("ask-typed", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let began = std::time::Instant::now();
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    let took = began.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!((&reply["summary"], &reply["citations"][0]["id"]), (&json!("Audit lines older than 90 days are removed."), &json!("fact.audit.retention")));
+    let chats = chats(&seen);
+    assert_eq!(chats.len(), 2, "{chats:?}");
+    assert!(chats[0].contains(r#""response_format":{"type":"json_schema","json_schema":{"name":"ask_reply","schema":{"type":"object","properties":{"kind":{"#), "kind comes first: {}", chats[0]);
+    assert!(chats[0].contains("fact.audit.retention") && !chats[0].contains("CHECK FAILED"));
+    assert!(chats[1].contains("CHECK FAILED") && chats[1].contains("The request is a plain question"), "{}", chats[1]);
+    let format = |chat: &str| serde_json::from_str::<Value>(chat).unwrap()["response_format"].clone();
+    assert_eq!(format(&chats[0]), format(&chats[1]));
+    assert!(took < std::time::Duration::from_secs(5), "both attempts, on a model that answers at once: {took:?}");
+}
+
+#[tokio::test]
+async fn a_typed_reply_that_fails_twice_is_one_sentence_with_the_admin_link() {
+    let (model, seen) = local_model("You could try the accounts page, I think.").await;
+    let env = env_with_config("ask-typed-fails", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["summary"], "Ask could not answer that; the Accounts page shows what this node has.");
+    assert_eq!(reply["destination"], json!({ "node": N1, "page": "accounts", "control": "" }));
+    assert_eq!(reply["review"], Value::Null);
+    assert_eq!(chats(&seen).len(), 2);
+    assert!(env.server.admin.conversations.history(&session_key(ANA)).is_empty(), "nothing of it is kept");
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_the_schema_is_asked_without_it_and_its_reply_checked_the_same() {
+    let right = r#"{"kind": "answer", "answer": "Audit lines older than 90 days are removed.", "cite": ["fact.audit.retention"]}"#;
+    let (model, seen) = model_script(vec![("400 Bad Request", ""), ("200 OK", right)], None).await;
+    let env = env_with_config("ask-typed-400", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["summary"], "Audit lines older than 90 days are removed.");
+    let chats = chats(&seen);
+    assert_eq!(chats.iter().map(|chat| chat.contains("response_format")).collect::<Vec<_>>(), [true, false]);
+}
+
+#[tokio::test]
+async fn with_the_typed_reply_off_or_ask_acting_the_request_is_the_one_sent_before() {
+    for (lines, acting) in [("", false), ("[features]\nask_typed_reply = false\n", false), (TYPED_ON, true)] {
+        let (model, seen) = local_model(r#"{"answer": "Audit lines older than 90 days are removed.", "cite": ["fact.audit.retention"]}"#).await;
+        let env = env_with_config(&format!("ask-untyped-{}-{acting}", lines.len()), true, &[], Some(model), lines).await;
+        env.server.admin.set_parts(move |parts| parts.ask_acting = acting);
+        let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["summary"], "Audit lines older than 90 days are removed.");
+        let chats = chats(&seen);
+        assert!(!chats[0].contains("REPLY FORMAT"), "{}", chats[0]);
+        let mut sent: Value = serde_json::from_str(&chats[0]).unwrap();
+        let messages = sent["messages"].take();
+        assert_eq!(messages.as_array().unwrap().len(), 2);
+        assert_eq!(sent, json!({ "model": "installed", "messages": null, "max_tokens": 768, "temperature": 0, "stream": false, "chat_template_kwargs": { "enable_thinking": false } }));
     }
 }
 
