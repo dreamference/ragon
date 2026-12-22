@@ -134,3 +134,11 @@ def test_wechat_addon_posts_to_the_authenticated_model_gate() -> None:
     assert "/" + url[1].split("/", 3)[-1] in SANITIZED_PATHS
     assert "model gate" in page and "Authorization: Bearer" in page
     assert "ragon web" not in page
+
+
+def test_the_stopped_install_section_promises_no_common_refusal_ending() -> None:
+    """Several refusals its own table quotes from install.sh do not end "Nothing was installed"."""
+    page = (ROOT / "docs" / "terminal" / "troubleshooting.md").read_text()
+    section = page.split("## The install stopped", 1)[1].split("\n## ", 1)[0]
+    assert "this script installs on Linux and macOS" in section
+    assert "every refusal ends" not in section
