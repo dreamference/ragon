@@ -103,8 +103,9 @@ export async function startStub(answer: string | StubResponder, ownedBy = "ci", 
       const path = (req.url ?? "").split("?")[0].replace(/\/$/, "");
       if (req.method === "GET" && path === "/ragon/v1/version") {
         versionRequests.push(path);
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ version: version ?? null }));
+        const body = JSON.stringify({ version: version ?? null });
+        res.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+        res.end(body);
       } else if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: ownedBy, max_model_len: 32768 }] }));
