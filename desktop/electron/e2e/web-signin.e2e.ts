@@ -4,19 +4,21 @@
 //
 // Two ways to run it, both with a mode-700 folder holding the TEST accounts' credentials in files, never
 // in arguments or the environment, never printed:
-//   - against a throwaway node the harness (`tests/web_signin_node.py`) starts on a loopback port with its
+//   - against a throwaway node the harness (`scripts/web_signin_browser_run.py`) starts on a loopback port with its
 //     own HOME and accounts service;
 //   - against a spare real node (`scripts/web_signin_release_check.py`, the release check): sign in through
 //     the page and see Admin.
 // Environment:
 //   RAGON_WEB_SIGNIN_URL      the page (https://<node name>:3100/ or http://127.0.0.1:<port>/)
 //   RAGON_WEB_SIGNIN_DIR      folder with `admin-user`, `admin-pass`, `user-user`, `user-pass` (user-* optional)
+//   RAGON_WEB_SIGNIN_FIXTURE_COMMAND  private fixture runner capability for the account lifecycle journeys
 //   RAGON_WEB_SIGNIN_ENGINE   chromium (default), firefox or webkit: the release gate runs all three (ruling D4)
 //   RAGON_WEB_SIGNIN_VIEWPORT "phone" runs the same journeys at a phone-size viewport (390x844, touch)
 //   RAGON_WEB_SIGNIN_PENDING  while the feature has not landed: the row id; every test then must FAIL (strict,
 //                             `test.fail`), so the mark turns red the day the tests start passing and is removed
 //                             from the run command in the same change.
 // Not set: the file is skipped, as the release gate's E7 is; the unit suite never runs it.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { chromium, firefox, webkit, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
@@ -37,7 +39,7 @@ function read(name: string): string | null {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8").replace(/\r?\n$/, "") : null;
 }
 
-function account(kind: "admin" | "user"): { name: string; password: string } | null {
+function account(kind: "admin" | "user" | "reset" | "removed" | "demoted"): { name: string; password: string } | null {
   const name = read(`${kind}-user`);
   const password = read(`${kind}-pass`);
   return name !== null && password !== null ? { name, password } : null;
@@ -57,7 +59,7 @@ const userUrl = process.env.RAGON_WEB_SIGNIN_USER_URL ?? "";
 // The signed-in page: the view switch (Ask, Work and, for an admin, Admin) is a row of buttons.
 const view = (page: Page, name: RegExp) => page.getByRole("navigation", { name: /view/i }).getByRole("button", { name });
 const nameField = (page: Page) => page.getByLabel(/^(user ?name|name)$/i);
-const passwordField = (page: Page) => page.getByLabel(/^password/i);
+const passwordField = (page: Page) => page.getByLabel(/^password$/i);
 
 // The sign-in form is served at /login (the root serves the pairing page for a person with no session).
 const loginAt = (base: string) => new URL("/login", base).toString();
@@ -173,6 +175,107 @@ test("8: signing out returns to the sign-in screen and the old session cookie is
   await replay.close();
   await context.close();
 });
+
+function fixture(kind: "reset" | "removed" | "demoted") {
+  const who = account(kind);
+  const base = read(`${kind}-url`);
+  if (!who || !base) throw new Error(`Missing disposable ${kind} account or node`);
+  return { who, base };
+}
+
+async function adminNodesStatus(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const device = (window as Window & {
+      ragonDeviceSession?: { access(): Promise<string | null> };
+    }).ragonDeviceSession;
+    const token = await device?.access();
+    if (!token) throw new Error("Missing browser account session");
+    return (await fetch("/api/admin/v1/nodes", {
+      headers: { Authorization: `Bearer ${token}` },
+    })).status;
+  });
+}
+
+// The release runner supplies this capability only for accounts and routers it created.
+// The spare-node release check has no lifecycle fixtures and collects its original journeys.
+const fixtureCommand = process.env.RAGON_WEB_SIGNIN_FIXTURE_COMMAND;
+if (fixtureCommand) {
+  const changeFixture = (action: "remove" | "demote") => {
+    const [python, ...args]: string[] = JSON.parse(fixtureCommand);
+    execFileSync(python, [...args, action], { cwd: dir, timeout: 10_000 });
+  };
+
+  test("account: reset — a one-time password requires replacement and cannot be reused", async () => {
+    const { who, base } = fixture("reset");
+    const replacement = read("reset-new-pass");
+    if (!replacement) throw new Error("Missing disposable replacement password");
+    const first = await open(loginAt(base));
+    try {
+      await signIn(first.page, who);
+      const newPassword = first.page.getByLabel(/^new password$/i);
+      await expect(newPassword).toBeVisible();
+      await expect(view(first.page, /^ask$/i)).toHaveCount(0);
+      await newPassword.fill(replacement);
+      await first.page.getByRole("button", { name: /^sign in$/i }).click();
+      await expect(view(first.page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+    } finally {
+      await first.context.close();
+    }
+
+    const fresh = await open(loginAt(base));
+    try {
+      await signIn(fresh.page, { name: who.name, password: replacement });
+      await expect(view(fresh.page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+    } finally {
+      await fresh.context.close();
+    }
+
+    const used = await open(loginAt(base));
+    try {
+      await signIn(used.page, who);
+      await expect(used.page.locator("#message")).toHaveText(/sign in failed/i);
+      await expect(view(used.page, /^ask$/i)).toHaveCount(0);
+    } finally {
+      await used.context.close();
+    }
+  });
+
+  test("account: removed — removal ends the signed-in browser session", async () => {
+    const { who, base } = fixture("removed");
+    const { context, page } = await open(loginAt(base));
+    try {
+      await signIn(page, who);
+      await expect(view(page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+      changeFixture("remove");
+      const next = await page.goto(base);
+      expect(next?.status()).toBe(401);
+      await expect(nameField(page)).toBeVisible();
+      await expect(view(page, /^ask$/i)).toHaveCount(0);
+      await page.goto(loginAt(base));
+      await signIn(page, who);
+      await expect(page.locator("#message")).toHaveText(/sign in failed/i);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("account: demoted — an open session loses Admin and keeps Ask", async () => {
+    const { who, base } = fixture("demoted");
+    const { context, page } = await open(loginAt(base));
+    try {
+      await signIn(page, who);
+      await expect(view(page, /^admin$/i)).toBeVisible({ timeout: 30_000 });
+      expect(await adminNodesStatus(page)).toBe(200);
+      changeFixture("demote");
+      expect(await adminNodesStatus(page)).toBe(404);
+      // The signed-in UI reads the role again on its regular 30-second account refresh.
+      await expect(view(page, /^admin$/i)).toHaveCount(0, { timeout: 40_000 });
+      await expect(view(page, /^ask$/i)).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 // Last: wrong tries delay the next sign-in from this address, which would hide the journeys above.
 test("4: a wrong password gets one plain message that does not name whether the user exists", async () => {
