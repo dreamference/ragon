@@ -30,6 +30,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from remote_conform import MockModel, environment
 from test_model_gate_session_ws import AppServer
 
 from dreamference.accounts import AccountsService, AccountsStore
@@ -90,7 +91,7 @@ class CodexHost:
         assert status == 200, self.enrolled
         return self.enrolled["server_id"]
 
-    async def link(self):
+    async def upgrade(self):
         reader, writer = await self.dial()
         name = base64.b64encode(b"laptop").decode()
         writer.write(
@@ -104,7 +105,11 @@ class CodexHost:
             ).encode()
         )
         head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
-        assert head.startswith(b"HTTP/1.1 101"), head
+        return int(head.split(b" ")[1]), reader, writer
+
+    async def link(self):
+        status, reader, writer = await self.upgrade()
+        assert status == 101
         self.socket = router.WsLink(reader, writer, server_side=False)
         self.task = asyncio.create_task(self.serve())
 
@@ -230,7 +235,7 @@ class Primary:
         self.httpd = AccountsService.server(oauth, port=0)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
-    async def start(self):
+    async def start(self, model_port=9):
         folder = ModelGateTls.ensure(self.tmp / "tls", ["localhost"])
         gate_dir = self.tmp / "gate"
         gate_dir.mkdir()
@@ -242,7 +247,7 @@ class Primary:
         await self.app.start()
         self.gate = ModelGateService(
             ("127.0.0.1", 0),
-            ("127.0.0.1", 9),
+            ("127.0.0.1", model_port),
             str(state),
             accounts=("127.0.0.1", self.httpd.server_address[1]),
             tls_dir=str(gate_dir / "tls"),
@@ -572,3 +577,213 @@ def test_t15_an_admin_watches_read_only_end_to_end_with_both_audit_lines(tmp_pat
         assert status == 101 and len(host.seen) == before + 1  # only the owner's answer went
 
     run(body, tmp_path)
+
+
+def installed_turn(binary, home, env):
+    """Run the actual remote-session TUI and wait for the host's model response."""
+    import pexpect
+
+    with pexpect.spawn(
+        binary,
+        ["--remote", "--no-alt-screen", "--", "Return the paired host marker"],
+        cwd=str(home),
+        env={**env, "TERM": "xterm-256color"},
+        dimensions=(32, 100),
+        timeout=30,
+    ) as terminal:
+        queries = (b"\x1b[6n", b"\x1b[c", b"\x1b[?u")
+        replies = (b"\x1b[1;1R", b"\x1b[?1;2c", b"\x1b[?0u")
+        while True:
+            match = terminal.expect_exact([b"pairedhostmarker", *queries, pexpect.EOF])
+            if match == 0:
+                return
+            assert match <= len(queries), terminal.before[-1600:].decode(errors="replace")
+            terminal.send(replies[match - 1])
+
+
+async def relay_cli(binary, home, env, address, *args):
+    process = await asyncio.create_subprocess_exec(
+        binary,
+        "relay",
+        *args,
+        "--address",
+        address,
+        cwd=home,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 25)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    return process.returncode, (stdout + stderr).decode().strip()
+
+
+async def serve_host_app(host, app, done):
+    """Carry one controller's relay envelopes to the real host app-server over stdio."""
+    key, message = await host.requests.get()
+
+    async def read_responses():
+        while line := await app.stdout.readline():
+            message = json.loads(line)
+            await host.send(key, message)
+            if message.get("method") == "turn/completed":
+                done.set_result(message["params"]["turn"]["status"])
+
+    responses = asyncio.create_task(read_responses())
+    try:
+        stream = key
+        while stream == key:
+            app.stdin.write(json.dumps(message).encode() + b"\n")
+            await app.stdin.drain()
+            stream, message = await host.requests.get()
+        pytest.fail("the turn changed relay streams")
+    finally:
+        responses.cancel()
+        await asyncio.gather(responses, return_exceptions=True)
+
+
+class PairedAppHost(CodexHost):
+    def __init__(self, dial, header):
+        super().__init__(dial, header)
+        self.requests = asyncio.Queue()
+
+    async def handle(self, key, message):
+        self.seq.setdefault(key, 0)
+        self.requests.put_nowait((key, message))
+
+
+def paired_client_environment(home, primary):
+    env = environment(home)
+    gate_state = Path(primary.gate.state_dir)
+    (gate_state / "node.json").write_text(
+        json.dumps(
+            {
+                "node_id": "test-primary",
+                "name": "localhost",
+                "primary_id": "test-primary",
+                "primary_name": "localhost",
+                "accounts": True,
+            }
+        )
+    )
+    codex_home = Path(env["CODEX_HOME"])
+    pin = codex_home / "nodes" / "test-primary" / "ca.pem"
+    pin.parent.mkdir(parents=True)
+    pin.write_bytes(Path(primary.ca).read_bytes())
+    (codex_home / "auth.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "active": "test-primary",
+                "entries": {
+                    "test-primary": {
+                        "tokens": {
+                            "access_token": primary.tokens["owner"],
+                            "account_id": primary.ids["owner"],
+                        }
+                    }
+                },
+            }
+        )
+    )
+    return env | {"DREAMFERENCE_VLLM_HOST": f"https://localhost:{primary.port}"}
+
+
+async def start_paired_app(binary, home, model_port):
+    env = environment(home, model_port)
+    return await asyncio.create_subprocess_exec(
+        binary,
+        "app-server",
+        cwd=home,
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+
+async def revoke_paired_host(relay, host, server_id):
+    assert await relay("revoke", server_id) == (0, f"Revoked {server_id}.")
+    exit_code, listing = await relay("list")
+    assert exit_code == 0 and listing.startswith("No hosts.")
+    await asyncio.wait_for(asyncio.shield(host.task), 5)
+    status, _, writer = await host.upgrade()
+    writer.close()
+    await writer.wait_closed()
+    assert status in (401, 403, 404)  # The revoked device cannot link again.
+
+
+async def prove_paired_host(binary, tmp_path, enabled):
+    model = await MockModel(text="pairedhostmarker").start()
+    primary = await Primary(tmp_path).start(model.port)
+    if enabled:
+        (Path(primary.gate.state_dir) / "config.toml").write_text(
+            "[features]\nremote_sessions = true\n"
+        )
+    home = tmp_path / "controller"
+    env = paired_client_environment(home, primary)
+    address = f"wss://localhost:{primary.port}/"
+    host = PairedAppHost(primary.tls, f"localhost:{primary.port}")
+
+    async def relay(*args):
+        return await relay_cli(binary, home, env, address, *args)
+
+    try:
+        server_id = await host.enrol(primary.tokens["owner"])
+        await host.link()
+        status, pair = await host.http(
+            "POST", PREFIX + "/pair", host.enrolled["remote_control_token"], b"{}"
+        )
+        assert status == 200
+        code = pair["pairing_code"]
+        if enabled:
+            # Until the controller claims this code, an available host cannot take its session.
+            status, unpaired = await primary.attach("owner")
+            assert status == 101
+            assert primary.app.heads, "the unpaired host took the controller's session"
+            unpaired.writer.close()
+            await unpaired.writer.wait_closed()
+            assert await relay("claim", code) == (0, "Paired laptop.")
+            assert await relay("list") == (0, f"{server_id}  laptop  paired, linked")
+        else:
+            for args in (("claim", code), ("list",), ("revoke", server_id)):
+                exit_code, message = await relay(*args)
+                assert exit_code == 1
+                assert "switched off" in message and "remote_sessions = true" in message
+        app = await start_paired_app(binary, tmp_path / "host", model.port)
+        done = asyncio.get_running_loop().create_future()
+        forwarding = asyncio.create_task(serve_host_app(host, app, done))
+        try:
+            await asyncio.to_thread(installed_turn, binary, home, env)
+            assert await asyncio.wait_for(done, 5) == "completed"
+            assert any(m["method"] == "turn/start" for _, m in host.seen if "method" in m)
+            assert len(model.requests) == 1
+            if enabled:
+                await revoke_paired_host(relay, host, server_id)
+        finally:
+            forwarding.cancel()
+            await asyncio.gather(forwarding, return_exceptions=True)
+            if app.returncode is None:
+                app.kill()
+            await app.wait()
+    finally:
+        await host.stop()
+        await primary.stop()
+        await model.stop()
+
+
+@pytest.mark.installed_binary
+@pytest.mark.parametrize("enabled", [True, False], ids=["on", "default-off"])
+def test_installed_remote_session_pairs_and_revokes_a_host(tmp_path, enabled):
+    binary = os.environ.get("RAGON_BIN")
+    if os.environ.get("RAGON_REQUIRE_PAIRED_SESSION") == "1":
+        assert binary and Path(binary).is_file()
+    else:
+        if not binary or not Path(binary).is_file():
+            pytest.skip("set RAGON_BIN to the installed release client")
+        pytest.importorskip("pexpect")
+    asyncio.run(asyncio.wait_for(prove_paired_host(binary, tmp_path, enabled), 90))
