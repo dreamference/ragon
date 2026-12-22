@@ -122,12 +122,16 @@ class WebTools:
         return {**echo, "error": f"{name} failed (exit {done.returncode}): {detail}"}
 
     @classmethod
-    def fetch(cls, url: str, max_chars: int = DEFAULT_MAX_CHARS) -> dict[str, Any]:
+    def fetch(
+        cls, url: str, max_chars: int = DEFAULT_MAX_CHARS, public_only: bool = False
+    ) -> dict[str, Any]:
         """Retrieves a web page and returns its readable text, as `ragon-fetch --json` does.
 
         Args:
             url (str): Absolute http(s) URL.
             max_chars (int): Maximum characters of text to return; clamped to MAX_CHARS_CEILING.
+            public_only (bool): Refuse this machine and its networks (`not_public` in the answer),
+                for a fetch somebody else than this machine's user asked for.
 
         Returns:
             dict[str, Any]: What `ragon-fetch --json` prints (url, final_url, source, status,
@@ -137,7 +141,9 @@ class WebTools:
         if cls.airgapped_level() == AIRGAPPED_ON:
             return {"url": url, "airgapped": "on", "error": AIRGAPPED_ON_MESSAGE}
         limit = max(1, min(int(max_chars), MAX_CHARS_CEILING))
-        page = cls._run("ragon-fetch", ["--max-chars", str(limit), "--", url], {"url": url})
+        guard = ["--public-only"] if public_only else []
+        arguments = [*guard, "--max-chars", str(limit), "--", url]
+        page = cls._run("ragon-fetch", arguments, {"url": url})
         if FINAL_URL in page:
             # The line to cite, the same address `ragon-fetch` prints as `Source:`.
             page.setdefault("source", page[FINAL_URL])
