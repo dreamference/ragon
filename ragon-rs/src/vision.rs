@@ -63,14 +63,23 @@ pub const VIEW_IMAGE_MARK: &str = "# set by the launcher: the served model takes
 /// Switches Codex's image-viewing tool in `[features]` by the server's answer. Codex builds the
 /// tool from `features.view_image` alone, so `input_modalities` in the catalog is not enough.
 /// Off (marked) when the server says no image input; a mark left by an earlier start is removed
-/// when the server now has vision or does not say; the user's own value is never touched.
+/// when the server now has vision or does not say; the user's own value is never touched. A marked
+/// value the user has edited (anything but `false`) is theirs: it stays and loses the mark.
 pub fn apply_view_image(features: &mut toml_edit::Table, answer: Option<bool>) {
-    let ours = features
+    let prefix = features
         .key("view_image")
         .and_then(|k| k.leaf_decor().prefix())
         .and_then(|p| p.as_str())
-        .is_some_and(|p| p.contains(VIEW_IMAGE_MARK));
-    if answer == Some(false) {
+        .unwrap_or_default()
+        .to_owned();
+    let marked = prefix.contains(VIEW_IMAGE_MARK);
+    let ours = marked && features.get("view_image").and_then(toml_edit::Item::as_bool) == Some(false);
+    if marked && !ours {
+        if let Some(mut key) = features.key_mut("view_image") {
+            let kept: String = prefix.split_inclusive('\n').filter(|line| !line.contains(VIEW_IMAGE_MARK)).collect();
+            key.leaf_decor_mut().set_prefix(kept);
+        }
+    } else if answer == Some(false) {
         if !features.contains_key("view_image") || ours {
             features.insert("view_image", toml_edit::value(false));
             if let Some(mut key) = features.key_mut("view_image") {
@@ -111,6 +120,23 @@ mod tests {
         assert_eq!(features_after(&text, Some(false)).1, Some(false));
         assert_eq!(features_after("[features]\nview_image = false\n", Some(true)).1, Some(false));
         assert_eq!(features_after("[features]\nview_image = true\n", Some(false)).1, Some(true));
+    }
+
+    #[test]
+    fn a_marked_value_the_user_edited_stays_theirs_on_every_answer() {
+        let written = features_after("", Some(false)).0.to_string();
+        let edited = written.replace("view_image = false", "view_image = true");
+        assert!(edited.contains(VIEW_IMAGE_MARK), "{edited}");
+        for answer in [Some(false), Some(true), None] {
+            let (doc, got) = features_after(&edited, answer);
+            let text = doc.to_string();
+            assert_eq!(got, Some(true), "{answer:?}: {text}");
+            assert!(!text.contains(VIEW_IMAGE_MARK), "{answer:?}: {text}");
+            // Later launches, after the file is written and read again, still leave it alone.
+            for later in [Some(false), Some(true), None] {
+                assert_eq!(features_after(&text, later).1, Some(true), "{answer:?} then {later:?}");
+            }
+        }
     }
 
     #[test]
