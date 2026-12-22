@@ -76,6 +76,7 @@ function Invoke-ProofCommand([string]$Tool, [string[]]$Arguments) {
 
 # Runs one step of the live proof. Its output goes to files, so a process it leaves behind (the
 # service, WSL) cannot hold a pipe open and stop the proof, and a step that never ends is an error.
+# With 0 minutes the step is never stopped: the proof waits for it to end by itself.
 function Invoke-LiveStep([string]$Step, [string]$Tool, [string[]]$Arguments, [int]$Minutes = 5) {
     $Base = Join-Path ([IO.Path]::GetTempPath()) ("ragon-tg99-step-" + [Guid]::NewGuid().ToString("N"))
     $Quoted = @($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
@@ -85,7 +86,8 @@ function Invoke-LiveStep([string]$Step, [string]$Tool, [string[]]$Arguments, [in
         $Process = Start-Process -FilePath $Tool -ArgumentList $Quoted -NoNewWindow -PassThru -RedirectStandardOutput "$Base.out" -RedirectStandardError "$Base.err"
         # Windows PowerShell 5.1 gives the exit code only when the handle was read while it ran.
         $null = $Process.Handle
-        $Ended = $Process.WaitForExit($Minutes * 60000)
+        $Ended = $false
+        while (-not $Ended -and ($Minutes -eq 0 -or $Clock.Elapsed.TotalMinutes -lt $Minutes)) { $Ended = $Process.WaitForExit(1000) }
         if (-not $Ended) { & taskkill.exe /T /F /PID $Process.Id | Out-Null; Start-Sleep -Seconds 2 }
         $Text = @{}
         foreach ($Kind in @("out", "err")) {
@@ -1849,9 +1851,9 @@ if ($MyInvocation.InvocationName -ne ".") {
         $WslExe = Join-Path $env:SystemRoot "System32\wsl.exe"
         $InstallArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node",
             "-Source", $ReleaseDir, "-Version", $CleanVer, "-NoApp", "-NoSandbox")
-        # A hosted runner is thrown away. On a real machine the engine loads its weights first, and an
-        # install that is stopped half-way leaves the machine half-installed.
-        $InstallMinutes = if ($Hosted) { 7 } else { 60 }
+        # A hosted runner is thrown away. On a real machine an install or uninstall that is stopped
+        # half-way skips its own clean-up, so there it is never stopped (0 = no limit).
+        $InstallMinutes = if ($Hosted) { 7 } else { 0 }
         $SavedWsl = $env:RAGON_ENABLE_WSL
         $SavedClient = $env:RAGON_INSTALL_DIR
         $SavedFit = $env:RAGON_FIT_FIXTURES
@@ -1906,7 +1908,7 @@ if ($MyInvocation.InvocationName -ne ".") {
             }
 
             # Keep the imported distro and its files across the native-only failure phase.
-            $Removed = Invoke-LiveStep "uninstall" $WinPs @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node", "-Uninstall")
+            $Removed = Invoke-LiveStep "uninstall" $WinPs @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node", "-Uninstall") $InstallMinutes
             if ($Removed.ExitCode -ne 0) { Write-Host (Hide-JobPassword $Removed.Output); throw "The positive node uninstall failed (exit $($Removed.ExitCode))" }
             if ($Hosted) { $AfterUninstall = (Get-NodeProofInventory $LiveSpec).preserved_files }
             $env:RAGON_ENABLE_WSL = "0"
