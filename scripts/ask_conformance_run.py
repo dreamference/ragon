@@ -558,6 +558,7 @@ class Run:
 
     def stage_row(self, case: dict[str, Any]) -> dict[str, Any]:
         """Prepare a fixture and check the node's view before starting a page attempt."""
+        self.forge_node = None
         two = self.page_token != self.token
         forge = self.state()["forge"]["service"]
         if why := blocked(case, forge, two):
@@ -617,13 +618,13 @@ class Run:
                 for item in conformance.commands([case], values, self.options.mode)
                 if item["variant"] == variant
             ]
-            if self.proxy:
-                self.proxy.fault = staging.model_fault(case)
             tags = set(case["setup"])
             self.forge_node = values.get("$node_second") if "second_node_selected" in tags else None
             if REMOTE in tags:
                 command = {**command, "url": values["$remote_url"]}
                 self.require_mode(command["url"])
+            if self.proxy:
+                self.proxy.fault = staging.model_fault(case)
             try:
                 if OTHER_ADMIN in tags:
                     self.other_admin_asks(command)

@@ -206,6 +206,7 @@ def test_page_driver_error_only_blocks_grading_as_a_rig_fault_before_the_turn(
     run, _ = make_run(tmp_path, monkeypatch)
     run.values["$remote_url"] = "https://node.invalid"
     monkeypatch.setattr(run, "stage_row", lambda case: run.values)
+    monkeypatch.setattr(run, "mode_reader", lambda url: run.page_get)
     monkeypatch.setattr(
         RUN["Driver"],
         "attempt",
@@ -867,7 +868,6 @@ class NodeServer:
                     self.reply(200, {"enabled": False, "role": "primary"})
                     return
                 self.reply(200, {"items": []})
-                return None
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -881,7 +881,6 @@ class NodeServer:
                     return
                 outer.locked = False
                 self.reply(200, {})
-                return None
 
         self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.http.server_port}"
