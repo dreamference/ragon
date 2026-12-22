@@ -9,8 +9,8 @@
 // - Approve (`Allow once`) executes the command and writes the file.
 // - Selecting `Read only` in the permission picker blocks a shell write on disk.
 //
-// Skipped unless RAGON_REAL_E2E=1 (after `npm run package` with `resources/ragon` bundled). Named so the release
-// step's `real-app` selector and its five-pass guard do not pick it up; run it as `playwright test real-gate-approval`.
+// The dedicated release step runs `playwright test real-gate-approval` with RAGON_REAL_E2E=1
+// after packaging the app with `resources/ragon`.
 import { expect, test, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
