@@ -47,16 +47,17 @@ function appServer(root: string, name: string, cwd: string, active = false) {
   fs.mkdirSync(sessions, { recursive: true });
   write(home, "config.toml", "[features]\nremote_sessions = true\n");
   const calls: string[] = [];
-  let id = randomUUID();
+  let id: string = randomUUID();
   let activeTurn = active;
   let archived = false;
-  let canFork = true;
+  let canResume = true;
   let history = path.join(sessions, "rollout-2026-01-01T00-00-00-" + id + ".jsonl");
   const append = (message: string) => fs.appendFileSync(history, JSON.stringify({ message }) + "\n");
+  fs.writeFileSync(history, JSON.stringify({ type: "session_meta", payload: { id, cwd } }) + "\n");
   append("First prompt");
 
   const request = async (method: string, args: unknown) => {
-    const params = args as { threadId?: string; turnId?: string; cwd?: string; path?: string; deferGoalContinuation?: boolean; message?: string };
+    const params = args as { threadId?: string; turnId?: string; cwd?: string; message?: string };
     calls.push(method);
     switch (method) {
       case "thread/read":
@@ -78,23 +79,23 @@ function appServer(root: string, name: string, cwd: string, active = false) {
         expect(params.threadId).toBe(id);
         archived = true;
         return { result: {} };
-      case "thread/fork":
-        if (!canFork) return { error: { message: "Synthetic fork failure" } };
+      case "thread/resume": {
+        if (!canResume) return { error: { message: "Synthetic resume failure" } };
         expect(params.cwd).toBe(cwd);
-        expect(params.deferGoalContinuation).toBe(true);
-        id = randomUUID();
-        history = path.join(sessions, "rollout-2026-01-02T00-00-00-" + id + ".jsonl");
-        fs.copyFileSync(params.path!, history);
+        id = params.threadId!;
+        const found = fs.readdirSync(sessions, { recursive: true, encoding: "utf8" }).find((file) => file.endsWith("-" + id + ".jsonl"));
+        history = path.join(sessions, found!);
         archived = false;
         return { result: { thread: { id } } };
+      }
       default:
         throw new Error("Unexpected RPC " + method);
     }
   };
   return {
     home, request, calls, id: () => id, archived: () => archived,
-    history: () => fs.readFileSync(history, "utf8").trim().split("\n").map((line) => JSON.parse(line).message),
-    refuseFork: () => { canFork = false; },
+    history: () => fs.readFileSync(history, "utf8").trim().split("\n").slice(1).map((line) => JSON.parse(line).message),
+    refuseResume: () => { canResume = false; },
   };
 }
 
@@ -163,12 +164,15 @@ describe("cross-computer chat handoff", () => {
     write(subA, "code.txt", "pending\n");
     write(subA, "new.txt", "untracked\n");
     await send(source.home, source.request, source.id(), subA, file);
-    destination.refuseFork();
-    await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic fork failure");
+    destination.refuseResume();
+    await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic resume failure");
     expect(run(b, "branch", "--show-current")).toBe("main");
     expect(run(b, "status", "--porcelain")).toBe("");
     expect(run(b, "branch", "--list", "incoming")).toBe("");
     expect(fs.existsSync(file)).toBe(true);
+    // The history installed for the refused resume is gone; only the server's own chat remains.
+    const saved = fs.readdirSync(path.join(destination.home, "sessions"), { recursive: true, encoding: "utf8" });
+    expect(saved.filter((entry) => entry.endsWith(".jsonl"))).toHaveLength(1);
   });
 
   it("refuses both operations by default and with an explicit false switch", async () => {
