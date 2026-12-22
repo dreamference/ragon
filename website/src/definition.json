@@ -1,5 +1,5 @@
 {
-  "en": "Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.",
+  "en": "Ragon is a coding agent that runs entirely on your own hardware (an NVIDIA DGX Spark, an AMD Ryzen AI Max PC or an Apple silicon Mac), with no cloud.",
   "zh": "Ragon 是 OpenAI Codex 的一个分支（fork），完全在桌边的 NVIDIA DGX Spark 机器上运行，无需使用云端。",
   "hi": "Ragon OpenAI Codex का एक फ़ोर्क है जो पूरी तरह डेस्क के पास रखी NVIDIA DGX Spark मशीन पर चलता है और क्लाउड का इस्तेमाल नहीं करता।",
   "es": "Ragon es un fork de OpenAI Codex que se ejecuta íntegramente en un equipo NVIDIA DGX Spark junto al escritorio, sin usar la nube.",

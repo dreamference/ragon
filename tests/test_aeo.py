@@ -14,15 +14,8 @@ REPO: Final[Path] = Path(__file__).resolve().parent.parent
 README: Final[Path] = REPO / "README.md"
 LISTINGS: Final[Path] = REPO / "docs" / "listings.json"
 
-# D3: the one definition sentence, identical everywhere (site, README, docs, …).
+# D3: the one definition sentence, identical everywhere (site, README, docs, ...).
 DEFINITION: Final[str] = (
-    "Ragon is an OpenAI Codex fork that runs entirely on a desk-side "
-    "NVIDIA DGX Spark (or a compatible machine), with no cloud."
-)
-
-# The README names every node platform in its first sentence (sdc2-readme); the sentence above stays
-# the one of the site and the docs.
-README_DEFINITION: Final[str] = (
     "Ragon is a coding agent that runs entirely on your own hardware "
     "(an NVIDIA DGX Spark, an AMD Ryzen AI Max PC or an Apple silicon Mac), with no cloud."
 )
@@ -48,8 +41,8 @@ def test_readme_definition():
         for line in lines
         if line.strip() and not line.strip().startswith(("<", "![", "|", "#"))
     )
-    assert first_para == README_DEFINITION, (
-        f"README first paragraph is:\n  {first_para!r}\nexpected:\n  {README_DEFINITION!r}"
+    assert first_para == DEFINITION, (
+        f"README first paragraph is:\n  {first_para!r}\nexpected:\n  {DEFINITION!r}"
     )
 
 
