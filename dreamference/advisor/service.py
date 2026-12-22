@@ -78,11 +78,9 @@ class AdvisorService:
             if self._start_windows_setup(state, service_executable, half, peer):
                 return 1
         else:
-            if keep_desktop:
-                self.say("The desktop stays loaded; the Advisor has less memory to work with.")
-            else:
-                self._text_only(state, on=True)
-            self.env.engine.load(self.store.dir, half)
+            self._text_only(state, on=True)
+        state.write(self.env.root)  # the engine reads the peer from here
+        self.env.engine.load(self.store.dir, half)
         state.installed = True
         state.write(self.env.root)
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")

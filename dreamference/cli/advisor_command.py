@@ -10,14 +10,17 @@ from typing import Final
 from dreamference.advisor import (
     AdvisorEngine,
     AdvisorEnv,
+    AdvisorPair,
     AdvisorService,
-    StubAdvisorEngine,
+    AdvisorState,
+    HuggingFaceSource,
+    PairRefusedError,
+    ProcessAdvisorEngine,
+    SshLinkProbe,
     SystemdHost,
 )
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli.advisor_parser import AdvisorParser
-from dreamference.cli.advisor_unavailable_probe import AdvisorUnavailableProbe
-from dreamference.cli.advisor_unavailable_source import AdvisorUnavailableSource
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
@@ -40,27 +43,25 @@ class AdvisorCommand:
     """Runs the `advisor` group."""
 
     @staticmethod
-    def default_env(config_path: str | None = None) -> AdvisorEnv:
-        """The environment of this build: the host is real, the engine and source are not wired yet."""
-        engine: AdvisorEngine = StubAdvisorEngine()
-        windows = sys.platform == _WINDOWS
-        features = (
-            ConfigFileStorageManager.load_config_dict(
-                ConfigPathResolver.resolve_path(config_path)
-            ).get("features")
-            if windows
-            else None
-        )
-        enabled = isinstance(features, dict) and features.get("advisor_windows_pair") is True
+    def default_env() -> AdvisorEnv:
+        """The environment of this build: the real engine, Hugging Face source, ssh probe and host."""
+        root = Path.home() / STATE_REL
+        pair = AdvisorPair()
+
+        def peer_address() -> str | None:
+            name = AdvisorState.read(root).peer
+            try:
+                return pair.address(name) if name else None
+            except PairRefusedError:
+                return None
+
+        engine: AdvisorEngine = ProcessAdvisorEngine(root, peer_address)
         return AdvisorEnv(
-            root=Path.home() / STATE_REL,
+            root=root,
             engine=engine,
-            source=AdvisorUnavailableSource(),
+            source=HuggingFaceSource(),
             system=SystemdHost(),
-            probe=AdvisorUnavailableProbe(),
-            windows=windows,
-            windows_service=WindowsServiceManager() if windows else None,
-            windows_pair_enabled=enabled,
+            probe=SshLinkProbe(pair),
         )
 
     @staticmethod
