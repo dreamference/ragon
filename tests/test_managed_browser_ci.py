@@ -5,16 +5,18 @@ import shutil
 import subprocess
 import sys
 import sysconfig
-import urllib.request
 from pathlib import Path
 from typing import Final
 
 import pytest
 
-from dreamference.runner.clean_browser_installer import CleanBrowserInstaller
+from dreamference.runner.clean_browser_installer import (
+    WINDOWS_MANAGED_BROWSER_ENV,
+    CleanBrowserInstaller,
+)
+from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
-CLI_TIMEOUT: Final = 180
-DOWNLOAD_TIMEOUT: Final = 60
+CLI_TIMEOUT: Final = 420
 HEADLESS_TIMEOUT: Final = 60
 PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
 
@@ -31,21 +33,6 @@ def _admin(*args: str) -> str:
     )
     assert result.returncode == 0, f"{args}: {result.stdout}\n{result.stderr}"
     return result.stdout
-
-
-def _pinned_archive(tmp_path: Path, pin: dict[str, str]) -> Path:
-    # The build queue is offline. It may supply the same public archive ahead of time; the
-    # actual CLI verifies its bytes against the production SHA-256 in either case.
-    staged = os.environ.get("RAGON_TEST_MANAGED_BROWSER_ARCHIVE")
-    if staged:
-        return Path(staged)
-    archive = tmp_path / pin["archive_name"]
-    with (
-        urllib.request.urlopen(pin["url"], timeout=DOWNLOAD_TIMEOUT) as source,
-        archive.open("wb") as target,
-    ):
-        shutil.copyfileobj(source, target)
-    return archive
 
 
 def _check_headless(browser: Path, tmp_path: Path) -> None:
@@ -78,25 +65,42 @@ def _check_headless(browser: Path, tmp_path: Path) -> None:
     reason="requires the pinned public Chrome for Testing archive",
 )
 def test_managed_browser_install_and_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ragon_airgapped: str
 ) -> None:
     home = tmp_path / "ragon"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.setenv("PYTHONUTF8", "1")
     monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
+
+    # The installed Python CLI runs in a child, so it cannot see conftest's resolver monkeypatch.
+    # Supply the fixture executable at the child CLI's normal lookup path in the isolated home.
+    resolver = Path(CodexBrandedBuilder.executable_path())
+    assert resolver.is_relative_to(Path.home())
+    resolver.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(fake_ragon_airgapped, resolver)
+
+    if sys.platform == "win32":
+        monkeypatch.setenv(WINDOWS_MANAGED_BROWSER_ENV, "1")
 
     before = _admin("status")
     pin = CleanBrowserInstaller.pin_for()
     assert pin is not None, f"Missing managed-browser pin: {before.strip()}"
     bin_dir = home / "browser" / "bin"
-    assert f"Pinned clean browser ({pin['version']}) is not installed in {bin_dir}" in before
+    assert (
+        f"⚠️  Pinned clean browser ({pin['version']}) is not installed in "
+        f"{bin_dir} (`ragon-admin browser install`)."
+    ) in before.splitlines()
 
-    archive = _pinned_archive(tmp_path, pin)
-    _admin("install", "--from", str(archive))
+    staged = os.environ.get("RAGON_TEST_MANAGED_BROWSER_ARCHIVE")
+    if staged:
+        _admin("install", "--from", staged)
+    else:
+        _admin("install")
     browser = bin_dir / pin["relative_executable"]
     after = _admin("status")
-    assert f"Pinned clean browser ({pin['version']}): {browser}" in after
+    assert f"✅ Pinned clean browser ({pin['version']}): {browser}" in after.splitlines()
     assert browser.is_file()
 
     if sys.platform == "win32":
