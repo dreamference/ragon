@@ -115,12 +115,11 @@ async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, Stri
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
+/// A person's credential for the router: the node's own internal session, as the public listener
+/// presents for a visitor it signed in. A one-time code signs in no browser, and the accounts
+/// service a real sign-in needs does not run here (auth_account.rs covers it with a stand-in).
 async fn sign_in(server: &Arc<Server>) -> String {
-    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, format!("127.0.0.1:{}", server.config.port));
-    let response = server::router(server.clone()).oneshot(login.body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
+    format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 const ROUTES: [&str; 3] = ["lan", "overlay", "internet"];
@@ -277,17 +276,30 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["error"]["code"], "too_many_tasks");
 }
 
+/// A device cookie is no person's sign-in: a browser paired before sign-in and a Signal bridge,
+/// each allowed to control or only to watch, get neither the page nor a task. (A watch-only caller
+/// that is signed in is refused a task by `phone::decide`, tested there.)
 #[tokio::test]
-async fn a_watch_device_may_open_the_page_and_start_no_task() {
-    let scratch = scratch("watch");
+async fn a_paired_device_opens_no_page_and_starts_no_task() {
+    let scratch = scratch("device");
     let server = Server::new(config(&scratch.0, 3100)).unwrap();
-    let (_, secret) = auth::add_device(&server.config.state_dir, "viewer").unwrap();
-    auth::set_scope(&server.config.state_dir, "viewer", auth::Scope::Watch).unwrap();
-    let cookie = format!("{}={secret}", auth::DEVICE_COOKIE);
-    let (status, _) = call(&server, by("lan", "GET", "/phone", Some(&cookie), Body::empty())).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from("{}"))).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let state = &server.config.state_dir;
+    for (name, scope) in [
+        ("viewer", auth::Scope::Watch),
+        ("browser", auth::Scope::Control),
+        ("signal-viewer", auth::Scope::Watch),
+        ("signal-bridge", auth::Scope::Control),
+    ] {
+        let (_, secret) = auth::add_device(state, name).unwrap();
+        auth::set_scope(state, name, scope).unwrap();
+        let cookie = format!("{}={secret}", auth::DEVICE_COOKIE);
+        for (method, uri) in [("GET", "/phone"), ("GET", "/phone.js"), ("GET", "/api/phone/route"), ("POST", "/api/phone/cloud-task")] {
+            let (status, _) = call(&server, by("lan", method, uri, Some(&cookie), Body::from("{}"))).await;
+            // `guard` answers a watch-only device's change before it asks for a sign-in.
+            let want = if method == "POST" && scope == auth::Scope::Watch { StatusCode::FORBIDDEN } else { StatusCode::UNAUTHORIZED };
+            assert_eq!(status, want, "{name} {method} {uri}");
+        }
+    }
 }
 
 trait OriginRequest {
