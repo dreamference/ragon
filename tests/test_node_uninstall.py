@@ -29,6 +29,7 @@ RELEASE_BINARIES = (
     "ragon-automations",
 )
 MIRROR = "plugins-mirror.tar.zst"
+STATE = Path("fixture-state")
 INSTALL = Path(".local/share/dreamference/ragon")
 NODE_ID = "00000000-0000-4000-8000-000000000001"
 INSTALL_CALLS = ["node id", "docs setup", "model download", "server start"]
@@ -88,6 +89,7 @@ def node_home(tmp_path, release_server, node_assets):
             "FAKE_ADMIN_SCRIPT": ADMIN_SCRIPT,
             "FAKE_ADMIN_LOG": str(tmp_path / "admin.log"),
             "FAKE_GROUPS": "tester docker",
+            "XDG_STATE_HOME": str(home / STATE),
         },
     )
     assert install.returncode == 0, install.stdout + install.stderr
@@ -96,8 +98,9 @@ def node_home(tmp_path, release_server, node_assets):
     assert (home / INSTALL / MIRROR).read_bytes() == node_assets[MIRROR]
     assert (home / ".config/dreamference/node-id").read_text().strip() == NODE_ID
     assert not (home / ".config/dreamference/node-advertise.json").exists()
-    assert list((home / ".local/state/dreamference").glob("install-*.log"))
-    # Interrupted updates leave this beside the installed mirror.
+    assert list((home / STATE / "dreamference").glob("install-*.log"))
+    # Updates and sibling repair leave a lock. Interrupted updates can also leave a staged mirror.
+    (home / INSTALL / "bin/.install.lock").touch()
     (home / INSTALL / f".{MIRROR}.new").write_bytes(b"staged mirror")
     # Keep the installation harness's own inputs and logs outside the tree being tested.
     for name in ("fakebin", "fakepci", "gh.log", "pip.log"):
@@ -133,6 +136,7 @@ def uninstall(home):
             "HOME": str(home),
             "PATH": f"{home.parent / 'fakebin'}:/usr/bin:/bin",
             "LANG": "C.UTF-8",
+            "XDG_STATE_HOME": str(home / STATE),
             "FAKE_ADMIN_LOG": str(home.parent / "admin.log"),
         },
         capture_output=True,
@@ -173,6 +177,7 @@ def test_node_uninstall_removes_node_and_keeps_user_data(node_home):
         Path(".ragon/config.toml"): "# session settings\n",
         Path(".cache/dreamference/models/weights.bin"): "fixture weights",
         Path(".local/bin/unrelated"): "user tool",
+        STATE / "dreamference/notes.log": "unrelated state",
     }
     for relative, content in preserved.items():
         path = node_home / relative
