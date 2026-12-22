@@ -16,8 +16,7 @@ LISTINGS: Final[Path] = REPO / "docs" / "listings.json"
 
 # D3: the one definition sentence, identical everywhere (site, README, docs, ...).
 DEFINITION: Final[str] = (
-    "Ragon is a coding agent that runs entirely on your own hardware "
-    "(an NVIDIA DGX Spark, an AMD Ryzen AI Max PC or an Apple silicon Mac), with no cloud."
+    "An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."
 )
 
 # aeo-12: page, front matter title and h1, from the table of §5.1.
@@ -44,6 +43,12 @@ def test_readme_definition():
     assert first_para == DEFINITION, (
         f"README first paragraph is:\n  {first_para!r}\nexpected:\n  {DEFINITION!r}"
     )
+
+
+def test_english_site_definition():
+    """The English website uses the approved D3 sentence."""
+    definition = json.loads((REPO / "website" / "src" / "definition.json").read_text(encoding="utf-8"))
+    assert definition["en"] == DEFINITION
 
 
 def test_docs_home():
