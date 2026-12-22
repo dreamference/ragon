@@ -355,6 +355,22 @@ jobs:
           cache-dependency-path: setup.py
       - name: Install ragon-admin
         run: pip install -e .
+      - name: Locate pinned file index assets
+        id: docs-assets
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          from dreamference.runner.docs_index_setup import DOCS_LIB_DIR, DOCS_MODEL_DIR
+
+          print(f"lib-dir={DOCS_LIB_DIR}")
+          print(f"model-dir={DOCS_MODEL_DIR}")
+          PY
+      - name: Cache pinned file index assets
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ steps.docs-assets.outputs.lib-dir }}
+            ${{ steps.docs-assets.outputs.model-dir }}
+          key: docs-assets-${{ runner.arch }}-${{ hashFiles('dreamference/runner/docs_index_setup.py') }}
       # Only the registry is cached: Codex's target directory runs to many gigabytes, past what the
       # Actions cache holds. rustup fetches the toolchain codex-rs/rust-toolchain.toml pins.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -381,11 +397,16 @@ jobs:
       - name: Test the web commands
         working-directory: ragon-web-rs
         run: ~/.cargo/bin/cargo test --release --locked
-      # Its scopes and sandbox are stand-ins in the tests; the PDF and model cases run only when
-      # RAGON_DOCS_LIB_DIR and RAGON_DOCS_MODEL_DIR are set, which they are not here.
+      # Use the release build's pinned assets for the PDF and model-backed retrieval cases.
       - name: Test the local file index
         working-directory: ragon-docs-rs
-        run: ~/.cargo/bin/cargo test --release --locked
+        env:
+          RAGON_DOCS_LIB_DIR: ${{ steps.docs-assets.outputs.lib-dir }}
+          RAGON_DOCS_MODEL_DIR: ${{ steps.docs-assets.outputs.model-dir }}
+        run: |
+          test -s "$RAGON_DOCS_LIB_DIR/libpdfium.so"
+          test -s "$RAGON_DOCS_MODEL_DIR/model.onnx"
+          ~/.cargo/bin/cargo test --release --locked
       # The messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
       # (ragon-rs/loop-guard), in the
