@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from dreamference.hardware.gpu_platform import current_platform, gpu_docker_args
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
@@ -620,7 +620,11 @@ class ModelDownloader:
 
     @classmethod
     def download_companions(
-        cls, model_key: str, hf_token: str | None = None, engine: str | None = None
+        cls,
+        model_key: str,
+        hf_token: str | None = None,
+        engine: str | None = None,
+        recipe: dict[str, Any] | None = None,
     ) -> bool:
         """Fetches what the model's recipe serves beside the checkpoint, each at its pin.
 
@@ -633,15 +637,26 @@ class ModelDownloader:
             hf_token (str | None): Optional HuggingFace access token.
             engine (str | None): The engine whose recipe is served; None for the model's default.
 
+            recipe (dict | None): The recipe actually served, when it was cut; None reads the registry.
+
         Returns:
             bool: True when every companion is present afterwards (or there are none).
         """
-        overrides = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
+        overrides = (
+            ModelMatrixRegistry.get_launch_overrides(model_key, engine)
+            if recipe is None
+            else recipe
+        )
         speculative = overrides.get("speculative_config") or {}
         wanted: list[tuple[str, str | None]] = []
         if speculative.get("model"):
             wanted.append((str(speculative["model"]), speculative.get("revision") or None))
-        for asset in ModelMatrixRegistry.get_engine_assets(model_key, engine):
+        assets = (
+            ModelMatrixRegistry.get_engine_assets(model_key, engine)
+            if recipe is None
+            else ModelMatrixRegistry.assets_of(recipe)
+        )
+        for asset in assets:
             wanted.append((asset["repo"], asset.get("revision") or None))
         ok = True
         for repo, revision in wanted:
