@@ -902,6 +902,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_pairing_code_is_six_characters_of_the_unambiguous_alphabet() {
+        assert!(looks_like_code("ABC234"));
+        assert!(looks_like_code("  ABC234\n"));
+        assert!(!looks_like_code("ABC23"));
+        assert!(!looks_like_code("ABC2345"));
+        assert!(!looks_like_code("abc234"));
+        for bad in ["ABCDE0", "ABCDE1", "ABCDEI", "ABCDEL", "ABCDEO"] {
+            assert!(!looks_like_code(bad), "{bad}");
+        }
+        assert!(!looks_like_code("ÅBC234"));
+        assert!(!looks_like_code(""));
+    }
+
+    #[test]
+    fn the_home_and_node_name_come_from_the_chat_folder() {
+        assert_eq!(home_of(Path::new("/h/u/.ragon/chat")), PathBuf::from("/h/u"));
+        assert_eq!(home_of(Path::new("chat")), PathBuf::new());
+        let dir = dir();
+        assert_eq!(node_name(&dir), "this node");
+        std::fs::write(dir.join("primary.json"), "not json").unwrap();
+        assert_eq!(node_name(&dir), "this node");
+        std::fs::write(dir.join("primary.json"), r#"{"node": 5}"#).unwrap();
+        assert_eq!(node_name(&dir), "this node");
+        std::fs::write(dir.join("primary.json"), r#"{"node": "studio"}"#).unwrap();
+        assert_eq!(node_name(&dir), "studio");
+    }
+
+    #[test]
+    fn chats_and_identities_are_listed_per_key_and_per_kind() {
+        let mut bindings = Bindings::default();
+        let b = |user: &str, key: &str, chat: &str| Binding { username: user.into(), key: key.into(), chat: chat.into() };
+        bindings.bind("telegram", "1", b("ada", "k1", "telegram:1"));
+        bindings.bind("matrix", "@a:x", b("ada", "k1", "matrix:!r"));
+        bindings.bind("telegram", "2", b("bob", "k2", "telegram:2"));
+        let mut chats = bindings.chats_of_key("k1");
+        chats.sort();
+        assert_eq!(chats, vec!["matrix:!r".to_string(), "telegram:1".to_string()]);
+        assert!(bindings.chats_of_key("none").is_empty());
+        let mut ids = bindings.identities("telegram");
+        ids.sort();
+        assert_eq!(ids, vec!["1".to_string(), "2".to_string()]);
+        assert_eq!(bindings.identities("tele"), Vec::<String>::new());
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_strict_read_refuses_a_symlinked_or_oversize_bindings_file() {

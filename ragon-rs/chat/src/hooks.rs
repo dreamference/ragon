@@ -467,6 +467,15 @@ mod tests {
     }
 
     #[test]
+    fn the_skill_path_carries_the_secret_and_a_config_needs_a_valid_one() {
+        let secret = "k".repeat(SECRET_LEN);
+        let config = HooksConfig::new(8443, PathBuf::from("c.pem"), PathBuf::from("k.pem"), &secret).unwrap();
+        assert_eq!(config.skill_path(), format!("/kakao/{secret}"));
+        assert!(HooksConfig::new(8443, PathBuf::from("c.pem"), PathBuf::from("k.pem"), "short").is_none());
+        assert!(HooksConfig::new(8443, PathBuf::from("c.pem"), PathBuf::from("k.pem"), &format!("{}/", "k".repeat(SECRET_LEN - 1))).is_none());
+    }
+
+    #[test]
     fn the_ok_response_frames_the_body_with_its_byte_length_and_find_locates_the_head_end() {
         let body = "{\"a\":\"\u{e9}\"}".as_bytes();
         let reply = ok_response(body);
