@@ -16,9 +16,11 @@ from dreamference.advisor import (
     HuggingFaceSource,
     PairRefusedError,
     ProcessAdvisorEngine,
+    SshLinkKeys,
     SshLinkProbe,
     SystemdHost,
 )
+from dreamference.advisor.hf_model_source import MANIFEST_SHA256
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli.advisor_parser import AdvisorParser
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
@@ -71,6 +73,8 @@ class AdvisorCommand:
             source=HuggingFaceSource(),
             system=SystemdHost(),
             probe=SshLinkProbe(pair),
+            keys=SshLinkKeys(pair),
+            manifest_sha256=MANIFEST_SHA256,
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
