@@ -12,6 +12,8 @@ import re
 import threading
 from pathlib import Path
 
+import pytest
+
 from dreamference.vllm_server import model_gate_control as control_module
 from dreamference.vllm_server import model_gate_router as router
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -311,6 +313,78 @@ def test_the_owner_naming_their_own_host_drives_it():
         answers = [await recv(link), await recv(link)]
         assert {"id": 2, "result": {"m": "turn/start"}} in answers
         assert accounts.posts == []
+
+    run(body)
+
+
+class BrokenWriter:
+    """A controller whose connection is lost while the gate answers its upgrade."""
+
+    def __init__(self, error):
+        self.error = error
+        self.closed = False
+
+    def write(self, data):
+        pass
+
+    async def drain(self):
+        raise self.error
+
+    def close(self):
+        self.closed = True
+
+
+def told_closed(host):
+    """Records what the gate sends the host from now on, for the `client_closed` it owes it."""
+    sent = []
+    real = host.send
+
+    async def send(message):
+        sent.append(message["type"])
+        await real(message)
+
+    host.send = send
+    return sent
+
+
+@pytest.mark.parametrize("key", [True, False])
+@pytest.mark.parametrize("error", [ConnectionResetError, asyncio.CancelledError])
+def test_an_upgrade_that_cannot_be_answered_frees_its_place_on_the_host(error, key):
+    async def body(control, accounts, host, record, server, port):
+        sent = told_closed(host)
+        headers = [(b"authorization", b"Bearer tok-owner")]
+        if key:
+            headers.append((b"sec-websocket-key", b"dGhlIHNhbXBsZSBub25jZQ=="))
+        writer = BrokenWriter(error())
+        with pytest.raises(error):
+            await control.attach(asyncio.StreamReader(), writer, headers, ("cli", "127.0.0.1"))
+        assert control.hub.streams[record.server_id] == {}
+        assert sent == ["client_closed"]
+
+    run(body)
+
+
+def test_a_cancelled_attach_frees_its_place_on_the_host_and_closes_the_controller():
+    async def body(control, accounts, host, record, server, port):
+        sent = told_closed(host)
+        attached = []
+        real = control.attach
+
+        async def noted(*args):
+            attached.append(asyncio.current_task())
+            return await real(*args)
+
+        control.attach = noted
+        status, _, client = await attach(port, "tok-owner")
+        assert status == 101
+        await client.send({"id": 1, "method": "thread/list"})
+        assert (await recv(client))["id"] == 1
+        assert len(control.hub.streams[record.server_id]) == 1
+        attached[0].cancel()
+        assert await recv(client) is None, "the controller's socket was left open"
+        await asyncio.gather(*attached, return_exceptions=True)
+        assert control.hub.streams[record.server_id] == {}
+        assert sent[-1] == "client_closed"
 
     run(body)
 
