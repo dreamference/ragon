@@ -1,0 +1,26 @@
+name: Node provisioning over SSH
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare test dependencies
+        run: |
+          python -m pip install -e '.[dev,sdk]'
+          docker build --tag ragon-node-provision-fixture - < tests/node_provision_ssh/Dockerfile
+      - name: Require offline provisioning proof
+        env:
+          RAGON_REQUIRE_NODE_PROVISION_SSH: "1"
+          RAGON_NODE_PROVISION_TEST_IMAGE: ragon-node-provision-fixture
+        run: python -m pytest -q tests/test_node_provision_ssh.py
