@@ -1,10 +1,11 @@
-"""The VS Code extension installers of Cline and Continue and the OpenHands image pull.
+"""The VS Code extension installers of Cline and Continue and the OpenHands image pull."""
 
-subprocess.run is replaced in every test: nothing reaches VS Code or Docker.
-"""
-
+import json
+import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +28,120 @@ EXTENSIONS = [
     ),
 ]
 IDS = ["cline", "continue"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Uses POSIX executable scripts on PATH")
+@pytest.mark.parametrize(
+    ("agent", "program", "install_args"),
+    [
+        ("cline", "code", ["--install-extension", CLINE_EXTENSION_ID]),
+        ("continue", "code", ["--install-extension", CONTINUE_EXTENSION_ID]),
+        ("openhands", "docker", ["pull", OPENHANDS_IMAGE]),
+    ],
+    ids=["cline", "continue", "openhands"],
+)
+def test_admin_run_installs_an_agent_and_keeps_user_files(tmp_path, agent, program, install_args):
+    """Run the admin entry point and let a disposable executable record the installation."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    bin_dir = tmp_path / "bin"
+    for folder in (home / ".continue", workspace, bin_dir):
+        folder.mkdir(parents=True)
+
+    rules = workspace / ".clinerules"
+    rules.write_text("# User rules\n", encoding="utf-8")
+    config = home / ".continue" / "config.json"
+    original_config = '{"allowAnonymousTelemetry": false}\n'
+    config.write_text(original_config, encoding="utf-8")
+
+    calls = tmp_path / "argv.jsonl"
+    marker = tmp_path / "installed"
+    executable = bin_dir / program
+    executable.write_text(
+        f"""#!{sys.executable}
+import json
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path({str(calls)!r}).open("a", encoding="utf-8") as log:
+    print(json.dumps(args), file=log)
+if args == {install_args!r}:
+    Path({str(marker)!r}).write_text(args[1], encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+
+    # This child has only the stand-in on PATH, so even Docker calls reach a disposable process.
+    # Stub server readiness and the host preflight, leaving parsing, dispatch and installers real.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from unittest.mock import patch
+
+
+def refuse_external_services(event, args):
+    if event == "socket.connect" or (
+        event == "subprocess.Popen" and args[0] not in {"code", "docker"}
+    ):
+        raise AssertionError(f"Unexpected external call: {event}")
+
+
+sys.addaudithook(refuse_external_services)
+
+from dreamference.cli import main
+from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
+from dreamference.vllm_server import SandboxPrerequisite, VLLMServerManager
+
+with (
+    patch.object(SandboxPrerequisite, "gate", return_value=True),
+    patch.object(VLLMServerManager, "check_health", return_value=True),
+    patch.object(VLLMReadinessWaiter, "served_model", return_value="fixture/model"),
+):
+    main(sys.argv[1:])
+""",
+            "run",
+            "--agent",
+            agent,
+            "Example task",
+        ],
+        cwd=workspace,
+        env={
+            "HOME": str(home),
+            "PATH": str(bin_dir),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            "DREAMFERENCE_VLLM_HOST": "http://127.0.0.1:18000",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    argv = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
+    if program == "code":
+        assert argv == [["--list-extensions"], install_args, [str(workspace)]]
+    else:
+        assert argv[:5] == [
+            ["ps"],
+            ["ps"],
+            ["images", "-q", OPENHANDS_IMAGE],
+            ["ps"],
+            install_args,
+        ]
+    assert marker.read_text(encoding="utf-8") == install_args[1]
+    assert rules.read_text(encoding="utf-8") == "# User rules\n"
+    if agent == "continue":
+        settings = json.loads(config.read_text(encoding="utf-8"))
+        assert settings["allowAnonymousTelemetry"] is False
+        assert [model["model"] for model in settings["models"]] == ["fixture/model"]
+    else:
+        assert config.read_text(encoding="utf-8") == original_config
 
 
 def on_path(*names):
