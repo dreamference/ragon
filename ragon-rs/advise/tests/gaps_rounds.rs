@@ -40,7 +40,7 @@ fn the_last_resort_drops_the_oldest_items_but_keeps_users_diff_and_question() {
         items.push(Item::Assistant(format!("step-{n:03} {}", "y".repeat(500))));
     }
     // Even with every output cut to nothing the session does not fit: the oldest go.
-    let packet = build(&Inputs { items: &items, ledger: "L", diff: "THE-DIFF", question: "THE-Q", cap_chars: 6_000 });
+    let packet = build(&Inputs { items: &items, ledger: "L", diff: "THE-DIFF", question: "THE-Q", cap_chars: 6_000 }).unwrap();
     assert!(packet.chars().count() <= 6_000);
     assert!(packet.contains("[1] keep me") && packet.contains("THE-DIFF") && packet.contains("THE-Q"));
     assert!(!packet.contains("step-000"), "the oldest item is dropped first");
@@ -48,11 +48,10 @@ fn the_last_resort_drops_the_oldest_items_but_keeps_users_diff_and_question() {
 }
 
 #[test]
-fn a_cap_smaller_than_the_fixed_parts_still_returns_them_without_looping() {
+fn a_cap_smaller_than_the_fixed_parts_skips_the_packet() {
     let items = vec![Item::User("u".into()), Item::Assistant("a".into())];
     let packet = build(&Inputs { items: &items, ledger: "L", diff: "D", question: "Q", cap_chars: 1 });
-    assert!(packet.contains("[1] u") && packet.contains("## Question\nQ"));
-    assert!(!packet.contains("assistant: a"));
+    assert!(packet.is_none());
 }
 
 #[test]

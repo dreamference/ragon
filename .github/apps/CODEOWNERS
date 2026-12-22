@@ -264,12 +264,14 @@
 /ragon-rs/browser/src/guard.rs                   @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
+/ragon-rs/browser/src/terminal_history.rs        @dreamference/agent
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /ragon-rs/tests/node_update_command_host.rs      @dreamference/nodes
 /ragon-rs/tests/advise_cli.rs                        @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
+/codex-patches/0050-browser-history.patch        @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
@@ -472,6 +474,7 @@
 /dreamference/advisor/packed_advisor_source.py    @dreamference/nodes
 /dreamference/cli/advisor_windows_weights.py      @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
+/dreamference/node/node_push_session.py         @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
 /tests/test_node_serve_admin.py                  @dreamference/nodes
@@ -814,6 +817,8 @@
 /desktop/ui/src/admin/pages/host/                 @dreamference/desktop
 /desktop/ui/src/admin/pages/sidecars/             @dreamference/desktop
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
+/desktop/ui/src/admin/pages/keys/AdminKeyMintForm.tsx @dreamference/desktop
+/desktop/ui/src/admin/pages/keys/AdminKeyMintForm.test.tsx @dreamference/desktop
 /desktop/ui/src/admin/ask/                        @dreamference/desktop
 /desktop/ui/src/admin/ask/AskBox.test.tsx          @dreamference/desktop
 /desktop/ui/src/admin/ask/mode.test.tsx            @dreamference/desktop
@@ -900,6 +905,7 @@
 /tests/test_fleet_askpass_socket_errors.py      @dreamference/nodes
 /tests/account_page_harness.js               @dreamference/web
 /tests/test_account_page_seam.py              @dreamference/web
+/tests/test_remote_overlay_live.py              @dreamference/quality
 /tests/test_remote_public_web_settings.py        @dreamference/quality
 /tests/test_misc_gaps_0911_pass5.py             @dreamference/quality
 /tests/login_refresh_harness.js              @dreamference/web
@@ -938,6 +944,8 @@
 /tests/test_mac_platform_caps_parse.py            @dreamference/quality
 /tests/test_remote_public_web_settings_edges.py   @dreamference/quality
 /tests/test_mac_engine_stage_cli_pin.py        @dreamference/quality
+/.github/workflows/engine-flags.yml             @dreamference/quality @dreamference/release
+/tests/check_pinned_engine_flags.py             @dreamference/quality
 /tests/test_fit_embed_main.py                  @dreamference/quality
 /tests/test_cloud_store_write_failure_sync.py @dreamference/models @dreamference/nodes
 /tests/test_config_storage_gaps_0911_c.py     @dreamference/quality
