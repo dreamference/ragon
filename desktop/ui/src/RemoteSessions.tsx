@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useState, type FormEvent } from "react";
 import { listenRemoteSession, remoteSession } from "./bridge";
+import { SettingCard } from "./SettingRow";
 import { initialState, reduce } from "./store";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { Thread } from "./protocol/v2/Thread";
@@ -102,8 +103,7 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
     });
   };
   return (
-    <section className="settings-card">
-      <h3>Control other devices</h3>
+    <SettingCard title="Control other devices">
       {hostStatus && <p role="status">{hostStatus}</p>}
       {device ? (
         <>
@@ -161,6 +161,6 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
           ))}
         </>
       )}
-    </section>
+    </SettingCard>
   );
 }

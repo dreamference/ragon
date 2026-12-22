@@ -109,7 +109,7 @@ it("pairs and resumes on the chosen computer, streams output and diff, and retur
         return;
       }
       socketServer.handleUpgrade(req, socket, head, (ws) => {
-        ws.on("close", resolve);
+        ws.on("close", () => resolve());
         ws.on("message", (chunk) => {
           const message = JSON.parse(chunk.toString());
           remoteCalls.push(message);
