@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -99,12 +100,14 @@ print(f"Queued {task_id}")
 
 
 @pytest.fixture(scope="module")
-def rust_automation_probe() -> Path:
+def rust_automation_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     binary = os.environ.get("RAGON_NIGHT_CLI_PROBE")
     if binary:
         probe = Path(binary)
         if probe.is_absolute() and probe.is_file():
-            return probe
+            staged = tmp_path_factory.mktemp("night-cli-probe") / probe.name
+            shutil.copy2(probe, staged)
+            return staged
     message = "RAGON_NIGHT_CLI_PROBE must point to the built night_cli_probe example"
     if os.environ.get("RAGON_RELEASE_GATE") == "1":
         pytest.fail(message)
