@@ -278,6 +278,19 @@ ragon cloud list
 ragon apply <task_id>
 ```
 
+To include uncommitted changes when submitting a cloud task, enable the default-off switch in
+`~/.local/state/dreamference/model-gate/config.toml` on the primary:
+
+```toml
+[features]
+remote_sessions = true
+```
+
+Set `CODEX_STARTING_DIFF` to a Git patch against the target branch when running
+`ragon cloud exec`. The patch can be up to 128 KiB within the request size limit. The node applies
+it in the isolated checkout before setup and execution. The returned diff contains the changes made
+after that starting patch, so it applies to the checkout that supplied it.
+
 When a messenger bridge is enabled (`sync_notices_to`), a short notice arrives when the task
 finishes.
 
