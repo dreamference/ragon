@@ -1107,6 +1107,7 @@
 /tests/test_tracker_reference_workflow.py       @dreamference/release
 /tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
 /tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
+/tests/test_web_user_service.py  @dreamference/quality
 /tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
 /tests/test_admin_support_bundle_browser.py  @dreamference/quality
