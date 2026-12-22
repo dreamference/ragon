@@ -15,6 +15,7 @@ from typing import Any, Final
 
 import pytest
 
+from dreamference.accounts import accounts_plugin_mirror
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_plugin_mirror import AccountsPluginMirror
@@ -183,6 +184,94 @@ def test_gate_routes_plugin_paths_to_accounts_service() -> None:
         "/ragon/v1/plugins.git/info/refs",
     ):
         assert ModelGateService.is_account_route(path), path
+
+
+def test_local_plugin_file_limit_is_checked_before_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep a bundle at the file limit and skip an oversized file before opening it."""
+    oauth, _, _, _, local_dir = _primary_setup(tmp_path)
+    local_dir.mkdir(parents=True)
+    bundle = _make_plugin_bundle("small")
+    (local_dir / "small.tar.gz").write_bytes(bundle)
+    oversized = local_dir / "oversized.tar.gz"
+    oversized.write_bytes(bundle + b"\0")
+    monkeypatch.setattr(accounts_plugin_mirror, "MAX_MEMBER_BYTES", len(bundle))
+    real_open = Path.open
+
+    def checked_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        assert path != oversized
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", checked_open)
+    snapshot = oauth.plugins.snapshot()
+    assert snapshot is not None
+    assert set(snapshot[1]) == {"small"}
+
+
+def test_local_plugin_read_is_bounded_after_size_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read at most the file limit plus one byte if the file grows before it opens."""
+    oauth, _, _, _, local_dir = _primary_setup(tmp_path)
+    local_dir.mkdir(parents=True)
+    path = local_dir / "growing.tar.gz"
+    bundle = _make_plugin_bundle("growing")
+    path.write_bytes(bundle)
+    monkeypatch.setattr(accounts_plugin_mirror, "MAX_MEMBER_BYTES", len(bundle))
+    real_open = Path.open
+
+    class GrowingFile(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            assert 0 < size <= len(bundle) + 1 - self.tell()
+            return super().read(size)
+
+    def open_after_growth(candidate: Path, *args: Any, **kwargs: Any) -> Any:
+        if candidate == path:
+            return GrowingFile(bundle + b"\0" * 8)
+        return real_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_growth)
+    snapshot = oauth.plugins.snapshot()
+    assert snapshot is not None
+    assert snapshot[1] == {}
+
+
+def test_snapshot_bundle_budget_covers_mirror_and_local_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Charge the merged snapshot, credit local overrides and skip over-budget candidates."""
+    oauth, _, _, archive, local_dir = _primary_setup(tmp_path)
+    archived = _write_mirror_archive(archive)
+    local_dir.mkdir()
+    replacement = _make_plugin_bundle("alpha", "9.0.0")
+    small = _make_plugin_bundle("z-small")
+    (local_dir / "alpha.tar.gz").write_bytes(replacement)
+    (local_dir / "large.tar.gz").write_bytes(_make_plugin_bundle("large") + b"\0" * 128)
+    (local_dir / "z-small.tar.gz").write_bytes(small)
+    budget = len(archived["beta"]) + len(replacement) + len(small)
+    monkeypatch.setattr(accounts_plugin_mirror, "MAX_SNAPSHOT_BUNDLE_BYTES", budget)
+
+    snapshot = oauth.plugins.snapshot()
+    assert snapshot is not None
+    assert {name: item["bundle"] for name, item in snapshot[1].items()} == {
+        "alpha": replacement,
+        "beta": archived["beta"],
+        "z-small": small,
+    }
+    assert oauth.plugins.snapshot() == snapshot
+
+
+def test_snapshot_rejects_mirror_over_bundle_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject a verified mirror whose bundles alone exceed the snapshot budget."""
+    oauth, _, _, archive, _ = _primary_setup(tmp_path)
+    archived = _write_mirror_archive(archive)
+    budget = sum(len(bundle) for bundle in archived.values()) - 1
+    monkeypatch.setattr(accounts_plugin_mirror, "MAX_SNAPSHOT_BUNDLE_BYTES", budget)
+
+    assert oauth.plugins.snapshot() is None
 
 
 def test_catalogue_list_search_suggested_featured_and_local_merge(tmp_path: Path) -> None:
