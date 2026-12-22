@@ -844,7 +844,7 @@ pub fn status_facts(node: &str, action: &str, read: &Read, observed_at: &str) ->
                     let kind = problem.get("kind").and_then(Value::as_str)?;
                     let mut line = kind.to_string();
                     if let Some(detail) = problem.get("detail").and_then(Value::as_str).filter(|detail| !detail.is_empty()) {
-                        line.push_str(&format!(" ({detail})"));
+                        line.push_str(&format!(" ({})", detail.replace("; ", ", ")));
                     }
                     if let Some(free) = number(problem.get("freeGb")) {
                         line.push_str(&format!(" ({free} GB free)"));
@@ -1929,17 +1929,134 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// nothing in `cite`. The value's words must come in order, at most `STATED_GAP` words apart, and a number
 /// right beside its neighbours ("0 sessions" is not stated by "0 problems, 3 sessions"). A
 /// value of one word without a digit is too plain to count as stated.
-fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
-    let said = value_words(answer);
+fn stated_facts<'a>(question: &'a Question, said: &[String]) -> Vec<&'a Fact> {
     question
         .facts
         .iter()
         .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
         .filter(|fact| {
             let words = value_words(&fact.value);
-            (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
+            (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(said, &words)
         })
         .collect()
+}
+
+/// Keep a hyphen or dot inside a node's name, so "build cache" cannot identify "Build-Cache".
+fn scope_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '-'))
+        .map(|word| word.trim_matches(['.', '-']))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn names_in<'a>(fleet: &'a [FleetNode], words: &'a [String]) -> impl Iterator<Item = &'a str> {
+    let names = move |text: &str| {
+        let tokens = scope_words(text);
+        text.trim().chars().count() >= 3 && !tokens.is_empty() && words.windows(tokens.len()).any(|part| part == tokens.as_slice())
+    };
+    fleet.iter().filter(move |node| {
+        names(&node.id) || (names(&node.name) && fleet.iter().filter(|other| scope_words(&other.name) == scope_words(&node.name)).count() == 1)
+    }).map(|node| node.id.as_str())
+}
+
+#[derive(Default)]
+struct CitationScope<'a> {
+    named: HashSet<&'a str>,
+    excluded: HashSet<&'a str>,
+    wide: bool,
+}
+
+impl<'a> CitationScope<'a> {
+    fn from_request(question: &'a Question) -> Self {
+        const ORDINALS: [&str; 8] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
+        const EXCLUDING: &[&str] = &[
+            "exclude", "excluded", "excluding", "except", "without", "ignore", "ignored", "ignoring",
+            "besides", "skip", "skipping", "leave", "aside", "omit", "scope", "unrelated", "irrelevant", "than",
+        ];
+        let mut scope = Self::default();
+        for sentence in question.words.split(['?', '!', ';', '\n']).flat_map(|part| part.split(". ")) {
+            let words = scope_words(sentence);
+            let pairs = || words.windows(2).map(|pair| (pair[0].as_str(), pair[1].as_str()));
+            let excludes = words.iter().any(|word| EXCLUDING.contains(&word.as_str()))
+                || pairs().any(|pair| matches!(pair, ("but", "not") | ("not", "include")))
+                || sentence.to_lowercase().contains("don't include");
+            // In "all nodes except Build-Cache", the fleet phrase still counts. The
+            // excluded node is removed after combining the scope of every sentence.
+            let exception = words.iter().enumerate().find_map(|(at, word)| {
+                (matches!(word.as_str(), "except" | "excluding")
+                    || (word == "but" && words.get(at + 1).is_some_and(|next| next == "not"))).then_some(at)
+            });
+            let targets = exception.map_or(words.as_slice(), |at| &words[at..]);
+            let mut ids: HashSet<_> = names_in(&question.fleet, targets).collect();
+            for pair in targets.windows(2) {
+                let (position, noun) = (pair[0].as_str(), pair[1].as_str());
+                match (position, noun) {
+                    ("all" | "every", "nodes") if excludes => {
+                        ids.extend(question.fleet.iter().map(|node| node.id.as_str()));
+                    }
+                    ("other", "nodes") if excludes => {
+                        ids.extend(question.fleet.iter().filter(|node| node.id != question.node).map(|node| node.id.as_str()));
+                    }
+                    ("other", "node") if question.fleet.len() == 2 => {
+                        ids.extend(question.fleet.iter().find(|node| node.id != question.node).map(|node| node.id.as_str()));
+                    }
+                    (_, "node") => {
+                        let node = ORDINALS.iter().position(|ordinal| *ordinal == position).and_then(|at| question.fleet.get(at));
+                        ids.extend(node.map(|node| node.id.as_str()));
+                    }
+                    _ => {}
+                }
+            }
+            let included = if excludes {
+                scope.excluded.extend(ids);
+                let Some(at) = exception else { continue };
+                scope.named.extend(names_in(&question.fleet, &words[..at]));
+                &words[..at]
+            } else {
+                scope.named.extend(ids);
+                words.as_slice()
+            };
+            scope.wide |= included.iter().any(|word| word == "nodes")
+                || included.windows(2).any(|pair| {
+                    (pair[1] == "node" && matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all"))
+                        || (pair[1] == "fleet" && matches!(pair[0].as_str(), "whole" | "entire"))
+                });
+        }
+        scope
+    }
+
+    fn includes(&self, here: &str, node: &str) -> bool {
+        !self.excluded.contains(node) && (node == here || self.wide || self.named.contains(node))
+    }
+}
+
+/// Keep only the entries whose kind or detail the answer states. Each detail is rendered as part
+/// of its own entry, and an entry's two-word minimum avoids matching ordinary single words.
+fn stated_problems(said: &[String], value: &str) -> Option<String> {
+    let listed = value.strip_prefix("problems: ")?;
+    let stated: Vec<_> = listed.split("; ").filter(|entry| {
+        entry.split(" (").any(|part| {
+            let words = value_words(part);
+            words.len() >= 2 && states(said, &words)
+        })
+    }).collect();
+    (!stated.is_empty()).then(|| format!("problems: {}", stated.join("; ")))
+}
+
+fn add_read_citation(citations: &mut Vec<Value>, question: &Question, scope: &CitationScope<'_>, said: &[String], fact: &Fact) {
+    if fact.node.as_deref().is_some_and(|node| !scope.includes(&question.node, node)) {
+        return;
+    }
+    let mut citation = citation_of(fact);
+    if fact.id == "fact.dashboard.problems" && fact.node.as_deref().is_some_and(|node| node != question.node) {
+        let Some(value) = stated_problems(said, &fact.value) else { return };
+        citation["value"] = json!(value);
+    }
+    if !citations.iter().any(|known| known["id"] == citation["id"] && known["node"] == citation["node"]) {
+        citations.push(citation);
+    }
 }
 
 /// A fact as the reply's citation lists it.
@@ -1988,31 +2105,33 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         let body = json!({ "summary": "The answer held something shaped like a secret, so it is not shown.", "referenceIds": [], "review": null, "citations": [], "withheld": "secret" });
         return Reply { status: 200, body, retry_after: None, proposal: None, reissued_from: None };
     }
-    let mut citations: Vec<Value> = object
-        .get("cite")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|cited| cited_fact(question, cited))
-        .chain(stated_facts(question, &answer))
-        .map(citation_of)
-        .fold(Vec::new(), |mut citations, citation| {
-            if !citations.contains(&citation) {
-                citations.push(citation);
+    let scope = CitationScope::from_request(question);
+    let said = value_words(&answer);
+    let mut citations = Vec::new();
+    for fact in object.get("cite").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(Value::as_str).filter_map(|id| cited_fact(question, id))
+        .chain(stated_facts(question, &said))
+    {
+        add_read_citation(&mut citations, question, &scope, &said, fact);
+    }
+    // Row 01 can name the other node and its problem even when the model did not return a valid citation id.
+    let answer_names = scope_words(&answer);
+    let mut others = names_in(&question.fleet, &answer_names).filter(|node| *node != question.node);
+    if let Some(other) = others.next() {
+        if others.next().is_none() {
+            for fact in question.facts.iter().filter(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some(other)) {
+                add_read_citation(&mut citations, question, &scope, &said, fact);
             }
-            citations
-        });
+        }
+    }
     let destination = resolve_go(reference, question, field(&object, "go"), field(&object, "goPage"))
-        .and_then(|(page, control)| fleet_node(question, field(&object, "goNode")).map(|node| (node.to_string(), page, control)));
-    // Pointing at a fact (the reference lists each fact as a control of its page) is reading it: the fact
-    // is cited beside the link even when the model left `cite` empty (conformance r7 rows 03-16).
+        .and_then(|(page, control)| fleet_node(question, field(&object, "goNode"))
+            .filter(|node| !scope.excluded.contains(*node) && (!control.starts_with("fact.") || scope.includes(&question.node, node)))
+            .map(|node| (node.to_string(), page, control)));
+    // A fact named as a destination follows the same citation checks as a fact named in `cite`.
     if let Some((node, _, control)) = destination.as_ref().filter(|(_, _, control)| control.starts_with("fact.")) {
         if let Some(fact) = cited_fact(question, &format!("{control}@{node}")).or_else(|| cited_fact(question, control)) {
-            let citation = citation_of(fact);
-            if !citations.contains(&citation) {
-                citations.push(citation);
-            }
+            add_read_citation(&mut citations, question, &scope, &said, fact);
         }
     }
     let mut proposal = None;
@@ -2147,13 +2266,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
             if reference.controls.iter().any(|known| known.page == page && known.id == control && known.kind == "fact") {
                 let named = format!("{control}@{node}");
                 if let Some(fact) = cited_fact(question, &named).or_else(|| cited_fact(question, &control)) {
-                    let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
-                    if let Some(about) = &fact.node {
-                        citation["node"] = json!(about);
-                    }
-                    if !citations.contains(&citation) {
-                        citations.push(citation);
-                    }
+                    add_read_citation(&mut citations, question, &scope, &value_words(&answer), fact);
                 }
             }
         }
@@ -3683,6 +3796,76 @@ mod tests {
         assert!(out.proposal.is_none());
         assert!(out.body.get("destination").is_none());
         assert_eq!(out.body["needs"], json!(["name"]));
+    }
+
+    #[test]
+    fn row_01_cites_only_the_stated_problem_of_the_requested_node() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "Why is the second node red?");
+        q.fleet[1].name = "Build-Cache".into();
+        q.facts.iter_mut().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some("node-2")).unwrap()
+            .value.push_str("; disk-full (the data volume is nearly full)");
+        let answer = "Build-Cache is red because its last backup failed.";
+        for words in ["Why is the second node red?", "Why is the other node red?", "Why is Build-Cache red?", "Why is node-2 red?"] {
+            q.words = words.into();
+            for cite in [None, Some(json!([])), Some(json!(["fact.dashboard.problems@Build-Cache"])), Some(json!(["fact.dashboard.problems@node-2"]))] {
+                let mut model = json!({"answer": answer});
+                if let Some(cite) = cite {
+                    model["cite"] = cite;
+                }
+                let reply = checked_object(reference, &catalogue, &q, model);
+                assert_eq!(reply.body["citations"], json!([{
+                    "id": "fact.dashboard.problems", "node": "node-2", "value": "problems: backup-failed (the share did not answer)",
+                    "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z"
+                }]), "{words}");
+            }
+        }
+        for (words, answer) in [
+            ("Is this node healthy?", answer),
+            ("Does this node use a build cache?", answer),
+            ("Why is Build-Cache red?", "Build-Cache is red."),
+        ] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({"answer": answer}));
+            assert_eq!(reply.body["citations"], json!([]), "{words}");
+        }
+    }
+
+    #[test]
+    fn row_01_fleet_question_never_reincludes_an_explicitly_excluded_node() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "");
+        q.fleet[1].name = "Build-Cache".into();
+        q.fleet.push(FleetNode { id: "node-3".into(), name: "Worker".into(), primary: false });
+        let mut other = q.facts.iter().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some("node-2")).unwrap().clone();
+        other.node = Some("node-3".into());
+        q.facts.push(other);
+        for words in [
+            "Exclude Build-Cache. Which node has a failed backup?",
+            "Which node has a failed backup? Ignore node-2.",
+            "Leave the second node aside. How are the nodes doing?",
+            "What's the status of all nodes except Build-Cache?",
+            "Which node has a failed backup? Except Build-Cache. Is Build-Cache online?",
+        ] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "Build-Cache's backup failed, and Worker's backup failed too.",
+                "cite": ["fact.dashboard.problems@node-2", "fact.dashboard.problems@node-3"],
+                "go": "fact.dashboard.problems", "goPage": "dashboard", "goNode": "node-2"
+            }));
+            let nodes: Vec<_> = reply.body["citations"].as_array().unwrap().iter().map(|citation| citation["node"].as_str().unwrap()).collect();
+            assert_eq!(nodes, ["node-3"], "{words}");
+            assert!(reply.body.get("destination").is_none(), "{words}");
+            let inferred = checked_object(reference, &catalogue, &q, json!({"answer": "Build-Cache's backup failed."}));
+            assert_eq!(inferred.body["citations"], json!([]), "{words}");
+            let via_go = checked_object(reference, &catalogue, &q, json!({
+                "answer": "The backup failed.", "go": "fact.dashboard.problems",
+                "goPage": "dashboard", "goNode": "node-2"
+            }));
+            assert_eq!(via_go.body["citations"], json!([]), "{words}");
+        }
     }
 
     #[test]
