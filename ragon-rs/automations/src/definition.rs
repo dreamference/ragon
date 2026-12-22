@@ -13,6 +13,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Reads the opt-in for same-machine chat heartbeat dispatch from the owner's config.
+pub fn chat_heartbeats_enabled(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|config| {
+            config
+                .get("features")?
+                .get("chat_heartbeats")?
+                .as_bool()
+        })
+        .unwrap_or(false)
+}
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_ID_LEN: usize = 128;
 pub const HEARTBEAT_ENVELOPE_LIMIT: usize = 3_600;

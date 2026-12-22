@@ -1093,3 +1093,79 @@ fn night_sidecar_validation_anchor_and_local_date_helpers() {
         "2026-12-06"
     );
 }
+
+#[test]
+fn heartbeat_target_thread_envelope_floor_and_no_findings_vectors() {
+    // Matches upstream `history/src/heartbeat_tests.rs` exact byte preservation.
+    let instructions = "\n  Monitor only.\n\n";
+    let envelope = format_heartbeat_envelope("monitor", "2026-09-23T00:00:00Z", instructions)
+        .expect("upstream vector envelope");
+    assert_eq!(
+        envelope,
+        format!(
+            "<heartbeat>\n  <automation_id>monitor</automation_id>\n  <current_time_iso>2026-09-23T00:00:00Z</current_time_iso>\n  <instructions>\n{instructions}\n  </instructions>\n</heartbeat>\n"
+        )
+    );
+
+    // Invalid target_thread_id shapes (path traversal, remote URI, whitespace/control, >128 chars) are refused.
+    for bad_tid in [
+        "",
+        "   ",
+        " thr-1",
+        "thr-1\n",
+        "../other-thread",
+        "a/b",
+        "a\\b",
+        ".",
+        "..",
+        "remote://node-b/thr-1",
+        &"t".repeat(129),
+    ] {
+        let res = AutomationFile::new(
+            AutomationCreate {
+                id: Some("hb-bad".to_owned()),
+                kind: AutomationKind::Heartbeat,
+                name: "Bad target".to_owned(),
+                prompt: "Check thread.".to_owned(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_owned(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(bad_tid.to_owned()),
+                destination: Some("thread".to_owned()),
+                extra: BTreeMap::new(),
+            },
+            1_764_000_000_000,
+        );
+        assert!(res.is_err(), "expected invalid target_thread_id {bad_tid:?}");
+    }
+
+    // 1-minute upstream RRULE is accepted in the file and raised to the 5-minute floor on Ragon (Q5, §4.9).
+    let anchor = Utc
+        .with_ymd_and_hms(2026, 12, 6, 10, 0, 0)
+        .single()
+        .expect("anchor")
+        .timestamp_millis();
+    let due = next_occurrences(
+        "RRULE:FREQ=MINUTELY;INTERVAL=1",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("5-min floor occurrences");
+    assert_eq!(
+        due,
+        vec![anchor + 5 * 60_000, anchor + 10 * 60_000, anchor + 15 * 60_000]
+    );
+
+    // NO_FINDINGS sentinel rules (§4.4 step 8).
+    assert!(!has_findings(false, ""));
+    assert!(!has_findings(false, "NO_FINDINGS"));
+    assert!(!has_findings(false, "Checked queue; all clear.\nNO_FINDINGS\n"));
+    assert!(has_findings(true, "NO_FINDINGS"));
+    assert!(has_findings(false, "NO_FINDINGS_EXTRA"));
+    assert!(has_findings(false, "NO_FINDINGS\nActually found an error."));
+}
