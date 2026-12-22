@@ -5,10 +5,8 @@
 // session reaches the node exactly as a local one does: this module adds no proxy, port or
 // environment. The offer is behind `[features] ide_dev_containers`, off by default.
 
-import { readFileSync } from "node:fs";
 import path from "node:path";
-import { parse as parseToml } from "smol-toml";
-import { requirementsFiles } from "../../../desktop/electron/src/ask";
+import { featureInFile, requirementsFiles } from "../../../desktop/electron/src/ask";
 
 /** The editor's `env.remoteName` values that mean "inside a container". */
 export const CONTAINER_REMOTES: readonly string[] = ["dev-container", "attached-container"];
@@ -22,24 +20,14 @@ export function placement(remoteName: string | undefined): Placement {
   return remoteName !== undefined && CONTAINER_REMOTES.includes(remoteName) ? "container" : "local";
 }
 
-function featureValue(file: string): unknown {
-  try {
-    const parsed = parseToml(readFileSync(file, "utf8")) as Record<string, unknown>;
-    const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
-    return features?.ide_dev_containers;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Whether `[features] ide_dev_containers` is on: `true` in the user's `config.toml`, and no
  * requirements file says `false`. Missing or unreadable files leave the default, off.
  */
 export function devContainersEnabled(codexHome: string | null, platform: NodeJS.Platform = process.platform): boolean {
   if (!codexHome) return false;
-  if (requirementsFiles(codexHome, platform).some((file) => featureValue(file) === false)) return false;
-  return featureValue(path.join(codexHome, "config.toml")) === true;
+  if (requirementsFiles(codexHome, platform).some((file) => featureInFile(file, "ide_dev_containers") === false)) return false;
+  return featureInFile(path.join(codexHome, "config.toml"), "ide_dev_containers") === true;
 }
 
 /** The editor calls the container check needs; the extension passes the real ones. */
