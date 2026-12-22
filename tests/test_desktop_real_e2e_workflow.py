@@ -66,7 +66,8 @@ def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
     # Otherwise the earlier "Electron e2e specs" step reports them skipped and its skip guard fails the job.
     config = (E2E / "playwright.config.ts").read_text()
     assert re.search(
-        r'testIgnore:\s*\[\s*\.\.\.\(process\.env\.RAGON_REAL_E2E === "1" \? \[\] : \[/real-app', config
+        r'testIgnore:\s*\[\s*\.\.\.\(process\.env\.RAGON_REAL_E2E === "1" \? \[\] : \[/real-app',
+        config,
     )
     step = next(s for s in desktop_steps() if s.get("name") == "Electron e2e specs")
     assert "RAGON_REAL_E2E" not in step.get("env", {}) and "RAGON_REAL_E2E" not in step["run"]
