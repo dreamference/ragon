@@ -3,8 +3,8 @@
 //! `ragon-admin` makes the node's CA and a server certificate signed by it in
 //! `~/.local/share/dreamference/tls` (the gate's `ModelGateTls`); the gate on port 8000 and this
 //! server serve the same certificate. One port serves both: the first byte of a connection tells a
-//! TLS ClientHello (0x16, a handshake record) from plain HTTP, which stays served in 0.9.9 as on the
-//! gate unless the web LAN HTTPS switch is on. Protected LAN listeners require a certificate.
+//! TLS ClientHello (0x16, a handshake record) from plain HTTP. The LAN web listener accepts
+//! plain HTTP only from a loopback peer and requires a certificate before binding.
 
 use std::io;
 use std::net::SocketAddr;
@@ -39,6 +39,48 @@ const BACKLOG: usize = 64;
 
 /// The server's TLS configuration from `dir`, or None when the node has no certificate there.
 pub fn load(dir: &Path) -> io::Result<Option<Arc<rustls::ServerConfig>>> {
+    Ok(load_with_leaf(dir)?.map(|(config, _)| config))
+}
+
+/// Load the LAN listener and identify its advertised DNS names covered by the current leaf.
+pub(crate) fn load_lan(
+    dir: &Path,
+    lan_names: &[String],
+) -> io::Result<(Arc<rustls::ServerConfig>, Vec<String>)> {
+    use x509_parser::{extensions::GeneralName, prelude::{FromDer, X509Certificate}};
+
+    let (config, leaf) = load_with_leaf(dir)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "certificate or key is missing"))?;
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    let (_, leaf) = X509Certificate::from_der(leaf.as_ref()).map_err(|_| invalid("invalid certificate"))?;
+    if !leaf.validity().is_valid() {
+        return Err(invalid("certificate is expired or not yet valid"));
+    }
+    let dns_names: Vec<_> = leaf.subject_alternative_name()
+        .map_err(|_| invalid("invalid certificate names"))?
+        .into_iter()
+        .flat_map(|san| &san.value.general_names)
+        .filter_map(|name| match name {
+            GeneralName::DNSName(name) => Some(*name),
+            _ => None,
+        })
+        .collect();
+    let mut covered: Vec<_> = lan_names.iter()
+        .filter(|name| name.parse::<std::net::IpAddr>().is_err()
+            && !name.eq_ignore_ascii_case("localhost")
+            && dns_names.iter().any(|dns| dns.eq_ignore_ascii_case(name)))
+        .cloned()
+        .collect();
+    if covered.is_empty() {
+        return Err(invalid("certificate covers none of the node's LAN names"));
+    }
+    if dns_names.iter().any(|name| name.eq_ignore_ascii_case("localhost")) {
+        covered.push("localhost".into());
+    }
+    Ok((config, covered))
+}
+
+fn load_with_leaf(dir: &Path) -> io::Result<Option<(Arc<rustls::ServerConfig>, CertificateDer<'static>)>> {
     let (cert, key) = (dir.join(SERVER_CERT), dir.join(SERVER_KEY));
     if !cert.is_file() || !key.is_file() {
         return Ok(None);
@@ -48,6 +90,7 @@ pub fn load(dir: &Path) -> io::Result<Option<Arc<rustls::ServerConfig>>> {
         .map_err(|err| invalid(&err))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|err| invalid(&err))?;
+    let leaf = chain.first().cloned().ok_or_else(|| invalid(&"empty certificate chain"))?;
     let key = PrivateKeyDer::from_pem_file(&key).map_err(|err| invalid(&err))?;
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
@@ -56,7 +99,7 @@ pub fn load(dir: &Path) -> io::Result<Option<Arc<rustls::ServerConfig>>> {
         .with_single_cert(chain, key)
         .map_err(|err| invalid(&err))?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Some(Arc::new(config)))
+    Ok(Some((Arc::new(config), leaf)))
 }
 
 /// Refuse to serve protected LAN connections without a loaded certificate.
@@ -121,7 +164,7 @@ impl SniffingListener {
     }
 
     pub(crate) fn with_lan_https(
-        listener: TcpListener,
+        mut listener: impl Listener<Io = TcpStream, Addr = SocketAddr>,
         config: Arc<rustls::ServerConfig>,
         require_lan_https: bool,
     ) -> io::Result<Self> {
@@ -130,14 +173,7 @@ impl SniffingListener {
         let (sorted, ready) = mpsc::channel(BACKLOG);
         let accepting = tokio::spawn(async move {
             loop {
-                let (stream, peer) = match listener.accept().await {
-                    Ok(accepted) => accepted,
-                    Err(_) => {
-                        // Out of descriptors, or a connection reset before it was taken: as axum does.
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        continue;
-                    }
-                };
+                let (stream, peer) = listener.accept().await;
                 if sorted.is_closed() {
                     return;
                 }

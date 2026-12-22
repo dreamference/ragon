@@ -60,7 +60,7 @@ pub fn role(home: &Path) -> Role {
     Role::Single
 }
 
-/// Where the primary's page is, from the primary's own advertisement.
+/// The primary's web origin, resolved by the launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrimaryPage {
     pub url: String,
@@ -77,16 +77,16 @@ pub fn set_finder(finder: Finder) {
     let _ = FINDER.set(finder);
 }
 
-/// The primary's page now, or `None`. Blocks for up to one browse.
+/// The primary's page now, or `None`. Runs the launcher's blocking discovery and verification.
 pub fn find(node_id: &str) -> Option<PrimaryPage> {
     let page = FINDER.get().and_then(|finder| finder(node_id))?;
     page_base(&page.url).map(|url| PrimaryPage { url })
 }
 
-/// A base URL fit for a `Location`: `http(s)://` and an authority, nothing after it.
+/// An HTTPS origin fit for a `Location`, without a path or credentials.
 fn page_base(url: &str) -> Option<String> {
     let url = url.trim_end_matches('/');
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let rest = url.strip_prefix("https://")?;
     let clean = !rest.is_empty()
         && !rest.contains(['/', '?', '#', '@', '\\'])
         && rest.chars().all(|c| c.is_ascii_graphic());
@@ -292,16 +292,17 @@ mod tests {
 
     #[test]
     fn the_redirect_keeps_the_path_and_drops_everything_else() {
-        let page = PrimaryPage { url: "http://192.0.2.7:3100".into() };
-        assert_eq!(location(&page, "/pair"), "http://192.0.2.7:3100/pair");
-        assert_eq!(location(&page, "/"), "http://192.0.2.7:3100/");
+        let page = PrimaryPage { url: "https://fixture.local:3100".into() };
+        assert_eq!(location(&page, "/pair"), "https://fixture.local:3100/pair");
+        assert_eq!(location(&page, "/"), "https://fixture.local:3100/");
         // A scheme-relative path could name another host: it becomes the root.
-        assert_eq!(location(&page, "//evil.example/x"), "http://192.0.2.7:3100/");
-        assert_eq!(location(&page, ""), "http://192.0.2.7:3100/");
-        assert_eq!(page_base("http://192.0.2.7:3100/").as_deref(), Some("http://192.0.2.7:3100"));
-        assert_eq!(page_base("http://[fe80::1%25eth0]:3100").as_deref(), Some("http://[fe80::1%25eth0]:3100"));
-        assert_eq!(page_base("http://user@host:3100"), None);
-        assert_eq!(page_base("http://host:3100/x"), None);
+        assert_eq!(location(&page, "//evil.example/x"), "https://fixture.local:3100/");
+        assert_eq!(location(&page, ""), "https://fixture.local:3100/");
+        assert_eq!(page_base("https://fixture.local:3100/").as_deref(), Some("https://fixture.local:3100"));
+        assert_eq!(page_base("http://fixture.local:3100"), None);
+        assert_eq!(page_base("https://[fe80::1%25eth0]:3100").as_deref(), Some("https://[fe80::1%25eth0]:3100"));
+        assert_eq!(page_base("https://user@host:3100"), None);
+        assert_eq!(page_base("https://host:3100/x"), None);
         assert_eq!(page_base("javascript:alert(1)"), None);
     }
 
@@ -311,8 +312,8 @@ mod tests {
         assert_eq!(short_id(id), "node-7c1e0c7a");
         assert_eq!(short_id("node-7C1E0C7A"), "node-7c1e0c7a");
         assert_eq!(short_id("host.local"), "node-unknown");
-        let found = secondary_line(id, Some(&PrimaryPage { url: "http://192.0.2.7:3100".into() }));
-        assert!(found.contains("node-7c1e0c7a") && found.contains("http://192.0.2.7:3100/"), "{found}");
+        let found = secondary_line(id, Some(&PrimaryPage { url: "https://fixture.local:3100".into() }));
+        assert!(found.contains("node-7c1e0c7a") && found.contains("https://fixture.local:3100/"), "{found}");
         assert!(secondary_line(id, None).contains("cannot be found"));
         assert_eq!(not_found_line(id).lines().count(), 1);
     }
