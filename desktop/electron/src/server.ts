@@ -22,7 +22,8 @@ import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, s
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
-import { remoteSessionsEnabled, remoteSessionsRequest, type RemoteSessionsAction } from "./remote-sessions";
+import type { RemoteHostAction } from "../../shared/remote-sessions";
+import { remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 
 export interface ServerEvents {
   deliver(message: ForView): void;
@@ -163,7 +164,7 @@ export class AppServer {
     });
   }
 
-  remoteSessions(action: RemoteSessionsAction): Promise<unknown> {
+  remoteSessions(action: RemoteHostAction): Promise<unknown> {
     return remoteSessionsRequest(this, this.child !== null && this.launch?.remoteSessions === true, action);
   }
 

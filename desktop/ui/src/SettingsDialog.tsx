@@ -11,7 +11,6 @@ import { DesktopLanguageSetting, desktopLabel, useDesktopText } from "./i18n/des
 import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon, RagonMark, type IconName } from "./icons";
-import { RemoteSessions } from "./RemoteSessions";
 import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } from "./keymap";
 import { boardOn } from "./board";
 import { cleanAppearance, READABLE_FONT, type Appearance, type AppearanceColours, type Prefs } from "./prefs";
@@ -20,6 +19,7 @@ import { PetPreview } from "./PetView";
 import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
 import { ExtensionsView } from "./ExtensionsView";
+import { RemoteSessions } from "./RemoteSessions";
 import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
@@ -758,7 +758,7 @@ const CONNECTION_PANES = [
 ] as const;
 
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice, prefs, onChange, connection, setConnection }: SettingsProps) {
+function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConnection }: SettingsProps) {
   const pane = connection?.pane;
   const [awakeAvailable, setAwakeAvailable] = useState(false);
   useEffect(() => {
@@ -788,7 +788,7 @@ function ConnectionsPage({ notice, prefs, onChange, connection, setConnection }:
       {connection?.addAlias !== undefined ? (
         <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
       ) : null}
-      {!pane || pane === "devices" ? <RemoteSessions /> : null}
+      {!pane || pane === "devices" ? <RemoteSessions notice={notice} onClose={onClose} /> : null}
       {!pane || pane === "devices" ? (
         <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
           note="A phone or another computer signs in to this machine's web page by a pairing code you can revoke. A node elsewhere on the internet joins with a remote code."

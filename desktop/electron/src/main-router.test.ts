@@ -196,6 +196,7 @@ function fixture() {
   const request = vi.fn(async (_method: string, _params: unknown): Promise<unknown> => ({ result: { authorizationUrl: site } }));
   const mcpSignin = new McpSignin(() => agent, () => findRagon(null), { request }, async () => {}, desktop.openExternal);
   const remoteAwake = { available: true, setPreference: vi.fn() };
+  const remoteSessions = { closeAll: vi.fn(), handle: vi.fn(async (): Promise<unknown> => ({ on: false })) };
   const sshProjects = new Map<number, SshProject>();
   const closeSshProject = vi.fn((id: number) => void sshProjects.delete(id));
   const handle = createMessageHandler({
@@ -206,12 +207,12 @@ function fixture() {
     offline, paintTheme: vi.fn(), send,
     sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
     syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false, renewSignIn: vi.fn(async () => {}),
-    startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake,
+    startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake, remoteSessions,
   });
   return {
     home, agent, ask, file, nodes, target, window, own, handle, prefs, terminals, openWindow,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
-    taskEvent, adminTransport, request, remoteAwake, sshProjects, closeSshProject,
+    taskEvent, adminTransport, request, remoteAwake, remoteSessions, sshProjects, closeSshProject,
   };
 }
 
@@ -465,6 +466,7 @@ const cases = {
   "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
   "account/signIn": () => [{ mode: "signIn", username: "fixture", password: "fixture-only" }, value(expect.objectContaining({ ok: false }))],
   "account/signOut": () => [{}, value(expect.objectContaining({ ok: false }))],
+  "remote-sessions": () => [{ action: "devices" }, value({ on: false })],
   "account/companyStart": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyCancel": () => [{}, value({ ok: true })],
   "ssh-project/enabled": ({ agent }) => {
@@ -1118,6 +1120,16 @@ it("tells the computer's wake lock when its preference is written", async () => 
   expect(remoteAwake.setPreference).not.toHaveBeenCalled();
   await handle({ type: "prefs/write", values: { keepRemoteAwake: true } }, own);
   expect(remoteAwake.setPreference).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it("sends a controller's action to this app's own connections, and ends them when the account changes", async () => {
+  const { handle, own, remoteSessions } = fixture();
+  expect(await handle({ type: "remote-sessions", action: "devices" }, own)).toEqual({ on: false });
+  expect(remoteSessions.handle).toHaveBeenCalledExactlyOnceWith(own.webContents.id, { type: "remote-sessions", action: "devices" });
+  expect(remoteSessions.closeAll).not.toHaveBeenCalled();
+  await handle({ type: "account/signOut" }, own);
+  await handle({ type: "account/signIn", mode: "signIn", username: "fixture", password: "fixture-only" }, own);
+  expect(remoteSessions.closeAll).toHaveBeenCalledTimes(2);
 });
 
 it("delivers the cached initialize reply to the requesting window", async () => {
