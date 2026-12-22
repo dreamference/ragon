@@ -113,7 +113,7 @@ async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; clo
     } else if (request.method === "POST" && route.pathname === "/api/admin/run") {
       let body = "";
       request.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
-        const { action, node, inputs } = JSON.parse(body);
+        const { action, node } = JSON.parse(body);
         if (!switches.has(node)) return response.writeHead(404).end();
         if (action === "labs.list") {
           const item = { name: "diffusion_sidecar", on: switches.get(node), effect: "Sample effect.", rollback: "Sample rollback." };
