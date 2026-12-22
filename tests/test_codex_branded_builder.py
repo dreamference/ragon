@@ -39,7 +39,9 @@ def _rustc_works() -> bool:
         return subprocess.run(["rustc", "--version"], env=env, capture_output=True).returncode == 0
 
 
-# This runs at collection, before any test has its own home.
+# These run at collection, before any test has its own home.
+# A rustup proxy finds its toolchain under the real home, so a test that compiles is given this.
+RUSTUP_HOME: str = os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup")
 RUSTC_WORKS = _rustc_works()
 SUBMODULE_PRESENT = Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
 
@@ -148,12 +150,16 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
 
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 @pytest.mark.skipif(not RUSTC_WORKS, reason="needs a working rustc")
-def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(tmp_path):
+def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(
+    tmp_path, monkeypatch
+):
     # Attack (review 2026-11-30): the launcher names a plain-http gate in
     # CODEX_APP_SERVER_LOGIN_ISSUER, and the daemon pipes whatever that gate's install script says to
     # /bin/sh, so a script on the network path would run. The patched `install_url` and its own
     # unit test (the two Rust items pulled out of the exported source, no other crate needed) are
     # compiled and run: https and loopback are used, every other issuer gives "".
+    if Path(RUSTUP_HOME).is_dir():
+        monkeypatch.setenv("RUSTUP_HOME", RUSTUP_HOME)
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     daemon = tmp_path / "src" / "codex-rs" / "app-server-daemon" / "src"
     update_loop = (daemon / "update_loop.rs").read_text(encoding="utf-8")
