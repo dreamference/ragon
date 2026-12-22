@@ -703,6 +703,7 @@
 /codex-patches/0046-*                           @dreamference/security @dreamference/agent
 /dreamference/vllm_server/sandbox_prerequisite.py   @dreamference/security @dreamference/models
 /.github/workflows/mac-engine.yml               @dreamference/release @dreamference/security
+/.github/workflows/engine-chat.yml               @dreamference/release @dreamference/engine
 /.github/workflows/desk-macos.yml               @dreamference/release @dreamference/quality
 /.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
 /.github/workflows/rel11-windows-sidecars.yml   @dreamference/release @dreamference/quality

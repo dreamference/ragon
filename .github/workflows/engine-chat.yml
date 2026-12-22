@@ -1,0 +1,37 @@
+name: Pinned server chat
+
+on:
+  push:
+    branches: [main, next/0.9.12, r12/661-early]
+    paths: [ragon-engine, .gitmodules, .github/workflows/engine-chat.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Trusted pushes only. The GB10 runner provides the CUDA build dependencies and Python with pytest.
+concurrency:
+  group: pinned-server-chat
+  cancel-in-progress: false
+
+jobs:
+  engine-chat:
+    runs-on: [self-hosted, linux, ARM64, gb10]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 ragon-engine
+      # Keep the HTTP contract available when the server pin predates the harness.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dreamference/ragon-engine
+          ref: f17b7b45abb5b5d99fba1854f2e529846cf0f1f7
+          path: chat-contract
+          sparse-checkout: tests/server
+          persist-credentials: false
+      - run: cmake -S ragon-engine -B "$RUNNER_TEMP/tiny-build" -DRAGON_SERVE_MINI_HTTP=ON
+      - run: cmake --build "$RUNNER_TEMP/tiny-build" --target ragon-serve --parallel 6
+      - name: Serve the generated checkpoint and check the chat response
+        run: RAGON_SERVE_BIN="$RUNNER_TEMP/tiny-build/ragon-serve" python3 -m pytest -q chat-contract/tests/server/tiny_chat.py
