@@ -13,7 +13,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "playwright";
 
 import { mode } from "./apps";
-import { launchInHome, stopApp } from "./debug-port";
+import { activePortFiles, launchInHome, stopApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
 import { appEnv, packagedExe } from "./real-app-session";
 import { startStub, type Stub } from "./real-stub";
@@ -46,6 +46,8 @@ function newHome(): string {
 
 async function open(home: string, stub: Stub) {
   const { DREAMFERENCE_VLLM_HOST, DREAMFERENCE_CONFIG_PATH, DREAMFERENCE_RAGON_MEMORIES } = scratchEnv(home, stub.url);
+  // An earlier window's endpoint file is not this one's.
+  for (const file of activePortFiles(home)) fs.rmSync(file, { force: true });
   const app = await launchInHome(packagedExe(), { ...appEnv(stub.url), DREAMFERENCE_VLLM_HOST, DREAMFERENCE_CONFIG_PATH, DREAMFERENCE_RAGON_MEMORIES }, home, 90_000);
   // The whole app ends, its app-server with it: what the next window shows was read from the disk.
   const close = async () => {

@@ -55,7 +55,7 @@ export function endpointFromActivePort(text: string): string | null {
 }
 
 /** Every `DevToolsActivePort` below `root` (the scratch profile), newest first. */
-function activePortFiles(root: string): string[] {
+export function activePortFiles(root: string): string[] {
   const found: { file: string; at: number }[] = [];
   const walk = (dir: string, depth: number) => {
     if (depth > 6) return;
@@ -143,12 +143,12 @@ export async function launchOverCdp(exe: string, extraEnv: Record<string, string
 export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Record<string, string>): Promise<DrivenApp> {
   await stopApp(app.child);
   await app.browser.close().catch(() => undefined);
+  for (const file of activePortFiles(app.home)) fs.rmSync(file, { force: true });
   return launchInHome(exe, extraEnv, app.home, 60_000);
 }
 
-/** Starts the packaged app on a profile that is already there; an earlier run's endpoint file is not this run's. */
+/** Starts the packaged app on a profile that is already there (an earlier run's endpoint files removed by the caller). */
 export async function launchInHome(exe: string, extraEnv: Record<string, string>, home: string, ms: number): Promise<DrivenApp> {
-  for (const file of activePortFiles(home)) fs.rmSync(file, { force: true });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...homeEnv(home),
