@@ -95,6 +95,42 @@ test("R2, R3, R4: a project with no folder keeps the composer and offers Add fol
   }
 });
 
+test("R2: Add folder gives a project with no folder its own, and with no project asks which folder; a folder's row offers no project of it", async () => {
+  const { app, page, home, close } = await open(["fetcher"]);
+  try {
+    await mode(page, "Work");
+    const box = page.getByRole("textbox", { name: "Message" });
+    const addFolder = page.locator(".start-note").getByRole("button", { name: "Add folder" });
+    // No project and no folder: the folder chooser, as Open Folder.
+    const { website } = projectFolders(home);
+    await app.evaluate(({ dialog }, chosen) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [chosen] })) as typeof dialog.showOpenDialog;
+    }, website);
+    await box.fill("fix the failing test in src/app.ts");
+    await addFolder.click();
+    await expect(page.locator(".project-chip")).toHaveText("website");
+    await expect(addFolder).toHaveCount(0);
+    // A project only ever gets its own folder: the folder's row offers none made of it.
+    await expect(page.getByRole("button", { name: "Make a project of this folder" })).toHaveCount(0);
+
+    // The project with no folder: Ragon makes one for it, and the next task starts there.
+    const header = page.locator(".server-project h2", { hasText: "fetcher" });
+    await header.click();
+    await expect(header).toContainText("no folder");
+    await box.fill("fix the failing test in src/app.ts");
+    await addFolder.click();
+    await expect(header).not.toContainText("no folder");
+    await expect(addFolder).toHaveCount(0);
+    const made = path.join(home, "ragon-projects", "local", "fetcher");
+    await expect.poll(() => received(home).find((m) => m.method === "project/update")?.params).toMatchObject({ projectId: "proj-1", roots: [{ path: fs.realpathSync(made) }] });
+    expect(fs.statSync(made).isDirectory()).toBe(true);
+    await box.press("Enter");
+    await expect.poll(() => received(home).find((m) => m.method === "thread/start" && m.params?.projectId)?.params).toMatchObject({ projectId: "proj-1", cwd: fs.realpathSync(made) });
+  } finally {
+    await close();
+  }
+});
+
 test("R2 (Q1): the first message in a project with no folder runs as a chat with no workspace", async () => {
   const { page, home, close } = await open(["fetcher"]);
   try {
