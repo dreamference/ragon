@@ -674,13 +674,6 @@ jobs:
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}
 
-  # The Ragon WSL2 distribution tarballs, ragon-wsl-<amd64|arm64>.tar.gz and their manifests, which
-  # are available for Windows node installs that opt in with RAGON_ENABLE_WSL=1.
-  wsl-distribution:
-    needs: [test]
-    if: ${{ inputs.build_windows && !failure() && !cancelled() }}
-    uses: ./.github/workflows/wsl-distribution.yml
-
   # The client for machines that are not a GB10 (x86-64 Linux, macOS), built by the same workflow
   # CI runs on clients/** branches; its artifacts are named ragon-client-<target>.
   ragon-clients:
