@@ -59,6 +59,12 @@ fn the_listing_shows_who_is_paired_and_nothing_secret() {
     assert!(shown.contains("first@im.wechat\n") && shown.contains("second@im.wechat\n"), "{shown}");
     assert!(!shown.contains("secret-token"), "{shown}");
 
+    let everyone = std::mem::take(&mut config.users);
+    config.save(&dir).unwrap();
+    assert!(listing(&home, false).contains("No paired users"));
+    config.users = everyone;
+    config.save(&dir).unwrap();
+
     // With accounts only a binding pairs a person: the ids kept in the WeChat file do not count.
     let shown = listing(&home, true);
     assert!(shown.contains("No paired users") && !shown.contains("first@im.wechat"), "{shown}");
@@ -70,8 +76,5 @@ fn the_listing_shows_who_is_paired_and_nothing_secret() {
     assert!(shown.contains("bound@im.wechat\n"), "{shown}");
     assert!(!shown.contains("first@im.wechat") && !shown.contains("4242") && !shown.contains("sk-secret"), "{shown}");
 
-    config.users.clear();
-    config.save(&dir).unwrap();
-    assert!(listing(&home, false).contains("No paired users"));
     let _ = std::fs::remove_dir_all(&home);
 }
