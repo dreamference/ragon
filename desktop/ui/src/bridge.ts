@@ -3,6 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
+import type { SshConnection } from "../../shared/ssh-connection";
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { Transport } from "./rpc";
@@ -557,6 +558,12 @@ export interface NodeList {
 export const nodes = {
   list: () => send<NodeList>({ type: "node/list" }),
   use: (choice: string) => send<string>({ type: "node/use", choice }),
+};
+
+export type { SshConnection };
+export const sshConnections = {
+  list: () => send<SshConnection[] | null>({ type: "ssh/list" }),
+  update: (alias: string, choice: "enabled" | "removed") => send<void>({ type: "ssh/update", alias, choice }),
 };
 
 /** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */

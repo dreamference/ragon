@@ -51,6 +51,7 @@ import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
+import { remoteSessionsEnabled, SshConnections } from "./ssh-connections";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -121,6 +122,7 @@ export async function main(options: MainOptions): Promise<void> {
   const show = options.audit === null && !process.env.RAGON_HIDDEN;
 
   const prefs = new Prefs(app.getPath("userData"));
+  const sshConnections = new SshConnections(app.getPath("home"), prefs);
   // The theme (theme.ts): the preference is nativeTheme's source before any window opens, so the
   // first paint, the native menus and the page's media query all have it.
   nativeTheme.themeSource = themeChoice(prefs.read().theme);
@@ -681,6 +683,11 @@ export async function main(options: MainOptions): Promise<void> {
         if (!ragon) throw new Error("ragon is not installed");
         return nodes.list(ragon);
       }
+      case "ssh/list":
+        return await remoteSessionsEnabled(codexHome()) ? sshConnections.list() : null;
+      case "ssh/update":
+        if (!await remoteSessionsEnabled(codexHome())) throw new Error("Remote sessions are switched off.");
+        return sshConnections.update(message.alias, message.choice);
       case "status/text": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");

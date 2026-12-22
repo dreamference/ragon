@@ -1,6 +1,10 @@
 {
   "comment": "The window's own preferences (DESKTOP_PARITY \u00a72.15: settings the CLI does not share). The desktop app's main process keeps them in prefs.json under its data folder (desktop/electron/src/prefs.ts) and refuses a key or a value this file does not describe; a browser keeps them in localStorage. Agent settings live in ~/.ragon/config.toml, written through config/value/write, never here.",
   "keys": {
+    "sshConnections": {
+      "default": {},
+      "type": "object"
+    },
     "enterBehaviour": {
       "default": "enter",
       "enum": [

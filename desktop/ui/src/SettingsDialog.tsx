@@ -692,10 +692,64 @@ function ConnectionsPage({ notice }: { notice: (error: unknown) => void }) {
     <>
       <h3>Connections</h3>
       <NodePage notice={notice} />
+      <SshConnectionsPane notice={notice} />
       <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
         note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
         commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
     </>
+  );
+}
+
+function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
+  const [connections, setConnections] = useState<bridge.SshConnection[] | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    bridge.sshConnections.list().then((rows) => {
+      if (current) setConnections(rows);
+    }).catch((error) => {
+      if (current) notice(error);
+    });
+    return () => { current = false; };
+  }, [notice]);
+
+  const update = async (alias: string, choice: "enabled" | "removed") => {
+    setBusy(true);
+    try {
+      await bridge.sshConnections.update(alias, choice);
+      setConnections((rows) => choice === "removed"
+        ? rows?.filter((row) => row.alias !== alias) ?? null
+        : rows?.map((row) => row.alias === alias ? { ...row, enabled: true } : row) ?? null);
+    } catch (error) {
+      notice(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!connections) return null;
+  return (
+    <fieldset className="settings-group">
+      <legend>SSH</legend>
+      {connections.length === 0 ? <p className="empty small">No OpenSSH aliases.</p> : (
+        <table className="shortcut-table" aria-label="SSH connections">
+          <thead><tr><th>Alias</th><th>OpenSSH settings</th><th>Actions</th></tr></thead>
+          <tbody>{connections.map(({ alias, enabled, endpoint }) => (
+            <tr key={alias}>
+              <th scope="row">{alias}</th>
+              <td>{endpoint
+                ? <>{endpoint.user}@{endpoint.hostname} · Port {endpoint.port}{endpoint.proxyJump && ` · Jump host ${endpoint.proxyJump}`}</>
+                : "OpenSSH could not resolve this alias."}</td>
+              <td>
+                <button type="button" disabled={busy || enabled || !endpoint} onClick={() => void update(alias, "enabled")}>{enabled ? "Enabled" : "Enable"}</button>
+                <button type="button" disabled={busy} onClick={() => void update(alias, "removed")} title="Remove from Ragon">Remove</button>
+              </td>
+            </tr>
+          ))}</tbody>
+        </table>
+      )}
+    </fieldset>
   );
 }
 
