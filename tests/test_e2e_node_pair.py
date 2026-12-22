@@ -18,6 +18,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from ipaddress import IPv4Address
 from pathlib import Path
+from shlex import quote
 from tempfile import TemporaryDirectory
 
 import pytest
@@ -197,8 +198,14 @@ def world(tools):
         root = Path(directory)
         client = root / "client"
         (client / ".ssh").mkdir(parents=True, mode=0o700)
-        key = client / ".ssh/ragon-node"
+        key = client / ".ssh/ragon-node_ed25519"
         public_key = _key(tools, key)
+        client_bin = client / "bin"
+        client_bin.mkdir()
+        ssh = client_bin / "ssh"
+        # Use real OpenSSH without runner config that may hash the pending alias.
+        ssh.write_text(f'#!/bin/sh\nexec {quote(tools["ssh"])} -F /dev/null "$@"\n')
+        ssh.chmod(0o700)
         agent = str(root / "agent.sock")
         log = root / "agent.log"
         proc = stack.enter_context(_process([tools["ssh-agent"], "-D", "-a", agent], log))
@@ -227,7 +234,7 @@ def world(tools):
 def ragon_pair(world, port=None):
     env = {
         "HOME": str(world["client"]),
-        "PATH": os.defpath,
+        "PATH": f"{world['client'] / 'bin'}{os.pathsep}{os.defpath}",
         "SSH_AUTH_SOCK": world["agent"],
         "LC_ALL": "C",
     }
