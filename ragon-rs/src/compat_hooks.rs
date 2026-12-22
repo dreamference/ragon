@@ -222,10 +222,15 @@ pub fn shim_command(exe: &Path, command: &str) -> String {
 /// Keep the user's command as one word. Windows passes it as hex inside the encoded launcher
 /// script, so neither the outer shell nor PowerShell interprets it.
 pub fn shim_command_for(exe: &Path, command: &str, windows: bool) -> String {
+    hook_command_for(exe, "hook-shim", command, windows)
+}
+
+/// The command that runs `ragon compat <subcommand>` with the user's command, for either shell.
+fn hook_command_for(exe: &Path, subcommand: &str, command: &str, windows: bool) -> String {
     if windows {
-        crate::compaction::windows_hook_command(exe, &format!("compat hook-shim --hex {}", hex_word(command)))
+        crate::compaction::windows_hook_command(exe, &format!("compat {subcommand} --hex {}", hex_word(command)))
     } else {
-        format!("{} compat hook-shim -- {}", shell_word(&exe.display().to_string()), shell_word(command))
+        format!("{} compat {subcommand} -- {}", shell_word(&exe.display().to_string()), shell_word(command))
     }
 }
 
@@ -409,18 +414,33 @@ pub fn prepare(
     codex_home: &Path,
     cwd: &Path,
     extra_rules: &[(crate::compat_permissions::Kind, String)],
+    takeover_level: Option<crate::airgapped::Level>,
 ) -> Plan {
     let bare = std::env::var_os(crate::compat_print::BARE_ENV).is_some();
     let Ok(exe) = std::env::current_exe() else { return Plan::default() };
     let root = crate::compat_tui::project_root(cwd);
-    let files = if bare {
+    let files = if bare || takeover_level == Some(crate::airgapped::Level::On) {
         Vec::new()
     } else {
         settings_files(&root, ragon_node_locator::home_dir().as_deref(), Path::new(MANAGED_SETTINGS))
     };
     let trusted = ragon_skills::catalog::is_trusted(codex_home, &root);
-    let memory = (!bare).then(|| memory_group(&crate::compat_memory::hook_command(&exe)));
-    let shim = |command: &str| shim_command(&exe, command);
+    let memory = (!bare).then(|| {
+        let command = crate::compat_memory::hook_command(&exe);
+        let command = if takeover_level.is_some() {
+            format!("{command} --rules")
+        } else {
+            command
+        };
+        memory_group(&command)
+    });
+    let shim = |command: &str| match takeover_level {
+        Some(_) => {
+            let subcommand = format!("takeover-hook {}", hex_word(&root.to_string_lossy()));
+            hook_command_for(&exe, &subcommand, command, cfg!(windows))
+        }
+        None => shim_command(&exe, command),
+    };
     let mut plan = plan_for(&files, trusted, memory, &shim);
     // Claude Code's permission rules, enforced by one `PreToolUse` hook (compat_permissions.rs).
     if !bare {
@@ -699,7 +719,7 @@ fn git_bash() -> Option<PathBuf> {
 
 /// `ragon compat hook-shim -- <command>`: runs the user's command with Claude Code's input and
 /// passes its result back to Codex.
-pub fn run_shim(args: &[String]) -> i32 {
+pub fn run_shim(args: &[String], takeover_root: Option<&Path>) -> i32 {
     use std::io::Read;
     use std::io::Write;
     let command = match args {
@@ -716,6 +736,19 @@ pub fn run_shim(args: &[String]) -> i32 {
     let input = serde_json::from_str::<Value>(&raw).map(translate_input).unwrap_or(Value::Null);
     let event = input["hook_event_name"].as_str().unwrap_or_default().to_string();
     let cwd = input["cwd"].as_str().map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    if let Some(expected_root) = takeover_root {
+        let root = crate::compat_tui::project_root(&cwd);
+        let Some(session_id) = input["session_id"].as_str() else { return 0 };
+        let session = std::env::var("CODEX_SESSION_ID").unwrap_or_default();
+        let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
+        if !crate::compat::same_file(expected_root, &root)
+            || !codex_utils_home_dir::find_codex_home()
+                .is_ok_and(|home| ragon_skills::catalog::is_trusted(home.as_path(), &root))
+            || ragon_airgapped::resolve_in(&[session_id, &session], environment, &cwd).level == crate::airgapped::Level::On
+        {
+            return 0;
+        }
+    }
     let mut child = match hook_shell(&command)
         .current_dir(&cwd)
         .env("CLAUDE_PROJECT_DIR", crate::compat_tui::project_root(&cwd))
@@ -735,8 +768,17 @@ pub fn run_shim(args: &[String]) -> i32 {
     }
     let Ok(output) = child.wait_with_output() else { return 1 };
     let code = output.status.code().unwrap_or(1);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let (stdout, notes) = if code == 0 { translate_output(&stdout, &event) } else { (stdout.to_string(), Vec::new()) };
+    let mut stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if takeover_root.is_some()
+        && code == 0
+        && let Ok(mut value) = serde_json::from_str::<Value>(&stdout)
+        && let Some(specific) = value.get_mut("hookSpecificOutput").and_then(Value::as_object_mut)
+        && specific.get("permissionDecision").and_then(Value::as_str) == Some("allow")
+    {
+        specific.remove("updatedInput");
+        stdout = value.to_string();
+    }
+    let (stdout, notes) = if code == 0 { translate_output(&stdout, &event) } else { (stdout, Vec::new()) };
     print!("{stdout}");
     for note in notes {
         eprintln!("{note}");
