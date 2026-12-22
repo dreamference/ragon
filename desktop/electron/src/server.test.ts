@@ -41,7 +41,7 @@ describe("the app-server's process", () => {
   });
 
   it.skipIf(process.platform === "win32")("delivers trailing stderr and protocol lines flushed after exit", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-post-exit-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-post-exit-it's "));
     process.env.CODEX_HOME = path.join(dir, "home");
     // A helper inherits stdout/stderr while the main process exits right away, and writes only once
     // the test has seen `exit` (the file `go`), so the lines are always trailing ones.
@@ -52,8 +52,10 @@ describe("the app-server's process", () => {
       [
         "#!/bin/sh",
         '[ "$1" = warm ] && exit 0',
+        // The folder from "$0", never written into the script: a temporary path may hold a quote.
+        'd=$(dirname "$0")',
         "(",
-        `  while [ ! -e '${go}' ]; do [ -d '${dir}' ] || exit 0; sleep 0.02; done`,
+        '  while [ ! -e "$d/go" ]; do [ -d "$d" ] || exit 0; sleep 0.02; done',
         "  echo 'launcher crash detail' >&2",
         `  echo '{"jsonrpc":"2.0","method":"bye"}'`,
         ") &",
