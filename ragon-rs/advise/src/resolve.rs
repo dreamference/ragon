@@ -23,6 +23,7 @@ pub enum Source {
     Config,
     Remembered,
     Paired,
+    Setup,
 }
 
 impl Source {
@@ -31,6 +32,7 @@ impl Source {
             Source::Config => "advisor.node in the config",
             Source::Remembered => "remembered from the last session",
             Source::Paired => "a paired node that advertises advisor=1",
+            Source::Setup => "set up by ragon-admin advisor setup",
         }
     }
 }
