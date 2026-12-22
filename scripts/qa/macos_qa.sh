@@ -225,6 +225,11 @@ elif [[ "$(stat -f%Su /dev/console 2>/dev/null)" != "$(id -un)" ]]; then
     # At the login window, or with another account at the console, there is no window-server session
     # for this user: even a bare Electron app never reaches `ready`, so the app says nothing about itself.
     result "desktop app: first window (hidden audit session)" skip "this user is not logged in at the Mac's console: without that session Electron never reaches ready" "$(since "$t")"
+elif status="$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://${LAN:-127.0.0.1}:$MODEL_PORT/v1/models")"
+    [[ "$status" != "200" ]]; then
+    # `ragon app-server` answers the app only once its model server does, so the session could not
+    # pass; a server that is down rather than closed for a benchmark already fails check 4.
+    result "desktop app: first window (hidden audit session)" skip "the model server does not answer /v1/models (HTTP $status), and the window's handshake waits for it" "$(since "$t")"
 else
     scratch="$WORK/app-state"
     # The home must exist: `ragon app-server` ends at once on a CODEX_HOME that does not.

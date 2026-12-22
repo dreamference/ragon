@@ -829,10 +829,22 @@ jobs:
           $env:CODEX_HOME = Join-Path $scratch ".ragon"
           $env:RAGON_APP_AUDIT = "8"
           $env:ELECTRON_ENABLE_LOGGING = "1"
-          $started = Start-Process -FilePath $app -PassThru
-          $null = $started.Handle  # kept, so ExitCode is there after the app has gone
-          if (-not $started.WaitForExit(90000)) { Stop-Process -Id $started.Id -Force; throw "the app did not quit by itself" }
-          if ($started.ExitCode -ne 0) { throw "the app exited with $($started.ExitCode)" }
+          # `ragon app-server` answers the app only once its model server does: a stand-in one.
+          $portFile = Join-Path $env:RUNNER_TEMP "audit-model-port"
+          Remove-Item $portFile -ErrorAction SilentlyContinue
+          $model = Start-Process -FilePath python -ArgumentList "scripts\audit_model_server.py", "`"$portFile`"" -PassThru -NoNewWindow
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            while (-not (Test-Path $portFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:$(Get-Content $portFile -ErrorAction Stop)"
+            $started = Start-Process -FilePath $app -PassThru
+            $null = $started.Handle  # kept, so ExitCode is there after the app has gone
+            if (-not $started.WaitForExit(90000)) { Stop-Process -Id $started.Id -Force; throw "the app did not quit by itself" }
+            if ($started.ExitCode -ne 0) { throw "the app exited with $($started.ExitCode)" }
+          } finally {
+            Stop-Process -Id $model.Id -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:DREAMFERENCE_VLLM_HOST -ErrorAction SilentlyContinue
+          }
           $data = Join-Path $env:LOCALAPPDATA "dev.dreamference.ragon"
           if (-not (Test-Path $data)) { throw "the app wrote no data folder at $data" }
           if (Test-Path (Join-Path $scratch ".local\share\dev.dreamference.ragon")) { throw "the app wrote its data under .local\share" }

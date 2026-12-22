@@ -10,7 +10,10 @@ describe("the audit session's verdict", () => {
   });
   it("fails each of the ways a packaged app was seen to fail while its exit status stayed 0", () => {
     expect(auditVerdict({ ...GOOD, serverStarted: false })).toEqual({ code: 1, problems: ["the bundled ragon app-server did not start"] });
-    expect(auditVerdict({ ...GOOD, handshakeDone: false }).problems.join()).toMatch(/did not mount/);
+    const unanswered = auditVerdict({ ...GOOD, handshakeDone: false }).problems.join();
+    expect(unanswered).toMatch(/never completed the app-server handshake.*model server/);
+    // A page that mounted and still waits for the server is not a page that did not mount.
+    expect(unanswered).not.toMatch(/did not mount/);
     expect(auditVerdict({ ...GOOD, pageProblems: ["the renderer is gone: crashed"], handshakeDone: false })).toEqual({ code: 1, problems: ["the renderer is gone: crashed"] });
     expect(auditVerdict({ ...GOOD, serverExit: 101 }).problems.join()).toMatch(/status 101/);
   });
