@@ -18,7 +18,7 @@ import path from "node:path";
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
-import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
+import { BusyTracker, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
@@ -46,6 +46,8 @@ export type ServerObserver = (message: unknown, kind: "serverRequest" | "notific
 export class AppServer {
   private child: ChildProcess | null = null;
   private generation = 0;
+  private approvalReviewAdvertised = false;
+  private approvalReviewHandshake: Promise<void> | null = null;
   private readonly pending = new Set<string>();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
@@ -75,10 +77,11 @@ export class AppServer {
   /** Starts `ragon app-server` if it is not running. */
   start(): Started {
     const home = codexHome();
-    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home) };
+    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), approve_for_me: this.approvalReviewAvailable(home) };
     const ragon = findRagon(this.resourcesPath, process.env, process.platform, { bundledOnly: this.options.bundledOnly });
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
+    env.RAGON_DESKTOP_APPROVAL_REVIEW = approvalReviewConfig(home) ? "1" : "0";
     if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
     const remoteSessions = remoteSessionsEnabled(home);
     delete env.RAGON_DESKTOP_REMOTE;
@@ -87,17 +90,28 @@ export class AppServer {
     } else {
       env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED = "1";
     }
+    this.approvalReviewAdvertised = false;
+    let acknowledgeReview: (() => void) | undefined;
+    this.approvalReviewHandshake = env.RAGON_DESKTOP_APPROVAL_REVIEW === "1"
+      ? new Promise<void>((resolve) => { acknowledgeReview = resolve; })
+      : null;
     const generation = ++this.generation;
+    const flags = ["-c", "features.code_mode_host=true"];
+    if (env.RAGON_DESKTOP_APPROVAL_REVIEW === "1") flags.push("-c", "features.guardian_approval=false");
     const child = new ChildProcess(
-      { file: ragon, args: ["-c", "features.code_mode_host=true", "app-server"], env },
+      { file: ragon, args: [...flags, "app-server"], env },
       {
         line: (line) => {
           if (this.generation === generation) this.incoming(line);
         },
         stderr: (line) => {
-          if (this.generation === generation) {
-            this.events.deliver({ channel: "work://stderr", payload: line });
+          if (this.generation !== generation) return;
+          if (!this.approvalReviewAdvertised && acknowledgeReview && line === "ragon-desktop-approval-review-v1") {
+            this.approvalReviewAdvertised = true;
+            acknowledgeReview();
+            return;
           }
+          this.events.deliver({ channel: "work://stderr", payload: line });
         },
         exit: (code) => this.exited(code),
       },
@@ -116,6 +130,27 @@ export class AppServer {
     child.start();
     this.marker = home && child.pid ? busyMarker(home, child.pid) : null;
     return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: true, ask_root: this.askRootFor(home) };
+  }
+
+  private approvalReviewAvailable(home: string | null): boolean {
+    return this.approvalReviewAdvertised && this.launch?.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1"
+      && approvalReviewConfig(home, true);
+  }
+
+  /** Wait briefly for the child process's capability line after initialization. */
+  async approvalReviewStatus(): Promise<boolean> {
+    if (this.approvalReviewHandshake && !this.approvalReviewAdvertised) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          this.approvalReviewHandshake,
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, 750); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return this.approvalReviewAvailable(codexHome());
   }
 
   /** Where Ask threads' folders are, as the server will name their `cwd` (canonical), so the page can tell Ask threads from Work's projects. */
@@ -243,6 +278,8 @@ export class AppServer {
   private exited(code: number | null): void {
     this.lastExit = code ?? -1;
     this.child = null;
+    this.approvalReviewAdvertised = false;
+    this.approvalReviewHandshake = null;
     this.initialized = false;
     this.pending.clear();
     this.openers.clear();
@@ -296,10 +333,26 @@ export class AppServer {
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");
     const method = typeof vetted.method === "string" ? vetted.method : null;
-    const params = vetted.params as { cwd?: unknown; threadId?: unknown } | undefined;
+    const params = vetted.params as Record<string, unknown> | null | undefined;
     if (this.handoffThread && params?.threadId === this.handoffThread &&
         (method === "turn/start" || method === "turn/steer" || method?.startsWith("thread/queue/"))) {
       throw new Error("Wait for this chat handoff to finish.");
+    }
+    if (method === "turn/start" || (method && POLICY.threadOpeners.has(method))) {
+      if (params?.approvalsReviewer === "auto_review" || params?.approvalsReviewer === "guardian_subagent") {
+        delete params.approvalsReviewer;
+      }
+      if (params?.permissions === ":approve-for-me") {
+        if (!this.approvalReviewAvailable(home)) throw new Error("Approve for me needs a local reviewer and the feature switch.");
+        if ("sandbox" in params || "sandboxPolicy" in params) {
+          throw new Error("Approve for me uses the workspace permission profile.");
+        }
+        params.permissions = ":workspace";
+        params.approvalsReviewer = "auto_review";
+        params.approvalPolicy = "on-request";
+      } else if (params && this.launch?.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1" && (method === "turn/start" || method === "thread/fork")) {
+        params.approvalsReviewer = "user";
+      }
     }
     const cwd = params?.cwd;
     if (method && POLICY.threadOpeners.has(method) && "id" in vetted && typeof cwd === "string" && isFolder(root, cwd)) {
