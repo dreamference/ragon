@@ -1172,12 +1172,14 @@ jobs:
           python scripts/release_check_suites.py --only keycloak keycloak-browser
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
       # remote-sessions conformance (T1-T12) and remote control (T15, attach-check, bare --remote,
-      # relay-forward, --watch and the two-host box-proof legs on loopback; audit row 137). Any skip
+      # relay-forward, --watch and the two-host box-proof legs on loopback; audit row 137), and a turn on
+      # a paired host with remote sessions on, then off (tracker #868). Any skip
       # in these suites is a failure here.
       - name: Test remote control against the built ragon
         env:
           RAGON_REQUIRE_CONFORM: "1"
           RAGON_REQUIRE_RELAY_FORWARD: "1"
+          RAGON_REQUIRE_PAIRED_SESSION: "1"
           RAGON_CONFORM_HERMETIC_PRIMARY: "1"
         run: |
           sudo apt-get install -y --no-install-recommends openssl strace
