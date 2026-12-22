@@ -535,6 +535,10 @@ fn save_binding(dir: &Path, status: &Value, consented: u64, check: RootCheck<'_>
     let Some(baseurl) = text("baseurl").and_then(|url| check(&url)) else {
         return SetupResult::Failed("WeChat named an API address outside Tencent's; nothing was saved.".to_string());
     };
+    let _lock = match store::private_dir(dir).and_then(|_| store::messenger_lock(dir)) {
+        Ok(lock) => lock,
+        Err(err) => return SetupResult::Failed(format!("Could not lock the binding settings: {err}")),
+    };
     let config = WechatConfig { bot_token, ilink_bot_id, baseurl, binder: binder.clone(), consented, users: vec![binder.clone()] };
     match config.save(dir) {
         Ok(()) => {

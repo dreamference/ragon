@@ -513,7 +513,7 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = if matches!(kind, "wecom" | crate::kakao::ADAPTER) {
+        let value: Value = if matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER) {
             if response.content_length().is_some_and(|len| len > MAX_REDEEM_REPLY as u64) {
                 return Err(Refused::Unreachable);
             }
@@ -529,7 +529,7 @@ impl Primary {
         if status.is_success() {
             let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             return match (field("username"), field("key")) {
-                (Some(username), Some(key)) if !matches!(kind, "wecom" | crate::kakao::ADAPTER) || (!username.trim().is_empty() && !key.trim().is_empty()) => Ok(Redeemed { username, key }),
+                (Some(username), Some(key)) if !matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER) || (!username.trim().is_empty() && !key.trim().is_empty()) => Ok(Redeemed { username, key }),
                 _ => Err(Refused::Unreachable),
             };
         }
@@ -633,15 +633,15 @@ async fn redeem_and_store(
     identity: &str,
     chat: &str,
 ) -> Result<(Redeemed, String), Refused> {
-    let wecom_setup = if kind == "wecom" {
-        Some(crate::store::WecomConfig::load(dir).ok_or(Refused::Unreachable)?)
-    } else {
-        None
+    let snapshot = match kind {
+        "wecom" => Some(PairingSetup::Wecom(crate::store::WecomConfig::load(dir).ok_or(Refused::Unreachable)?)),
+        "wechat" => Some(PairingSetup::Wechat(crate::store::WechatConfig::load_unchecked(dir).ok_or(Refused::Unreachable)?)),
+        _ => None,
     };
     let redeemed = primary.redeem(code, kind, identity).await?;
-    let _wecom_lock = if let Some(expected) = wecom_setup {
+    let _lock = if let Some(expected) = snapshot {
         let lock = crate::store::messenger_lock(dir).map_err(|_| Refused::Unreachable)?;
-        if crate::store::WecomConfig::load(dir).as_ref() != Some(&expected) {
+        if !expected.is_current(dir) {
             return Err(Refused::Unreachable);
         }
         Some(lock)
@@ -649,6 +649,20 @@ async fn redeem_and_store(
         None
     };
     persist(dir, &primary, kind, identity, chat, redeemed)
+}
+
+enum PairingSetup {
+    Wecom(crate::store::WecomConfig),
+    Wechat(crate::store::WechatConfig),
+}
+
+impl PairingSetup {
+    fn is_current(&self, dir: &Path) -> bool {
+        match self {
+            Self::Wecom(expected) => crate::store::WecomConfig::load(dir).as_ref() == Some(expected),
+            Self::Wechat(expected) => crate::store::WechatConfig::load_unchecked(dir).as_ref() == Some(expected),
+        }
+    }
 }
 
 pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, setup: &crate::kakao::KakaoConfig) -> Result<(Redeemed, String), Refused> {
@@ -666,7 +680,7 @@ pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, 
 }
 
 fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str, redeemed: Redeemed) -> Result<(Redeemed, String), Refused> {
-    let strict = matches!(kind, "wecom" | crate::kakao::ADAPTER);
+    let strict = matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER);
     let mut bindings = if strict {
         Bindings::try_load(dir).map_err(|_| Refused::Unreachable)?
     } else {

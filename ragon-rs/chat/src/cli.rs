@@ -630,7 +630,7 @@ pub async fn run_cli_with_browse_supervised(
             }
         },
         Some("wechat") => match args.get(1).map(String::as_str) {
-            Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
+            Some("setup") => wechat_setup(&dir, &dirs.user_config_for(&environment)).await,
             Some("users") => wechat_users(&dir, dirs.accounts_mode_for(&environment)),
             Some("remove") => match args.get(2) {
                 Some(which) => wechat_remove(&dir, which, dirs.accounts_mode_for(&environment)),
@@ -1163,9 +1163,42 @@ pub fn chat_language(text: &str) -> Option<wechat_ilink::Lang> {
 }
 
 /// The terminal, for `wechat setup`.
-struct TerminalIo;
+struct TerminalIo<W> {
+    out: W,
+    qr: Option<tempfile::NamedTempFile>,
+    qr_enabled: bool,
+}
 
-impl wechat_ilink::SetupIo for TerminalIo {
+impl<W: std::io::Write> TerminalIo<W> {
+    fn new(out: W, qr_enabled: bool) -> Self { Self { out, qr: None, qr_enabled } }
+
+    fn write_qr(&mut self, content: &str) -> std::io::Result<()> {
+        self.qr = None;
+        let matrix = qrcodegen::QrCode::encode_text(content, qrcodegen::QrCodeEcc::Medium)
+            .map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        const SCALE: i32 = 4;
+        const BORDER: i32 = 4;
+        let side = (matrix.size() + 2 * BORDER) * SCALE;
+        let mut pixels = Vec::with_capacity((side * side) as usize);
+        for y in 0..side {
+            for x in 0..side {
+                pixels.push(if matrix.get_module(x / SCALE - BORDER, y / SCALE - BORDER) { 0 } else { 255 });
+            }
+        }
+        let mut file = tempfile::Builder::new().prefix("wechat-qr-").suffix(".png").tempfile()?;
+        let mut encoder = png::Encoder::new(file.as_file_mut(), side as u32, side as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&pixels)?;
+        writer.finish()?;
+        writeln!(self.out, "QR PNG: {}", file.path().display())?;
+        self.qr = Some(file);
+        Ok(())
+    }
+}
+
+impl<W: std::io::Write> wechat_ilink::SetupIo for TerminalIo<W> {
     fn say(&mut self, text: &str) {
         println!("{text}");
     }
@@ -1173,11 +1206,13 @@ impl wechat_ilink::SetupIo for TerminalIo {
         read_line(prompt, secret)
     }
     fn show_qr(&mut self, content: &str) {
-        match ragon_web_server::qr::terminal(content) {
-            Some(code) => println!("{code}"),
-            None => println!("(The code is too long to draw here.)"),
+        if self.qr_enabled && let Err(err) = self.write_qr(content) {
+            eprintln!("Could not create the QR PNG: {err}");
         }
-        println!("If it does not scan, open this address on the phone: {content}");
+        match ragon_web_server::qr::terminal(content) {
+            Some(code) => { let _ = writeln!(self.out, "{code}"); }
+            None => { let _ = writeln!(self.out, "(The code is too long to draw here.)"); }
+        }
     }
 }
 
@@ -1188,7 +1223,7 @@ async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
     }
     let text = std::fs::read_to_string(user_config).unwrap_or_default();
     let lang = chat_language(&text).unwrap_or(wechat_ilink::Lang::En);
-    match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo).await {
+    match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo::new(std::io::stdout(), messenger_groups_enabled(user_config))).await {
         wechat_ilink::SetupResult::Bound(_) => {
             println!("WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat.");
             println!("{}", crate::lines::render(&crate::lines::Line::MediaScope, lang));
@@ -1229,6 +1264,10 @@ fn wechat_users(dir: &Path, accounts: bool) -> i32 {
 }
 
 fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
+    let _lock = match store::messenger_lock(dir) {
+        Ok(lock) => lock,
+        Err(err) => { eprintln!("Cannot lock WeChat settings: {err}"); return 1; }
+    };
     let Some(mut config) = WechatConfig::load(dir) else {
         eprintln!("WeChat is off.");
         return 1;
@@ -1247,8 +1286,7 @@ fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
             eprintln!("{err}");
             return 1;
         }
-        println!("{which} can no longer use the bot.");
-        return 0;
+
     }
     let before = config.users.len();
     config.users.retain(|user| user != which);
@@ -1269,17 +1307,23 @@ fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
 }
 
 fn wechat_off(dir: &Path) -> i32 {
-    // Bindings of a node with accounts go too, so a later setup starts from nothing.
-    let mut bindings = crate::bindings::Bindings::load(dir);
-    let bound = bindings.identities("wechat");
-    if !bound.is_empty() {
-        for identity in bound {
-            bindings.remove("wechat", &identity);
+    let _lock = match store::messenger_lock(dir) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return 0,
+        Err(err) => { eprintln!("Cannot lock WeChat settings: {err}"); return 1; }
+    };
+    let mut failed = false;
+    for path in [WechatConfig::path(dir), store::WechatState::path(dir)] {
+        if let Err(err) = std::fs::remove_file(path) && err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("Could not remove WeChat settings: {err}");
+            failed = true;
         }
-        let _ = bindings.save(dir);
     }
-    let _ = std::fs::remove_file(WechatConfig::path(dir));
-    let _ = std::fs::remove_file(store::WechatState::path(dir));
+    if let Err(err) = crate::bindings::drop_kind(dir, "wechat") {
+        eprintln!("Could not revoke WeChat bindings: {err}");
+        failed = true;
+    }
+    if failed { return 1; }
     println!(
         "WeChat is off: the bot token and the pairings are deleted. Remove the ClawBot in WeChat too (Me → Settings → Plugins → ClawBot): unbinding there is Tencent's.\n\
          A running bridge stops reading WeChat at once; restart it (`ragon chat start`) to drop the adapter entirely."
@@ -2332,6 +2376,30 @@ approval_timeout_s = 81
         assert!(crate::hooks::HooksConfig::load(&node).is_some());
         std::fs::write(MatrixConfig::path(&data), "{}").unwrap();
         assert_eq!(tokio::time::timeout(Duration::from_secs(2), run_cli(&bridge, env)).await.unwrap(), 1);
+    }
+
+    #[test]
+    fn wechat_qr_png_requires_opt_in_and_is_removed_with_the_prompt() {
+        let content = "fixture://pairing-code";
+        let mut off = TerminalIo::new(Vec::new(), false);
+        wechat_ilink::SetupIo::show_qr(&mut off, content);
+        assert!(off.qr.is_none());
+
+        let path = {
+            let mut on = TerminalIo::new(Vec::new(), true);
+            wechat_ilink::SetupIo::show_qr(&mut on, content);
+            let path = on.qr.as_ref().unwrap().path().to_path_buf();
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(!String::from_utf8_lossy(&on.out).contains(content));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+            }
+            path
+        };
+        assert!(!path.exists());
     }
 
     #[tokio::test]
