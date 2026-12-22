@@ -9,13 +9,14 @@
 //! the route: the server never reaches another browser in its place for a conversation that
 //! used this one.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -188,8 +189,9 @@ impl Broker {
         &self,
         link: &mut dyn ExtTransport,
         stop: &(dyn Fn() -> bool + Sync),
+        thread_allowed: &(dyn Fn(&str) -> bool + Sync),
     ) -> io::Result<()> {
-        self.serve_with(link, stop, &peer_is_ragon)
+        self.serve_with_policy(link, stop, &peer_is_ragon, thread_allowed)
     }
 
     /// `serve` with the peer check named. Production passes `peer_is_ragon`; the transport tests
@@ -200,8 +202,43 @@ impl Broker {
         stop: &(dyn Fn() -> bool + Sync),
         peer_ok: &(dyn Fn(&UnixStream) -> bool + Sync),
     ) -> io::Result<()> {
+        self.serve_with_policy(link, stop, peer_ok, &|_| true)
+    }
+
+    fn serve_with_policy(
+        &self,
+        link: &mut dyn ExtTransport,
+        stop: &(dyn Fn() -> bool + Sync),
+        peer_ok: &(dyn Fn(&UnixStream) -> bool + Sync),
+        thread_allowed: &(dyn Fn(&str) -> bool + Sync),
+    ) -> io::Result<()> {
         let link = Mutex::new(link);
-        let alive = || !stop() && link.lock().unwrap_or_else(|p| p.into_inner()).is_open();
+        let threads = Mutex::new(BTreeSet::<String>::new());
+        let revoked = AtomicBool::new(false);
+        let allowed = |thread: &str| {
+            let mut seen = threads.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.len() >= 64 && !seen.contains(thread) {
+                return false;
+            }
+            seen.insert(thread.to_owned());
+            if !thread_allowed(thread) {
+                revoked.store(true, Ordering::SeqCst);
+            }
+            !stop() && !revoked.load(Ordering::SeqCst)
+        };
+        let alive = || {
+            if threads
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|id| !thread_allowed(id))
+            {
+                revoked.store(true, Ordering::SeqCst);
+            }
+            !stop()
+                && !revoked.load(Ordering::SeqCst)
+                && link.lock().unwrap_or_else(|p| p.into_inner()).is_open()
+        };
         std::thread::scope(|scope| {
             while alive() {
                 match self.listener.accept() {
@@ -211,7 +248,7 @@ impl Broker {
                             continue; // dropped: not this user's ragon
                         }
                         scope.spawn(|| {
-                            let _ = Self::client(stream, &link, &alive);
+                            let _ = Self::client(stream, &link, &alive, &allowed);
                         });
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -228,6 +265,7 @@ impl Broker {
         stream: UnixStream,
         link: &Mutex<&mut dyn ExtTransport>,
         alive: &(dyn Fn() -> bool + Sync),
+        allowed: &(dyn Fn(&str) -> bool + Sync),
     ) -> io::Result<()> {
         let idle = Duration::from_millis(200);
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -258,13 +296,17 @@ impl Broker {
             let line = read_line_bounded(&mut reader)?;
             reader.get_ref().set_read_timeout(Some(idle))?;
             let Some(line) = line else { return Ok(()) };
-            let reply = Self::relay(&line, &mut **link.lock().unwrap_or_else(|p| p.into_inner()));
+            let reply = Self::relay(
+                &line,
+                &mut **link.lock().unwrap_or_else(|p| p.into_inner()),
+                allowed,
+            );
             writer.write_all(reply.to_string().as_bytes())?;
             writer.write_all(b"\n")?;
         }
     }
 
-    fn relay(line: &str, link: &mut dyn ExtTransport) -> Value {
+    fn relay(line: &str, link: &mut dyn ExtTransport, allowed: &dyn Fn(&str) -> bool) -> Value {
         let bad = |why: &str| json!({"ok": false, "kind": "bad", "error": why});
         let Ok(request) = serde_json::from_str::<Value>(line) else {
             return bad("not json");
@@ -287,6 +329,9 @@ impl Broker {
             Err(LinkError::BadCommand(why)) => return bad(why),
             Err(_) => return bad("bad command"),
         };
+        if !allowed(thread) {
+            return json!({"ok": false, "kind": "closed", "error": "browser pairing is unavailable"});
+        }
         let result = link.call(thread, &command, Instant::now() + Duration::from_secs(30));
         let events = link.take_events();
         match result {
@@ -464,7 +509,7 @@ mod tests {
             let mut fake = fake;
             let stop = || stop2.load(std::sync::atomic::Ordering::SeqCst);
             if production_auth {
-                broker.serve(&mut fake, &stop).unwrap();
+                broker.serve(&mut fake, &stop, &|_| true).unwrap();
             } else {
                 broker.serve_with(&mut fake, &stop, &|_| true).unwrap();
             }
@@ -481,6 +526,43 @@ mod tests {
         let mut reply = String::new();
         r.read_line(&mut reply).unwrap();
         serde_json::from_str(&reply).unwrap()
+    }
+
+    #[test]
+    fn an_airgapped_conversation_ends_the_pairing_while_idle() {
+        let home = tempfile::tempdir().unwrap();
+        let broker = Broker::bind(home.path()).unwrap();
+        let airgapped = AtomicBool::new(false);
+        let stop = AtomicBool::new(false);
+        let (ended_tx, ended_rx) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut fake = Fake::default();
+                broker
+                    .serve_with_policy(
+                        &mut fake,
+                        &|| stop.load(Ordering::SeqCst),
+                        &|_| true,
+                        &|thread| thread != "thread-1" || !airgapped.load(Ordering::SeqCst),
+                    )
+                    .unwrap();
+                ended_tx.send(()).unwrap();
+            });
+
+            let reply = raw(
+                home.path(),
+                r#"{"thread":"thread-1","cmd":"open_scope","args":{}}"#,
+            );
+            airgapped.store(true, Ordering::SeqCst);
+            let ended = ended_rx.recv_timeout(Duration::from_secs(2));
+            stop.store(true, Ordering::SeqCst);
+            assert_eq!(reply["ok"], true);
+            assert!(
+                ended.is_ok(),
+                "the pairing stayed open after the air gap went on"
+            );
+        });
     }
 
     #[test]

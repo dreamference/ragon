@@ -72,7 +72,14 @@ pub fn run_pair(args: &[String], out: &mut impl Write, err: &mut impl Write) -> 
         let _ = writeln!(err, "ragon browser pair: {why}");
         return 1;
     }
-    pair_with(&home, PAIR_WAIT, out, err, &|| eligibility().is_err())
+    pair_with_policy(
+        &home,
+        PAIR_WAIT,
+        out,
+        err,
+        &|| eligibility().is_err(),
+        &|thread| !real_airgap(Some(thread)),
+    )
 }
 
 /// Whether pairing is allowed at all: the feature switch (user and managed) and `/airgapped on`.
@@ -91,12 +98,24 @@ pub fn may_pair(home: &Path, requirements: &Path, airgapped: bool) -> Result<(),
 }
 
 /// The pairing itself, with the wait and the stop signal injected for tests.
-pub fn pair_with(
+#[cfg(test)]
+fn pair_with(
     home: &Path,
     wait: Duration,
     out: &mut impl Write,
     err: &mut impl Write,
     stop: &(dyn Fn() -> bool + Sync),
+) -> i32 {
+    pair_with_policy(home, wait, out, err, stop, &|_| true)
+}
+
+fn pair_with_policy(
+    home: &Path,
+    wait: Duration,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    stop: &(dyn Fn() -> bool + Sync),
+    thread_allowed: &(dyn Fn(&str) -> bool + Sync),
 ) -> i32 {
     let broker = match Broker::bind(home) {
         Ok(b) => b,
@@ -157,7 +176,7 @@ pub fn pair_with(
         "Paired. The agent can use your Firefox now. Leave this window open."
     );
     let _ = out.flush();
-    let served = broker.serve(&mut link, stop);
+    let served = broker.serve(&mut link, stop, thread_allowed);
     link.shutdown();
     let _ = writeln!(out, "The connection to your Firefox ended.");
     i32::from(served.is_err())
