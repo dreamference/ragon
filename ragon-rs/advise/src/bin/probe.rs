@@ -6,7 +6,8 @@ use std::io::Read;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let env = ragon_advise::Env::from_process();
+    let mut env = ragon_advise::Env::from_process();
+    env.set_up = true; // the gate names the advisor itself; there is no setup on its box
     match (args.first().map(String::as_str), args.get(1)) {
         (Some("ask"), Some(question)) => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
