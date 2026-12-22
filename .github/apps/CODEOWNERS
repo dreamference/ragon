@@ -367,6 +367,7 @@
 
 # Desktop
 /desktop/                                       @dreamference/desktop
+/desktop/ui/src/styles/                         @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop
