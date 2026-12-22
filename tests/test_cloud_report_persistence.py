@@ -65,9 +65,7 @@ def test_the_sender_receives_the_whole_envelope(tmp_path):
     save_and_send_report(
         tmp_path, "task_a", SECRET, REPORT, sender=lambda _s, env: seen.append(env) or 200, now=5.0
     )
-    assert seen == [
-        {"task_id": "task_a", "secret": SECRET, "report": REPORT, "created_at": 5.0}
-    ]
+    assert seen == [{"task_id": "task_a", "secret": SECRET, "report": REPORT, "created_at": 5.0}]
 
 
 def test_flush_drops_malformed_files_and_keeps_a_report_the_primary_could_not_take(tmp_path):
