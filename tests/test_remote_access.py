@@ -3327,3 +3327,206 @@ def test_a_bundle_carries_the_matrix_ca_and_its_fingerprint(monkeypatch):
         MatrixCertificateAuthority.ca_certificate()
     )
     assert len(bundle["matrix_ca_fingerprint"]) == 64
+
+
+def _cli_exit(argv: list[str]) -> int:
+    from dreamference.cli import main as cli_main
+
+    with pytest.raises(SystemExit) as caught:
+        cli_main(argv)
+    code = caught.value.code
+    return 0 if code is None else int(code)
+
+
+def _wire_live_status_seams(monkeypatch, plane_port: int) -> None:
+    import dreamference.remote.remote_access as remote_access_module
+    import dreamference.remote.remote_box as remote_box_module
+    import dreamference.remote.remote_control_plane as control_plane_module
+
+    monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", plane_port)
+    monkeypatch.setattr(remote_box_module, "BOX_PUBLIC_PORT", plane_port)
+    monkeypatch.setattr(remote_access_module, "BOX_PUBLIC_PORT", plane_port)
+    monkeypatch.setattr(
+        RemoteBox,
+        "unit_states",
+        classmethod(lambda cls, d, ssh_to=None: {"haproxy": "active", "relay": "active"}),
+    )
+    original_create = socket.create_connection
+
+    def loopback_box_connection(address, *args, **kwargs):
+        host, port = address
+        if host == BOX and port == plane_port:
+            return original_create(("127.0.0.1", port), *args, **kwargs)
+        return original_create(address, *args, **kwargs)
+
+    monkeypatch.setattr(remote_box_module.socket, "create_connection", loopback_box_connection)
+    real_handshake = RemoteBox._handshake.__func__
+    monkeypatch.setattr(
+        RemoteBox,
+        "_handshake",
+        classmethod(
+            lambda cls, host, port, server_name, ca_file, timeout=10, expected=None: (
+                "closed"
+                if server_name == remote_box_module.OTHER_NAME
+                else real_handshake(
+                    cls, host, port, server_name, ca_file, timeout=timeout, expected=expected
+                )
+            )
+        ),
+    )
+    monkeypatch.setattr(RemoteTunnel, "state", classmethod(lambda cls: "active"))
+    monkeypatch.setattr(RemoteControlPlane, "running", classmethod(lambda cls: True))
+
+
+def _assert_live_peer_reachability_transition(capsys) -> None:
+    """Assert `ragon-admin remote status` and `remote peers` report reachable, then unreachable."""
+    assert _cli_exit(["remote", "status"]) == 0
+    status_up = capsys.readouterr().out
+    assert "Peers:      2 enrolled, 2 connected (ragon-admin remote peers)" in status_up
+
+    assert _cli_exit(["remote", "peers"]) == 0
+    peers_up = capsys.readouterr().out.splitlines()
+    laptop_up = next(line for line in peers_up if line.strip().startswith("laptop "))
+    assert "connected" in laptop_up and "last seen" not in laptop_up
+
+
+def _assert_stopped_peer_reported_unreachable(capsys) -> None:
+    assert _cli_exit(["remote", "status"]) == 0
+    status_down = capsys.readouterr().out
+    assert "Peers:      2 enrolled, 1 connected (ragon-admin remote peers)" in status_down
+
+    assert _cli_exit(["remote", "peers"]) == 0
+    peers_down = capsys.readouterr().out.splitlines()
+    laptop_down = next(line for line in peers_down if line.strip().startswith("laptop "))
+    assert "last seen" in laptop_down and " connected " not in laptop_down
+
+
+def _client_side_peer_reachable(
+    node_overlay_name: str, peer_port: int, mgmt_connected: bool
+) -> bool:
+    """Client-side `netbird status --json` + overlay probe against the stand-in peer."""
+    client_status = {
+        "management": {"connected": mgmt_connected},
+        "peers": {
+            "details": [
+                {
+                    "fqdn": node_overlay_name,
+                    "status": "Connected"
+                    if mgmt_connected and _probe_loopback(peer_port)
+                    else "Idle",
+                }
+            ]
+        },
+    }
+    if not client_status["management"]["connected"]:
+        return False
+    detail = next(
+        (
+            entry
+            for entry in client_status["peers"]["details"]
+            if entry["fqdn"] == node_overlay_name
+        ),
+        None,
+    )
+    return detail is not None and detail["status"] == "Connected"
+
+
+def _probe_loopback(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+@needs_openssl
+def test_remote_status_and_peers_report_joined_stand_in_peer_reachable_then_unreachable(
+    monkeypatch, capsys
+):
+    from test_remote_control_plane import _RunningControlPlane, _StandInPeer
+
+    plane = _RunningControlPlane(BOX)
+    node_peer = _StandInPeer(f"ragon-{NODE_ID}")
+    laptop_peer = _StandInPeer("laptop")
+    overlay_name = f"ragon-{NODE_ID}.netbird.selfhosted"
+    try:
+        RemoteSettings.write(
+            {
+                "dns_name": BOX,
+                "overlay_name": overlay_name,
+                "overlay_domain": "netbird.selfhosted",
+                "node_peer": True,
+            }
+        )
+        RemoteSettings.write_private("admin-token", plane.token + "\n")
+        _wire_live_status_seams(monkeypatch, plane.port)
+
+        node_key = RemoteControlPlane.setup_key(BOX, plane.token, f"ragon-{NODE_ID}")
+        laptop_key = RemoteControlPlane.setup_key(BOX, plane.token, "laptop")
+        assert node_key is not None and laptop_key is not None
+        plane.join_peer(node_key, node_peer)
+        plane.join_peer(laptop_key, laptop_peer)
+
+        _assert_live_peer_reachability_transition(capsys)
+        assert _client_side_peer_reachable(overlay_name, laptop_peer.port, mgmt_connected=True)
+
+        laptop_peer.stop()
+        _assert_stopped_peer_reported_unreachable(capsys)
+        assert not _client_side_peer_reachable(overlay_name, laptop_peer.port, mgmt_connected=True)
+
+        node_peer.stop()
+        assert _cli_exit(["remote", "status"]) == 0
+        assert (
+            "Peers:      2 enrolled, 0 connected (ragon-admin remote peers)"
+            in capsys.readouterr().out
+        )
+    finally:
+        laptop_peer.stop()
+        node_peer.stop()
+        plane.close()
+
+
+@needs_openssl
+def test_reachability_assertion_fails_when_status_reads_stored_record_instead_of_probing(
+    monkeypatch, capsys
+):
+    from test_remote_control_plane import _RunningControlPlane, _StandInPeer
+
+    plane = _RunningControlPlane(BOX)
+    node_peer = _StandInPeer(f"ragon-{NODE_ID}")
+    laptop_peer = _StandInPeer("laptop")
+    try:
+        _wire_live_status_seams(monkeypatch, plane.port)
+        node_key = RemoteControlPlane.setup_key(BOX, plane.token, f"ragon-{NODE_ID}")
+        laptop_key = RemoteControlPlane.setup_key(BOX, plane.token, "laptop")
+        assert node_key is not None and laptop_key is not None
+        plane.join_peer(node_key, node_peer)
+        plane.join_peer(laptop_key, laptop_peer)
+
+        stored_snapshot = RemoteControlPlane.peers(BOX, plane.token)
+        assert stored_snapshot is not None
+        RemoteSettings.write(
+            {
+                "dns_name": BOX,
+                "overlay_name": f"ragon-{NODE_ID}.netbird.selfhosted",
+                "overlay_domain": "netbird.selfhosted",
+                "node_peer": True,
+                "peers": stored_snapshot,
+            }
+        )
+        RemoteSettings.write_private("admin-token", plane.token + "\n")
+
+        _assert_live_peer_reachability_transition(capsys)
+
+        laptop_peer.stop()
+        monkeypatch.setattr(
+            RemoteControlPlane,
+            "peers",
+            classmethod(lambda cls, dns_name, token: (RemoteSettings.read() or {}).get("peers")),
+        )
+        with pytest.raises(AssertionError, match="2 enrolled, 1 connected"):
+            _assert_stopped_peer_reported_unreachable(capsys)
+    finally:
+        laptop_peer.stop()
+        node_peer.stop()
+        plane.close()
