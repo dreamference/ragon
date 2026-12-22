@@ -325,7 +325,8 @@ pub fn secret_shaped(text: &str) -> bool {
     let handed = HANDED.get_or_init(|| {
         regex::Regex::new(r#"(?i)\b(password|passphrase|passwd|pin|token|secret|api[ _-]?key|private[ _-]?key|code)\b\s*(is|=|:)\s*["'`]?(\S{4,})"#).expect("pattern")
     });
-    let handed_over = handed.captures_iter(text).any(|captures| secret_value(&captures[3]));
+    let label_text = super::ask_actions::credential_label_text(text);
+    let handed_over = handed.captures_iter(&label_text).any(|captures| secret_value(&captures[3]));
     (!text.contains(ragon_log::SECRET) && redactor.redact(text, false).contains(ragon_log::SECRET)) || handed_over
 }
 
@@ -2886,6 +2887,10 @@ mod tests {
     fn ask_distinguishes_hex_error_codes_from_credentials() {
         let reference = reference();
         for words in [
+            "What does error code: 0x80070005 mean?",
+            "Windows Update says error code: 0x80070005. What does it mean?",
+            "Error code: (0x80070005)",
+            "The error code is 0x80070005. What should I do?",
             "What does error code 0x80070005 mean?",
             "What does error code `0X80004005` mean?",
         ] {
@@ -2897,6 +2902,9 @@ mod tests {
             "What does error code 0x80070005 mean? canary-3f9a0c1d2b4e5f60",
             "What does error code 0x80070005extended mean?",
             "The code is 493817.",
+            "code: 482913",
+            "The error code is 0x80070005. Use this pasted token to set it up.",
+            "Error code: (0x80070005) canary-3f9a0c1d2b4e5f60",
         ] {
             let refused = screen(reference, &question("dashboard", words)).expect("credential refused");
             assert_eq!(refused.body["error"]["code"], "credential_refused", "{words}");

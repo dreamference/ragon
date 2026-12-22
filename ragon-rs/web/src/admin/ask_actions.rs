@@ -24,6 +24,7 @@
 //! and at most six reviews and six box submissions per rolling minute. Tickets live in memory only,
 //! for five minutes, and go at the idle lock.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -215,7 +216,7 @@ static PASTED_NOUN: LazyLock<Regex> = LazyLock::new(|| {
 // A Windows diagnostic explicitly labelled as an error code. Match the complete value so a
 // longer word with the same prefix still goes through the credential check.
 static HEX_ERROR_CODE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\berror[ \t]+code[ \t]+[`"'(\[]?0x[0-9a-f]{8}[`"'.!,;?)\]]*(?:\s|$)"#)
+    Regex::new(r#"(?i)\berror[ \t]+code(?:[ \t]*:[ \t]*|[ \t]+is[ \t]+|[ \t]+)[`"'(\[]?0x[0-9a-f]{8}[`"'.!,;?)\]]*(?:\s|$)"#)
         .expect("the hex error code pattern")
 });
 
@@ -242,10 +243,14 @@ pub fn pasted_credential(words: &str) -> bool {
     if !PASTED_NOUN.is_match(words) {
         return false;
     }
-    let without_error_codes = HEX_ERROR_CODE.replace_all(words, " ");
-    // With another credential cue in the question, check every value as usual.
-    let values = if PASTED_NOUN.is_match(&without_error_codes) { words } else { without_error_codes.as_ref() };
-    values.split_whitespace().any(pasted_value)
+    credential_label_text(words).split_whitespace().any(pasted_value)
+}
+
+/// Ignore complete diagnostic labels when scanning for credentials by name. With another credential
+/// cue in the text, check every value as usual.
+pub(super) fn credential_label_text(text: &str) -> Cow<'_, str> {
+    let without_error_codes = HEX_ERROR_CODE.replace_all(text, " ");
+    if PASTED_NOUN.is_match(&without_error_codes) { Cow::Borrowed(text) } else { without_error_codes }
 }
 
 /// Whether `text` carries something that looks like a password, token, key or one-time code.
@@ -1322,6 +1327,9 @@ mod tests {
         for good in [
             "Why is the second node red?",
             "What does error code 0x80070005 mean?",
+            "What does error code: 0x80070005 mean?",
+            "Error code: (0x80070005)",
+            "The error code is 0x80070005. What should I do?",
             "Make a regular invite good for a day.",
             "Put the invite code in your reply.",
             "Where should I type my backup passphrase?",
