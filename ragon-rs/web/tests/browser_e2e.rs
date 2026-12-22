@@ -91,6 +91,47 @@ fn start_accounts(dir: &Path, store: &Path, port: u16) -> Accounts {
     panic!("the accounts service never listened on {port}");
 }
 
+/// Script only the upstream Forgejo exchange. The browser, Ragon sign-in, gate and forge proxy
+/// all run normally. The consent document is on another site so Chromium applies SameSite.
+async fn start_forge_fixture(web_port: u16) -> String {
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::{Html, IntoResponse};
+    use axum::routing::get;
+
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let consent = format!("http://localhost:{port}/consent");
+    let callback = format!("http://127.0.0.1:{web_port}/forge/user/oauth2/ragon/callback?state=fixture&amp;code=sample");
+    let router = axum::Router::new()
+        .route("/user/oauth2/ragon", get(move || async move {
+            (StatusCode::FOUND, [
+                (header::LOCATION, consent.as_str()),
+                (header::SET_COOKIE, "session=pending; Path=/forge/; SameSite=Lax; HttpOnly"),
+            ]).into_response()
+        }))
+        .route("/consent", get(move || async move { Html(format!("<a href="{callback}">Allow</a>")) }))
+        .route("/user/oauth2/ragon/callback", get(|headers: HeaderMap, uri: axum::http::Uri| async move {
+            if headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) != Some("session=pending")
+                || uri.query() != Some("state=fixture&code=sample")
+            {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            (StatusCode::SEE_OTHER, [
+                (header::LOCATION, "/forge/"),
+                (header::SET_COOKIE, "session=member; Path=/forge/; SameSite=Lax; HttpOnly"),
+            ]).into_response()
+        }))
+        .route("/", get(|headers: HeaderMap| async move {
+            if headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) == Some("session=member") {
+                (StatusCode::OK, "Fixture member dashboard")
+            } else {
+                (StatusCode::UNAUTHORIZED, "No Forge session")
+            }
+        }));
+    tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+    format!("http://127.0.0.1:{port}")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
 async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_accounts_service() {
@@ -116,6 +157,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
     let config = Config {
         accounts_addr: format!("127.0.0.1:{accounts_port}"),
         accounts_url: Some(format!("http://127.0.0.1:{accounts_port}")),
+        forge_url: Some(start_forge_fixture(web_port).await),
         ..Config::for_test(&dir, dir.join("home").join(".ragon"), web_port)
     };
     let served = Server::new(config).unwrap();
@@ -200,7 +242,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
     assert!(finished, "the driver did not reach its end");
     let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
     assert!(failed.is_empty(), "failed: {failed:#?}");
-    for row in ["54 ", "55 ", "56 ", "57 ", "58 ", "59 "] {
+    for row in ["7 ", "54 ", "55 ", "56 ", "57 ", "58 ", "59 "] {
         assert!(checks.iter().any(|(name, ok, _)| *ok && name.starts_with(row)), "no passing check for audit row {row}");
     }
 }

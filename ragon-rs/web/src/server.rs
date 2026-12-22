@@ -876,6 +876,24 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
     if refused {
+        // The authorization page is HTTPS and the registered Forge callback can be HTTP.
+        // Establish a document at the callback origin before trying its Strict browser cookie.
+        // This response never reaches Forgejo. The second request goes through the same guard.
+        if path == crate::forge::OAUTH_CALLBACK && request.method() == Method::GET
+            && header_str(headers, header::ACCEPT).is_some_and(|accept| accept.contains("text/html"))
+        {
+            const RESUME: &str = concat!(
+                "<!doctype html><meta charset=utf-8><title>Forge sign-in</title>",
+                "<p>Sign in to Ragon in this browser before returning to Forge.</p>",
+                "<script>if (!location.hash) { const form = document.createElement('form'); form.action = location.pathname + '#forge-return'; for (const [name, value] of new URLSearchParams(location.search)) { const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input); } document.body.append(form); HTMLFormElement.prototype.submit.call(form); }</script>",
+            );
+            let mut response = html(StatusCode::UNAUTHORIZED, RESUME);
+            // The body is fixed and contains no part of the callback parameters.
+            response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+                "default-src 'none'; script-src 'sha256-MQRDk0rlaZNSxpF9xhzzMGzBzQcpv+pRmslhVjVzY64='; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            ));
+            return secured(response);
+        }
         // A browser paired before sign-in replaced pairing carries a device cookie that opens
         // nothing now: the sign-in page says why, once, and the cookie is cleared.
         let paired_before = auth::cookie(header_str(headers, header::COOKIE), auth::DEVICE_COOKIE).is_some()
@@ -1243,13 +1261,16 @@ async fn forge_status(State(server): State<Arc<Server>>, headers: HeaderMap) -> 
     json_response(StatusCode::OK, json!({ "available": available, "control": control, "path": "/forge/" }))
 }
 
-/// `/forge/`: the node's forge, signed in for this machine's session and `control` devices.
+/// `/forge/`: account browsers use their own Forgejo session. Local control uses the owner session.
 async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
     let git = crate::forge::is_git(request.uri().path());
     if !git && !crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(request.headers()), request.headers()) {
         return crate::forge::watch_only();
     }
-    server.forge.handle(server.forge_url().as_deref(), server.forge_password_file().as_deref(), request).await
+    let browser_device = request.extensions().get::<BrowserDevice>().map(|device| device.0.clone());
+    server.forge.handle(
+        server.forge_url().as_deref(), server.forge_password_file().as_deref(), browser_device.as_deref(), request,
+    ).await
 }
 
 async fn not_found(headers: HeaderMap) -> Response {

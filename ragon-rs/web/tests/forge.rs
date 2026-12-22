@@ -74,6 +74,28 @@ async fn stand_in(State(seen): State<Shared>, request: axum::extract::Request) -
         let answer = format!("git {} bytes={} auth={}", parts.method, body.len(), authorization.unwrap_or_default());
         return (StatusCode::OK, answer).into_response();
     }
+    if path == "/user/oauth2/ragon" {
+        return (
+            StatusCode::FOUND,
+            [
+                (header::LOCATION, "https://accounts.example/oauth/authorize?state=fixture"),
+                (header::SET_COOKIE, "session=oauth-pending; Domain=forge.example; Path=/forge; HttpOnly; SameSite=Lax"),
+                (header::SET_COOKIE, "_csrf=forge-csrf; Path=/forge; Secure"),
+            ],
+        ).into_response();
+    }
+    if path == "/user/oauth2/ragon/callback" {
+        if parts.uri.query() == Some("state=fixture&code=sample") && cookie.as_deref() == Some("session=oauth-pending") {
+            return (
+                StatusCode::SEE_OTHER,
+                [(header::LOCATION, "/forge/"), (header::SET_COOKIE, "session=oauth-member; Path=/forge; HttpOnly; SameSite=Lax")],
+            ).into_response();
+        }
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if path == "/" && cookie.as_deref() == Some("session=oauth-member") {
+        return (StatusCode::OK, "member dashboard").into_response();
+    }
     if path == "/user/login" && parts.method == "GET" {
         return (StatusCode::OK, [(header::SET_COOKIE, "lang=en-US; Path=/forge")], "<form><input name=\"user_name\"></form>").into_response();
     }
@@ -174,6 +196,64 @@ fn owner(server: &Arc<Server>) -> (String, String) {
 
 fn get(uri: &str, cookie: &str) -> Request<Body> {
     Request::builder().uri(uri).header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn oauth_uses_the_verified_browsers_own_forge_session() {
+    // The test drives the real guard and proxy. The loopback collaborators answer only for the
+    // synthetic browser devices and the Forgejo start, callback and dashboard requests.
+    let accounts = Router::new().route("/oauth/browser/session", axum::routing::post(|headers: HeaderMap| async move {
+        if ["Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+            .iter().any(|token| headers.get(header::AUTHORIZATION).is_some_and(|value| value == *token))
+        {
+            axum::Json(serde_json::json!({"user_id": "7"})).into_response()
+        } else {
+            StatusCode::UNAUTHORIZED.into_response()
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let accounts_addr = socket.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(socket, accounts).await.unwrap() });
+
+    let (forge_url, seen) = start_stand_in().await;
+    let temp = scratch("oauth");
+    let server = Server::new(Config { accounts_addr, ..config(&temp.dir, &forge_url, Vec::new()) }).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"member"}"#).unwrap();
+    write_password(&temp.dir);
+    let account = "ragon_browser_device=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let other = "ragon_browser_device=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let (status, headers, _) = call(&server, get("/forge/user/oauth2/ragon", account)).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(headers[header::LOCATION], "https://accounts.example/oauth/authorize?state=fixture");
+    let cookies: Vec<_> = headers.get_all(header::SET_COOKIE).iter().map(|value| value.to_str().unwrap()).collect();
+    assert_eq!(cookies.len(), 2);
+    let pending = cookies[0].split(';').next().unwrap();
+    assert!(pending.starts_with("ragon_forge_") && pending.ends_with("_session=oauth-pending"));
+    assert!(cookies[0].ends_with("; Path=/forge/; HttpOnly; SameSite=Lax"));
+    assert!(cookies[1].ends_with("; Path=/forge/; Secure"));
+    assert_eq!(seen.lock().unwrap().requests[0].2, None, "the Ragon browser cookie stays at the proxy");
+
+    let callback = "/forge/user/oauth2/ragon/callback?state=fixture&code=sample";
+    let anonymous = Request::builder().uri(callback).header(header::HOST, HOST)
+        .header(header::ACCEPT, "text/html").header(header::COOKIE, pending).body(Body::empty()).unwrap();
+    let (status, _, html) = call(&server, anonymous).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(html.contains("#forge-return"));
+    assert_eq!(seen.lock().unwrap().requests.len(), 1, "the callback must pass the web guard");
+
+    let (status, headers, _) = call(&server, get(callback, &format!("{account}; {pending}; session=unscoped"))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/forge/");
+    let member = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    assert!(member.ends_with("_session=oauth-member"));
+    for _ in 0..2 {
+        let (status, _, html) = call(&server, get("/forge/", &format!("{account}; {member}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(html, "member dashboard");
+    }
+    let (status, _, _) = call(&server, get("/forge/", &format!("{other}; {member}"))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "a different Ragon session cannot reuse the Forge session");
+    assert_eq!(seen.lock().unwrap().sign_ins, 0, "account browsers never sign in as the shared owner");
 }
 
 #[tokio::test]
