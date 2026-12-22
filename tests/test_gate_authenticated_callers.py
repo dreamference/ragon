@@ -8,6 +8,7 @@ import io
 import json
 import ssl
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
 from unittest.mock import Mock
@@ -117,6 +118,43 @@ def test_without_a_key_the_gate_refuses_so_the_stand_in_is_a_real_check(gate, mo
     compare = NightShiftChooser.server_judge(base, "fix it", seed=1, timeout=10, log=log)
     assert compare(ChooserCandidate("a1", "x", []), ChooserCandidate("a2", "GOOD", [])) is None
     assert _Gate.refused >= 1
+
+
+@pytest.mark.parametrize(
+    ("base", "api_key", "signed"),
+    [
+        ("http://model.invalid", KEY, False),
+        ("http://localhost.model.invalid", KEY, False),
+        ("https://model.invalid", KEY, True),
+        ("http://localhost", KEY, True),
+        ("http://127.0.0.1", KEY, True),
+        ("http://[::1]", KEY, True),
+        ("https://model.invalid", "", False),
+    ],
+)
+def test_the_vision_ranker_only_attaches_the_key_to_https_or_direct_loopback(
+    base, api_key, signed, monkeypatch
+):
+    reply = b'{"choices":[{"message":{"content":"[1]"}}]}'
+    direct_open = Mock(return_value=io.BytesIO(reply))
+    standard_open = Mock(return_value=io.BytesIO(reply))
+    build_opener = Mock(return_value=Mock(open=direct_open))
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)
+    monkeypatch.setattr(urllib.request, "urlopen", standard_open)
+
+    assert VisionRanker(base + "/v1", "m", api_key=api_key).rank("cat", [b"a", b"b"]) == [1]
+
+    if signed:
+        direct_open.assert_called_once()
+        standard_open.assert_not_called()
+        assert build_opener.call_args.args[0].proxies == {}
+        request = direct_open.call_args.args[0]
+        assert request.get_header("Authorization") == f"Bearer {KEY}"
+        assert "Authorization" not in request.headers  # urllib copies these on redirects
+    else:
+        standard_open.assert_called_once()
+        direct_open.assert_not_called()
+        assert standard_open.call_args.args[0].get_header("Authorization") is None
 
 
 def test_the_vision_ranker_sends_the_key_and_filters_by_the_answer(gate):
