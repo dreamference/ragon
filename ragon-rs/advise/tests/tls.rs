@@ -30,7 +30,7 @@ struct Node {
 }
 
 /// A TLS node on 127.0.0.1 with a certificate signed by `signer`; records each request it reads.
-fn node(signer: &Ca) -> Node {
+fn node(signer: &Ca, minimum_reply_bytes: usize) -> Node {
     let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
     params.subject_alt_names.push(SanType::IpAddress("127.0.0.1".parse().unwrap()));
     let key = KeyPair::generate().unwrap();
@@ -72,11 +72,12 @@ fn node(signer: &Ca) -> Node {
                 }
                 let text = String::from_utf8_lossy(&raw).to_string();
                 log.lock().unwrap().push(text.clone());
-                let body = if text.starts_with("GET /v1/models") {
+                let mut body = if text.starts_with("GET /v1/models") {
                     r#"{"data":[{"id":"advisor-model","state":"ready"}]}"#.to_string()
                 } else {
                     serde_json::json!({"choices": [{"message": {"content": ADVICE}}]}).to_string()
                 };
+                body.extend(std::iter::repeat_n(' ', minimum_reply_bytes.saturating_sub(body.len())));
                 let _ = write!(tls, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = tls.flush();
                 tls.conn.send_close_notify();
@@ -96,7 +97,7 @@ fn endpoint(node: &Node, pinned: &Ca) -> client::Endpoint {
 #[test]
 fn a_node_signed_by_the_pinned_ca_is_called_over_tls_with_the_token_inside_it() {
     let pinned = ca("paired node CA");
-    let node = node(&pinned);
+    let node = node(&pinned, 0);
     let ep = endpoint(&node, &pinned);
     assert!(client::check(&ep).is_ok());
     let Probe::Ready(model) = client::probe(&ep, Duration::from_secs(5)) else { panic!("probe") };
@@ -109,10 +110,22 @@ fn a_node_signed_by_the_pinned_ca_is_called_over_tls_with_the_token_inside_it() 
 }
 
 #[test]
+fn tls_probe_and_completion_reject_replies_over_the_byte_limit() {
+    let pinned = ca("paired node CA");
+    let node = node(&pinned, 256 * 1024 + 1);
+    let ep = endpoint(&node, &pinned);
+    let reason = "advisor reply exceeds the byte limit";
+
+    assert!(matches!(client::probe(&ep, Duration::from_secs(5)), Probe::Down(error) if error == reason));
+    assert!(matches!(client::complete(&ep, "advisor-model", "system", "user", 50),
+        Err(client::CallError::Failed(error)) if error == reason));
+}
+
+#[test]
 fn a_node_another_ca_signed_is_refused_in_the_handshake_and_gets_no_packet() {
     let pinned = ca("paired node CA");
     let impostor_ca = ca("any host on the lan");
-    let impostor = node(&impostor_ca);
+    let impostor = node(&impostor_ca, 0);
     let ep = endpoint(&impostor, &pinned);
     assert!(matches!(client::probe(&ep, Duration::from_secs(5)), Probe::Down(_)));
     assert!(client::complete(&ep, "m", "system", "SECRET PACKET", 50).is_err());
@@ -123,7 +136,7 @@ fn a_node_another_ca_signed_is_refused_in_the_handshake_and_gets_no_packet() {
 #[test]
 fn ask_over_the_real_channel_uses_the_record_it_is_given_and_nothing_else() {
     let pinned = ca("paired node CA");
-    let node = node(&pinned);
+    let node = node(&pinned, 0);
     let dir = std::env::temp_dir().join(format!("ragon-advise-tls-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ca.pem"), pinned.cert.pem()).unwrap();
