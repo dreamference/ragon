@@ -25,7 +25,6 @@ A message becomes a chat on the node, like [Telegram](telegram.md). Approvals ap
 - When an answer takes longer than Kakao waits for, it is held and the `/answer` quick reply fetches it.
 - There are no group chats: a channel chatbot answers one-to-one chats only.
 - At `/airgapped on` KakaoTalk pauses and says so in one line.
-
 - Night Shift's morning push is not sent to KakaoTalk.
 
 ### Images
