@@ -290,7 +290,7 @@ def check_starting_diff_result(source, git, seen, details, mode):
         return
 
     ((cwd, initial, seen_prompt),) = seen
-    assert cwd != source and cwd.parts[-3] == "spaces"
+    assert cwd.is_relative_to(source.parent / "spaces")
     assert seen_prompt == "Append to the fixture."
     assert initial == ("local change\n" if mode == "on" else "committed\n")
     turn = details["current_diff_task_turn"]
@@ -301,7 +301,9 @@ def check_starting_diff_result(source, git, seen, details, mode):
     file = source / "fixture.txt"
     if mode != "on":
         file.write_text("committed\n")
-    git("apply", "-", stdin=result)
+    git("apply", "--check", "-", stdin=result)
+    git("add", "fixture.txt")  # --3way expects the index and worktree to agree.
+    git("apply", "--3way", "-", stdin=result)
     assert file.read_text() == initial + "task change\n"
 
 
