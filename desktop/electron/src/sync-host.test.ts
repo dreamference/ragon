@@ -385,23 +385,40 @@ describe("the idle remote host power setting", () => {
     expect(remoteSessionsEnabled(home)).toBe(false);
   });
 
-  it("counts online Linux system supplies and ignores peripherals and unknown power", () => {
-    const root = scratch("power-supplies");
-    expect(linuxOnExternalPower(root)).toBe(false);
-    const ac = path.join(root, "ac");
-    const usb = path.join(root, "usb");
-    fs.mkdirSync(ac);
-    fs.mkdirSync(usb);
-    fs.writeFileSync(path.join(ac, "type"), "Mains\n");
-    fs.writeFileSync(path.join(ac, "online"), "0\n");
-    fs.writeFileSync(path.join(usb, "type"), "USB\n");
-    fs.writeFileSync(path.join(usb, "scope"), "Device\n");
-    fs.writeFileSync(path.join(usb, "online"), "1\n");
-    expect(linuxOnExternalPower(root)).toBe(false);
-    fs.writeFileSync(path.join(ac, "online"), "1\n");
-    expect(linuxOnExternalPower(root)).toBe(true);
-    fs.writeFileSync(path.join(ac, "online"), "0\n");
-    expect(linuxOnExternalPower(root)).toBe(false);
+  describe("Linux external power", () => {
+    const supplies = (name: string, entries: Record<string, Record<string, string>>) => {
+      const root = scratch(name);
+      for (const [entry, files] of Object.entries(entries)) {
+        fs.mkdirSync(path.join(root, entry));
+        for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(root, entry, file), `${text}\n`);
+      }
+      return root;
+    };
+    const battery = { type: "Battery" };
+    const mouse = { type: "Battery", scope: "Device" };
+    const port = { type: "USB", scope: "System", online: "0" };
+
+    it.each<[string, Record<string, Record<string, string>>, boolean]>([
+      ["no supplies at all", {}, true],
+      ["only a mouse battery", { mouse }, true],
+      ["only an idle USB port", { port }, true],
+      ["a battery with the mains offline", { battery, ac: { type: "Mains", online: "0" } }, false],
+      ["a battery with the mains online", { battery, ac: { type: "Mains", online: "1" } }, true],
+      ["a battery and an online peripheral", { battery, pad: { type: "USB", scope: "Device", online: "1" } }, false],
+      ["a battery alone", { battery }, false],
+      ["an entry that cannot be read", { odd: {} }, false],
+      ["an entry that cannot be read beside the mains online", { odd: {}, ac: { type: "Mains", online: "1" } }, true],
+    ])("%s", (name, entries, plugged) => {
+      expect(linuxOnExternalPower(supplies(`power-${name.replaceAll(" ", "-")}`, entries))).toBe(plugged);
+    });
+
+    it("follows the mains of a laptop, and takes a kernel without the folder as plugged in", () => {
+      const root = supplies("power-mains", { battery, ac: { type: "Mains", online: "1" } });
+      expect(linuxOnExternalPower(root)).toBe(true);
+      fs.writeFileSync(path.join(root, "ac", "online"), "0\n");
+      expect(linuxOnExternalPower(root)).toBe(false);
+      expect(linuxOnExternalPower(path.join(root, "missing"))).toBe(true);
+    });
   });
 });
 
