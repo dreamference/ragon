@@ -36,6 +36,7 @@ DOCS = {"README.md", "LICENSE", "CHANGELOG.md"}
 SHIPPED = (
     {
         "dist/extension.js",
+        "dist/release-version.txt",
         "dist/ipc.js",
         "dist/context.js",
         "media/icon.svg",
@@ -63,7 +64,7 @@ def test_d5_vsce_packs_only_the_shipped_files(tmp_path):
         VSCODE, dst, ignore=shutil.ignore_patterns("node_modules", "dist"), symlinks=True
     )
     (dst / "dist").mkdir()
-    for name in ("extension.js", "ipc.js", "context.js"):
+    for name in ("extension.js", "release-version.txt", "ipc.js", "context.js"):
         (dst / "dist" / name).write_text("x")
     for name in DOCS | CATALOGS:
         if not (dst / name).exists():
