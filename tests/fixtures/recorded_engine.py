@@ -85,6 +85,9 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] == "/v1/models":
             entry = {"id": MODEL, "object": "model", "created": 1767225600, "max_model_len": WINDOW}
             self.reply(200, {"object": "list", "data": [entry]})
+        elif self.path == "/model_info" and self.server.vision is not None:
+            info = {"model_path": MODEL, "has_image_understanding": self.server.vision}
+            self.reply(200, info)
         else:
             self.reply(404, {"error": {"message": "no route"}})
 
@@ -139,6 +142,9 @@ class RecordedEngine:
         self.server.daemon_threads = True
         self.server.seen = []
         self.server.queued = []
+        self.server.vision = (
+            True  # False: a model without images; None: an engine that does not say
+        )
         self.server.left = threading.Event()
         self.server.stopping = threading.Event()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
