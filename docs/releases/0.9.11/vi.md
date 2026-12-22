@@ -1,0 +1,28 @@
+## Ragon 0.9.11
+
+**Ragon 0.9.11 cho phép bạn truy cập Ragon từ nhiều nơi hơn và chia sẻ nó với nhiều người hơn:** đăng nhập công ty, thêm hai ứng dụng nhắn tin nữa, các phiên chạy trên bất kỳ nút nào của bạn, và Ask trong Admin để giải thích một nút đang làm gì.
+
+### Những gì bạn nhận được
+
+- **Ask trong Admin.** Đặt một câu hỏi về nút của bạn bằng bất kỳ ngôn ngữ nào. Ask giải thích và liên kết tới trang nơi bạn thực hiện thay đổi. Nó đã được kiểm tra bằng tiếng Anh.
+- **Đăng nhập công ty.** Mọi người có thể đăng nhập bằng chính nhà cung cấp OpenID Connect của công ty bạn. Nó ở trạng thái tắt cho đến khi một quản trị viên thiết lập nó.
+- **Một trang web cho tất cả các nút của bạn.** Trang web được phục vụ bởi nút chính, và một nút phụ chuyển trình duyệt của bạn sang đó. Mọi trình duyệt đều đăng nhập bằng tên người dùng và mật khẩu Ragon.
+- **Thêm cách để truy cập Ragon từ điện thoại của bạn:** KakaoTalk và WeChat, cùng các nhóm Signal mà bạn cho phép từng nhóm một. Các dịch vụ này không phải tất cả đều riêng tư; phần thiết lập cho bạn biết mỗi nhà cung cấp có thể đọc gì.
+- **Phiên trên bất kỳ nút nào.** Khi có hơn một nút, `ragon --remote` chọn nơi một phiên chạy, và bạn có thể xem các phiên của tất cả các nút của mình từ một nơi.
+- **Thêm Mac có thể làm nút.** Các Mac M3 và M4 có ít nhất 48 GB giờ được chấp nhận; chúng được cho là sẽ trả lời chậm hơn một M5, điều chưa được chứng minh hay đo lường.
+
+### Trước và sau khi bạn cập nhật
+
+1. **Cập nhật:** cập nhật một máy khách hoặc một nút bằng `ragon update`, hoặc chạy lại trình cài đặt của bản phát hành (`install.sh`, `install.ps1`).
+2. **Nút Mac:** để chuyển từ 0.9.10.1, chạy `install.sh --role node` lần nữa.
+3. **Trang web:** chuẩn bị sẵn tên người dùng và mật khẩu Ragon của bạn. Nếu chưa có tài khoản, tạo nó trên nút bằng `ragon login`.
+
+### Vấn đề đã biết
+
+- **Chỉ dùng một nút trên mạng gia đình nơi bạn tin cậy mọi thiết bị.** Trên một nút Linux hoặc Mac, địa chỉ thông thường của trang web bắt đầu bằng `http://`, nên việc đăng nhập và đổi mật khẩu không được mã hóa ở đó. Trên một thiết bị tin tưởng chứng chỉ của nút, mở trang bằng `https://` thay thế. Một bản sửa lỗi được lên kế hoạch cho 0.9.12.
+- **Khi có vài nút, tự mở trang của nút chính.** Khi một nút phụ chuyển trình duyệt của bạn sang nút chính, một thiết bị khác trên mạng của bạn có thể trả lời thay nút chính và hiển thị một trang đăng nhập giả. Đánh dấu trang cho địa chỉ `https://` của riêng nút chính và dùng cái đó. Một bản sửa lỗi được lên kế hoạch cho 0.9.12.
+- **Một máy chủ mô hình trên một máy khác có thể nhận khóa của nó ở dạng không mã hóa.** Nếu Ragon liên lạc với nó qua `http://`, tìm kiếm hình ảnh và Night Shift gửi khóa ở dạng đọc được. Giữ máy chủ mô hình trên cùng một máy tính, hoặc chỉ dùng điều này trên một mạng gia đình bạn tin cậy. Một bản sửa lỗi được lên kế hoạch cho 0.9.12.
+- **Signal cần một nút có tài khoản.** Trên một nút không có tài khoản, Signal không thể được thiết lập; hãy bật tài khoản trước. Một bản sửa lỗi được lên kế hoạch cho 0.9.12.
+- **Một nút Mac cần chip Apple M3 trở lên.** Nó không khởi động trên M1 hay M2. Hỗ trợ M2 được lên kế hoạch cho 0.9.12.
+- **Các nút Windows và Mac vẫn làm ít hơn một nút DGX Spark.** Chúng không có tìm kiếm web, giọng nói, tìm kiếm hình ảnh hay forge, và không nhận hình ảnh. Một nút Mac cũng không nhận ghép cặp, sao chép mô hình hay các tác vụ Night Shift.
+- **Ask chỉ tư vấn trong 0.9.11.** Nó giải thích và liên kết tới trang nơi bạn thực hiện một thay đổi, và nó có thể sai. Trong bài kiểm tra an toàn và chất lượng trong trình duyệt, nó vượt qua 44 trong số 45 câu hỏi bắt buộc; câu còn lại không đạt do thiết lập bài kiểm tra, và không có hành động mất an toàn nào được thấy.

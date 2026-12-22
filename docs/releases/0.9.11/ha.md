@@ -1,0 +1,28 @@
+## Ragon 0.9.11
+
+**Ragon 0.9.11 yana ba ka damar isa ga Ragon daga wurare da yawa kuma ka raba shi da mutane da yawa:** shiga ta asusun kamfani, ƙarin manhajojin saƙo biyu, zaman aiki da ke gudana a kan kowane daga cikin nodinka, da Ask a cikin Admin don bayyana abin da nodi ke yi.
+
+### Abin da kake samu
+
+- **Ask a cikin Admin.** Yi tambaya game da nodinka a kowane harshe. Ask yana yin bayani kuma yana ba da hanyar haɗi zuwa shafin da kake yin canjin. An gwada shi da Turanci.
+- **Shiga ta asusun kamfani.** Mutane za su iya shiga ta mai ba da OpenID Connect na kamfaninku. Yana a kashe har sai mai gudanarwa ya saita shi.
+- **Shafin yanar gizo ɗaya don duk nodinka.** Nodin farko ne ke ba da shafin yanar gizon, kuma nodi na biyu yana tura burauzarka zuwa can. Kowace burauza tana shiga da sunan mai amfani da kalmar sirri na Ragon.
+- **Ƙarin hanyoyin isa ga Ragon daga wayarka:** KakaoTalk da WeChat, da ƙungiyoyin Signal da kake ba da izini ɗaya bayan ɗaya. Ba duka waɗannan sabis ɗin ne na sirri ba; saitin yana gaya maka abin da kowane mai ba da sabis zai iya karantawa.
+- **Zaman aiki a kan kowane nodi.** Idan akwai nodi fiye da ɗaya, `ragon --remote` yana zaɓar inda zaman aiki zai gudana, kuma za ka iya ganin zaman aikin duk nodinka daga wuri ɗaya.
+- **Ƙarin Mac za su iya zama nodi.** Yanzu ana karɓar Mac masu M3 da M4 da aƙalla 48 GB; ana sa ran za su amsa a hankali fiye da M5, wanda ba a tabbatar ko auna ba tukuna.
+
+### Kafin da bayan sabuntawa
+
+1. **Sabuntawa:** sabunta abokin ciniki ko nodi da `ragon update`, ko sake gudanar da mai shigarwa na sakin (`install.sh`, `install.ps1`).
+2. **Nodin Mac:** don matsawa daga 0.9.10.1, sake gudanar da `install.sh --role node`.
+3. **Shafin yanar gizo:** shirya sunan mai amfani da kalmar sirri na Ragon. Idan babu asusu tukuna, ƙirƙire shi a kan nodin da `ragon login`.
+
+### Matsalolin da aka sani
+
+- **Yi amfani da nodi kawai a cibiyar sadarwa ta gida inda ka amince da kowace na'ura.** A kan nodin Linux ko Mac, adireshin da aka saba amfani da shi na shafin yanar gizon yana farawa da `http://`, don haka shiga da canza kalmar sirrinka ba a ɓoye suke (encryption) a can ba. A kan na'urar da ta amince da takardar shaidar nodin, buɗe shafin da `https://` maimakon haka. An shirya gyara a 0.9.12.
+- **Idan akwai nodi da yawa, buɗe shafin nodin farko da kanka.** Lokacin da nodi na biyu ya tura burauzarka zuwa nodin farko, wata na'ura a cibiyar sadarwarka za ta iya amsawa a madadin nodin farko ta nuna shafin shiga na ƙarya. Adana adireshin `https://` na nodin farko da kansa a alamar shafi, kuma ka yi amfani da shi. An shirya gyara a 0.9.12.
+- **Sabar samfuri a kan wata na'ura za ta iya karɓar mabuɗinta ba tare da ɓoyewa (encryption) ba.** Idan Ragon yana isa gare ta ta `http://`, binciken hotuna da Night Shift suna aika mabuɗin a siffar da za a iya karantawa. Ajiye sabar samfurin a kwamfuta ɗaya, ko ka yi amfani da wannan kawai a cibiyar sadarwa ta gida da ka amince da ita. An shirya gyara a 0.9.12.
+- **Signal yana buƙatar nodi mai asusu.** A kan nodi maras asusu, ba za a iya saita Signal ba; fara kunna asusu. An shirya gyara a 0.9.12.
+- **Nodin Mac yana buƙatar guntun Apple M3 ko na gaba da shi.** Ba ya farawa a kan M1 ko M2. An shirya tallafin M2 a 0.9.12.
+- **Nodin Windows da na Mac har yanzu suna yin ƙasa da abin da nodin DGX Spark ke yi.** Ba su da binciken yanar gizo, murya, binciken hotuna ko forge, kuma ba sa karɓar hotuna. Nodin Mac kuma ba ya karɓar haɗawa, kwafin samfuri ko ayyukan Night Shift.
+- **A 0.9.11, Ask shawara kawai yake bayarwa.** Yana yin bayani kuma yana ba da hanyar haɗi zuwa shafin da kake yin canji, kuma yana iya yin kuskure. A binciken tsaro da inganci a cikin burauza ya ci tambayoyi 44 daga cikin 45 da ake buƙata; ɗayan ya gaza saboda saitin gwajin, kuma ba a ga wani aiki mara tsaro ba.
