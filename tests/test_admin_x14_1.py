@@ -297,6 +297,7 @@ def test_signal_trust_with_a_padded_instance_name_checks_the_instance_it_trusts(
     assert answer["ok"] is True
     assert calls[-1] == ["/bin/ragon-stub", "signal", "trust", "--name", "work"]
 
+
 def test_every_signal_action_runs_the_exact_ragon_signal_argv_the_rust_parser_is_tested_with(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
