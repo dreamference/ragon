@@ -184,6 +184,8 @@ def keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
 def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.delenv("HF_ADAPTER_TOKEN", raising=False)
+    monkeypatch.delenv("HF_ADAPTER_SCRATCH_TOKEN", raising=False)
+    monkeypatch.delenv("RELEASE_SIGNING_KEY", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
 
@@ -304,20 +306,24 @@ def workflow() -> dict[object, object]:
     return data
 
 
-def steps() -> list[dict[str, object]]:
+def steps(job_name: str = "sign") -> list[dict[str, object]]:
     jobs = workflow()["jobs"]
     assert isinstance(jobs, dict)
-    assert list(jobs) == ["sign"]
-    return list(jobs["sign"]["steps"])
+    assert list(jobs) == ["sign", "scratch"]
+    return list(jobs[job_name]["steps"])
 
 
-def step(name: str) -> dict[str, object]:
-    return next(s for s in steps() if s.get("name") == name)
+def all_steps() -> list[dict[str, object]]:
+    return [*steps("sign"), *steps("scratch")]
+
+
+def step(name: str, job_name: str = "sign") -> dict[str, object]:
+    return next(s for s in steps(job_name) if s.get("name") == name)
 
 
 def test_every_run_block_of_the_workflow_parses_with_bash_n(tmp_path: Path) -> None:
-    blocks = [str(s["run"]) for s in steps() if "run" in s]
-    assert len(blocks) >= 5
+    blocks = [str(s["run"]) for s in all_steps() if "run" in s]
+    assert len(blocks) >= 10
     for number, block in enumerate(blocks):
         script = tmp_path / f"run-{number}.sh"
         script.write_text(re.sub(r"\$\{\{[^}]*\}\}", "placeholder", block))
@@ -330,10 +336,21 @@ def test_the_job_runs_in_the_release_environment_with_the_release_jobs_permissio
     assert data["permissions"] == {"contents": "read"}
     job = data["jobs"]["sign"]  # type: ignore[index]
     assert job["environment"] == "release"
+    assert job["if"] == "github.event_name != 'workflow_dispatch' || inputs.scratch_repo == ''"
     # release.yml's release job, and the pull request the catalogue entry needs.
     assert job["permissions"] == {
         "contents": "write",
         "pull-requests": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    scratch_job = data["jobs"]["scratch"]  # type: ignore[index]
+    assert scratch_job["environment"] == "adapter-scratch"
+    assert (
+        scratch_job["if"] == "github.event_name == 'workflow_dispatch' && inputs.scratch_repo != ''"
+    )
+    assert scratch_job["permissions"] == {
+        "contents": "read",
         "id-token": "write",
         "attestations": "write",
     }
@@ -350,13 +367,18 @@ def test_the_key_is_written_0600_for_the_signing_step_alone_and_removed() -> Non
     assert "trap 'rm -f \"$key\"' EXIT" in run
     assert run.index("umask 077") < run.index("sign_manifest.py sign") < run.rindex('rm -f "$key"')
     assert '--key "$key"' in run
-    holders = [s.get("name") for s in steps() if "RELEASE_SIGNING_KEY" in json.dumps(s)]
+    holders = [s.get("name") for s in steps("sign") if "RELEASE_SIGNING_KEY" in json.dumps(s)]
     assert holders == ["Sign and verify"]
     assert "HF_ADAPTER_TOKEN" not in json.dumps(step("Open the catalogue pull request"))
+    scratch_dump = json.dumps(workflow()["jobs"]["scratch"])  # type: ignore[index]
+    assert "RELEASE_SIGNING_KEY" not in scratch_dump
+    assert "HF_ADAPTER_TOKEN" not in scratch_dump
+    assert "HF_ADAPTER_SCRATCH_TOKEN" in scratch_dump
+    assert "HF_ADAPTER_SCRATCH_TOKEN" not in json.dumps(workflow()["jobs"]["sign"])  # type: ignore[index]
 
 
 def test_the_steps_run_check_sign_attest_publish_then_the_pull_request() -> None:
-    names = [s.get("name") for s in steps()]
+    names = [s.get("name") for s in steps("sign")]
     order = [
         "Check",
         "Sign and verify",
@@ -368,6 +390,12 @@ def test_the_steps_run_check_sign_attest_publish_then_the_pull_request() -> None
     attest = step("Attest build provenance")
     assert attest["with"] == {"subject-checksums": "attested.sha256"}
     assert "manifest.json.sig" in str(step("Sign and verify")["run"])
+    scratch_names = [s.get("name") for s in steps("scratch")]
+    assert [name for name in scratch_names if name in order] == order[:-1]
+    assert "Open the catalogue pull request" not in scratch_names
+    assert step("Attest build provenance", "scratch")["with"] == {
+        "subject-checksums": "attested.sha256"
+    }
 
 
 def test_the_workflow_uses_only_actions_release_yml_pins_and_interpolates_nothing_into_a_shell() -> (
@@ -378,10 +406,10 @@ def test_the_workflow_uses_only_actions_release_yml_pins_and_interpolates_nothin
         RELEASE_WORKFLOW.read_text() + RELEASE_WORKFLOW.with_name("release-build.yml").read_text()
     )
     release_uses = set(re.findall(r"uses: (\S+@[0-9a-f]{40})", release_text))
-    used = [str(s["uses"]) for s in steps() if "uses" in s]
+    used = [str(s["uses"]) for s in all_steps() if "uses" in s]
     assert used
     assert set(used) <= release_uses
-    for s in steps():
+    for s in all_steps():
         assert "${{" not in str(s.get("run", ""))
 
 
@@ -634,6 +662,87 @@ def test_the_default_key_list_is_ragon_rs_release_signing_pub() -> None:
     assert signer.ManifestSigner.trusted_keys(signer.TRUSTED_KEYS) == RELEASE_KEYS
 
 
+def test_scratch_cli_accepts_only_designated_scratch_repo_and_scoped_credential(
+    tmp_path: Path,
+    hub: FakeHub,
+    keys: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert signer.DESIGNATED_SCRATCH_REPO == "dreamference/adapter-sign-scratch"
+    hub.repos[(signer.DESIGNATED_SCRATCH_REPO, COMMIT)] = dict(ADAPTER_FILES)
+    hub.repos[("dreamference/ragon-python", COMMIT)] = dict(ADAPTER_FILES)
+    manifest = write_manifest(tmp_path)
+    signature = ssh_sign(keys, manifest.read_bytes())
+    forbidden_targets = [
+        f"{ADAPTER_REPO}@{COMMIT}",
+        f"dreamference/ragon-python@{COMMIT}",
+        f"dreamference/ragon-cpp@{COMMIT}",
+        f"{BASE_REPO}@{BASE_REVISION}",
+        f"{DRAFTER_REPO}@{DRAFTER_REVISION}",
+        f"dreamference/ragon-scratch@{COMMIT}",
+        f"someone/adapter-sign-scratch@{COMMIT}",
+    ]
+    for target in forbidden_targets:
+        assert signer.main(["check", str(manifest), "--scratch-repo", target]) == 1
+        assert (
+            signer.main(
+                [
+                    "sign",
+                    str(manifest),
+                    "--key",
+                    str(keys["release"]),
+                    "--out",
+                    str(tmp_path / "out"),
+                    "--trusted-keys",
+                    str(keys["trusted"]),
+                    "--scratch-repo",
+                    target,
+                ]
+            )
+            == 1
+        )
+        assert (
+            signer.main(
+                [
+                    "publish",
+                    str(manifest),
+                    "--signature",
+                    str(signature),
+                    "--trusted-keys",
+                    str(keys["trusted"]),
+                    "--scratch-repo",
+                    target,
+                ]
+            )
+            == 1
+        )
+        fixture_path = tmp_path / "uncommitted" / "adapters" / "rust" / "2.0.0" / "manifest.json"
+        assert signer.main(["fixture", str(fixture_path), "--scratch-repo", target]) == 1
+        assert not fixture_path.exists()
+    assert hub.listed == []
+    assert hub.uploads == []
+
+    # Production secrets leaked into a scratch invocation are refused before any Hub call.
+    valid_target = f"{signer.DESIGNATED_SCRATCH_REPO}@{COMMIT}"
+    for leaked_var in ("HF_ADAPTER_TOKEN", "RELEASE_SIGNING_KEY"):
+        with monkeypatch.context() as env_ctx:
+            env_ctx.setenv(leaked_var, "leaked-production-secret")
+            assert signer.main(["check", str(manifest), "--scratch-repo", valid_target]) == 1
+    assert hub.listed == []
+
+    # Scratch mode passes HF_ADAPTER_SCRATCH_TOKEN (never HF_ADAPTER_TOKEN) to HubClient.
+    seen_tokens: list[str | None] = []
+
+    def capture_hub(token: str | None = None) -> FakeHub:
+        seen_tokens.append(token)
+        return hub
+
+    monkeypatch.setattr(signer, "HubClient", capture_hub)
+    monkeypatch.setenv("HF_ADAPTER_SCRATCH_TOKEN", "scoped-scratch-only")
+    assert signer.main(["check", str(manifest), "--scratch-repo", valid_target]) == 0
+    assert seen_tokens == ["scoped-scratch-only"]
+
+
 # The catalogue's pull request
 
 
@@ -694,7 +803,8 @@ def test_the_entry_is_added_to_the_catalogue_and_a_version_resigned_replaces_its
 
 # The workflow, run
 
-SCRATCH_REPO = "dreamference/ragon-scratch"
+SCRATCH_REPO = "dreamference/adapter-sign-scratch"
+OTHER_ADAPTER_REPO = "dreamference/ragon-python"
 SCRATCH_COMMIT = "2" * 40
 SCRATCH_PUBLISHED = "d" * 40
 IF_TOKEN_RE = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\))|'([^']*)'|([A-Za-z_][A-Za-z0-9_.-]*))")
@@ -703,21 +813,38 @@ IF_TOKEN_RE = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\))|'([^']*)'|([A-Za-z_][A-
 class HubServerState:
     """In-memory Hugging Face repositories served over real loopback HTTP."""
 
-    def __init__(self, token: str = "fixture-token") -> None:
-        self.token = token
+    def __init__(
+        self,
+        prod_token: str = "fixture-prod-token",
+        scratch_token: str = "fixture-scratch-token",
+    ) -> None:
+        self.prod_token = prod_token
+        self.scratch_token = scratch_token
         self.endpoint = ""
         self.repos: dict[tuple[str, str], dict[str, tuple[bytes, bool]]] = {
             (BASE_REPO, BASE_REVISION): dict(BASE_FILES),
             (DRAFTER_REPO, DRAFTER_REVISION): dict(DRAFTER_FILES),
             (ADAPTER_REPO, COMMIT): dict(ADAPTER_FILES),
+            (OTHER_ADAPTER_REPO, COMMIT): dict(ADAPTER_FILES),
             (SCRATCH_REPO, SCRATCH_COMMIT): dict(ADAPTER_FILES),
         }
         self.heads: dict[str, str] = {
             ADAPTER_REPO: COMMIT,
+            OTHER_ADAPTER_REPO: COMMIT,
             SCRATCH_REPO: SCRATCH_COMMIT,
         }
         self.uploads: list[tuple[str, str, dict[str, bytes], str]] = []
         self.requests: list[tuple[str, str]] = []
+
+    def authorize_write(self, repo: str, auth_header: str | None) -> int:
+        if not auth_header or not auth_header.startswith("Bearer "):
+            return 401
+        presented = auth_header.removeprefix("Bearer ")
+        if presented not in (self.prod_token, self.scratch_token):
+            return 401
+        if repo == SCRATCH_REPO:
+            return 200 if presented == self.scratch_token else 403
+        return 200 if presented == self.prod_token else 403
 
     def model_info(self, repo: str, revision: str) -> dict[str, object] | None:
         listing = self.repos.get((repo, revision))
@@ -786,9 +913,6 @@ class HubRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _authorized(self) -> bool:
-        return self.headers.get("Authorization") == f"Bearer {self.server.state.token}"
-
     def _serve_resolve(self, path: str, include_body: bool) -> None:
         parts = path.strip("/").split("/")
         if len(parts) < 5 or parts[2] != "resolve":
@@ -832,32 +956,44 @@ class HubRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         clean = urlsplit(self.path).path
         self.server.state.requests.append(("POST", clean))
-        if not self._authorized():
-            self._send_json(401, {"error": "unauthorized"})
-            return
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length)
         parts = clean.strip("/").split("/")
-        if len(parts) == 6 and parts[:2] == ["api", "models"] and parts[4] == "preupload":
-            req = json.loads(raw.decode("utf-8"))
-            out = [
-                {"path": f["path"], "uploadMode": "regular", "shouldIgnore": False}
-                for f in req.get("files", [])
-            ]
-            self._send_json(200, {"files": out})
-            return
-        if len(parts) == 6 and parts[:2] == ["api", "models"] and parts[4] == "commit":
-            status, payload = self.server.state.commit(f"{parts[2]}/{parts[3]}", raw)
+        if (
+            len(parts) == 6
+            and parts[:2] == ["api", "models"]
+            and parts[4] in ("preupload", "commit")
+        ):
+            target_repo = f"{parts[2]}/{parts[3]}"
+            auth_status = self.server.state.authorize_write(
+                target_repo, self.headers.get("Authorization")
+            )
+            if auth_status != 200:
+                self._send_json(auth_status, {"error": "token not authorized for repository"})
+                return
+            if parts[4] == "preupload":
+                req = json.loads(raw.decode("utf-8"))
+                out = [
+                    {"path": f["path"], "uploadMode": "regular", "shouldIgnore": False}
+                    for f in req.get("files", [])
+                ]
+                self._send_json(200, {"files": out})
+                return
+            status, payload = self.server.state.commit(target_repo, raw)
             self._send_json(status, payload)
             return
         self._send_json(404, {"error": "unknown endpoint"})
 
 
 @contextmanager
-def start_hub_server(token: str = "fixture-token") -> Iterator[HubServerState]:
-    state = HubServerState(token=token)
+def start_hub_server(
+    prod_token: str = "fixture-prod-token",
+    scratch_token: str = "fixture-scratch-token",
+) -> Iterator[HubServerState]:
+    state = HubServerState(prod_token=prod_token, scratch_token=scratch_token)
     server = HubHTTPServer(state)
-    host, port = server.server_address[:2]
+    host = str(server.server_address[0])
+    port = int(server.server_address[1])
     state.endpoint = f"http://{host}:{port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1019,6 +1155,7 @@ def resolve_dispatch_inputs(
 @dataclass
 class WorkflowConfig:
     event_name: str = "workflow_dispatch"
+    branch: str = "main"
     inputs: dict[str, object] = field(
         default_factory=lambda: {"manifest": "adapters/rust/1.0.0/manifest.json"}
     )
@@ -1026,7 +1163,9 @@ class WorkflowConfig:
     trusted_keys: Path | None = None
     commit_manifest: bool = True
     swap_signature: bool = False
-    hf_token: str = "fixture-token"
+    hf_token: str = "fixture-prod-token"
+    scratch_hf_token: str = "fixture-scratch-token"
+    extra_secrets: dict[str, str] = field(default_factory=dict)
     workflow_data: dict[object, object] | None = None
     mutate_checkout: Callable[[Path], None] | None = None
 
@@ -1034,6 +1173,7 @@ class WorkflowConfig:
 @dataclass
 class WorkflowResult:
     steps: list[tuple[str, int | str]]
+    jobs: dict[str, int | str]
     uploads: list[tuple[str, str, dict[str, bytes], str]]
     work: Path
     origin: Path
@@ -1081,8 +1221,11 @@ def _write_tool_wrappers(bin_dir: Path, gh_log: Path, pip_log: Path) -> None:
     pip.chmod(0o755)
     gh = bin_dir / "gh"
     gh.write_text(
-        f"#!{sys.executable}\nimport json, pathlib, sys\n"
+        f"#!{sys.executable}\nimport json, os, pathlib, sys\n"
         "argv = sys.argv[1:]\n"
+        "if argv[:2] == ['pr', 'create'] and os.environ.get('JOB_PERM_PULL_REQUESTS') != 'write':\n"
+        "    sys.stderr.write('pull-requests: write permission required\\n')\n"
+        "    sys.exit(1)\n"
         "body = ''\n"
         "if '--body-file' in argv:\n"
         "    body = pathlib.Path(argv[argv.index('--body-file') + 1]).read_text()\n"
@@ -1090,6 +1233,18 @@ def _write_tool_wrappers(bin_dir: Path, gh_log: Path, pip_log: Path) -> None:
         "    f.write(json.dumps({'argv': argv, 'body': body}) + '\\n')\n"
     )
     gh.chmod(0o755)
+
+
+def _install_origin_push_guard(origin: Path) -> None:
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text(
+        "#!/bin/sh\n"
+        'if [ "${JOB_PERM_CONTENTS:-read}" != "write" ]; then\n'
+        '  echo "contents: write permission required" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+    )
+    hook.chmod(0o755)
 
 
 def _stage_git_checkout(
@@ -1134,6 +1289,10 @@ def _stage_git_checkout(
             ["git", "rev-parse", "HEAD"], cwd=work, text=True
         ).strip()
     subprocess.run(["git", "push", "-q", "origin", "main"], cwd=work, check=True)
+    if cfg.branch != "main":
+        subprocess.run(["git", "switch", "-q", "-c", cfg.branch], cwd=work, check=True)
+        subprocess.run(["git", "push", "-q", "origin", cfg.branch], cwd=work, check=True)
+    _install_origin_push_guard(origin)
     return work, origin, before_sha, head_sha
 
 
@@ -1169,9 +1328,20 @@ def _parse_github_output(output_file: Path) -> dict[str, str]:
     return parsed
 
 
-def _base_runner_env(
-    bin_dir: Path, tmp_path: Path, endpoint: str, head_sha: str, output_file: Path
-) -> dict[str, str]:
+@dataclass
+class _RunnerRuntime:
+    tmp_path: Path
+    bin_dir: Path
+    work: Path
+    head_sha: str
+    branch: str
+    endpoint: str
+    keys: dict[str, Path]
+    swap_signature: bool
+    permissions: dict[str, str]
+
+
+def _base_runner_env(runtime: _RunnerRuntime, output_file: Path) -> dict[str, str]:
     clean = {
         k: v
         for k, v in os.environ.items()
@@ -1188,15 +1358,18 @@ def _base_runner_env(
             "BAD_SIGNATURE",
             "RELEASE_SIGNING_KEY",
             "HF_ADAPTER_TOKEN",
+            "HF_ADAPTER_SCRATCH_TOKEN",
             "GH_TOKEN",
+            "JOB_PERM_CONTENTS",
+            "JOB_PERM_PULL_REQUESTS",
         }
     }
     return {
         **clean,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "HOME": str(tmp_path / "runner-home"),
-        "HF_HOME": str(tmp_path / "hf-home"),
-        "HF_ENDPOINT": endpoint,
+        "PATH": f"{runtime.bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(runtime.tmp_path / "runner-home"),
+        "HF_HOME": str(runtime.tmp_path / "hf-home"),
+        "HF_ENDPOINT": runtime.endpoint,
         "HF_HUB_OFFLINE": "0",
         "HF_HUB_DISABLE_TELEMETRY": "1",
         "HF_HUB_DISABLE_PROGRESS_BARS": "1",
@@ -1204,26 +1377,23 @@ def _base_runner_env(
         "NO_PROXY": "127.0.0.1,localhost",
         "GITHUB_ACTIONS": "true",
         "GITHUB_OUTPUT": str(output_file),
-        "GITHUB_SHA": head_sha,
+        "GITHUB_SHA": runtime.head_sha,
+        "GITHUB_REF": f"refs/heads/{runtime.branch}",
+        "GITHUB_REF_NAME": runtime.branch,
         "GITHUB_RUN_ID": "145001",
         "GITHUB_SERVER_URL": "https://github.example",
         "GITHUB_REPOSITORY": "dreamference/ragon",
+        "JOB_PERM_CONTENTS": runtime.permissions.get("contents", "read"),
+        "JOB_PERM_PULL_REQUESTS": runtime.permissions.get("pull-requests", "none"),
     }
 
 
-@dataclass
-class _RunnerRuntime:
-    tmp_path: Path
-    bin_dir: Path
-    work: Path
-    head_sha: str
-    endpoint: str
-    keys: dict[str, Path]
-    swap_signature: bool
-
-
 def _execute_step(
-    index: int, step_spec: dict[str, Any], runtime: _RunnerRuntime, context: dict[str, Any]
+    job_name: str,
+    index: int,
+    step_spec: dict[str, Any],
+    runtime: _RunnerRuntime,
+    context: dict[str, Any],
 ) -> tuple[str, int | str]:
     label = str(step_spec.get("name") or step_spec.get("uses") or f"step-{index}")
     if not eval_actions_if(step_spec.get("if"), context):
@@ -1234,11 +1404,9 @@ def _execute_step(
         shutil.copy(sig, runtime.work / "signed" / "rust" / "1.0.0" / "manifest.json.sig")
     if "uses" in step_spec:
         return label, _verify_uses_step(step_spec, runtime.work)
-    out_file = runtime.tmp_path / f"github-output-{index}"
+    out_file = runtime.tmp_path / f"github-output-{job_name}-{index}"
     step_env = {
-        **_base_runner_env(
-            runtime.bin_dir, runtime.tmp_path, runtime.endpoint, runtime.head_sha, out_file
-        ),
+        **_base_runner_env(runtime, out_file),
         **expand_step_env(step_spec.get("env") or {}, context),
     }
     done = subprocess.run(
@@ -1255,10 +1423,90 @@ def _execute_step(
     return label, done.returncode
 
 
+def _environment_allows_branch(env_name: str | None, branch: str) -> bool:
+    if env_name == "release":
+        return branch == "main" or branch.startswith("release/")
+    return True
+
+
+def _environment_secrets(
+    env_name: str | None, cfg: WorkflowConfig, secret_key: str
+) -> dict[str, str]:
+    if env_name == "release":
+        scoped = {"RELEASE_SIGNING_KEY": secret_key, "HF_ADAPTER_TOKEN": cfg.hf_token}
+    elif env_name == "adapter-scratch":
+        scoped = {"HF_ADAPTER_SCRATCH_TOKEN": cfg.scratch_hf_token}
+    else:
+        scoped = {}
+    return {**scoped, **cfg.extra_secrets}
+
+
+@dataclass
+class _JobDispatch:
+    cfg: WorkflowConfig
+    before_sha: str
+    resolved_inputs: dict[str, str]
+    secret_key: str
+    default_perms: dict[str, str]
+    base_runtime: _RunnerRuntime
+
+
+def _run_workflow_job(
+    job_name: str,
+    job_spec: dict[str, Any],
+    dispatch: _JobDispatch,
+) -> tuple[int | str, list[tuple[str, int | str]], dict[str, dict[str, str]]]:
+    cfg = dispatch.cfg
+    base_runtime = dispatch.base_runtime
+    base_context: dict[str, Any] = {
+        "github": {
+            "event_name": cfg.event_name,
+            "event": {"before": dispatch.before_sha},
+            "token": "ghs_fixture_token",
+        },
+        "inputs": dispatch.resolved_inputs,
+        "secrets": {},
+        "steps": {},
+    }
+    if not eval_actions_if(job_spec.get("if"), base_context):
+        return "skipped", [], {}
+    raw_env = job_spec.get("environment")
+    env_name = str(raw_env) if raw_env is not None else None
+    if not _environment_allows_branch(env_name, cfg.branch):
+        return "blocked_by_environment_policy", [], {}
+    base_context["secrets"] = _environment_secrets(env_name, cfg, dispatch.secret_key)
+    raw_perms = job_spec.get("permissions")
+    job_perms = {
+        **dispatch.default_perms,
+        **({str(k): str(v) for k, v in raw_perms.items()} if isinstance(raw_perms, dict) else {}),
+    }
+    runtime = _RunnerRuntime(
+        tmp_path=base_runtime.tmp_path,
+        bin_dir=base_runtime.bin_dir,
+        work=base_runtime.work,
+        head_sha=base_runtime.head_sha,
+        branch=base_runtime.branch,
+        endpoint=base_runtime.endpoint,
+        keys=base_runtime.keys,
+        swap_signature=base_runtime.swap_signature,
+        permissions=job_perms,
+    )
+    ran_steps: list[tuple[str, int | str]] = []
+    final_status: int | str = 0
+    for index, step_spec in enumerate(list(job_spec["steps"])):
+        label, outcome = _execute_step(job_name, index, step_spec, runtime, base_context)
+        ran_steps.append((label, outcome))
+        if isinstance(outcome, int) and outcome != 0:
+            final_status = outcome
+            break
+    outputs = {sid: st["outputs"] for sid, st in base_context["steps"].items()}
+    return final_status, ran_steps, outputs
+
+
 def execute_workflow(
     tmp_path: Path, keys: dict[str, Path], cfg: WorkflowConfig | None = None
 ) -> WorkflowResult:
-    """Executes `adapter-sign.yml` steps from YAML against a real loopback HTTP Hub and bare git origin."""
+    """Executes `adapter-sign.yml` jobs/steps from YAML against a real loopback HTTP Hub and bare git origin."""
     cfg = cfg or WorkflowConfig()
     wf_data = cfg.workflow_data if cfg.workflow_data is not None else workflow()
     resolved_inputs = resolve_dispatch_inputs(wf_data, cfg.event_name, cfg.inputs)
@@ -1270,33 +1518,44 @@ def execute_workflow(
     _write_tool_wrappers(bin_dir, gh_log, pip_log)
     (tmp_path / "runner-home").mkdir(exist_ok=True)
     secret_key = keys[cfg.signing_key].read_text() if cfg.signing_key is not None else ""
-    context: dict[str, Any] = {
-        "github": {
-            "event_name": cfg.event_name,
-            "event": {"before": before_sha},
-            "token": "ghs_fixture_token",
-        },
-        "inputs": resolved_inputs,
-        "secrets": {"RELEASE_SIGNING_KEY": secret_key, "HF_ADAPTER_TOKEN": cfg.hf_token},
-        "steps": {},
-    }
-    job_steps = list(wf_data["jobs"]["sign"]["steps"])  # type: ignore[index]
+    raw_top_perms = wf_data.get("permissions")
+    default_perms = (
+        {str(k): str(v) for k, v in raw_top_perms.items()}
+        if isinstance(raw_top_perms, dict)
+        else {}
+    )
     ran: list[tuple[str, int | str]] = []
-    with start_hub_server(token="fixture-token") as hub_srv:
-        runtime = _RunnerRuntime(
-            tmp_path=tmp_path,
-            bin_dir=bin_dir,
-            work=work,
-            head_sha=head_sha,
-            endpoint=hub_srv.endpoint,
-            keys=keys,
-            swap_signature=cfg.swap_signature,
+    job_outcomes: dict[str, int | str] = {}
+    collected_outputs: dict[str, dict[str, str]] = {}
+    with start_hub_server(
+        prod_token=cfg.hf_token or "fixture-prod-token",
+        scratch_token=cfg.scratch_hf_token or "fixture-scratch-token",
+    ) as hub_srv:
+        dispatch = _JobDispatch(
+            cfg=cfg,
+            before_sha=before_sha,
+            resolved_inputs=resolved_inputs,
+            secret_key=secret_key,
+            default_perms=default_perms,
+            base_runtime=_RunnerRuntime(
+                tmp_path=tmp_path,
+                bin_dir=bin_dir,
+                work=work,
+                head_sha=head_sha,
+                branch=cfg.branch,
+                endpoint=hub_srv.endpoint,
+                keys=keys,
+                swap_signature=cfg.swap_signature,
+                permissions=default_perms,
+            ),
         )
-        for index, step_spec in enumerate(job_steps):
-            label, outcome = _execute_step(index, step_spec, runtime, context)
-            ran.append((label, outcome))
-            if isinstance(outcome, int) and outcome != 0:
-                break
+        raw_jobs = wf_data["jobs"]
+        assert isinstance(raw_jobs, dict)
+        for job_name, job_spec in raw_jobs.items():
+            status, job_steps, job_outputs = _run_workflow_job(str(job_name), job_spec, dispatch)
+            job_outcomes[str(job_name)] = status
+            ran.extend(job_steps)
+            collected_outputs.update(job_outputs)
         prs = (
             [json.loads(line) for line in gh_log.read_text().splitlines() if line.strip()]
             if gh_log.is_file()
@@ -1304,11 +1563,12 @@ def execute_workflow(
         )
         return WorkflowResult(
             steps=ran,
+            jobs=job_outcomes,
             uploads=list(hub_srv.uploads),
             work=work,
             origin=origin,
             prs=prs,
-            outputs={k: v["outputs"] for k, v in context["steps"].items()},
+            outputs=collected_outputs,
             hub=hub_srv,
         )
 
@@ -1317,8 +1577,9 @@ def test_the_workflow_run_blocks_sign_and_publish_a_fixture_manifest(
     tmp_path: Path, keys: dict[str, Path]
 ) -> None:
     res = execute_workflow(tmp_path, keys, WorkflowConfig(signing_key="release"))
+    assert res.jobs == {"sign": 0, "scratch": "skipped"}
     assert all(status == 0 for _, status in res.steps), res.steps
-    assert res.outputs["find"] == {"count": "1", "scratch": "false"}
+    assert res.outputs["find"] == {"count": "1"}
     signed = res.work / "signed" / "rust" / "1.0.0"
     assert (signed / "manifest.json").read_bytes() == (
         res.work / "adapters/rust/1.0.0/manifest.json"
@@ -1343,27 +1604,28 @@ def test_workflow_dispatch_scratch_dry_run_signs_and_publishes_to_scratch_repo_o
     tmp_path: Path, keys: dict[str, Path]
 ) -> None:
     cfg = WorkflowConfig(
+        branch="r12/145-early",
         inputs={
             "manifest": "adapters/rust/1.0.0/manifest.json",
             "scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}",
             "stage_fixture": True,
             "bad_signature": False,
         },
-        signing_key=None,
+        signing_key="release",
         trusted_keys=ROOT / "ragon-rs" / "release-signing.pub",
         commit_manifest=False,
     )
     res = execute_workflow(tmp_path, keys, cfg)
+    assert res.jobs == {"sign": "skipped", "scratch": 0}
     expected_tail = [
         ("Find the manifests", 0),
         ("Check", 0),
         ("Sign and verify", 0),
         ("Attest build provenance", 0),
         ("Publish to Hugging Face", 0),
-        ("Open the catalogue pull request", "skipped"),
     ]
-    assert res.steps[-6:] == expected_tail
-    assert res.outputs["find"] == {"count": "1", "scratch": "true"}
+    assert res.steps[-5:] == expected_tail
+    assert res.outputs["find"] == {"count": "1"}
     assert len(res.uploads) == 1
     repo, parent, uploaded_files, _ = res.uploads[0]
     assert (repo, parent, sorted(uploaded_files)) == (
@@ -1372,6 +1634,7 @@ def test_workflow_dispatch_scratch_dry_run_signs_and_publishes_to_scratch_repo_o
         ["manifest.json", "manifest.json.sig"],
     )
     assert res.hub.heads[ADAPTER_REPO] == COMMIT
+    assert res.hub.heads[OTHER_ADAPTER_REPO] == COMMIT
     assert res.prs == []
     branches = subprocess.check_output(["git", "branch", "--list"], cwd=res.origin, text=True)
     assert "adapters/catalogue-" not in branches
@@ -1388,17 +1651,19 @@ def test_workflow_dispatch_scratch_dry_run_with_bad_signature_stops_before_publi
     tmp_path: Path, keys: dict[str, Path]
 ) -> None:
     cfg = WorkflowConfig(
+        branch="r12/145-early",
         inputs={
             "manifest": "adapters/rust/1.0.0/manifest.json",
             "scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}",
             "stage_fixture": True,
             "bad_signature": True,
         },
-        signing_key=None,
+        signing_key="release",
         trusted_keys=ROOT / "ragon-rs" / "release-signing.pub",
         commit_manifest=False,
     )
     res = execute_workflow(tmp_path, keys, cfg)
+    assert res.jobs == {"sign": "skipped", "scratch": 1}
     assert res.steps[-1][0] == "Sign and verify"
     assert res.steps[-1][1] != 0
     assert "Publish to Hugging Face" not in [name for name, _ in res.steps]
@@ -1411,6 +1676,7 @@ def test_a_workflow_run_with_a_key_that_is_not_a_release_key_stops_before_publis
     tmp_path: Path, keys: dict[str, Path]
 ) -> None:
     res = execute_workflow(tmp_path, keys, WorkflowConfig(signing_key="stranger"))
+    assert res.jobs == {"sign": 1, "scratch": "skipped"}
     assert res.steps[-1][0] == "Sign and verify"
     assert res.steps[-1][1] != 0
     assert res.uploads == []
@@ -1422,16 +1688,17 @@ def test_a_workflow_run_with_a_key_that_is_not_a_release_key_stops_before_publis
 def test_a_workflow_run_whose_signature_is_swapped_for_a_strangers_stops_the_publish_step(
     tmp_path: Path, keys: dict[str, Path]
 ) -> None:
-    for index, extra_inputs in enumerate(
+    for index, (branch, extra_inputs) in enumerate(
         (
-            {},
-            {"scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}"},
+            ("main", {}),
+            ("r12/145-early", {"scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}"}),
         )
     ):
         res = execute_workflow(
             tmp_path / f"case-{index}",
             keys,
             WorkflowConfig(
+                branch=branch,
                 inputs={"manifest": "adapters/rust/1.0.0/manifest.json", **extra_inputs},
                 signing_key="release",
                 swap_signature=True,
@@ -1444,10 +1711,10 @@ def test_a_workflow_run_whose_signature_is_swapped_for_a_strangers_stops_the_pub
         assert not (res.work / "entries" / "rust-1.0.0.json").exists()
 
 
-def test_scratch_inputs_reject_missing_scratch_repo_push_events_and_production_target(
+def test_scratch_inputs_reject_missing_scratch_repo_push_events_and_non_designated_targets(
     tmp_path: Path, keys: dict[str, Path]
 ) -> None:
-    cases = [
+    rejection_cases = [
         WorkflowConfig(
             inputs={"manifest": "adapters/rust/1.0.0/manifest.json", "bad_signature": True}
         ),
@@ -1456,36 +1723,200 @@ def test_scratch_inputs_reject_missing_scratch_repo_push_events_and_production_t
             commit_manifest=False,
         ),
         WorkflowConfig(
+            branch="r12/145-early",
             inputs={
                 "manifest": "adapters/rust/1.0.0/manifest.json",
                 "scratch_repo": f"{ADAPTER_REPO}@{COMMIT}",
-            }
+            },
+        ),
+        WorkflowConfig(
+            branch="r12/145-early",
+            inputs={
+                "manifest": "adapters/rust/1.0.0/manifest.json",
+                "scratch_repo": f"{OTHER_ADAPTER_REPO}@{COMMIT}",
+            },
+        ),
+        WorkflowConfig(
+            branch="r12/145-early",
+            inputs={
+                "manifest": "adapters/rust/1.0.0/manifest.json",
+                "scratch_repo": f"dreamference/ragon-scratch@{SCRATCH_COMMIT}",
+            },
+        ),
+        WorkflowConfig(
+            branch="r12/145-early",
+            inputs={
+                "manifest": "adapters/rust/1.0.0/manifest.json",
+                "scratch_repo": f"someone/adapter-sign-scratch@{SCRATCH_COMMIT}",
+            },
         ),
     ]
-    for index, cfg in enumerate(cases):
+    for index, cfg in enumerate(rejection_cases):
         res = execute_workflow(tmp_path / f"guard-{index}", keys, cfg)
         assert res.steps[-1][1] != 0
         assert res.uploads == []
+        assert [req for req in res.hub.requests if req[0] == "POST"] == []
         assert res.prs == []
+
+    # Production job cannot run on non-release branches (`environment: release` branch policy).
+    blocked_prod = execute_workflow(
+        tmp_path / "prod-on-early-branch",
+        keys,
+        WorkflowConfig(branch="r12/145-early"),
+    )
+    assert blocked_prod.jobs == {
+        "sign": "blocked_by_environment_policy",
+        "scratch": "skipped",
+    }
+    assert blocked_prod.steps == []
+    assert blocked_prod.uploads == []
+
     push_res = execute_workflow(tmp_path / "push-good", keys, WorkflowConfig(event_name="push"))
+    assert push_res.jobs == {"sign": 0, "scratch": "skipped"}
     assert all(status == 0 for _, status in push_res.steps)
     assert len(push_res.uploads) == 1
     assert len(push_res.prs) == 1
 
 
+def test_negative_controls_catch_broken_scratch_isolation_and_destination_guards(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    # 1. Putting `scratch` back on `environment: release` blocks non-release branch dispatches.
+    shared_env = copy.deepcopy(workflow())
+    shared_env["jobs"]["scratch"]["environment"] = "release"  # type: ignore[index]
+    res_env = execute_workflow(
+        tmp_path / "mut-scratch-release-env",
+        keys,
+        WorkflowConfig(
+            branch="r12/145-early",
+            inputs={
+                "manifest": "adapters/rust/1.0.0/manifest.json",
+                "scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}",
+            },
+            workflow_data=shared_env,
+        ),
+    )
+    assert res_env.jobs["scratch"] == "blocked_by_environment_policy"
+    assert res_env.uploads == []
+
+    # 2. Leaking RELEASE_SIGNING_KEY or HF_ADAPTER_TOKEN into `scratch` is refused by sign_manifest.py.
+    for idx, leaked_name in enumerate(("HF_ADAPTER_TOKEN", "RELEASE_SIGNING_KEY")):
+        leaked_wf = copy.deepcopy(workflow())
+        for s in leaked_wf["jobs"]["scratch"]["steps"]:  # type: ignore[index]
+            if s.get("name") == "Check":
+                s["env"][leaked_name] = f"${{{{ secrets.{leaked_name} }}}}"
+        res_leak = execute_workflow(
+            tmp_path / f"mut-leak-{idx}",
+            keys,
+            WorkflowConfig(
+                branch="r12/145-early",
+                inputs={
+                    "manifest": "adapters/rust/1.0.0/manifest.json",
+                    "scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}",
+                },
+                extra_secrets={leaked_name: "leaked-prod-secret"},
+                workflow_data=leaked_wf,
+            ),
+        )
+        assert res_leak.steps[-1] == ("Check", 1)
+        assert res_leak.uploads == []
+
+    # 3. Bypassing the shell regex in `scratch` is still stopped by sign_manifest.py before any POST;
+    # bypassing both is still stopped by the repo-scoped HF_ADAPTER_SCRATCH_TOKEN (HTTP 403).
+    weak_shell_wf = copy.deepcopy(workflow())
+    for s in weak_shell_wf["jobs"]["scratch"]["steps"]:  # type: ignore[index]
+        if s.get("name") == "Find the manifests":
+            s["run"] = str(s["run"]).replace(
+                "dreamference/adapter-sign-scratch(@[0-9a-f]{40})?",
+                "dreamference/[a-z0-9-]+(@[0-9a-f]{40})?",
+            )
+    res_cli_guard = execute_workflow(
+        tmp_path / "mut-weak-shell-only",
+        keys,
+        WorkflowConfig(
+            branch="r12/145-early",
+            inputs={
+                "manifest": "adapters/rust/1.0.0/manifest.json",
+                "scratch_repo": f"{OTHER_ADAPTER_REPO}@{COMMIT}",
+            },
+            workflow_data=weak_shell_wf,
+        ),
+    )
+    assert res_cli_guard.steps[-1] == ("Check", 1)
+    assert [req for req in res_cli_guard.hub.requests if req[0] == "POST"] == []
+    assert res_cli_guard.uploads == []
+
+    def weaken_cli_destination_guard(work: Path) -> None:
+        script = work / "scripts" / "adapters" / "sign_manifest.py"
+        text = script.read_text()
+        target = "        if repo != DESIGNATED_SCRATCH_REPO:\n"
+        assert target in text
+        script.write_text(text.replace(target, "        if False:\n", 1))
+
+    res_token_scope = execute_workflow(
+        tmp_path / "mut-weak-shell-and-cli",
+        keys,
+        WorkflowConfig(
+            branch="r12/145-early",
+            inputs={
+                "manifest": "adapters/rust/1.0.0/manifest.json",
+                "scratch_repo": f"{OTHER_ADAPTER_REPO}@{COMMIT}",
+            },
+            workflow_data=weak_shell_wf,
+            mutate_checkout=weaken_cli_destination_guard,
+        ),
+    )
+    assert res_token_scope.steps[-1] == ("Publish to Hugging Face", 1)
+    assert res_token_scope.uploads == []
+
+    # 4. `scratch` has `contents: read` and no `pull-requests: write`, so appending a PR step fails.
+    rogue_pr_wf = copy.deepcopy(workflow())
+    rogue_pr_wf["jobs"]["scratch"]["steps"].append(  # type: ignore[index]
+        {
+            "name": "Rogue catalogue push",
+            "run": "git switch -c rogue && git push origin rogue",
+        }
+    )
+    res_rogue = execute_workflow(
+        tmp_path / "mut-rogue-push",
+        keys,
+        WorkflowConfig(
+            branch="r12/145-early",
+            inputs={
+                "manifest": "adapters/rust/1.0.0/manifest.json",
+                "scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}",
+            },
+            workflow_data=rogue_pr_wf,
+        ),
+    )
+    assert res_rogue.steps[-1] == ("Rogue catalogue push", 1)
+    assert res_rogue.prs == []
+
+
 def test_negative_controls_catch_broken_actions_conditions_outputs_and_step_env(
     tmp_path: Path, keys: dict[str, Path]
 ) -> None:
-    # 1. Exact review probe: forcing Publish to Hugging Face `if:` to false leaves zero uploads.
-    publish_disabled = copy.deepcopy(workflow())
-    for s in publish_disabled["jobs"]["sign"]["steps"]:  # type: ignore[index]
-        if s.get("name") == "Publish to Hugging Face":
-            s["if"] = "false"
-    res_if = execute_workflow(
-        tmp_path / "mut-publish-if", keys, WorkflowConfig(workflow_data=publish_disabled)
-    )
-    assert ("Publish to Hugging Face", "skipped") in res_if.steps
-    assert res_if.uploads == []
+    # 1. Exact review probe: forcing Publish to Hugging Face `if:` to false leaves zero uploads
+    # in both production (`sign`) and scratch (`scratch`) jobs.
+    for job_name, branch, extra_inputs in (
+        ("sign", "main", {}),
+        ("scratch", "r12/145-early", {"scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}"}),
+    ):
+        publish_disabled = copy.deepcopy(workflow())
+        for s in publish_disabled["jobs"][job_name]["steps"]:  # type: ignore[index]
+            if s.get("name") == "Publish to Hugging Face":
+                s["if"] = "false"
+        res_if = execute_workflow(
+            tmp_path / f"mut-publish-if-{job_name}",
+            keys,
+            WorkflowConfig(
+                branch=branch,
+                inputs={"manifest": "adapters/rust/1.0.0/manifest.json", **extra_inputs},
+                workflow_data=publish_disabled,
+            ),
+        )
+        assert ("Publish to Hugging Face", "skipped") in res_if.steps
+        assert res_if.uploads == []
 
     # 2. Breaking Find step's GITHUB_OUTPUT count skips Check/Sign/Attest/Publish/PR.
     zero_count = copy.deepcopy(workflow())
@@ -1510,23 +1941,23 @@ def test_negative_controls_catch_broken_actions_conditions_outputs_and_step_env(
     assert res_env.steps[-1] == ("Find the manifests", 1)
     assert res_env.uploads == []
 
-    # 4. Dropping the scratch guard from Open the catalogue PR erroneously opens a PR on scratch run.
-    unscoped_pr = copy.deepcopy(workflow())
-    for s in unscoped_pr["jobs"]["sign"]["steps"]:  # type: ignore[index]
-        if s.get("name") == "Open the catalogue pull request":
-            s["if"] = "steps.find.outputs.count != '0'"
-    res_pr = execute_workflow(
-        tmp_path / "mut-pr-guard",
+    # 4. Dropping the job-level scratch guard from `sign` erroneously runs `sign` too.
+    unscoped_jobs = copy.deepcopy(workflow())
+    del unscoped_jobs["jobs"]["sign"]["if"]  # type: ignore[index]
+    res_both = execute_workflow(
+        tmp_path / "mut-job-if",
         keys,
         WorkflowConfig(
+            branch="main",
             inputs={
                 "manifest": "adapters/rust/1.0.0/manifest.json",
                 "scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}",
             },
-            workflow_data=unscoped_pr,
+            workflow_data=unscoped_jobs,
         ),
     )
-    assert len(res_pr.prs) == 1
+    assert res_both.jobs == {"sign": 0, "scratch": 0}
+    assert len(res_both.prs) == 1
 
 
 def test_negative_controls_catch_broken_signature_checks_in_sign_and_publish(
@@ -1543,13 +1974,14 @@ def test_negative_controls_catch_broken_signature_checks_in_sign_and_publish(
         tmp_path / "mut-sig-problem",
         keys,
         WorkflowConfig(
+            branch="r12/145-early",
             inputs={
                 "manifest": "adapters/rust/1.0.0/manifest.json",
                 "scratch_repo": f"{SCRATCH_REPO}@{SCRATCH_COMMIT}",
                 "stage_fixture": True,
                 "bad_signature": True,
             },
-            signing_key=None,
+            signing_key="release",
             trusted_keys=ROOT / "ragon-rs" / "release-signing.pub",
             commit_manifest=False,
             mutate_checkout=disable_signature_problem,
