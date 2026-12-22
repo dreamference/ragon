@@ -1578,7 +1578,7 @@ RELAY_REVOKE_PATH = "/ragon/v1/relay/revoke"
 
 
 @contextlib.asynccontextmanager
-async def linked_relay(c, monkeypatch):
+async def linked_relay(c, monkeypatch, *, desktop=False):
     control = c.nodes["P"]["gate"].control
 
     async def identify(bearer):
@@ -1609,6 +1609,7 @@ async def linked_relay(c, monkeypatch):
             "arch": "test",
             "app_server_version": "test",
         },
+        paired_only=desktop,
     )
     record = control.hosts.hosts[enrolled["server_id"]]
     linked = Host(control)
@@ -1726,6 +1727,79 @@ def test_paired_controller_placement_uses_the_switch(tmp_path, monkeypatch, orig
             finally:
                 writer.close()
                 await writer.wait_closed()
+
+    run(go())
+
+
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_a_desktop_is_driven_only_by_the_device_that_claimed_its_code(
+    tmp_path, monkeypatch, switch
+):
+    async def go():
+        async with (
+            cluster(tmp_path) as c,
+            linked_relay(c, monkeypatch, desktop=True) as (control, record, host),
+        ):
+            primary = c.nodes["P"]
+            relay_switch(primary, "true")
+            code = control.hosts.pair(record, {"manual_code": True})["manual_pairing_code"]
+            asked = {"code": code, "display_name": "test-laptop", "platform": "linux"}
+            code, claimed = await relay_account(c, "POST", RELAY_CLAIM_PATH, asked)
+            assert code == 200
+            credential = f"Ragon-Paired-Client: {claimed['client_token']}\r\n".encode()
+            (paired,) = control.hosts.clients[record.environment_id].values()
+            assert paired.info["display_name"] == "test-laptop"
+            assert paired.info["platform"] == "linux"
+            relay_switch(primary, switch)
+
+            async def ask(extra, bearer=CONTROLLER, origin="P"):
+                """The status, and the answer to one request when the attach was accepted."""
+                reader, writer, head = await attach_at(c.nodes[origin], bearer, extra)
+                try:
+                    if status(head) != 101:
+                        return status(head), None
+                    request = json.dumps({"id": 8, "method": "thread/list"}).encode()
+                    return 101, json.loads((await say(reader, writer, request))[1])
+                finally:
+                    writer.close()
+
+            answered = {"id": 8, "result": {"m": "thread/list"}}
+            echoed = {"id": 8, "method": "thread/list"}
+            # A plain attach of the same account is placed on a node, never on the desktop.
+            for origin in ("P", "S"):
+                assert await ask(b"", origin=origin) == (101, echoed)
+            watch = f"Ragon-Watch: {record.server_id}\r\n".encode()
+            assert (await ask(watch))[0] == 403
+            assert (await ask(credential[:-6] + b"xxxx\r\n"))[0] == 403
+            assert host.seen == []
+            assert await ask(credential) == (101, answered)
+
+            server = {"server_id": record.server_id}
+            relay_switch(primary, "true")
+            assert (await relay_account(c, "POST", RELAY_REVOKE_PATH, server))[0] == 200
+            relay_switch(primary, switch)
+            assert (await ask(credential))[0] == 403
+
+    run(go())
+
+
+def test_maintenance_refuses_a_paired_device_too(tmp_path, monkeypatch):
+    async def go():
+        async with (
+            cluster(tmp_path) as c,
+            linked_relay(c, monkeypatch, desktop=True) as (control, record, host),
+        ):
+            primary = c.nodes["P"]
+            relay_switch(primary, "true")
+            code = control.hosts.pair(record, {})["pairing_code"]
+            _, claimed = await relay_account(c, "POST", RELAY_CLAIM_PATH, {"code": code})
+            refusal = primary["gate"].placement.refusal(503, "Maintenance.", "maintenance")
+            monkeypatch.setattr(primary["gate"].placement, "check_maintenance", lambda: refusal)
+            credential = f"Ragon-Paired-Client: {claimed['client_token']}\r\n".encode()
+            _, writer, head = await attach_at(primary, CONTROLLER, credential)
+            writer.close()
+            assert status(head) == 503
+            assert host.seen == []
 
     run(go())
 

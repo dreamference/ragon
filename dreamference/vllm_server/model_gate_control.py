@@ -406,7 +406,8 @@ class ModelGateControl:
                 raise relay.RelayError(400, "Invalid pairing code")
             # Full codes are 32 characters. The host can also show a short XXXX-XXXX code.
             field = "manual_pairing_code" if len(code) == 9 and code[4] == "-" else "pairing_code"
-            claimed = self.hosts.claim(account, {field: code})
+            device = {name: data[name] for name in relay.CLIENT_FIELDS if name in data}
+            claimed = self.hosts.claim(account, {**device, field: code})
             return {**claimed, "name": self.hosts.hosts[claimed["server_id"]].name}
         server_id = data.get("server_id")
         if not isinstance(server_id, str) or self.hosts.owner_of(server_id) != account.sub:
@@ -417,7 +418,10 @@ class ModelGateControl:
     def paired_target(
         self, owner: str, server_id: str | None = None
     ) -> tuple[RelayHost, str] | None:
-        """Picks an owned, paired live host with the fewest active streams."""
+        """Picks an owned, paired live host with the fewest active streams.
+
+        Never a desktop: only a device that holds its claim credential reaches one.
+        """
         hosts: Iterable[RelayHost]
         if server_id is None:
             hosts = self.hosts.hosts.values()
@@ -429,6 +433,7 @@ class ModelGateControl:
             for host in hosts
             if host.owner == owner
             and host.connected
+            and not host.paired_only
             and host.server_id in self.hub.sockets
             and (clients := self.hosts.clients.get(host.environment_id))
             and len(self.hub.streams.get(host.server_id, {})) < relay_link.MAX_STREAMS_PER_HOST

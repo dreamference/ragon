@@ -1440,15 +1440,16 @@ class ModelGateService:
     ) -> bool:
         """Drives a paired host, or uses the existing owner's drive and admin watch policy."""
         config, peer_address = context
+        policy = (self.auth.client_kind(headers), peer_address)
         watch = self.control.header(headers, gate_control.WATCH_HEADER)
         if not self.relay_placement_enabled(config) or watch is not None:
-            return await self.control.attach(
-                reader, writer, headers, (self.auth.client_kind(headers), peer_address)
-            )
+            return await self.control.attach(reader, writer, headers, policy)
         maintenance = self.placement.check_maintenance()
         if maintenance is not None:
             await self.respond_placement_refusal(writer, maintenance)
             return True
+        if self.control.header(headers, gate_control.PAIRED_CLIENT_HEADER) is not None:
+            return await self.control.attach(reader, writer, headers, policy)
         account = await self.control.pairing_account(headers)
         target = self.control.paired_target(account.sub) if account is not None else None
         if account is None or target is None:
