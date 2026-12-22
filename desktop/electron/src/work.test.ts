@@ -2,16 +2,17 @@
 // with the same preload, renderer sandbox and navigation lock, and loads the bundled page alone.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const made: { options: Record<string, unknown>; handlers: Record<string, (event: { preventDefault(): void }, url?: string) => void>; open: ((details: { url: string }) => unknown) | null; loaded: string | null }[] = [];
+const made: { options: Record<string, unknown>; handlers: Record<string, (event: { preventDefault(): void }, url?: string) => void>; open: ((details: { url: string }) => unknown) | null; loaded: string | null; shown?: string }[] = [];
 
 vi.mock("electron", () => {
   class BrowserWindow {
     webContents: Record<string, unknown>;
     constructor(options: Record<string, unknown>) {
-      const entry = { options, handlers: {} as Record<string, (event: { preventDefault(): void }, url?: string) => void>, open: null as ((details: { url: string }) => unknown) | null, loaded: null as string | null };
+      const entry = { options, handlers: {} as Record<string, (event: { preventDefault(): void }, url?: string) => void>, open: null as ((details: { url: string }) => unknown) | null, loaded: null as string | null, shown: undefined as string | undefined };
       made.push(entry);
       this.webContents = {
         on: (name: string, handler: (event: { preventDefault(): void }, url?: string) => void) => (entry.handlers[name] = handler),
+        getURL: () => entry.shown ?? entry.loaded ?? "",
         setWindowOpenHandler: (handler: (details: { url: string }) => unknown) => (entry.open = handler),
       };
       this.loadURL = (url: string) => {
@@ -46,6 +47,26 @@ describe("the app's windows", () => {
     for (const url of ["https://example.com", "app://-/other.html", `${WORK_URL}.evil`, "app://evil/index.html", "file:///etc/passwd", "ragon://threads/x"]) {
       expect(staysOnPage(url), url).toBe(false);
     }
+  });
+
+  it("load Admin's own address again, as its language setting does, and no other query", () => {
+    const admin = `${WORK_URL}?admin=settings&target=n1`;
+    expect(staysOnPage(`${admin}#work`, `${admin}#work`)).toBe(true);
+    expect(staysOnPage(admin, WORK_URL)).toBe(false);
+    expect(staysOnPage("https://example.com/?a", "https://example.com/?a")).toBe(false);
+    openWork({ preload: "/p/preload.cjs", show: false, theme: "dark", view: "work" });
+    const [entry] = made;
+    const goesTo = (url: string) => {
+      const stopped = vi.fn();
+      entry.handlers["will-navigate"]({ preventDefault: stopped }, url);
+      return stopped.mock.calls.length === 0;
+    };
+    // From the bundled page a link cannot put the window in Admin.
+    expect(goesTo(`${admin}#work`)).toBe(false);
+    entry.shown = `${admin}#work`;
+    expect(goesTo(`${admin}#work`)).toBe(true);
+    expect(goesTo(`${WORK_URL}?admin=services&target=n1#work`)).toBe(false);
+    expect(goesTo("https://example.com/")).toBe(false);
   });
 
   it("are all made the same way, whatever they show", () => {
