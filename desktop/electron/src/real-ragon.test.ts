@@ -6,8 +6,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { startStub, type Stub } from "../e2e/real-stub";
 import { accountState, runRagon, signOut } from "./account";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 
@@ -24,8 +25,21 @@ function scratch(): { home: string; env: NodeJS.ProcessEnv } {
 }
 
 real("the account the window draws, from the real ragon login status --json", () => {
+  // The launcher resolves a node before it runs `login` or `logout` (ragon-rs/src/lib.rs), and stops
+  // with "No Ragon node found" where the network has none, as on a build runner. These cases are about
+  // what it prints once it has one, so they name a stand-in node (no accounts) instead of finding one.
+  let node: Stub;
+  beforeAll(async () => {
+    node = await startStub("");
+  });
+  afterAll(() => node.close());
+  const scratchWithNode = () => {
+    const { home, env } = scratch();
+    return { home, env: { ...env, DREAMFERENCE_VLLM_HOST: node.url } as NodeJS.ProcessEnv };
+  };
+
   it("prints every field the window reads, with the types it reads them as", async () => {
-    const { env } = scratch();
+    const { env } = scratchWithNode();
     const raw = JSON.parse((await runRagon(RAGON, ["login", "status", "--json"], env)).split("\n").map((l) => l.trim()).filter((l) => l.startsWith("{")).pop()!) as Record<string, unknown>;
     // parseState defaults a missing key (signedIn -> false), so the raw keys are what a rename would break.
     for (const flag of ["reachable", "accounts", "setup", "local", "company", "signedIn", "apiKey"]) {
@@ -42,7 +56,7 @@ real("the account the window draws, from the real ragon login status --json", ()
   }, 60_000);
 
   it("signs out through the real ragon logout when no server runs", async () => {
-    const { env } = scratch();
+    const { env } = scratchWithNode();
     const dead = { request: () => Promise.reject(new Error("the server is not running")) };
     await expect(signOut(dead as never, RAGON, runRagon, env)).resolves.toEqual({ ok: true, message: null });
     // And a ragon that does not exist is reported, not swallowed.
