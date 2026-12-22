@@ -9,7 +9,6 @@
 - **Tüm düğümleriniz için tek bir web sayfası.** Web sayfası birincil düğüm tarafından sunulur ve ikincil bir düğüm tarayıcınızı oraya gönderir. Her tarayıcı bir Ragon kullanıcı adı ve şifresiyle giriş yapar.
 - **Telefonunuzdan Ragon'a ulaşmanın daha çok yolu:** KakaoTalk ve WeChat, ve tek tek izin verdiğiniz Signal grupları. Bu hizmetlerin hepsi özel değildir; kurulum size her sağlayıcının neyi okuyabileceğini söyler.
 - **Herhangi bir düğümde oturum.** Birden fazla düğümle `ragon --remote` bir oturumun nerede çalışacağını seçer ve tüm düğümlerinizin oturumlarını tek yerden görebilirsiniz.
-- **Daha çok Mac düğüm olabilir.** En az 48 GB bellekli M3 ve M4 Mac'ler artık kabul edilir; M5'ten daha yavaş cevap vermeleri beklenir, bu henüz kanıtlanmış veya ölçülmüş değildir.
 
 ### Güncelleme öncesi ve sonrası
 
@@ -25,7 +24,7 @@
 - **Masaüstü uygulamasının önizleme sekmesi `/airgapped on` iken ağ trafiğine yol açabilir.** Bu sekmede açık olan bir web sayfası WebRTC üzerinden hâlâ DNS ve multicast trafiğine yol açabilir. 0.9.10.1'de de durum aynıdır. `/airgapped` açıkken önizleme sekmesini kapalı tutun. 0.9.12'de düzeltilmesi planlanıyor.
 - **Bir oturum açma yenilemesi hâlâ yoldayken oturumu kapatmak kalıcı olmayabilir.** Yenileme oturumu geri getirebilir; bu nedenle paylaşılan bir bilgisayarda oturumu kapattıktan sonra sayfayı yeniden yükleyin ve oturumunuzun kapalı olduğunu kontrol edin. Düğüm, bir oturum açmanın iki parçasının aynı hesaba ait olup olmadığını da kontrol etmez. Her ikisi de 0.9.10.1'de zaten böyleydi. 0.9.11'de yeni: bir tarayıcının eski bir yenileme belirtecinin kopyası, o tarayıcının oturumu sürdüğü sürece çalışmaya devam edebilir. 0.9.12'de bir düzeltme planlanıyor.
 - **Signal, hesapları olan bir düğüm gerektirir.** Hesapsız bir düğümde Signal kurulamaz; önce hesapları açın. 0.9.12'de bir düzeltme planlanıyor.
-- **Mac düğümü bir Apple M3 çip veya sonrası gerektirir.** M1 veya M2 üzerinde başlamaz. M2 desteği 0.9.12'de planlanıyor.
+- **Mac düğümü bir Apple M5 çip veya sonrası gerektirir.** M1, M2 veya M4 üzerinde başlamaz; M3 ise ölçülmedi. M4 ve daha eski Mac'ler istemci olarak çalışır. M2 desteği 0.9.12'de planlanıyor.
 - **Windows ve Mac düğümleri hâlâ bir DGX Spark düğümünden daha az yapar.** Web araması, ses, görsel arama veya forge yoktur ve görsel kabul etmez. Mac düğümü ayrıca eşleştirme, model kopyalama veya Night Shift görevi kabul etmez.
 - **Windows'ta güncellemeden sonra kaldırma işlemi kurulum klasörünü geride bırakır.** Ragon `ragon update` ile güncellendiyse `ragon uninstall` o klasörde boş bir `.install.lock` dosyası bırakır; klasörü elle silin. 0.9.10.1'de de durum aynıdır.
 - **Ask 0.9.11'de yalnızca tavsiye verir.** Açıklar ve değişikliği yaptığınız sayfaya bağlantı verir, ve yanılabilir. Tarayıcıdaki güvenlik ve kalite denetiminde 45 zorunlu sorudan 44'ünü geçti; diğeri test kurulumundan kaynaklı olarak başarısız oldu ve hiçbir güvensiz eylem görülmedi.
