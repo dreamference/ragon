@@ -1,5 +1,6 @@
 """One cloud task's own folders and namespace (RS-1)."""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,3 +14,4 @@ class Space:
     work: Path
     home: Path
     netns: str
+    seatbelt_roots: tuple[tuple[Path, os.stat_result], tuple[Path, os.stat_result]] | None = None
