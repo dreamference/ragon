@@ -284,6 +284,10 @@ finishes.
 Each member's stored tasks, prompts and results together, are limited to 16 MB. The member's oldest
 finished tasks are dropped to make room; a result too large to fit ends the task as failed.
 
+A task goes only to a node that the member's account may use under the per-node rules, and no task
+is handed over while the primary is under maintenance. A node reserved for a group takes no cloud
+tasks.
+
 On a Linux node each task gets a network namespace whose only way out is the primary's gate. The
 node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install sets) and IPv6
 available in the kernel: the host side of each task's link has IPv6 switched off, and a node where

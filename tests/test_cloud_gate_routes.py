@@ -964,3 +964,67 @@ def test_only_a_few_report_bodies_are_held_at_once(tmp_path):
     held, third = run(go())
     assert held == [b"", b""]
     assert third and status(third) == 503
+
+
+# -- the per-node rules ------------------------------------------------------------------------
+
+
+def set_rule(c, rule):
+    path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+    data = json.loads(path.read_text())
+    data["rules"] = {"S": rule}
+    path.write_text(json.dumps(data))
+
+
+RULES = [{"accepts": False}, {"reservedUser": "bob"}, {"reservedGroup": "ops"}]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("rule", RULES)
+def test_a_task_is_not_placed_on_a_node_the_rules_keep_from_the_member(tmp_path, rule):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            set_rule(c, rule)
+            made = await create_task(c)
+            path = f"/backend-api/wham/tasks/{json.loads(body(made))['id']}"
+            return await user_call(c, "GET", path, ALICE), spooled(c)
+
+    after, jobs = run(go())
+    assert jobs == [] and b"No node took the job." in after
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("change", ["rule", "maintenance"])
+def test_the_rules_are_applied_again_when_the_task_is_handed_over(tmp_path, change):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            gate = c.nodes["P"]["gate"]
+            place = gate.cloud_place
+
+            async def place_then_change(user):
+                node = await place(user)
+                assert node == "S"
+                if change == "rule":
+                    set_rule(c, {"accepts": False})
+                else:
+                    (c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE).write_text('{"active": true}')
+                return node
+
+            gate.cloud_place = place_then_change
+            await create_task(c)
+            return spooled(c)
+
+    assert run(go()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_no_task_is_placed_while_the_primary_is_under_maintenance(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            (c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE).write_text('{"active": true}')
+            return await c.nodes["P"]["gate"].cloud_place("alice")
+
+    assert run(go()) is None
