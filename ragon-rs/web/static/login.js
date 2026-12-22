@@ -147,6 +147,9 @@
     var s = saved();
     if (!s || !s.refresh_token) return Promise.resolve(null);
     return post(BASE + "/refresh", { refresh_token: s.refresh_token }).then(function (r) {
+      // Signed out, or signed in anew, meanwhile: this answer is for a session that is no more.
+      var now = saved();
+      if (!now || now.refresh_token !== s.refresh_token) return now;
       if (!r.ok) {
         // Only a refusal of the session ends it. The server keeps it through an outage: ask again later.
         if (r.status === 400 || r.status === 401) localStorage.removeItem(KEY);
