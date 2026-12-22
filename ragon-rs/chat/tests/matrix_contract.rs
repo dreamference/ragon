@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::Path;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::Method;
@@ -234,7 +235,7 @@ async fn handle(State(strict): State<Strict>, method: Method, uri: Uri, headers:
                     }
                     None => {
                         tokio::time::sleep(Duration::from_millis(50)).await;
-                        json!({ "next_batch": "idle" })
+                        json!({ "next_batch": since.as_deref().unwrap_or("idle") })
                     }
                 }
             } else {
@@ -249,11 +250,14 @@ async fn handle(State(strict): State<Strict>, method: Method, uri: Uri, headers:
     }
 }
 
-async fn media(headers: HeaderMap) -> (StatusCode, Vec<u8>) {
+async fn media(Path((server, media)): Path<(String, String)>, headers: HeaderMap) -> (StatusCode, Vec<u8>) {
     if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer bot-token") {
         return (StatusCode::UNAUTHORIZED, Vec::new());
     }
-    (StatusCode::OK, b"PNG".to_vec())
+    match (server.as_str(), media.as_str()) {
+        ("node.tail.ts.net", "abc") => (StatusCode::OK, b"PNG".to_vec()),
+        _ => (StatusCode::NOT_FOUND, Vec::new()),
+    }
 }
 
 async fn strict_server() -> (Strict, String) {
@@ -290,6 +294,31 @@ async fn the_strict_server_really_refuses_a_malformed_create_room_body() {
     let unauth = MatrixApi::new(&root, "other").request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(5)).await;
     assert_eq!(unauth.unwrap_err().errcode, "M_MISSING_TOKEN");
     assert_eq!(strict.refused.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn authenticated_media_rejects_an_unknown_server_or_media_id() {
+    let (_, root) = strict_server().await;
+    let client = reqwest::Client::new();
+    for pair in ["elsewhere/abc", "node.tail.ts.net/missing", "abc/node.tail.ts.net"] {
+        let response = client
+            .get(format!("{root}/_matrix/client/v1/media/download/{pair}"))
+            .bearer_auth("bot-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{pair}");
+    }
+}
+
+#[tokio::test]
+async fn empty_sync_keeps_the_last_served_cursor() {
+    let (strict, root) = strict_server().await;
+    strict.syncs.lock().unwrap().push_back((None, json!({ "next_batch": "s5" })));
+    let api = MatrixApi::new(&root, "bot-token");
+    assert_eq!(api.sync(None).await.unwrap()["next_batch"], "s5");
+    assert_eq!(api.sync(Some("s5")).await.unwrap()["next_batch"], "s5");
+    assert_eq!(api.sync(Some("s5")).await.unwrap()["next_batch"], "s5");
 }
 
 #[tokio::test]
