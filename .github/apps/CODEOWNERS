@@ -1238,3 +1238,7 @@
 /tests/test_web_browser_e2e_redeem.py           @dreamference/quality
 /desktop/electron/src/remote-sessions.ts          @dreamference/desktop
 /desktop/ui/src/RemoteSessions.tsx                @dreamference/desktop
+/ragon-rs/web/tests/admin_emergency_real_cli.rs   @dreamference/web
+/tests/test_fleet_hub_fetch_real_script.py       @dreamference/quality
+/tests/test_join_transport_unshipped.py         @dreamference/quality
+/tests/test_node_role_provisioner_shell.py      @dreamference/quality
