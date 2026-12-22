@@ -1170,8 +1170,9 @@ def test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web
             )
         pytest.skip(reason)
 
-    prefix = f"ragon-remote-test-{os.getpid()}"
-    network, server_c, node_c, peer_c = (
+    # A random suffix per run: teardown removes these names, so no other run may share them.
+    prefix = f"ragon-remote-test-{os.getpid()}x{secrets.token_hex(4)}"
+    network,server_c, node_c, peer_c = (
         f"{prefix}-net",
         f"{prefix}-server",
         f"{prefix}-node",
