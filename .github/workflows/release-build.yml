@@ -326,12 +326,13 @@ jobs:
           gunzip -c "dist/ragon-$target.gz" > desktop/electron/resources/ragon
           gunzip -c "dist/codex-code-mode-host-$target.gz" > desktop/electron/resources/codex-code-mode-host
           chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host
-          # The launcher's `automations show|list` dispatch to this companion: stage the one this build made
-          # (outside resources/, which the app ships) so a test never falls back to a published copy.
+          # Stage the test companions from this build outside the resources that the app ships.
           mkdir -p "$RUNNER_TEMP/companions"
           gunzip -c "dist/ragon-automations-$target.gz" > "$RUNNER_TEMP/companions/ragon-automations"
-          chmod 755 "$RUNNER_TEMP/companions/ragon-automations"
+          gunzip -c "dist/ragon-automation-run-one-$target.gz" > "$RUNNER_TEMP/companions/ragon-automation-run-one"
+          chmod 755 "$RUNNER_TEMP/companions/ragon-automations" "$RUNNER_TEMP/companions/ragon-automation-run-one"
           echo "RAGON_AUTOMATIONS_BIN=$RUNNER_TEMP/companions/ragon-automations" >> "$GITHUB_ENV"
+          echo "RAGON_AUTOMATION_RUNNER_BIN=$RUNNER_TEMP/companions/ragon-automation-run-one" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -379,9 +380,9 @@ jobs:
               PATH="$3" HOME="$4" RAGON_BIN="$5" RAGON_RELEASE_GATE=1 RAGON_NODE_TEST_ISOLATED=1 \
               ./node_modules/.bin/vitest run src/nodes.discovery.real.test.ts
           ' bash "$(id -u)" "$(id -g)" "$PATH" "$RUNNER_TEMP" "$RAGON_BIN"
-          # The air-gap gate against the real launcher must run here, never skip (audit row 108); the flag
-          # is for this one file, the rest of the suite keeps its own skips (no Codex source in this job).
-          RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts
+          # The air-gap (audit row 108) and Automations (tracker #27) tests against the real launcher must
+          # run here, never skip; the flag is for these two files, the rest keeps its own skips.
+          RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts src/automations.real.test.ts
           npm run make
           # Scan the bundles inside the packaged app.asar.
           npm run test:bundles
