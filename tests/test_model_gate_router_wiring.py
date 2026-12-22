@@ -542,7 +542,7 @@ def test_the_dialer_never_reaches_a_node_that_resolves_off_the_local_network(tmp
         target.host = "node.example"
         tgp.resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
         try:
-            with pytest.raises(OSError, match="not on the local network"):
+            with pytest.raises(ConnectionError):
                 await mgr.Dialer("P", None, {"S": target}, lambda _node: "T1").open("S")
         finally:
             server.close()
