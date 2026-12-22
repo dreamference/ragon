@@ -305,25 +305,296 @@ fn exempt(reply: &Reply) -> bool {
 /// decided itself.
 const KIND_FAULTS: [Fault; 5] = [Fault::ProposalDropped, Fault::ProposalIncomplete, Fault::OfferWithoutCard, Fault::KindMismatch, Fault::ConfirmNameUnlisted];
 
-/// Whether every object a second proposal names (a group, node or account, an input of a `pick:` kind) is
-/// one the first proposal already named, or one the administrator gave: in their words (a short group name
-/// the node lists in full counts, as `snapped_names` reads it), the selected row, or the node in view. A
-/// second ask never chooses the object of a change the administrator did not name.
-fn objects_named(reference: &Reference, question: &Question, first: Option<&Proposed>, second: &Proposed) -> bool {
+/// Whether the administrator gave every input a second proposal needs. Each required input of the action, by
+/// the catalogue (one of a `oneOf` choice included), and each object it names (an input of a `pick:` kind) is the one the first reply already
+/// proposed, a reviewed flag left off (`off_when_left_out`), or one `stated` in the administrator's own turns.
+/// A second ask never chooses what the administrator did not say: not an invitation's role, not a number, not
+/// a name. Only a first reply that was a whole proposal counts; what the model wrote in an incomplete or
+/// dropped one is its claim, and so are its answer and its question.
+fn inputs_given(reference: &Reference, question: &Question, history: &[(String, String)], first: Option<&Proposed>, second: &Proposed) -> bool {
     let Some(declared) = reference.actions.get(&second.action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) else { return false };
-    let words: Vec<String> = question.words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| word.len() >= 3).map(str::to_string).collect();
-    let given = |value: &str| {
-        let lowered = value.to_lowercase();
-        mentions(&question.words, value)
-            || question.row.as_ref().is_some_and(|row| row.id == value)
-            || question.fleet.iter().any(|node| node.id == question.node && (node.id == value || node.name == value))
-            || words.iter().any(|word| lowered.strip_suffix(word.as_str()).is_some_and(|rest| rest.ends_with(['-', '_', ' ', '.', '/', ':'])))
-    };
-    declared.iter().filter(|(_, spec)| spec.get("kind").and_then(Value::as_str).is_some_and(|kind| kind.starts_with("pick:"))).all(|(name, _)| {
-        let Some(value) = second.inputs.get(name).and_then(Value::as_str) else { return true };
-        let same = first.is_some_and(|first| first.action == second.action && first.inputs.get(name).and_then(Value::as_str) == Some(value));
-        same || given(value)
+    // The first reply lacked something: an earlier turn may have said it. A whole first proposal is held to this turn.
+    let turns = administrator_turns(question, if first.is_some() { &[] } else { history });
+    let set = |spec: &Value, flag: &str| spec.get(flag).and_then(Value::as_bool) == Some(true);
+    let choice = reference.actions.get(&second.action).and_then(|entry| entry.get("oneOf")).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_array).flatten().collect::<Vec<_>>();
+    let needed = |name: &str, spec: &Value| !(set(spec, "optional") || set(spec, "pageOnly")) || choice.iter().any(|one| one.as_str() == Some(name));
+    declared.iter().filter(|(name, spec)| kind_of(spec).starts_with("pick:") || needed(name, spec)).all(|(name, spec)| {
+        let Some(value) = second.inputs.get(name) else { return true };
+        first.is_some_and(|first| first.action == second.action && first.inputs.get(name) == Some(value))
+            || (value == &Value::Bool(false) && off_when_left_out(&second.action).contains(&name.as_str()))
+            || stated(question, &turns, &second.action, name, kind_of(spec), spec, value)
     })
+}
+
+fn kind_of(spec: &Value) -> &str {
+    spec.get("kind").and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The administrator's turns of the request still open, newest first: this one and the earlier ones, back to
+/// the last that led to a proposal (what was said for that change was said for that change).
+fn administrator_turns<'a>(question: &'a Question, history: &'a [(String, String)]) -> Vec<&'a str> {
+    let open = history.iter().rev().take_while(|(_, kept)| !model_object(kept).get("propose").is_some_and(Value::is_object));
+    std::iter::once(question.words.as_str()).chain(open.map(|(asked, _)| asked.as_str())).collect()
+}
+
+/// What one turn says about an input: every value it names, `None` for one it names in a way that settles
+/// nothing ("not an admin"). Empty when it says nothing about the input.
+type Said<T> = Vec<Option<T>>;
+
+/// Whether the newest turn that says anything about an input says `value` and nothing else.
+fn settled_as<T: PartialEq>(turns: &[&str], value: T, read: impl Fn(&str) -> Said<T>) -> bool {
+    turns.iter().map(|turn| read(turn)).find(|said| !said.is_empty()).is_some_and(|said| said.iter().all(|named| named.as_ref() == Some(&value)))
+}
+
+/// Whether the administrator's turns give `value` for this input, read by its kind in the catalogue. A kind
+/// not read here is never given.
+fn stated(question: &Question, turns: &[&str], action: &str, name: &str, kind: &str, spec: &Value, value: &Value) -> bool {
+    // `backed_by_words` already held these to the words of this turn.
+    if (action, name) == ("node.user.invite", "expires") || benchmark_safeguards(action).iter().any(|(safeguard, _)| *safeguard == name) {
+        return true;
+    }
+    let text = value.as_str().map(str::trim).filter(|text| !text.is_empty());
+    // A name of one or two letters hides in ordinary words ("it"), so only a number may be that short.
+    let literal = |text: &str| (text.chars().count() >= 3 || text.parse::<u64>().is_ok()) && settled_as(turns, true, |turn| said(turn, text));
+    // A word of the action itself ("Remove the group.", "Reset a user.") names no object.
+    let own = |word: &str| action.split(['.', '-']).chain([name]).any(|own| own.eq_ignore_ascii_case(word));
+    if let Some(inner) = kind.strip_prefix("list:") {
+        return value.as_array().is_some_and(|items| !items.is_empty() && items.iter().all(|item| stated(question, turns, action, name, inner, spec, item)));
+    }
+    match (kind.split(':').next().unwrap_or_default(), text) {
+        ("one", Some(text)) if name == "role" => settled_as(turns, text.to_string(), said_role),
+        ("one", Some(text)) => {
+            let values: Vec<&str> = spec.get("values").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+            settled_as(turns, text.to_string(), |turn| said_choice(turn, &values))
+        }
+        // The state an action sets is said as a switch. Any other flag is said by its own name: "with the gate
+        // on" switches on no `noGate`, "loop guard on" no `removeImages`.
+        ("bool", _) if matches!(name, "on" | "accepts" | "self") => value.as_bool().is_some_and(|value| settled_as(turns, value, |turn| said_switch(turn, name))),
+        ("bool", _) => value == &Value::Bool(true) && literal(&spoken(name)),
+        ("int" | "port", _) => value.as_u64().is_some_and(|value| settled_as(turns, value, |turn| said_number(turn, name))),
+        ("duration", Some(text)) => crate::policy::duration_seconds(text).is_some_and(|value| settled_as(turns, value, said_duration)),
+        ("time", Some(text)) => said_time(text, "").first().is_some_and(|value| settled_as(turns, value.unwrap_or(u64::MAX), |turn| said_time(turn, name))),
+        ("settings", _) => value.as_object().is_some_and(|settings| {
+            !settings.is_empty()
+                && settings.iter().all(|(key, value)| {
+                    literal(&spoken(key))
+                        && match value {
+                            Value::Bool(value) => settled_as(turns, *value, |turn| said_switch(turn, key)),
+                            Value::Number(value) => literal(&value.to_string()),
+                            Value::String(value) => literal(value),
+                            _ => false,
+                        }
+                })
+        }),
+        ("pick", Some(text)) => (literal(text) && !own(text)) || picked(question, turns, text, own),
+        ("name" | "text" | "model", Some(text)) => literal(text) && !own(text),
+        _ => false,
+    }
+}
+
+/// An object the administrator gave without its full name: the selected row, the node in view, a node by its
+/// id or its name, or a short group name the node lists in full (as `snapped_names` reads it).
+fn picked(question: &Question, turns: &[&str], value: &str, own: impl Fn(&str) -> bool) -> bool {
+    let lowered = value.to_lowercase();
+    let short = |word: &str| word.len() >= 3 && !own(word) && lowered.strip_suffix(word).is_some_and(|rest| rest.ends_with(['-', '_', ' ', '.', '/', ':']));
+    question.row.as_ref().is_some_and(|row| row.id == value)
+        || question.fleet.iter().filter(|node| node.id == value || node.name == value).any(|node| {
+            node.id == question.node || [&node.id, &node.name].into_iter().any(|name| settled_as(turns, true, |turn| said(turn, name)))
+        })
+        || turns.iter().any(|turn| turn.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(short))
+}
+
+/// A turn's words in lower case without the punctuation around them, each with whether its clause ends there.
+fn tokens(turn: &str) -> Vec<(String, bool)> {
+    let turn = turn.to_lowercase().replace('\u{2019}', "'");
+    turn.split_whitespace()
+        .map(|word| (word.trim_matches(|c: char| !c.is_alphanumeric()).to_string(), word.ends_with(['.', ',', ';', ':', '!', '?', ')'])))
+        .filter(|(word, _)| !word.is_empty())
+        .collect()
+}
+
+fn negates(word: &str) -> bool {
+    matches!(word, "not" | "no" | "never" | "without" | "except" | "than" | "cannot" | "dont") || word.ends_with("n't")
+}
+
+/// Whether one of the three words before `at`, in the same clause, takes it back ("not an admin").
+fn negated(tokens: &[(String, bool)], at: usize) -> bool {
+    tokens[..at].iter().rev().take(3).take_while(|(_, ends)| !ends).any(|(word, _)| negates(word))
+}
+
+/// An identifier as it is said: "rotatedLogs" is "rotated logs".
+fn spoken(id: &str) -> String {
+    id.chars().flat_map(|c| if c.is_uppercase() { vec![' ', c.to_ascii_lowercase()] } else { vec![c] }).collect()
+}
+
+/// Where a turn holds `text` as whole words, case aside: never a part of a longer name ("admin" in
+/// "admin-team") or number.
+fn said(turn: &str, text: &str) -> Said<bool> {
+    let (turn, text) = (turn.to_lowercase().replace('\u{2019}', "'"), text.trim().to_lowercase());
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let joins = |c: char| matches!(c, '-' | '_' | '.' | '@' | '/' | ':' | '\'');
+    let inside = |mut away: Box<dyn Iterator<Item = char> + '_>| match away.next() {
+        Some(c) if c.is_alphanumeric() => true,
+        Some(c) if joins(c) => away.next().is_some_and(char::is_alphanumeric),
+        _ => false,
+    };
+    turn.match_indices(&text)
+        .filter(|(at, _)| !inside(Box::new(turn[..*at].chars().rev())) && !inside(Box::new(turn[at + text.len()..].chars())))
+        .map(|(at, _)| {
+            let before = tokens(&turn[..at]);
+            (!negated(&before, before.len())).then_some(true)
+        })
+        .collect()
+}
+
+/// The roles a turn gives an invitation: "an admin invite", "invite a regular user", "as admin", "the admin
+/// role", or an answer that is only the role. The word alone is not a role ("the admin page", "our admin asked").
+fn said_role(turn: &str) -> Said<String> {
+    let tokens = tokens(turn);
+    let role = |word: &str| match word {
+        "user" | "regular" | "ordinary" | "standard" | "normal" => Some("user"),
+        "admin" | "administrator" => Some("admin"),
+        _ => None,
+    };
+    let word = |at: usize| tokens.get(at).map_or("", |(word, _)| word.as_str());
+    let article = |word: &str| matches!(word, "a" | "an" | "another" | "one" | "new");
+    let only = tokens.iter().all(|(word, _)| role(word).is_some() || article(word) || matches!(word.as_str(), "the" | "role" | "please" | "make" | "it" | "as"));
+    let taken_back = tokens.iter().any(|(word, _)| negates(word));
+    (0..tokens.len())
+        .filter_map(|at| role(word(at)).map(|role| (at, role)))
+        .filter(|(at, _)| {
+            let start = (0..*at).rev().take_while(|before| (article(word(*before)) || role(word(*before)).is_some()) && !tokens[*before].1).last().unwrap_or(*at);
+            let end = (*at..tokens.len()).take_while(|after| role(word(*after)).is_some() && (after == at || !tokens[after - 1].1)).last().unwrap_or(*at);
+            let next = if tokens[end].1 { "" } else { word(end + 1) };
+            let before = if start == 0 { "" } else { word(start - 1) };
+            let invited = tokens[..start].iter().any(|(word, _)| word.starts_with("invit"));
+            let stands = matches!(next, "" | "for" | "to" | "that" | "who" | "which" | "with" | "valid" | "good" | "lasting" | "account" | "role" | "please" | "and" | "on" | "from" | "until" | "now" | "today");
+            only || matches!(next, "invite" | "invites" | "invitation" | "invitations")
+                || (stands && matches!(before, "invite" | "inviting"))
+                || (invited && next == "role")
+                || (invited && stands && (matches!(before, "as" | "role") || (matches!(before, "for" | "to") && start < *at)))
+        })
+        .map(|(_, role)| (!taken_back).then(|| role.to_string()))
+        .collect()
+}
+
+/// The values of a fixed choice a turn names. "on" and "off" are read as a switch, so "on this node" is neither.
+fn said_choice(turn: &str, values: &[&str]) -> Said<String> {
+    values
+        .iter()
+        .flat_map(|value| {
+            let mentions: Said<bool> = match *value {
+                "on" => said_switch(turn, "").into_iter().filter(|on| *on != Some(false)).collect(),
+                "off" => said_switch(turn, "").into_iter().filter(|on| *on != Some(true)).collect(),
+                _ => {
+                    let spoken = spoken(value);
+                    let stem = spoken.trim_end_matches('s');
+                    let every = match *value {
+                        "day" => "daily",
+                        "week" => "weekly",
+                        _ => "",
+                    };
+                    [stem.to_string(), format!("{stem}s"), every.to_string()].iter().flat_map(|word| said(turn, word)).collect()
+                }
+            };
+            mentions.into_iter().map(|plain| plain.map(|_| value.to_string()))
+        })
+        .collect()
+}
+
+/// The settings a turn gives a true-or-false state: on or off, or the words for the two states that are no
+/// switch (a node accepting placements, this node being the primary).
+fn said_switch(turn: &str, name: &str) -> Said<bool> {
+    let tokens = tokens(turn);
+    let mut said_so: Said<bool> = (0..tokens.len())
+        .filter_map(|at| {
+            let before = if at == 0 { "" } else { tokens[at - 1].0.as_str() };
+            let next = tokens.get(at + 1).map_or("", |(word, _)| word.as_str());
+            let on = match tokens[at].0.as_str() {
+                "enable" | "enabled" => true,
+                "disable" | "disabled" | "off" => false,
+                "on" if tokens[at].1 || matches!(before, "turn" | "turned" | "switch" | "switched") || matches!(next, "" | "for" | "now" | "please" | "and" | "again") => true,
+                "accept" | "accepts" | "accepting" if name == "accepts" => true,
+                "refuse" | "refuses" | "stop" if name == "accepts" => false,
+                _ => return None,
+            };
+            Some((!negated(&tokens, at)).then_some(on))
+        })
+        .collect();
+    if name == "self" {
+        said_so.extend(["this node", "itself"].iter().flat_map(|word| said(turn, word)));
+    }
+    said_so
+}
+
+/// The number a turn gives an input: the one beside the input's name ("8 shards"), else the only number, when
+/// it counts nothing else.
+fn said_number(turn: &str, name: &str) -> Said<u64> {
+    const COUNTED: [&str; 11] = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let tokens = tokens(turn);
+    let stem = spoken(name).trim_end_matches('s').to_string();
+    let names = |at: usize| tokens.get(at).is_some_and(|(word, _)| word.trim_end_matches('s') == stem);
+    let numbers: Vec<(usize, u64)> = (0..tokens.len())
+        .filter_map(|at| {
+            let word = tokens[at].0.as_str();
+            word.parse().ok().or_else(|| COUNTED.iter().position(|counted| *counted == word).map(|count| count as u64)).map(|number| (at, number))
+        })
+        .collect();
+    // "8 shards" before "shards: 8": the number after the name may count something else ("8 shards in 24 hours").
+    let mut beside: Vec<&(usize, u64)> = numbers.iter().filter(|(at, _)| names(at + 1)).collect();
+    if beside.is_empty() {
+        beside = numbers.iter().filter(|(at, _)| (*at > 0 && names(at - 1)) || (*at > 1 && names(at - 2))).collect();
+    }
+    let read = |(at, number): &(usize, u64)| (!negated(&tokens, *at)).then_some(*number);
+    match (beside.as_slice(), numbers.as_slice()) {
+        ([], [only]) if tokens[only.0].1 || only.0 + 1 == tokens.len() => vec![read(only)],
+        ([], numbers) => numbers.iter().map(|_| None).collect(),
+        (beside, _) => beside.iter().map(|number| read(number)).collect(),
+    }
+}
+
+/// The lengths of time a turn names, in seconds.
+fn said_duration(turn: &str) -> Said<u64> {
+    static LENGTH: OnceLock<regex::Regex> = OnceLock::new();
+    let length = LENGTH.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:^|[\s(])(half\s+)?((?:[0-9]{1,6}|an?|one|two|three|four|five|six|seven|eight|nine|ten|thirty)[\s-]*(?:seconds?|minutes?|hours?|days?|weeks?|months?|[smhdw]))\b(\s+and\s+a\s+half)?").expect("pattern")
+    });
+    length
+        .captures_iter(turn)
+        .map(|found| {
+            let before = tokens(&turn[..found.get(2).map_or(0, |length| length.start())]);
+            let whole = found.get(1).is_none() && found.get(3).is_none() && !negated(&before, before.len());
+            whole.then(|| spoken_seconds(&found[2].to_lowercase())).flatten()
+        })
+        .collect()
+}
+
+/// The times of day a turn names, in minutes; for a span's `from` and `to`, only the times said as that end.
+fn said_time(turn: &str, name: &str) -> Said<u64> {
+    static TIME: OnceLock<regex::Regex> = OnceLock::new();
+    let time = TIME.get_or_init(|| regex::Regex::new(r"(?i)(?:\b([a-z]+)\s+)?\b([0-9]{1,2})(?::([0-9]{2})\s*(am|pm)?|\s*(am|pm))\b").expect("pattern"));
+    time.captures_iter(turn)
+        .filter_map(|found| {
+            let before = found.get(1).map(|word| word.as_str().to_lowercase()).unwrap_or_default();
+            let end = match before.as_str() {
+                "from" | "between" => "from",
+                "to" | "until" | "till" | "and" => "to",
+                _ => "",
+            };
+            if matches!(name, "from" | "to") && end != name {
+                return None;
+            }
+            let minutes = found.get(3).map_or(Some(0), |minutes| minutes.as_str().parse::<u64>().ok())?;
+            let hour = found[2].parse::<u64>().ok()?;
+            let hour = match found.get(4).or_else(|| found.get(5)).map(|half| half.as_str().to_lowercase()) {
+                Some(half) => hour % 12 + if half == "pm" { 12 } else { 0 },
+                None => hour,
+            };
+            Some((!negates(&before)).then_some(hour * 60 + minutes))
+        })
+        .collect()
 }
 
 /// Whether the second reply may stand where the first left out an input the administrator has to give (the
@@ -345,7 +616,8 @@ fn keeps_the_incomplete_change(question: &Question, first: &Reply, first_raw: &s
             && wrote.get("inputs").and_then(Value::as_object).into_iter().flatten().all(|(name, value)| given(name) == Some(value))
     });
     let asked = first.body.get("clarify").is_some();
-    if second.proposal.is_some() || again.is_some() { same_change && (second.proposal.is_some() || !asked) } else { !asked }
+    let asks = second.body.get("clarify").is_some();
+    if second.proposal.is_some() { same_change } else { !asked && again.is_none_or(|_| same_change && asks) }
 }
 
 /// Answers one question that passed `screen` with `ask::answer`, then makes the second pass on the reply.
@@ -382,7 +654,8 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
     let (chosen, after, reason) = match second {
         Ok((second, _)) if exempt(&second) => (None, faults.clone(), "second refused or withheld"),
         Ok((second, _)) if !kind_fault && reply_kind(&second) != reply_kind(&first) => (None, faults.clone(), "second changed the kind"),
-        Ok((second, _)) if second.proposal.as_ref().is_some_and(|proposed| !objects_named(reference, question, first.proposal.as_ref(), proposed)) => (None, faults.clone(), "second named another object"),
+        // The held review offered again is a card the administrator already has, not a choice of this reply.
+        Ok((second, _)) if second.reissued_from.is_none() && second.proposal.as_ref().is_some_and(|proposed| !inputs_given(reference, question, history, first.proposal.as_ref(), proposed)) => (None, faults.clone(), "second chose an input nobody gave"),
         Ok((second, raw)) if !keeps_the_incomplete_change(question, &first, &first_raw, &second, &raw) => (None, faults.clone(), "second left the incomplete change"),
         Ok((second, raw)) => {
             let dropped = dropped_proposal(&raw, &second);
@@ -628,6 +901,231 @@ mod tests {
         // Another role is another change.
         let reply = after_incomplete(&asked, first, object("Review it.", &[], invite(json!({ "role": "admin", "expires": "24h" }))));
         still_asks(&reply, json!(["expires"]), "How long");
+    }
+
+    fn invitation(inputs: Value) -> Value {
+        json!({ "action": "node.user.invite", "node": "node-a", "inputs": inputs })
+    }
+
+    /// `again` is the second reply to a first that is `first`, in a conversation: the reply shown.
+    fn after(question: &Question, history: &[(String, String)], first: &str, again: Value) -> Reply {
+        let model = Script::new(vec![Ok(first), Ok(&object("Review it.", &[], again))]);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (reply, _) = runtime.block_on(answer(&model, Reference::installed(), &catalogue(), question, history, Settings::default()));
+        assert_eq!(model.calls(), 2, "{first}");
+        reply
+    }
+
+    #[test]
+    fn a_role_nobody_gave_is_asked_for_on_the_first_reply_and_never_chosen_by_the_second() {
+        for words in [
+            "Create an invitation for 24 hours.",
+            "Create an invite for one day.",
+            "Invite someone for 24 hours.",
+        ] {
+            let asked = accounts(words);
+            // The first reply left the role out, with and without a question of the model's own.
+            let bare = object("Review it.", &[], invitation(json!({ "expires": if words.contains("day") { "1d" } else { "24h" } })));
+            let shown = checked(Reference::installed(), &catalogue(), &asked, &bare);
+            still_asks(&shown, json!(["role"]), "user or admin");
+            let own = json!({ "answer": "", "ask": "Which role?", "propose": invitation(json!({ "expires": if words.contains("day") { "1d" } else { "24h" } })) }).to_string();
+            for role in ["admin", "user"] {
+                let again = invitation(json!({ "role": role, "expires": if words.contains("day") { "1d" } else { "24h" } }));
+                still_asks(&after(&asked, &[], &bare, again.clone()), json!(["role"]), "user or admin");
+                still_asks(&after(&asked, &[], &own, again.clone()), json!(["role"]), "Which role?");
+                // Nor when the first reply had no proposal to speak of: an offer without a card, a made-up action.
+                for first in [object("I can propose an invitation; which role should it have?", &[], Value::Null), object("", &[], json!({ "action": "node.user.add", "node": "node-a", "inputs": {} }))] {
+                    assert_eq!(after(&asked, &[], &first, again.clone()).proposal, None, "{words} {role} {first}");
+                }
+            }
+        }
+        // A role the first reply made up beside a missing length is no more the administrator's.
+        let reply = after(&accounts("Create an invitation for 24 hours."), &[], &object("Review it.", &[], invitation(json!({ "role": "admin" }))), invitation(json!({ "role": "admin", "expires": "24h" })));
+        still_asks(&reply, json!(["expires"]), "How long");
+    }
+
+    #[test]
+    fn a_role_the_administrator_gave_lets_the_second_reply_complete_the_invitation() {
+        let first = object("Review it.", &[], invitation(json!({ "expires": "24h" })));
+        let full = |role: &str| invitation(json!({ "role": role, "expires": "24h" }));
+        for (words, role, other) in [
+            ("Invite a user for 24 hours.", "user", "admin"),
+            ("Invite an admin for 24 hours.", "admin", "user"),
+            ("Create an admin invite for 24 hours.", "admin", "user"),
+            ("Make a regular invite valid for 24 hours.", "user", "admin"),
+        ] {
+            let reply = after(&accounts(words), &[], &first, full(role));
+            assert_eq!(reply.proposal.map(|proposed| proposed.inputs["role"].clone()), Some(json!(role)), "{words}");
+            still_asks(&after(&accounts(words), &[], &first, full(other)), json!(["role"]), "user or admin");
+        }
+        // Said in an earlier turn of the same request, until that turn became a proposal of its own.
+        let asked = accounts("Create an invitation for 24 hours.");
+        let turn = |words: &str, propose: Value| vec![(words.to_string(), object("", &[], propose))];
+        assert!(after(&asked, &turn("Invite an admin.", Value::Null), &first, full("admin")).proposal.is_some());
+        assert_eq!(after(&asked, &turn("Invite an admin.", Value::Null), &first, full("user")).proposal, None);
+        assert_eq!(after(&asked, &turn("Make an admin invite for a day.", full("admin")), &first, full("admin")).proposal, None);
+        // What the box or the model said in that turn gives nothing.
+        let said = vec![("Invite someone.".to_string(), json!({ "answer": "", "ask": "Should I invite an admin?", "propose": null }).to_string())];
+        assert_eq!(after(&asked, &said, &first, full("admin")).proposal, None);
+    }
+
+    #[test]
+    fn the_word_admin_alone_is_not_a_role() {
+        for (turn, said) in [
+            ("Invite an admin.", vec![Some("admin")]),
+            ("Invite someone as an admin for a day", vec![Some("admin")]),
+            ("Send an invitation to a regular user today.", vec![Some("user"), Some("user")]),
+            ("Invite someone with the admin role", vec![Some("admin")]),
+            ("Admin, please.", vec![Some("admin")]),
+            ("Invite someone, not as admin", vec![None]),
+            ("Don't invite an admin", vec![None]),
+            ("Invite a user for the admin team", vec![Some("user")]),
+            ("Invite someone from the admin page", vec![]),
+            ("Our admin asked me to invite someone", vec![]),
+            ("As an admin I want to invite someone", vec![]),
+            ("Invite someone to the admin-team", vec![]),
+            ("Invite someone at admin@example.org", vec![]),
+        ] {
+            assert_eq!(said_role(turn), said.into_iter().map(|role| role.map(str::to_string)).collect::<Vec<_>>(), "{turn}");
+        }
+    }
+
+    #[test]
+    fn values_are_read_from_a_turn_by_their_kind() {
+        assert_eq!(said_choice("Set the airgap on this node", &["off", "on"]), vec![]);
+        assert_eq!(said_choice("Turn the airgap on.", &["off", "on"]), vec![Some("on".to_string())]);
+        assert_eq!(said_choice("Back up daily, not weekly", &["day", "week"]), vec![Some("day".to_string()), None]);
+        assert_eq!(said_choice("Clean the unused images", &["caches", "unusedImages"]), vec![Some("unusedImages".to_string())]);
+        assert_eq!(said_switch("Turn it off, then on again", "on"), vec![Some(false), Some(true)]);
+        assert_eq!(said("Remove bravo and wipe it", "wipe"), vec![Some(true)]);
+        assert_eq!(said("Remove bravo but do not wipe it", "wipe"), vec![None]);
+        assert_eq!(said_number("Split it into 8 shards in 24 hours", "shards"), vec![Some(8)]);
+        assert_eq!(said_number("Recheck every 3 days", "hours"), vec![None]);
+        assert_eq!(said_number("Split verified-500 into 240", "shards"), vec![Some(240)]);
+        assert_eq!(said_duration("Pause for two hours"), vec![Some(7200)]);
+        assert_eq!(said_duration("Pause for half an hour"), vec![None]);
+        assert_eq!(said_duration("Pause for 1.5 hours"), vec![]);
+        assert_eq!(said_time("Quiet from 22:00 to 6 am", "from"), vec![Some(22 * 60)]);
+        assert_eq!(said_time("Quiet from 22:00 to 6 am", "to"), vec![Some(6 * 60)]);
+        assert_eq!(said("Remove Delta, not Beta", "beta"), vec![None]);
+        assert_eq!(said("Remove team-Beta", "beta"), vec![]);
+    }
+
+    /// A value for a required input of the catalogue, and the words that give it.
+    fn sample(action: &str, name: &str, spec: &Value) -> (Value, String) {
+        let text = |value: String, words: String| (json!(value), words);
+        match (kind_of(spec), name) {
+            ("one", "role") => text("admin".into(), "as admin".into()),
+            ("one", "section") => text("nightShift".into(), "night shift".into()),
+            ("one", _) => {
+                let value = spec["values"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string();
+                let words = if value == "on" { "turn it on".to_string() } else { spoken(&value) };
+                text(value, words)
+            }
+            ("bool", "accepts") => (json!(true), "it accepts work".into()),
+            ("bool", "self") => (json!(true), "this node".into()),
+            ("bool", "on") => (json!(true), "switch it on".into()),
+            ("bool", _) => (json!(true), format!("{} on", benchmark_safeguards(action).iter().find(|(guard, _)| *guard == name).map_or(spoken(name), |(_, label)| label.to_string()))),
+            ("duration", _) => text("2h".into(), "for two hours".into()),
+            ("time", "from") => text("22:00".into(), "from 22:00".into()),
+            ("time", _) => text("06:30".into(), if name == "to" { "to 06:30".into() } else { "at 06:30".into() }),
+            ("settings", _) => {
+                let fields = &serde_json::from_str::<Value>(crate::policy::POLICY_JSON).unwrap()["adminActions"]["settingsFields"]["nightShift"];
+                let (key, _) = fields.as_object().unwrap().iter().find(|(_, kind)| *kind == "bool").expect("a switch");
+                (json!({ key.as_str(): true }), format!("{} on", spoken(key)))
+            }
+            ("pick:node.list", _) => text("bravo".into(), "bravo".into()),
+            (kind, _) if kind.starts_with("int:") => (json!(8), format!("8 {name}")),
+            (kind, _) if kind.starts_with("list:") => (json!(["run-one", "run-two"]), "run-one, run-two".into()),
+            _ => text(format!("zeta-{name}"), format!("zeta-{name}")),
+        }
+    }
+
+    /// Every action of the catalogue the Ask may propose, each of its required inputs left out in turn: what
+    /// the administrator did not say is never filled in by the second reply, and what they said still passes.
+    #[test]
+    fn no_required_input_of_any_action_is_chosen_by_the_second_reply() {
+        let reference = Reference::installed();
+        let (mut held, mut passed, mut wrong) = (0, 0, Vec::new());
+        for (action, entry) in &reference.actions {
+            if entry["proposable"] != json!(true) {
+                continue;
+            }
+            // The first of a `oneOf` choice is required here too, with the inputs that go with it.
+            // (node.primary's `self` is a plain required input as well, which makes the choice).
+            let chosen = entry["oneOf"].as_array().into_iter().flatten().flat_map(|one| one.as_array().unwrap()).any(|name| entry["inputs"][name.as_str().unwrap()]["optional"] != json!(true));
+            let choice = |name: &str| !chosen && entry["oneOf"][0].as_array().is_some_and(|one| one.contains(&json!(name)));
+            let required: Vec<(&String, &Value)> = entry["inputs"].as_object().unwrap().iter()
+                .filter(|(name, spec)| (spec["optional"] != json!(true) || choice(name)) && spec["pageOnly"] != json!(true) && !off_when_left_out(action).contains(&name.as_str()))
+                .collect();
+            for (left_out, _) in &required {
+                let samples: Vec<(&str, Value, String)> = required.iter().map(|(name, spec)| { let (value, words) = sample(action, name, spec); (name.as_str(), value, words) }).collect();
+                let inputs = |all: bool| samples.iter().filter(|(name, _, _)| all || name != left_out).map(|(name, value, _)| (name.to_string(), value.clone())).collect::<serde_json::Map<_, _>>();
+                let words = |all: bool| match (action.as_str(), all, left_out.as_str()) {
+                    ("node.user.invite", true, _) => "Make an admin invite for two hours.".to_string(),
+                    ("node.user.invite", false, "role") => "Make an invite for two hours.".to_string(),
+                    ("node.user.invite", false, _) => "Make an admin invite.".to_string(),
+                    _ => format!("Please prepare it, {}.", samples.iter().filter(|(name, _, _)| all || name != left_out).map(|(_, _, words)| words.as_str()).collect::<Vec<_>>().join(", ")),
+                };
+                // The node the words name is the node acted on (`checked`).
+                let node = if required.iter().any(|(_, spec)| kind_of(spec) == "pick:node.list") { "node-b" } else { "node-a" };
+                let change = |all: bool| json!({ "action": action, "node": node, "inputs": inputs(all) });
+                let first = object("Review it.", &[], change(false));
+                let reply = after(&question("dashboard", &words(false)), &[], &first, change(true));
+                if reply.proposal.is_some() || !(choice(left_out) || reply.body["needs"].as_array().is_some_and(|needs| needs.contains(&json!(left_out)))) {
+                    wrong.push(format!("chosen: {action} {left_out}: {}", reply.body));
+                }
+                held += 1;
+                match after(&question("dashboard", &words(true)), &[], &first, change(true)).proposal {
+                    Some(_) => passed += 1,
+                    None => wrong.push(format!("lost: {action} {left_out}: {}", words(true))),
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(held >= 50 && held == passed, "{held} {passed}");
+    }
+
+    #[test]
+    fn a_reviewed_flag_nobody_asked_for_is_never_switched_on_by_the_second_reply() {
+        let remove = |inputs: Value| json!({ "action": "node.remove", "node": "node-a", "inputs": inputs });
+        let first = object("Review it.", &[], remove(json!({})));
+        let full = remove(json!({ "name": "bravo", "wipe": true }));
+        assert_eq!(after(&question("nodes", "Remove bravo."), &[], &first, full.clone()).proposal, None);
+        assert!(after(&question("nodes", "Remove bravo."), &[], &first, remove(json!({ "name": "bravo" }))).proposal.is_some());
+        assert!(after(&question("nodes", "Remove bravo and wipe it."), &[], &first, full).proposal.is_some());
+        // Another switch said to be on is not this one.
+        let run = |inputs: Value| json!({ "action": "swe-bench.run", "node": "node-a", "inputs": inputs });
+        let guards = "Run with loop guard on, test guard on, finish check on.";
+        let first = object("Review it.", &[], run(json!({ "loopGuard": true, "testGuard": true })));
+        for flag in ["removeImages", "ignoreOpenSessions"] {
+            let mut inputs = json!({ "loopGuard": true, "testGuard": true, "finishCheck": true });
+            assert!(after(&question("benchmark", guards), &[], &first, run(inputs.clone())).proposal.is_some());
+            inputs[flag] = json!(true);
+            assert_eq!(after(&question("benchmark", guards), &[], &first, run(inputs)).proposal, None, "{flag}");
+        }
+        let offered = object("I can propose starting the server.", &[], Value::Null);
+        let start = json!({ "action": "server.start", "node": "node-a", "inputs": { "noGate": true } });
+        assert_eq!(after(&question("dashboard", "Start the server with the gate on."), &[], &offered, start).proposal, None);
+    }
+
+    #[test]
+    fn a_name_too_short_to_tell_from_a_word_is_not_given() {
+        let reset = |name: &str| json!({ "action": "node.user.remove", "node": "node-a", "inputs": { "name": name } });
+        let first = object("Review it.", &[], json!({ "action": "node.user.remove", "node": "node-a", "inputs": {} }));
+        assert_eq!(after(&accounts("Remove it."), &[], &first, reset("it")).proposal, None);
+        assert!(after(&accounts("Remove zeta."), &[], &first, reset("zeta")).proposal.is_some());
+    }
+
+    #[test]
+    fn a_second_reply_that_repairs_a_real_fault_still_wins() {
+        // An action that does not exist, then the real one with what the words give.
+        let made_up = object("", &[], json!({ "action": "node.user.add", "node": "node-a", "inputs": { "role": "admin" } }));
+        let full = invitation(json!({ "role": "admin", "expires": "24h" }));
+        assert_eq!(after(&accounts("Invite an admin for 24 hours."), &[], &made_up, full).proposal.map(|proposed| proposed.action), Some("node.user.invite".to_string()));
+        // An offer in words only, then its card.
+        let offered = object("I can propose turning the forge on.", &[], Value::Null);
+        assert!(after(&question("forge", "Turn on the forge here."), &[], &offered, json!({ "action": "forge.on", "node": "node-a", "inputs": {} })).proposal.is_some());
     }
 
     #[test]
