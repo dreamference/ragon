@@ -544,6 +544,8 @@ def test_the_patches_stay_small():
     assert sizes.pop("0050-browser-history.patch", 0) <= 857
     # 0051 is the default-off direct exec-server feature and its guard.
     assert sizes.pop("0051-direct-remote-sessions.patch", 0) <= 1_929
+    # 2026-12-22, owner, this patch only: #885's shared local daemon goes over the cap by its size.
+    assert sizes.pop("0052-ragon-implicit-daemon.patch", 0) <= 5_216
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
