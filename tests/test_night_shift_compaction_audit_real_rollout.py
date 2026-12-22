@@ -45,7 +45,7 @@ def message(text: str) -> dict:
 
 
 class Model(BaseHTTPRequestHandler):
-    """First a command with a nearly full context, then the summary, then "done"."""
+    """A write, then a failing command with a nearly full context, the summary, then "done"."""
 
     requests: ClassVar[int] = 0
 
@@ -64,16 +64,20 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         Model.requests += 1
-        command = "echo 'x = 1' > util.py; python3 -c 'raise AssertionError(\"boom\")'"
-        call = {
-            "type": "function_call",
-            "id": "fc_1",
-            "call_id": "call_1",
-            "name": "exec_command",
-            "arguments": json.dumps({"cmd": command}),
-        }
-        item = call if Model.requests == 1 else message(SUMMARY if Model.requests == 2 else "done")
-        used = 62000 if Model.requests == 1 else 100
+        # The failing command must not name util.py, or a summary that keeps the file keeps it too.
+        commands = ["echo 'x = 1' > util.py", "python3 -c 'raise AssertionError(\"boom\")'"]
+        number = Model.requests
+        if number <= len(commands):
+            item = {
+                "type": "function_call",
+                "id": f"fc_{number}",
+                "call_id": f"call_{number}",
+                "name": "exec_command",
+                "arguments": json.dumps({"cmd": commands[number - 1]}),
+            }
+        else:
+            item = message(SUMMARY if number == len(commands) + 1 else "done")
+        used = 62000 if number == len(commands) else 100
         usage = {
             "input_tokens": used,
             "output_tokens": 5,
