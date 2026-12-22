@@ -4,9 +4,15 @@
 and the node's folder is the test's own HOME.
 """
 
+import shlex
+import shutil
 import subprocess
+import sys
+
+import pytest
 
 from dreamference.remote import RemoteTunnel
+from dreamference.remote.remote_settings import BOX_TUNNEL_PORT, BOX_TUNNEL_USER, CONTROL_PLANE_PORT
 
 
 def _done(argv, out="", code=0, err=""):
@@ -130,3 +136,32 @@ def test_the_tunnel_unit_quotes_a_path_with_a_space_or_a_percent_sign(monkeypatc
         f'"UserKnownHostsFile={home / "known_hosts"}"'.replace("\\", "\\\\").replace("%", "%%")
         in line
     )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the tunnel unit uses systemd")
+@pytest.mark.loopback_ssh
+def test_openssh_accepts_the_tunnel_unit_and_its_reverse_forward():
+    ssh = shutil.which("ssh")
+    if ssh is None:
+        pytest.skip("OpenSSH client is required to parse the tunnel command")
+
+    relay = "relay.example.invalid"
+    unit = RemoteTunnel.render_unit(relay)
+    command = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+    argv = shlex.split(command.removeprefix("ExecStart="))
+    assert argv[0] == ssh
+    config = argv.index("-F")
+    assert argv[config + 1] == "/dev/null"
+    # Dump the effective config and exit before connecting to the relay.
+    result = subprocess.run(
+        [argv[0], "-G", *argv[1:]], capture_output=True, text=True, timeout=5, check=False
+    )
+    assert result.returncode == 0, result.stderr
+
+    settings = result.stdout.splitlines()
+    assert f"hostname {relay}" in settings
+    assert f"user {BOX_TUNNEL_USER}" in settings
+    assert "exitonforwardfailure yes" in settings
+    assert [line for line in settings if line.startswith("remoteforward ")] == [
+        f"remoteforward [127.0.0.1]:{BOX_TUNNEL_PORT} [127.0.0.1]:{CONTROL_PLANE_PORT}"
+    ]
