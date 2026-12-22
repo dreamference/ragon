@@ -3466,6 +3466,61 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     assert NodeModelSync.sync("spark-2", SYNC_KEY) == 1
 
 
+@pytest.mark.installed_binary
+@pytest.mark.skipif(os.name != "posix", reason="the native hub receiver is Unix-only")
+def test_paired_model_sync_round_trips_through_native_model_download(tmp_path, monkeypatch, capsys):
+    from dreamference.node import NodeModelSync, NodePairing
+    from dreamference.runner.codex_installer import CodexInstaller
+
+    binary = os.environ.get("RAGON_E2E_RAGON")
+    if binary is None:
+        pytest.skip("set RAGON_E2E_RAGON to a built launcher")
+    binary = str(Path(binary).resolve(strict=True))
+    monkeypatch.setattr(CodexInstaller, "get_codex_executable", classmethod(lambda cls: binary))
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
+    paired_record(address="localhost")
+
+    vector = Path(__file__).resolve().parents[1] / "ragon-rs/vectors/model-sync-folders.json"
+    registry = json.loads(vector.read_text(encoding="utf-8"))
+    key = registry["model"]
+    source, peer, returned = (tmp_path / name for name in ("source", "peer", "returned"))
+    for hub in (source, peer, returned):
+        hub.mkdir()
+    expected = {}
+    for folder in registry["folders"]:
+        repo, revision = folder["repo"], folder["revision"]
+        snapshot = revision if len(revision) == 40 else "a" * 40
+        payload = repo.encode()
+        cache = model_cache(source, repo, {"weights.bin": payload}, revision=snapshot)
+        (cache / "refs" / revision).write_text(snapshot, encoding="utf-8")
+        expected[cache.name, snapshot] = payload
+
+    receiver = (
+        "import os, sys; "
+        "from dreamference.node.node_serve import NodeServe; "
+        "from dreamference.runner.codex_installer import CodexInstaller; "
+        "CodexInstaller.get_codex_executable = classmethod(lambda cls: sys.argv[1]); "
+        "os.environ['HF_HUB_CACHE'] = sys.argv[2]; "
+        "sys.exit(NodeServe.serve(sys.argv[3]))"
+    )
+    requests = []
+
+    def loopback(_cls, _record, request):
+        requests.append(request)
+        # Substitute the SSH transport. NodeServe dispatches the actual request.
+        return [sys.executable, "-c", receiver, binary, str(there), request]
+
+    monkeypatch.setattr(NodePairing, "ssh_command", classmethod(loopback))
+    for here, there in ((source, peer), (peer, returned)):
+        monkeypatch.setenv("HF_HUB_CACHE", str(here))
+        assert NodeModelSync.sync("spark-2", key) == 0, capsys.readouterr()
+        for (cache_name, snapshot), payload in expected.items():
+            weights = there / cache_name / "snapshots" / snapshot / "weights.bin"
+            assert weights.is_symlink()
+            assert weights.read_bytes() == payload
+    assert requests == [f"model-sync-version {key}", f"model-sync-v2 {key}"] * 2
+
+
 # What a receiver sees in place of the real disk: 2 TiB free, whatever the machine running the suite has.
 PLENTY_OF_DISK = (
     "import shutil, types; "
