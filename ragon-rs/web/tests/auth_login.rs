@@ -63,7 +63,7 @@ async fn accounts() -> String {
                 let text = String::from_utf8_lossy(&raw).into_owned();
                 let first = text.lines().next().unwrap_or_default().to_string();
                 let body = text.split("\r\n\r\n").nth(1).unwrap_or_default();
-                let bearer_ok = text.contains("Authorization: Bearer at1") || text.contains("Authorization: Bearer at2");
+                let bearer_ok = ["at1", "at2", "at3", "at4"].iter().any(|at| text.contains(&format!("Authorization: Bearer {at}")));
                 let (status, answer) = if first.starts_with("POST /oauth/token") {
                     if body.contains("create=true") {
                         // What a node with no account yet answers a caller that is not on it (AUTH §8.6).

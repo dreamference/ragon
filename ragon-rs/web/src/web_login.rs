@@ -413,14 +413,26 @@ impl Login {
             return failed("The authentication server sent no token.");
         };
         let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&held.refresh_token);
+        // The refresh token came from the page and was never checked (checking it spends it), so
+        // the account it answers for is checked here.
+        let account = self.verify(access).await.map(|identity| identity.user_id);
+        if account.as_ref().is_some_and(|account| *account != held.identity.user_id) {
+            return match self.replace_session(&held, None) {
+                Ok(()) => failed("The session ended: sign in again."),
+                Err(now) => changed(now),
+            };
+        }
+        // An account that could not be asked hands out no token; the rotated refresh token is kept
+        // for the next try.
         let next = Handoff {
-            access_token: access.to_string(),
+            access_token: if account.is_some() { access.to_string() } else { held.access_token.clone() },
             refresh_token: refresh.to_string(),
             browser_refresh: held.browser_refresh.clone(),
             identity: held.identity.clone(),
         };
         match self.replace_session(&held, Some(next)) {
-            Ok(()) => tokens(access, &held.identity),
+            Ok(()) if account.is_some() => tokens(access, &held.identity),
+            Ok(()) => failed("The new token could not be checked: try again."),
             Err(now) => changed(now),
         }
     }

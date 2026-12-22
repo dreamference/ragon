@@ -1,5 +1,6 @@
 //! The session's refresh at the accounts service, against a stand-in that holds each grant until
-//! the test answers it: a late answer changes only the session it started from.
+//! the test answers it: a late answer changes only the session it started from, and a refresh that
+//! comes back for another account ends the session.
 
 use std::sync::Arc;
 
@@ -154,4 +155,15 @@ async fn of_two_refreshes_at_once_a_later_success_does_not_revive_an_ended_sessi
     let answered = second.await.unwrap();
     assert!(answered["error"].is_object(), "{answered}");
     assert!(!login.has_session());
+}
+
+#[tokio::test]
+async fn a_refresh_that_answers_for_another_account_ends_the_session() {
+    let (login, mut grants) = accounts().await;
+    sign_in(&login, "a1", "rt-of-another");
+    let (task, (_, answer)) = start(&login, &mut grants).await;
+    answer.send(tokens("other-a2", "other-r2")).unwrap();
+    let answered = task.await.unwrap();
+    assert!(answered["error"].is_object(), "{answered}");
+    assert!(!login.has_session(), "the session turned into another account's");
 }
