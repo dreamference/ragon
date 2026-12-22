@@ -643,11 +643,11 @@ pub trait Model: Send + Sync {
         let _ = tokens;
         self.complete(messages)
     }
-    /// A completion held to `format`, the chat request's `response_format` (`typed`); a plain one where a
-    /// model takes no format, so the caller checks what comes back.
-    fn complete_as<'a>(&'a self, messages: Vec<Value>, format: typed::Format) -> BoxFuture<'a, Result<String, ModelError>> {
+    /// One completion held to `format`. `None` means the server rejected the schema with HTTP 400.
+    /// Models without a format-aware implementation return their plain completion for local validation.
+    fn complete_as<'a>(&'a self, messages: Vec<Value>, format: typed::Format) -> BoxFuture<'a, Result<Option<String>, ModelError>> {
         let _ = format;
-        self.complete(messages)
+        Box::pin(async move { self.complete(messages).await.map(Some) })
     }
 }
 
@@ -723,31 +723,22 @@ impl LoopbackModel {
         }
     }
 
-    async fn chat(&self, messages: Vec<Value>, tokens: u64, format: Option<typed::Format>) -> Result<String, ModelError> {
+    async fn chat(&self, messages: Vec<Value>, tokens: u64, format: Option<typed::Format>) -> Result<Option<String>, ModelError> {
         // Ask the server which model it serves, never the configuration.
         let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
         let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
         let mut body = completion_body(&model, messages);
         body["max_tokens"] = json!(tokens.min(MODEL_ANSWER_TOKENS));
-        let plain = body.to_string();
-        let (status, answer) = match format {
-            None => self.exchange("POST", CHAT, Some(&plain), MODEL_TIMEOUT).await?,
-            Some(response_format) => {
-                let held = serde_json::to_string(&Held { body: &body, response_format }).map_err(|_| ModelError::Down)?;
-                match self.exchange("POST", CHAT, Some(&held), MODEL_TIMEOUT).await? {
-                    (400, _) => {
-                        // The engine does not take the schema. It generated nothing; the reply is checked all the same.
-                        eprintln!("ragon web: ask: the model server refused the reply schema; asked again without it");
-                        self.exchange("POST", CHAT, Some(&plain), MODEL_TIMEOUT).await?
-                    }
-                    answered => answered,
-                }
-            }
+        let schema_sent = format.is_some();
+        let payload = match format {
+            None => body.to_string(),
+            Some(response_format) => serde_json::to_string(&Held { body: &body, response_format }).map_err(|_| ModelError::Down)?,
         };
-        if status == 400 {
-            return Err(ModelError::Down);
+        let (status, answer) = self.exchange("POST", CHAT, Some(&payload), MODEL_TIMEOUT).await?;
+        if status == 400 && schema_sent {
+            return Ok(None);
         }
-        answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
+        answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(|content| Some(content.to_string())).ok_or(ModelError::Down)
     }
 }
 
@@ -771,10 +762,10 @@ impl Model for LoopbackModel {
     }
 
     fn complete_short<'a>(&'a self, messages: Vec<Value>, tokens: u64) -> BoxFuture<'a, Result<String, ModelError>> {
-        Box::pin(self.chat(messages, tokens, None))
+        Box::pin(async move { self.chat(messages, tokens, None).await?.ok_or(ModelError::Down) })
     }
 
-    fn complete_as<'a>(&'a self, messages: Vec<Value>, format: typed::Format) -> BoxFuture<'a, Result<String, ModelError>> {
+    fn complete_as<'a>(&'a self, messages: Vec<Value>, format: typed::Format) -> BoxFuture<'a, Result<Option<String>, ModelError>> {
         Box::pin(self.chat(messages, MODEL_ANSWER_TOKENS, Some(format)))
     }
 }

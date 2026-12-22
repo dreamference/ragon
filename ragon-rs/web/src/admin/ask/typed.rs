@@ -135,7 +135,7 @@ fn text(words: Vec<String>) -> Text {
 enum Broken {
     /// Not one object of the reply's shape: plain text, an unknown kind, a missing or unknown field.
     Shape,
-    /// A plain question that was not answered but met with a change or a page.
+    /// A plain question that was not answered.
     Kind,
     /// No text where the kind needs one.
     Empty,
@@ -226,13 +226,15 @@ fn schema(reference: &Reference, question: &Question, context: &str) -> Schema {
         .cloned()
         .collect();
     let kinds = Kind::ALL.iter().filter(|kind| **kind != Kind::Change || !actions.is_empty()).map(|kind| kind.code().to_string()).collect();
+    let fleet = context.split_once("\nFLEET:\n").and_then(|(_, rest)| rest.split_once("FACTS:\n")).map_or("", |(fleet, _)| fleet);
+    let shown_nodes = fleet.lines().filter_map(|line| line.strip_prefix("- ")).filter_map(|line| line.split_whitespace().next());
     let properties = Properties {
         kind: text(kinds),
         answer: text(Vec::new()),
         cite: (!facts.is_empty()).then(|| List { of: "array", items: text(facts) }),
         page: or_none(reference.pages.iter().cloned().collect()),
         control: or_none(controls),
-        node: or_none(question.fleet.iter().map(|node| node.id.clone()).collect()),
+        node: or_none(shown_nodes.map(str::to_string).collect()),
         action: (!actions.is_empty()).then(|| or_none(actions)),
     };
     Schema { of: "object", properties, required: ["kind", "answer"], additional_properties: false }
@@ -282,26 +284,45 @@ fn typed_messages(reference: &Reference, question: &Question, history: &[(String
 }
 
 /// The rules the reply's own fields break.
-fn field_faults(reference: &Reference, question: &Question, typed: &Typed) -> Vec<Broken> {
+fn field_faults(reference: &Reference, question: &Question, properties: &Properties, typed: &Typed, raw: &str) -> Vec<Broken> {
     let mut faults = Vec::new();
-    if check::expected_kind(question) == Some("answer") && matches!(typed.kind, Kind::Change | Kind::Open) {
+    if check::expected_kind(question) == Some("answer") && typed.kind != Kind::Answer {
         faults.push(Broken::Kind);
     }
     if typed.kind != Kind::Change && typed.answer.trim().is_empty() {
         faults.push(Broken::Empty);
     }
-    if typed.cite.iter().any(|cited| cited_fact(question, cited).is_none()) {
+    // When the schema omits a field, even an explicitly empty value is outside the advertised object.
+    // Read presence only after the typed deserializer has checked the whole input, including duplicates.
+    let omitted = if properties.cite.is_none() || properties.action.is_none() {
+        serde_json::from_str::<Value>(raw).ok()
+    } else {
+        None
+    };
+    let present = |name| omitted.as_ref().is_some_and(|object| object.get(name).is_some());
+    if match &properties.cite {
+        None => present("cite"),
+        Some(cite) => typed.cite.iter().any(|id| !cite.items.words.contains(id)),
+    } {
         faults.push(Broken::Fact);
     }
     let (page, control) = (typed.page.as_str(), typed.control.as_str());
-    let placed = if control.is_empty() || control == page { page.is_empty() || reference.pages.contains(page) } else { reference.registered(page, control) };
-    if !placed || (typed.kind == Kind::Open && page.is_empty()) {
+    if !properties.page.words.contains(&typed.page)
+        || !properties.control.words.contains(&typed.control)
+        || (!control.is_empty() && control != page && !reference.registered(page, control))
+        || (typed.kind == Kind::Open && page.is_empty())
+    {
         faults.push(Broken::Place);
     }
-    if !(typed.action.is_empty() && typed.kind != Kind::Change || reference.actions.contains_key(&typed.action) && action_place(reference, &typed.action).is_some()) {
+    if (typed.kind == Kind::Change && typed.action.is_empty())
+        || match &properties.action {
+            None => present("action"),
+            Some(action) => !action.words.contains(&typed.action),
+        }
+    {
         faults.push(Broken::Action);
     }
-    if fleet_node(question, &typed.node).is_none() {
+    if !properties.node.words.contains(&typed.node) || fleet_node(question, &typed.node).is_none() {
         faults.push(Broken::Node);
     }
     faults
@@ -352,18 +373,23 @@ impl Attempt {
 }
 
 /// Reads and checks what the model wrote.
-fn attempt(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, raw: &str) -> Attempt {
-    // Text without an object comes back as `{"answer": ...}`, which has no kind.
-    let Ok(typed) = serde_json::from_value::<Typed>(model_object(raw)) else {
+fn attempt(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, format: &Format, raw: &str) -> Attempt {
+    let Ok(typed) = serde_json::from_str::<Typed>(raw) else {
         return Attempt { typed: None, reply: None, faults: vec![Broken::Shape] };
     };
-    let mut faults = field_faults(reference, question, &typed);
+    let mut faults = field_faults(reference, question, &format.json_schema.schema.properties, &typed, raw);
     let mut reply = checked_object(reference, catalogue, question, untyped(&typed));
     if refused_or_withheld(&reply) {
-        // The box's own refusal, or a secret it does not show, stands whatever else the reply holds. The
-        // model's refusal has a text of its own and is held to the rules.
-        if typed.kind != Kind::Refuse || reply.body.get("withheld").is_some() {
+        // A withheld secret takes precedence. Keep a code-owned refusal even if the model used
+        // the wrong kind, but use the code's destination rather than unchecked fields from that reply.
+        if reply.body.get("withheld").is_some() {
             faults.clear();
+        } else if !faults.is_empty() {
+            let ruled = checked_object(reference, catalogue, question, json!({}));
+            if refused_or_withheld(&ruled) {
+                reply = ruled;
+                faults.clear();
+            }
         }
     } else if typed.kind == Kind::Change && faults.is_empty() {
         if let Some(proposed) = change(reference, question, &typed) {
@@ -444,25 +470,35 @@ pub(super) async fn answer(model: &dyn Model, reference: &Reference, catalogue: 
     }
     let asked = typed_messages(reference, question, history);
     let format = response_format(schema(reference, question, field(&asked[0], "content")));
-    let raw = match model.complete_as(asked.clone(), format.clone()).await {
-        Ok(raw) => raw,
+    let (before, again, held) = match model.complete_as(asked.clone(), format.clone()).await {
+        Ok(Some(raw)) => {
+            let mut first = attempt(reference, catalogue, question, &format, &raw);
+            if first.faults.is_empty()
+                && let Some(reply) = first.reply.take()
+            {
+                return shown(reference, reply);
+            }
+            (counted(reference, &first), asking_again(&asked, &raw, &first.faults), true)
+        }
+        Ok(None) => ("schema rejected".to_string(), asked, false),
         Err(err) => return (model_error(err), None),
     };
-    let mut first = attempt(reference, catalogue, question, &raw);
-    if first.faults.is_empty()
-        && let Some(reply) = first.reply.take()
-    {
-        return shown(reference, reply);
-    }
     // Words that call for a refusal get it, however the model wrote its reply.
     let ruled = checked_object(reference, catalogue, question, json!({}));
     if refused_or_withheld(&ruled) {
         return shown(reference, ruled);
     }
-    let before = counted(reference, &first);
     let began = tokio::time::Instant::now();
-    let second = match tokio::time::timeout(budget, model.complete_as(asking_again(&asked, &raw, &first.faults), format)).await {
-        Ok(Ok(raw)) => Ok(attempt(reference, catalogue, question, &raw)),
+    let retry = async {
+        if held {
+            model.complete_as(again, format.clone()).await
+        } else {
+            model.complete(again).await.map(Some)
+        }
+    };
+    let second = match tokio::time::timeout(budget, retry).await {
+        Ok(Ok(Some(raw))) => Ok(attempt(reference, catalogue, question, &format, &raw)),
+        Ok(Ok(None)) => Err("schema rejected"),
         Ok(Err(_)) => Err("model error"),
         Err(_) => Err("over budget"),
     };
@@ -472,7 +508,6 @@ pub(super) async fn answer(model: &dyn Model, reference: &Reference, catalogue: 
     };
     let (chose, reply) = match second {
         Ok(second) if second.showable() => ("second", second.reply),
-        _ if first.showable() => ("first", first.reply),
         _ => ("none", None),
     };
     eprintln!("ragon web: ask typed reply: broke={before} after={after} chose={chose} added_ms={}", began.elapsed().as_millis());
@@ -517,8 +552,8 @@ mod tests {
         fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
             self.next(messages, None)
         }
-        fn complete_as<'a>(&'a self, messages: Vec<Value>, format: Format) -> BoxFuture<'a, Result<String, ModelError>> {
-            self.next(messages, Some(format))
+        fn complete_as<'a>(&'a self, messages: Vec<Value>, format: Format) -> BoxFuture<'a, Result<Option<String>, ModelError>> {
+            Box::pin(async move { self.next(messages, Some(format)).await.map(Some) })
         }
     }
 
@@ -674,12 +709,33 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_without_its_fact_is_asked_again_but_still_shown() {
+    fn an_evidence_fault_is_retried_and_a_fatal_second_attempt_fails_closed() {
         let bare = json!({ "kind": "answer", "answer": "The usual one." });
         let model = Script::new(&[bare.clone(), good()]);
         assert_eq!(ask(&model, &question("dashboard", SERVED)).0.body["summary"], "This node serves Qwen3.8-27B.");
-        let model = Script::new(&[bare, wrong_kind()]);
+        // Citation policy on an otherwise valid second answer belongs to #221.
+        let model = Script::new(&[bare.clone(), bare.clone()]);
         assert_eq!(ask(&model, &question("dashboard", SERVED)).0.body["summary"], "The usual one.");
+        for replies in [vec![bare.clone(), wrong_kind()], vec![bare.clone()]] {
+            let model = Script::new(&replies);
+            assert_failed(&ask(&model, &question("dashboard", SERVED)), "dashboard");
+        }
+        let model = Script { pause: Duration::from_secs(60), ..Script::new(&[bare, good()]) };
+        let got = ask_with(&model, &question("dashboard", SERVED), &[], Settings { typed: Some(Duration::from_millis(50)), ..on() });
+        assert_failed(&got, "dashboard");
+        assert_eq!(model.calls(), 2);
+    }
+
+    #[test]
+    fn a_real_fact_omitted_by_the_prompt_bound_cannot_be_cited() {
+        let mut question = question("dashboard", SERVED);
+        question.facts[0].value = "x".repeat(EXCERPT_MAX);
+        let omitted = json!({ "kind": "answer", "answer": "The usual one.", "cite": ["fact.dashboard.served-model@node-a"] });
+        let model = Script::new(&[omitted.clone(), omitted]);
+        assert_failed(&ask(&model, &question), "dashboard");
+        let sent = model.sent.lock().unwrap();
+        assert!(sent[0].1.as_ref().unwrap().json_schema.schema.properties.cite.is_none());
+        assert!(sent[1].0.last().unwrap()["content"].as_str().unwrap().contains(Broken::Fact.rule()));
     }
 
     #[test]
