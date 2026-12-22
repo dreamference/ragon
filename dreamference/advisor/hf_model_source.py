@@ -27,7 +27,7 @@ TIMEOUT_S: Final[int] = 60
 METADATA_FILE_LIMIT: Final[int] = 16 * CHUNK
 METADATA_TOTAL_LIMIT: Final[int] = 64 * CHUNK
 TREE_ENTRY_LIMIT: Final[int] = 128
-TENSOR_LIMIT: Final[int] = 100_000
+TENSOR_LIMIT: Final[int] = 500_000  # the pinned index lists 147,661; its bytes are capped too
 METADATA_TIMEOUT_S: Final[int] = 120
 
 
