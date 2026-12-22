@@ -42,6 +42,9 @@ function filesUnder(dir: string): string[] {
 // including object syntax used by minified JavaScript and JSON.
 const POLICY_SIGN_IN_PATH = /([{,]\s*)(?:signInPath|"signInPath"|'signInPath')\s*:\s*(?:"\/api\/auth\/login"|'\/api\/auth\/login')(?=\s*[,}])/g;
 
+// Vite can also embed a large JSON import as an escaped string passed to JSON.parse.
+const ESCAPED_POLICY_SIGN_IN_PATH = /([{,]\s*)\\"signInPath\\"\s*:\s*\\"\/api\/auth\/login\\"(?=\s*[,}])/g;
+
 describe("credentials stay in the main process", () => {
   it("are not in the preload's sources or Work's page", () => {
     const preloadSources = ["preload.ts", "api.ts", "theme.ts"].map((name) => path.join(ROOT, "src", name));
@@ -77,7 +80,9 @@ describe.skipIf(process.env.RAGON_TEST_BUNDLES !== "1")("credentials stay out of
         expect(text.includes("features.code_mode_host=true")).toBe(true);
         expect(text.includes("--print-url")).toBe(false);
       }
-      const scanned = file.startsWith(RENDERER_PREFIX) ? text.replace(POLICY_SIGN_IN_PATH, "$1") : text;
+      const scanned = file.startsWith(RENDERER_PREFIX)
+        ? text.replace(POLICY_SIGN_IN_PATH, "$1").replace(ESCAPED_POLICY_SIGN_IN_PATH, "$1")
+        : text;
       return FORBIDDEN.some((needle) => (file !== MAIN_BUNDLE || needle !== "/api/auth/login") && scanned.includes(needle));
     });
     expect(offenders, "credential markers found in packaged bundles").toEqual([]);
