@@ -1,9 +1,14 @@
 # Apps
 
-Besides the terminal, Ragon answers in browsers, a desktop window, your editor and phone messengers. All of them use the model on your Ragon node ([Nodes](../nodes/overview.md); the release installer sets it up).
+Use the model on your Ragon node from a desktop window, browser, editor or phone.
 
-- **[Web UI](web.md)**: `ragon web` serves Ask, Work and Admin in a browser on port 3100.
-- **[Admin mode](admin.md)**: fleet dashboard, server controls, sidecars and the air-gap switch, keys and certificates, host checks and scrubbed support bundles for `admin` accounts.
-- **[Desktop app](desktop/use.md)**: `ragon-app` shows Ask, Work and Admin in a dedicated window; [install it](desktop/install.md) on Linux (`arm64` and `amd64`), macOS or Windows 11 systems (the last two are unsigned previews).
-- **[VS Code extension](../ide.md)**: `dreamference.ragon` (`ragon ide install`) brings threads, diffs, plans and approvals into VS Code 1.96+ and compatible editors.
-- **[Phone messengers](messengers/overview.md)**: ask from Signal, Matrix, Telegram, Discord, KakaoTalk or WeChat. Every bridge is off until you set it up on the node.
+| What you want to do | Open |
+| --- | --- |
+| Ask a question, attach a file or dictate | [Ask](ask.md) in the desktop app or browser |
+| Work on a project and review changes | [Desktop app](desktop/use.md) and [code review](desktop/review.md) |
+| Sign in from a browser or phone | [Web UI](web.md) |
+| Work in your editor | [VS Code extension](../ide.md) |
+| Get an answer in a phone chat | [Phone messengers](messengers/overview.md) |
+| Check a node or manage accounts | [Admin mode](admin.md) |
+
+On a new computer, start with [Install the desktop app](desktop/install.md) or [connect the computer to your node](../nodes/connect.md).
