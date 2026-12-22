@@ -52,7 +52,9 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 ## In a session
 
-The coding session finds the advisor node on its own, first match wins: the paired node named in `RAGON_ADVISOR_NODE`, the node used last time, then a paired node that advertises `advisor=1`. An unpaired node found on the network is only suggested for pairing. With no node, the default is to continue silently.
+A session asks the Advisor only when `ragon-admin advisor setup` has run on its own box. Without that setup it continues silently, also when another node advertises an Advisor.
+
+`ragon advise --status` looks for the advisor node, first match wins: the paired node named in `RAGON_ADVISOR_NODE`, the node used last time, then a paired node that advertises `advisor=1`. An unpaired node found on the network is only suggested for pairing. An Advisor set up on this box comes before all of these.
 
 A session belongs to the pairing it started under. After this box is set up with another peer, sessions that are already open stop asking; new ones use the new pairing.
 
