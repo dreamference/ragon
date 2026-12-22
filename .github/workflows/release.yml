@@ -339,6 +339,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/release_asset_check.py
+            scripts/scoop_manifest.py
             ragon-rs/release-signing.pub
             ragon-rs/release-key-transition.pub
             ragon-rs/release-key-transition.pub.sig
@@ -627,6 +628,37 @@ jobs:
           [[ -s notes.md ]] && flags+=(--notes-file notes.md)
           printf 'Uploading %s\n' "${files[@]}"
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+      - name: Publish Scoop manifest
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          RELEASE_READ_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "Scoop publish skipped: SCOOP_BUCKET_TOKEN is not set."
+            exit 0
+          fi
+          if [[ "$DRAFT" == true || "$PRERELEASE" == true || "$VERSION" == *-* || "$BUILD_WINDOWS" != true ]]; then
+            echo "Scoop publish skipped: requires a public stable release with Windows clients."
+            exit 0
+          fi
+          latest=$(GH_TOKEN="$RELEASE_READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest" != "$TAG" ]]; then
+            echo "Scoop publish skipped: $TAG is not the latest release."
+            exit 0
+          fi
+          # SHA256SUMS already passed signature verification in this job.
+          python3 source/scripts/scoop_manifest.py "$VERSION" SHA256SUMS > scoop-ragon.json
+          bucket=repos/dreamference/scoop-bucket
+          path=bucket/ragon.json
+          sha=$(gh api "$bucket/git/trees/main?recursive=1" --jq ".tree[] | select(.path == \"$path\") | .sha")
+          jq -n --arg content "$(base64 -w0 scoop-ragon.json)" --arg sha "$sha" --arg message "Update Ragon to $TAG" '
+            {message: $message, content: $content, branch: "main",
+             committer: {name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com"}}
+            + (if $sha == "" then {} else {sha: $sha} end)
+          ' | gh api --method PUT "$bucket/contents/$path" --input - --silent
 
   # The editor extension on Open VSX (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11, Q4): the
   # .vsix this release now carries, uploaded from this run's artifact once the release is published.
