@@ -383,7 +383,11 @@ class ModelGateAuth:
         user: dict[str, Any] | None = None
         if status == HTTP_OK and isinstance(body, dict):
             name = body.get("preferred_username") or body.get("email") or body.get("name")
-            user = {"name": str(name or body.get("sub") or "?"), "claims": claims}
+            user = {
+                "name": str(name or body.get("sub") or "?"),
+                "claims": claims,
+                "subject": body.get("sub"),
+            }
         elif status != HTTP_UNAUTHORIZED:
             raise OSError(f"accounts service answered {status}")
         if keep:
@@ -437,7 +441,14 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        return {"verdict": SERVE, "user": user["name"], "credentialed": True}
+        account = claims.get(OPENAI_AUTH_CLAIM) if claims is not None else None
+        account_id = account.get("chatgpt_account_id") if isinstance(account, dict) else None
+        return {
+            "verdict": SERVE,
+            "user": user["name"],
+            "credentialed": True,
+            "account_id": account_id if account_id == user.get("subject") else None,
+        }
 
     @classmethod
     def refusal(cls, status: int, body: dict[str, Any]) -> dict[str, Any]:
