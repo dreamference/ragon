@@ -217,6 +217,17 @@ export function requirementsFiles(codexHome: string, platform: NodeJS.Platform =
   return [...(codexHome ? [path.join(codexHome, "requirements.toml")] : []), machine];
 }
 
+/** One `[features]` value of a config or requirements file; undefined when the file is missing or unreadable. */
+export function featureInFile(file: string, name: string): unknown {
+  try {
+    const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
+    return features?.[name];
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Whether the requirements files (`requirementsFiles`) leave `in_app_local_automation` enabled. A
  * missing or unreadable file leaves the default, on.
