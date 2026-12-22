@@ -31,13 +31,26 @@ export function sshProjectTarget(host: unknown, cwd: unknown): { host: string; c
 
 const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
 const cwdMarker = "RAGON_PROJECT_CWD=";
+// The daemon runs a CLI package under Ragon's home and copies the CLI's own there on a first start. An
+// installed Ragon is not a package, so that first start is refused: select the installed `ragon` instead.
+// `current` is linked in one step and only where none exists, so a package stays and two windows can race.
+const selectInstalled = [
+  "select_installed() {",
+  '  root=${CODEX_HOME:-$HOME/.ragon}/packages/app-server-daemon',
+  '  [ ! -e "$root/current" ] && [ ! -L "$root/current" ] || return 0',
+  '  own=ragon-$$; cli=$(command -v ragon) || return',
+  '  mkdir -p "$root/$own/bin" && ln -s "$cli" "$root/$own/bin/codex" || return',
+  '  ln -sn "$own" "$root/current" 2>/dev/null || rm -r "$root/$own"',
+  "}",
+].join("\n");
 const start = "ragon app-server daemon start </dev/null >/dev/null";
 const bootstrap = [
+  selectInstalled,
   'cd -P "$1" || exit',
   'project_cwd=$PWD; cd "$HOME" || exit',
   'export PATH="$HOME/.local/bin:$PATH"',
   // Start also bootstraps a missing managed daemon. It reuses a running one, preserving active turns.
-  `${start} || exit`,
+  `${start} || { select_installed && ${start}; } || exit`,
   `printf '${cwdMarker}%s\\n' "$project_cwd"`,
   "exec ragon app-server proxy",
 ].join("\n");
