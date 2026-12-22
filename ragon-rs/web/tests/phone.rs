@@ -322,7 +322,7 @@ async fn a_retired_watch_device_cannot_open_the_page_or_start_a_task() {
     let (status, _) = call(&server, by("lan", "GET", "/phone", Some(&cookie), Body::empty())).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from("{}"))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 trait OriginRequest {
