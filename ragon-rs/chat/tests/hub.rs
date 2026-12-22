@@ -507,6 +507,31 @@ async fn permissions_and_questions_use_their_own_payloads() {
 }
 
 #[tokio::test]
+async fn discord_declines_a_free_text_question_without_opening_a_card() {
+    let mut rig = rig("discord-free-text", default_script(), false, |_| {});
+    let chat = "discord:7";
+    rig.inbound.send(text(chat, "Help me name this file")).unwrap();
+    assert!(matches!(next(&mut rig.discord).await, Outbound::Draft { .. }));
+    settle().await;
+    rig.events
+        .send(json!({ "id": 58, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "turnId": "tu1", "questions": [{ "id": "q2", "question": "Name?", "options": null }] } }))
+        .unwrap();
+    assert_eq!(
+        next_settled(&mut rig.discord).await,
+        Outbound::Notice { chat: chat.into(), text: "Ragon asked a question that needs a typed answer; answer it at a computer.".into() }
+    );
+    settle().await;
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(58), json!({ "answers": {} }))]);
+    while let Ok(out) = rig.discord.try_recv() {
+        assert!(!matches!(out, Outbound::Approval { .. }), "{out:?}");
+    }
+
+    rig.inbound.send(text(chat, "Ragon notes")).unwrap();
+    settle().await;
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(58), json!({ "answers": {} }))]);
+}
+
+#[tokio::test]
 async fn requests_on_threads_the_bridge_is_not_answering_are_left_alone() {
     let mut rig = rig("foreign", default_script(), false, |_| {});
     rig.events.send(json!({ "id": 9, "method": "item/commandExecution/requestApproval", "params": { "threadId": "someone-else", "command": "ls" } })).unwrap();

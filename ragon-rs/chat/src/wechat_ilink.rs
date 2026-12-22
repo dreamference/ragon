@@ -30,6 +30,7 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::hub::Hub;
 use crate::hub::Inbound;
 use crate::hub::Outbound;
 pub use crate::lines::Lang;
@@ -1121,19 +1122,21 @@ impl Renderer {
     }
 }
 
-/// Starts the poller and the renderer. Returns the bot's id.
+/// Wires WeChat into the hub and starts its poller and renderer. Returns the bot's id.
 pub fn start(
     config: &WechatConfig,
     dir: PathBuf,
-    hub: mpsc::UnboundedSender<Inbound>,
-    outbound: mpsc::UnboundedReceiver<Outbound>,
+    hub: &mut Hub,
+    inbound: mpsc::UnboundedSender<Inbound>,
     accounts: bool,
     language: Option<Lang>,
 ) -> String {
     let api = IlinkApi::new(&config.baseurl, &config.bot_token);
     let shared: SharedRef = Arc::default();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_language(language).run(outbound));
-    let mut poller = Poller::new(api, config, dir, hub, shared).with_accounts(accounts);
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    hub.add_adapter("wechat", out_tx);
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_language(language).run(out_rx));
+    let mut poller = Poller::new(api, config, dir, inbound, shared).with_accounts(accounts);
     poller.language = language;
     tokio::spawn(poller.run());
     config.ilink_bot_id.clone()
