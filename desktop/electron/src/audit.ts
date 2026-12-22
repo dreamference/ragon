@@ -16,48 +16,28 @@ export interface AuditFacts {
   serverExit: number | null;
 }
 
-/**
- * Installs idempotent main-world listeners for uncaught JS errors and unhandled promise rejections,
- * plus a live DOM reader so `.composer` is checked at audit exit rather than latched on first paint.
- */
-export const AUDIT_INSTALL_OBSERVERS_SCRIPT = `(() => {
-  const w = window;
-  if (typeof w.__ragonAuditRead === "function") return true;
-  const problems = [];
-  const describeValue = (value) => {
-    if (value instanceof Error) return value.message ? \`\${value.name || "Error"}: \${value.message}\` : (value.name || "Error");
-    if (typeof value === "string") return value;
-    try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
-  };
-  w.addEventListener("error", (event) => {
-    if (typeof ErrorEvent !== "undefined" && !(event instanceof ErrorEvent)) return;
-    const detail = event.error !== undefined && event.error !== null
-      ? describeValue(event.error)
-      : (event.message || "Error");
-    problems.push(\`uncaught page error: \${detail}\`);
-  });
-  w.addEventListener("unhandledrejection", (event) => {
-    problems.push(\`unhandled promise rejection: \${describeValue(event.reason)}\`);
-  });
-  Object.defineProperty(w, "__ragonAuditRead", {
-    configurable: true,
-    value: () => ({
-      composerMounted: document.querySelector(".composer") !== null,
-      problems: problems.slice(),
-    }),
-  });
-  return true;
-})()`;
+/** The part of Electron's `webContents.debugger` the audit's one question needs. */
+export interface AuditDebugger {
+  attach(protocolVersion?: string): void;
+  detach(): void;
+  sendCommand(method: string, commandParams?: Record<string, unknown>): Promise<unknown>;
+}
 
-/** Reads live `.composer` presence and any captured renderer errors at audit verdict time. */
-export const AUDIT_READ_SNAPSHOT_SCRIPT = `(() => {
-  const read = window.__ragonAuditRead;
-  if (typeof read === "function") return read();
-  return {
-    composerMounted: document.querySelector(".composer") !== null,
-    problems: [],
-  };
-})()`;
+/**
+ * Asks Chromium whether `.composer` is in the window's live DOM at audit exit (not latched on first
+ * paint), over the DevTools protocol: no script of the app's main process runs in any page. Uncaught
+ * errors and unhandled rejections arrive through `console-message` (auditConsoleProblem).
+ */
+export async function readAuditSnapshot(devtools: AuditDebugger): Promise<{ composerMounted: boolean }> {
+  devtools.attach("1.3");
+  try {
+    const { root } = (await devtools.sendCommand("DOM.getDocument", { depth: 0 })) as { root: { nodeId: number } };
+    const { nodeId } = (await devtools.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: ".composer" })) as { nodeId: number };
+    return { composerMounted: nodeId !== 0 };
+  } finally {
+    devtools.detach();
+  }
+}
 
 /**
  * Extracts an uncaught renderer JS error or unhandled promise rejection reported through
@@ -77,7 +57,7 @@ export function auditConsoleProblem(first: unknown, ...legacy: unknown[]): strin
   return `uncaught page error: ${firstLine}`;
 }
 
-/** Combines main-process `webContents` problems with the renderer's live DOM and error snapshot. */
+/** Combines main-process `webContents` problems with the renderer's live DOM snapshot. */
 export function mergeAuditSnapshot(
   recordedProblems: readonly string[],
   snapshot: unknown,
@@ -94,12 +74,7 @@ export function mergeAuditSnapshot(
     add("the window's composer could not be inspected");
     return { composerMounted: false, pageProblems };
   }
-  const record = snapshot as { composerMounted?: unknown; problems?: unknown };
-  if (Array.isArray(record.problems)) {
-    for (const item of record.problems) {
-      if (typeof item === "string") add(item);
-    }
-  }
+  const record = snapshot as { composerMounted?: unknown };
   return {
     composerMounted: record.composerMounted === true,
     pageProblems,

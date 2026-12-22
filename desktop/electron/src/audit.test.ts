@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
-import vm from "node:vm";
 
 import {
-  AUDIT_INSTALL_OBSERVERS_SCRIPT,
-  AUDIT_READ_SNAPSHOT_SCRIPT,
+  readAuditSnapshot,
   auditConsoleProblem,
   auditVerdict,
   mergeAuditSnapshot,
@@ -44,69 +42,34 @@ describe("the audit session's verdict", () => {
     expect(auditConsoleProblem({ level: "info", message: "Uncaught looking info line" })).toBeNull();
   });
 
-  it("re-reads live .composer presence at exit and captures post-mount React unmounts and uncaught page errors", () => {
-    let composerPresent = true;
-    const listeners = new Map<string, ((event: unknown) => void)[]>();
-    class FakeErrorEvent {
-      constructor(readonly message: string, readonly error?: unknown) {}
-    }
-    const windowObj: Record<string, unknown> = {
-      addEventListener: (type: string, handler: (event: unknown) => void) => {
-        const list = listeners.get(type) ?? [];
-        list.push(handler);
-        listeners.set(type, list);
-      },
-    };
-    const context = vm.createContext({
-      window: windowObj,
-      ErrorEvent: FakeErrorEvent,
-      Error,
-      document: {
-        querySelector: (selector: string) => (selector === ".composer" && composerPresent ? { nodeName: "FOOTER" } : null),
+  it("asks Chromium at exit whether .composer is still mounted, and lets go of the debugger either way", async () => {
+    const calls: string[] = [];
+    const devtools = (found: number, broken = false) => ({
+      attach: () => void calls.push("attach"),
+      detach: () => void calls.push("detach"),
+      sendCommand: async (method: string, params?: Record<string, unknown>) => {
+        calls.push(method);
+        if (broken) throw new Error("the page is gone");
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        expect(params).toEqual({ nodeId: 1, selector: ".composer" });
+        return { nodeId: found };
       },
     });
+    expect(await readAuditSnapshot(devtools(7))).toEqual({ composerMounted: true });
+    expect(calls).toEqual(["attach", "DOM.getDocument", "DOM.querySelector", "detach"]);
 
-    vm.runInContext(AUDIT_INSTALL_OBSERVERS_SCRIPT, context);
-    // Initial paint has .composer mounted.
-    expect(mergeAuditSnapshot([], vm.runInContext(AUDIT_READ_SNAPSHOT_SCRIPT, context))).toEqual({
-      composerMounted: true,
-      pageProblems: [],
-    });
-
-    // Simulate a post-handshake render throw that unmounts #root (removing .composer) and fires ErrorEvent + unhandledrejection.
-    composerPresent = false;
-    for (const handler of listeners.get("error") ?? []) {
-      handler({ target: "img" }); // non-ErrorEvent resource error is ignored
-      handler(new FakeErrorEvent("Uncaught Error: post-handshake crash", new Error("post-handshake crash")));
-    }
-    for (const handler of listeners.get("unhandledrejection") ?? []) {
-      handler({ reason: new Error("async boot failure") });
-    }
-
-    const merged = mergeAuditSnapshot(
-      ["uncaught page error: Error: post-handshake crash"],
-      vm.runInContext(AUDIT_READ_SNAPSHOT_SCRIPT, context),
-    );
+    // A render throw unmounted #root after first paint; console-message recorded the throw.
+    const gone = await readAuditSnapshot(devtools(0));
+    const problem = auditConsoleProblem({ level: "error", message: "Uncaught (in promise) Error: async boot failure" });
+    const merged = mergeAuditSnapshot([problem ?? ""], gone);
     expect(merged).toEqual({
       composerMounted: false,
-      pageProblems: [
-        "uncaught page error: Error: post-handshake crash",
-        "unhandled promise rejection: Error: async boot failure",
-      ],
+      pageProblems: ["uncaught page error: Uncaught (in promise) Error: async boot failure"],
     });
-    expect(auditVerdict({ ...GOOD, composerMounted: merged.composerMounted, pageProblems: merged.pageProblems })).toEqual({
-      code: 1,
-      problems: [
-        "uncaught page error: Error: post-handshake crash",
-        "unhandled promise rejection: Error: async boot failure",
-        "the window did not mount .composer",
-      ],
-    });
+    expect(auditVerdict({ ...GOOD, composerMounted: merged.composerMounted, pageProblems: merged.pageProblems }).code).toBe(1);
 
-    // An unreachable renderer fails closed instead of keeping an earlier mount state.
-    expect(mergeAuditSnapshot([], null)).toEqual({
-      composerMounted: false,
-      pageProblems: ["the window's composer could not be inspected"],
-    });
+    calls.length = 0;
+    await expect(readAuditSnapshot(devtools(7, true))).rejects.toThrow("the page is gone");
+    expect(calls).toEqual(["attach", "DOM.getDocument", "detach"]);
   });
 });

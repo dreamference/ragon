@@ -25,11 +25,10 @@ import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
 import { auditPreview, type WorkTarget } from "./args";
 import {
-  AUDIT_INSTALL_OBSERVERS_SCRIPT,
-  AUDIT_READ_SNAPSHOT_SCRIPT,
   auditConsoleProblem,
   auditVerdict,
   mergeAuditSnapshot,
+  readAuditSnapshot,
 } from "./audit";
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
@@ -259,10 +258,6 @@ export async function main(options: MainOptions): Promise<void> {
       win.webContents.on("console-message", (...args: unknown[]) => {
         const problem = auditConsoleProblem(args[0], ...args.slice(1));
         if (problem) auditPageProblems.push(problem);
-      });
-      win.webContents.on("dom-ready", () => {
-        void win.webContents.executeJavaScript(AUDIT_INSTALL_OBSERVERS_SCRIPT)
-          .catch(() => { auditPageProblems.push("the window's composer could not be inspected"); });
       });
       win.webContents.on("render-process-gone", (_event, details) => auditPageProblems.push(`the renderer is gone: ${details.reason}`));
       win.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
@@ -1478,7 +1473,7 @@ export async function main(options: MainOptions): Promise<void> {
         if (target && !target.webContents.isDestroyed()) {
           try {
             snapshot = await Promise.race([
-              target.webContents.executeJavaScript(AUDIT_READ_SNAPSHOT_SCRIPT),
+              readAuditSnapshot(target.webContents.debugger),
               new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
             ]);
           } catch {
