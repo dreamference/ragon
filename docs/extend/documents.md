@@ -101,6 +101,7 @@ time they are needed, or ahead of time with `ragon desk setup`.
 
 - `ragon desk check <file>` renders the pages so layout problems show before you send the file.
 - `ragon desk undo` rolls the folder back to the snapshot taken before a change.
+  It does not work on Windows yet.
 
 In the [desktop app](../apps/desktop/use.md), a folder that is not a git repository opens as a plain
 file view with previews.

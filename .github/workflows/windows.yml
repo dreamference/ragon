@@ -345,6 +345,8 @@ jobs:
             if ($case -eq "signed" -and $code -ne 0) { throw "a correctly signed release did not install" }
             if ($case -eq "tampered" -and $code -eq 0) { throw "a release whose SHA256SUMS changed after signing installed" }
           }
+          # Clear the expected refusal's exit code before the Actions wrapper returns it.
+          $LASTEXITCODE = 0
       # Phase 2 (WINDOWS_ARM §7, §14, §18): the refusal at `on`, the offline account taking a
       # sandboxed command's network away, and the egress audit over ETW, against a stand-in model
       # server. The runner is an administrator, which both the sandbox and ETW need.

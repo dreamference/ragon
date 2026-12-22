@@ -12,6 +12,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { parse } from "smol-toml";
+
 type JsonObject = Record<string, unknown>;
 
 /** One thing the server wrote on stdout. */
@@ -87,6 +89,18 @@ export function codexHome(env: NodeJS.ProcessEnv = process.env): string | null {
   if (env.CODEX_HOME) return env.CODEX_HOME;
   const home = env.HOME || env.USERPROFILE;
   return home ? path.join(home, ".ragon") : null;
+}
+
+/** `[features] remote_sessions = true` in the Ragon home's config; anything else is off. */
+export function remoteSessionsEnabled(home: string | null): boolean {
+  if (home === null) return false;
+  try {
+    const features = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
+    return features !== null && typeof features === "object" && "remote_sessions" in features
+      && features.remote_sessions === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Where the busy marker of the app-server with process id `pid` goes; Night Shift reads the folder (`NightShiftHost.busy_app_server_pids`). */

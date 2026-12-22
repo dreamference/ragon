@@ -625,18 +625,29 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
         // SYSTEM, nothing inherited. The path goes by the environment: powershell.exe joins the
         // arguments after -Command into the script text.
         let shell = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        let script = "(Get-Acl -LiteralPath $env:RAGON_TEST_BINDING).Sddl; [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value";
+        let script = "
+            $ErrorActionPreference = 'Stop'
+            (Get-Acl -LiteralPath $env:RAGON_TEST_BINDING).Sddl
+            [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            (New-Object System.Security.Principal.SecurityIdentifier 'LA').Value
+        ";
         let shown = std::process::Command::new(shell)
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("RAGON_TEST_BINDING", &file)
             .output()
             .unwrap();
+        assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
         let shown = String::from_utf8_lossy(&shown.stdout).to_string();
         let mut lines = shown.lines().map(str::trim).filter(|line| !line.is_empty());
         let (sddl, me) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
         assert!(me.starts_with("S-1-"), "{shown}");
-        // SDDL writes well-known SIDs by their alias: SYSTEM's is SY.
-        let me = if me == "S-1-5-18" { "SY".to_string() } else { me.to_string() };
+        // LA identifies the machine's local Administrator by its full SID.
+        let local_admin = lines.next().unwrap_or_default();
+        let me = match me {
+            "S-1-5-18" => "SY",
+            sid if sid == local_admin => "LA",
+            sid => sid,
+        };
         let dacl = &sddl[sddl.find("D:").unwrap_or_else(|| panic!("no DACL in {sddl}")) + 2..];
         let dacl = &dacl[..dacl.find("S:").unwrap_or(dacl.len())];
         // Flags before the first entry (P, often PAI): protected.

@@ -238,38 +238,43 @@ else
         printf '%s\n' "${QA_STAND_IN:-}" > "$WORK/audit_model_server.py"
         python3 "$WORK/audit_model_server.py" "$WORK/model-port" &
         stand_in_pid=$!
-        for _ in $(seq 1 100); do [[ -s "$WORK/model-port" ]] && break; sleep 0.1; done
-        model_url="http://127.0.0.1:$(cat "$WORK/model-port" 2>/dev/null)"
+        for _ in $(seq 1 600); do [[ -s "$WORK/model-port" ]] && break; sleep 0.1; done
+        model_url=""
+        [[ -s "$WORK/model-port" ]] && model_url="http://127.0.0.1:$(cat "$WORK/model-port")"
     fi
-    scratch="$WORK/app-state"
-    # The home must exist: `ragon app-server` ends at once on a CODEX_HOME that does not.
-    mkdir -p "$scratch" "$NEW_HOME/.ragon-app"
-    HOME="$NEW_HOME" CODEX_HOME="$NEW_HOME/.ragon-app" RAGON_APP_AUDIT=8 ELECTRON_ENABLE_LOGGING=1 \
-        DREAMFERENCE_VLLM_HOST="$model_url" \
-        "$app/Contents/MacOS/Ragon" --use-mock-keychain --user-data-dir="$scratch/user-data" \
-        > "$scratch/out.log" 2>&1 < /dev/null &
-    app_pid=$!
-    ragon_seen=false
-    for _ in $(seq 1 90); do
-        kill -0 "$app_pid" 2>/dev/null || break
-        pgrep -f "$app/Contents/Resources/ragon" > /dev/null && ragon_seen=true
-        sleep 1
-    done
-    if kill -0 "$app_pid" 2>/dev/null; then
-        kill "$app_pid" 2>/dev/null
-        sleep 2
-        kill -9 "$app_pid" 2>/dev/null
-        tail -20 "$scratch/out.log"
-        result "desktop app: first window (hidden audit session)" fail "the app did not quit after its audit session (90 s); bundled ragon started: $ragon_seen" "$(since "$t")"
+    if [[ -z "$model_url" ]]; then
+        result "desktop app: first window (hidden audit session)" fail "the stand-in model server did not start within 60 s; the app was not launched" "$(since "$t")"
     else
-        wait "$app_pid"
-        code=$?
-        app_pid=""
-        tail -15 "$scratch/out.log"
-        if [[ $code -eq 0 ]]; then
-            result "desktop app: first window (hidden audit session)" pass "started and quit cleanly against $served_by; bundled ragon started: $ragon_seen" "$(since "$t")"
+        scratch="$WORK/app-state"
+        # The home must exist: `ragon app-server` ends at once on a CODEX_HOME that does not.
+        mkdir -p "$scratch" "$NEW_HOME/.ragon-app"
+        HOME="$NEW_HOME" CODEX_HOME="$NEW_HOME/.ragon-app" RAGON_APP_AUDIT=8 ELECTRON_ENABLE_LOGGING=1 \
+            DREAMFERENCE_VLLM_HOST="$model_url" \
+            "$app/Contents/MacOS/Ragon" --use-mock-keychain --user-data-dir="$scratch/user-data" \
+            > "$scratch/out.log" 2>&1 < /dev/null &
+        app_pid=$!
+        ragon_seen=false
+        for _ in $(seq 1 90); do
+            kill -0 "$app_pid" 2>/dev/null || break
+            pgrep -f "$app/Contents/Resources/ragon" > /dev/null && ragon_seen=true
+            sleep 1
+        done
+        if kill -0 "$app_pid" 2>/dev/null; then
+            kill "$app_pid" 2>/dev/null
+            sleep 2
+            kill -9 "$app_pid" 2>/dev/null
+            tail -20 "$scratch/out.log"
+            result "desktop app: first window (hidden audit session)" fail "the app did not quit after its audit session (90 s); bundled ragon started: $ragon_seen" "$(since "$t")"
         else
-            result "desktop app: first window (hidden audit session)" fail "exit $code against $served_by: $(tail -3 "$scratch/out.log" | tr '\n' ' ')" "$(since "$t")"
+            wait "$app_pid"
+            code=$?
+            app_pid=""
+            tail -15 "$scratch/out.log"
+            if [[ $code -eq 0 ]]; then
+                result "desktop app: first window (hidden audit session)" pass "started and quit cleanly against $served_by; bundled ragon started: $ragon_seen" "$(since "$t")"
+            else
+                result "desktop app: first window (hidden audit session)" fail "exit $code against $served_by: $(tail -3 "$scratch/out.log" | tr '\n' ' ')" "$(since "$t")"
+            fi
         fi
     fi
     [[ -n "${stand_in_pid:-}" ]] && kill "$stand_in_pid" 2>/dev/null
