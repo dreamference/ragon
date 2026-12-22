@@ -829,6 +829,7 @@ class ModelGate:
             `secondary` (a primary is pinned), which the gate's credential check reads, and
             `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of them.
         """
+        from dreamference import __version__
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.node_identity import NodeIdentity
@@ -841,6 +842,7 @@ class ModelGate:
         return {
             "node_id": node_id,
             "name": name,
+            "version": __version__,
             "primary_id": node_id if primary else None,
             "primary_name": name if primary else None,
             "issuer": AccountsService.issuer(name) if primary else None,
