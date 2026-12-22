@@ -20,8 +20,18 @@ FIXTURE: Final[Path] = Path(__file__).resolve().parent
 CLI: Final[str] = """\
 import runpy
 import sys
+import urllib.request
 from dreamference.chat import gmail_client
 
+
+class FixtureHTTPHandler(urllib.request.HTTPHandler):
+    def http_request(self, request):
+        # The TCP connection uses the bridge address, but the service expects a loopback Host.
+        request.add_unredirected_header("Host", "localhost")
+        return super().http_request(request)
+
+
+urllib.request.install_opener(urllib.request.build_opener(FixtureHTTPHandler()))
 gmail_client.GMAIL_SERVICE_URL = sys.argv.pop(1)
 sys.argv.pop(0)
 runpy.run_path(sys.argv[0], run_name="__main__")
@@ -40,10 +50,11 @@ def docker(*args: str, check: bool = True) -> str:
 
 def wait_for_service(url: str) -> None:
     """Wait for the real HTTP listener to answer, with a bounded startup deadline."""
+    request = urllib.request.Request(f"{url}/status", headers={"Host": "localhost"})
     deadline = time.monotonic() + 15
     while True:
         try:
-            with urllib.request.urlopen(f"{url}/status", timeout=1):
+            with urllib.request.urlopen(request, timeout=1):
                 pass
         except OSError as exc:
             if time.monotonic() >= deadline:
