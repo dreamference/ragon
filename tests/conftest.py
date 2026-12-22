@@ -13,6 +13,7 @@ import re
 import shutil
 import socketserver
 import sys
+import tempfile
 import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -76,6 +77,7 @@ REAL_COMPILER_CACHE_ENVIRONMENT = CodexBrandedBuilder.compiler_cache_environment
 # possibly gigabytes. `ensure` is stubbed to "complete" so `server start` proceeds, `download` and
 # `_fetch` fail the test; a test of the downloader restores all three from these names.
 from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader  # noqa: E402
+from dreamference.remote.remote_settings import SERVER_IMAGE as REMOTE_SERVER_IMAGE  # noqa: E402
 
 REAL_RELEASE_ENSURE = ReleaseAssetDownloader.ensure
 REAL_RELEASE_DOWNLOAD = ReleaseAssetDownloader.download
@@ -1224,21 +1226,236 @@ from dreamference.remote.remote_settings import (  # noqa: E402
 # inspect and remove containers (and create/remove internal networks) of its own prefix, never
 # pulling and never touching the node's control plane (`dreamference-remote`).
 REMOTE_CONTAINER_MARK: str = "remote_container"
+REMOTE_CONTAINER_ENV: str = "RAGON_REMOTE_CONTAINER_TESTS"
 THROWAWAY_REMOTE_PREFIX: str = "ragon-remote-test-"
+REMOTE_CLIENT_IMAGE: str = "python:3.12-slim"
+REMOTE_NETBIRD_MOUNT: str = "/usr/local/bin/netbird:/usr/local/bin/netbird:ro"
+REMOTE_CA_MOUNT_DEST: str = "/usr/local/share/ca-certificates/ragon-node-ca.crt"
+_REMOTE_NETWORK_RE: re.Pattern[str] = re.compile(r"ragon-remote-test-[a-z0-9]+-net")
+_REMOTE_CONTAINER_RE: re.Pattern[str] = re.compile(
+    r"ragon-remote-test-[a-z0-9]+-(server|node|peer)"
+)
+_REMOTE_RUN_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--pull",
+        "--name",
+        "--network",
+        "--network-alias",
+        "-e",
+        "--env",
+        "-v",
+        "--volume",
+        "--cap-add",
+        "--device",
+    }
+)
+
+
+def _is_remote_fixture_network(name: str) -> bool:
+    return _REMOTE_NETWORK_RE.fullmatch(name) is not None
+
+
+def _is_remote_fixture_container(name: str) -> bool:
+    return _REMOTE_CONTAINER_RE.fullmatch(name) is not None
+
+
+def _remote_temp_roots(request) -> tuple[Path, ...]:
+    roots: list[Path] = []
+    config = getattr(request, "config", None)
+    factory = getattr(config, "_tmp_path_factory", None)
+    getbasetemp = getattr(factory, "getbasetemp", None)
+    if callable(getbasetemp):
+        roots.append(Path(getbasetemp()).resolve())
+    env_home = os.environ.get("HOME", "")
+    if env_home:
+        home = Path(env_home).resolve()
+        real_home = Path(REAL_HOME).resolve()
+        system_tmp = Path(tempfile.gettempdir()).resolve()
+        if home != real_home and home.is_relative_to(system_tmp):
+            roots.append(home)
+    return tuple(roots)
+
+
+def _remote_mount_allowed(request, spec: str, *, server: bool) -> bool:
+    if not server and spec == REMOTE_NETBIRD_MOUNT:
+        return True
+    parts = spec.split(":")
+    expected = ["/nb"] if server else [REMOTE_CA_MOUNT_DEST, "ro"]
+    if len(parts) != 1 + len(expected) or not parts[0] or parts[1:] != expected:
+        return False
+    source = Path(parts[0]).resolve()
+    real_home = Path(REAL_HOME).resolve()
+    if source == real_home or real_home.is_relative_to(source):
+        return False
+    return any(
+        source == root or source.is_relative_to(root) for root in _remote_temp_roots(request)
+    )
+
+
+def _parse_docker_flags(
+    args: list[str],
+    bool_flags: frozenset[str],
+    value_flags: frozenset[str],
+    *,
+    stop_at_positional: bool = False,
+) -> tuple[dict[str, list[str]], list[str]] | None:
+    parsed: dict[str, list[str]] = {}
+    positionals: list[str] = []
+    idx = 0
+    while idx < len(args):
+        token = args[idx]
+        if not token.startswith("-") or token == "-":
+            if stop_at_positional:
+                return parsed, args[idx:]
+            positionals.append(token)
+            idx += 1
+            continue
+        flag, eq, inline_val = token.partition("=")
+        if not eq and flag in bool_flags:
+            parsed.setdefault(flag, []).append("1")
+            idx += 1
+        elif eq and flag in value_flags:
+            parsed.setdefault(flag, []).append(inline_val)
+            idx += 1
+        elif not eq and flag in value_flags and idx + 1 < len(args):
+            parsed.setdefault(flag, []).append(args[idx + 1])
+            idx += 2
+        else:
+            return None
+    return parsed, positionals
+
+
+def _remote_run_role_allowed(
+    request,
+    *,
+    server: bool,
+    image: str,
+    opts: dict[str, list[str]],
+) -> bool:
+    caps = opts.get("--cap-add", [])
+    devices = opts.get("--device", [])
+    aliases = opts.get("--network-alias", [])
+    volumes = [*opts.get("-v", []), *opts.get("--volume", [])]
+    if server:
+        return (
+            image == REMOTE_SERVER_IMAGE
+            and not caps
+            and not devices
+            and len(volumes) == 1
+            and _remote_mount_allowed(request, volumes[0], server=True)
+        )
+    return (
+        image == REMOTE_CLIENT_IMAGE
+        and not aliases
+        and all(cap == "NET_ADMIN" for cap in caps)
+        and all(dev == "/dev/net/tun" for dev in devices)
+        and bool(volumes)
+        and all(_remote_mount_allowed(request, vol, server=False) for vol in volumes)
+    )
+
+
+def _remote_run_allowed(request, args: list[str]) -> bool:
+    parsed_pair = _parse_docker_flags(
+        args,
+        frozenset({"-d", "--detach"}),
+        _REMOTE_RUN_VALUE_FLAGS,
+        stop_at_positional=True,
+    )
+    if parsed_pair is None:
+        return False
+    opts, positionals = parsed_pair
+    detached = bool(opts.get("-d") or opts.get("--detach"))
+    names = opts.get("--name", [])
+    networks = opts.get("--network", [])
+    if (
+        not detached
+        or opts.get("--pull") != ["never"]
+        or len(names) != 1
+        or len(networks) != 1
+        or not positionals
+        or not _is_remote_fixture_container(names[0])
+        or not _is_remote_fixture_network(networks[0])
+    ):
+        return False
+    if names[0].rsplit("-", 1)[0] != networks[0].removesuffix("-net"):
+        return False
+    return _remote_run_role_allowed(
+        request,
+        server=names[0].endswith("-server"),
+        image=positionals[0],
+        opts=opts,
+    )
+
+
+def _remote_network_allowed(args: list[str]) -> bool:
+    if not args:
+        return False
+    action, rest = args[0], args[1:]
+    if action == "create":
+        parsed = _parse_docker_flags(rest, frozenset({"--internal"}), frozenset())
+        return (
+            parsed is not None
+            and "--internal" in parsed[0]
+            and len(parsed[1]) == 1
+            and _is_remote_fixture_network(parsed[1][0])
+        )
+    if action == "rm":
+        parsed = _parse_docker_flags(rest, frozenset({"-f", "--force"}), frozenset())
+        return (
+            parsed is not None
+            and bool(parsed[1])
+            and all(_is_remote_fixture_network(target) for target in parsed[1])
+        )
+    return False
+
+
+def _remote_container_op_allowed(subcmd: str, args: list[str]) -> bool:
+    if subcmd == "exec":
+        parsed = _parse_docker_flags(
+            args, frozenset({"-i", "-d"}), frozenset(), stop_at_positional=True
+        )
+        return (
+            parsed is not None
+            and len(parsed[1]) >= 2
+            and _is_remote_fixture_container(parsed[1][0])
+        )
+    if subcmd in ("rm", "stop"):
+        flags = frozenset({"-f", "--force"}) if subcmd == "rm" else frozenset()
+        parsed = _parse_docker_flags(args, flags, frozenset())
+        return (
+            parsed is not None
+            and bool(parsed[1])
+            and all(_is_remote_fixture_container(target) for target in parsed[1])
+        )
+    if subcmd == "logs":
+        parsed = _parse_docker_flags(args, frozenset(), frozenset({"--tail"}))
+        return (
+            parsed is not None
+            and len(parsed[1]) == 1
+            and _is_remote_fixture_container(parsed[1][0])
+        )
+    return False
 
 
 def _throwaway_remote(request, argv) -> bool:
-    if not request.node.get_closest_marker(REMOTE_CONTAINER_MARK) or not isinstance(
-        argv, (list, tuple)
+    if (
+        not request.node.get_closest_marker(REMOTE_CONTAINER_MARK)
+        or os.environ.get(REMOTE_CONTAINER_ENV) != "1"
+        or not isinstance(argv, (list, tuple))
+        or len(argv) < 2
     ):
         return False
     words = [str(w) for w in argv]
-    if any(w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words):
+    if Path(words[0]).name != "docker" or any(
+        w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words
+    ):
         return False
-    named = any(w.startswith(THROWAWAY_REMOTE_PREFIX) for w in words)
-    plain = [w for w in words[1:] if not w.startswith("-")][:2]
-    networks = plain[:1] == ["network"] and plain[1:] in (["create"], ["rm"])
-    return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
+    subcmd, rest = words[1], words[2:]
+    if subcmd == "run":
+        return _remote_run_allowed(request, rest)
+    if subcmd == "network":
+        return _remote_network_allowed(rest)
+    return _remote_container_op_allowed(subcmd, rest)
 
 
 # The throwaway overlay of tests/test_remote_overlay_live.py: a test marked `overlay_containers`, run
