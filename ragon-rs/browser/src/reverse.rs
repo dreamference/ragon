@@ -201,7 +201,7 @@ fn client_browser(
                     .map(|browser| browser.runtime).map_err(std::io::Error::other)
             });
             let dispatcher = BrowserDispatcher::with_session_and_gate(home.clone(), session, gate);
-            Arc::new(crate::mcp::dispatch_session(home.clone(), requirements.clone(), dispatcher))
+            Arc::new(crate::mcp::dispatch_session(home.clone(), requirements.clone(), Arc::new(dispatcher)))
         },
         session: Mutex::new(None),
     }

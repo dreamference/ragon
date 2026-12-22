@@ -3,8 +3,8 @@
 //!
 //! The user's own browser is the default (consented attach, `BU12`). Every fallback to the
 //! clean browser that the person did not ask for says so on the first tool output, with the
-//! reason; the choice is never silent. The choice holds for the session. It changes only when
-//! `/airgapped on` forces the clean browser.
+//! reason; the choice is never silent. The choice holds for the session, and the browser is
+//! unavailable while the air gap is on.
 
 use crate::attach::{AttachCheck, AttachError, AttachReason, AttachedBrowser};
 use crate::clean::{CleanBrowser, KillSwitch, Mode};
@@ -133,7 +133,7 @@ pub struct Seams {
 impl Seams {
     /// The real browser: attach through `Local State`, start by name, launch Chromium.
     /// `kill` ends the clean browser when the air gap is switched on.
-    pub fn real(home: &Path, kill: &KillSwitch) -> Self {
+    pub fn real(home: &Path, kill: &KillSwitch, memory_scope_enabled: bool) -> Self {
         let options_home = home.to_path_buf();
         let kill = kill.clone();
         Self {
@@ -144,7 +144,10 @@ impl Seams {
             start_wait: DEFAULT_START_WAIT,
             clean: Box::new(move |codex_home, mode| {
                 let executable = crate::read_tools::resolve_clean_browser_executable(codex_home)?;
-                CleanBrowser::launch_with(&executable, codex_home, mode, &kill)
+                let cap = memory_scope_enabled
+                    .then(crate::guard::MemoryCap::system_default)
+                    .flatten();
+                CleanBrowser::launch_capped(&executable, codex_home, mode, cap.as_ref(), &kill)
                     .map(BrowserRuntime::Clean)
             }),
         }
@@ -204,6 +207,7 @@ pub fn choose_runtime(
             notice,
         })
     };
+    check_airgap(situation.airgapped)?;
     if situation.unattended {
         return clean(
             seams,
@@ -222,9 +226,6 @@ pub fn choose_runtime(
     } else {
         Mode::Headless
     };
-    if situation.airgapped {
-        return clean(seams, client_mode, Some(fallback_notice("airgapped")));
-    }
     if situation.setting == BrowserSetting::Clean {
         return clean(seams, client_mode, None);
     }
@@ -284,6 +285,16 @@ fn attach_with_start(seams: &mut Seams) -> Result<AttachedBrowser, AttachError> 
     last
 }
 
+fn check_airgap(airgapped: bool) -> io::Result<()> {
+    if airgapped {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the browser is off while airgapped mode is on",
+        ));
+    }
+    Ok(())
+}
+
 /// The session's browser, chosen when it is first needed and then locked.
 pub struct LazyBrowserRuntime {
     situation: Box<dyn Fn(Option<&str>) -> Situation + Send>,
@@ -292,7 +303,6 @@ pub struct LazyBrowserRuntime {
     seams: Seams,
     kind: Option<Kind>,
     notice: Option<String>,
-    switch_to_clean: bool,
 }
 
 impl LazyBrowserRuntime {
@@ -306,30 +316,36 @@ impl LazyBrowserRuntime {
             seams,
             kind: None,
             notice: None,
-            switch_to_clean: false,
         }
     }
 
-    /// Chooses (the first time, or after `/airgapped on` forced the switch) and starts.
+    /// Chooses at first use and starts or reconnects to the chosen browser.
     pub fn runtime(&mut self, codex_home: &Path) -> io::Result<BrowserRuntime> {
         let situation = (self.situation)(self.thread.as_deref());
+        check_airgap(situation.airgapped)?;
         let mode = if situation.screen {
             Mode::Headed
         } else {
             Mode::Headless
         };
-        let chosen = if self.switch_to_clean {
-            self.switch_to_clean = false;
-            Chosen {
-                runtime: (self.seams.clean)(codex_home, mode)?,
-                kind: Kind::Clean,
-                notice: Some(fallback_notice("airgapped")),
-            }
-        } else if self.kind == Some(Kind::Clean) {
+        let chosen = if self.kind == Some(Kind::Clean) {
             // Locked: a clean browser that was closed is started again, without a new line.
             Chosen {
                 runtime: (self.seams.clean)(codex_home, mode)?,
                 kind: Kind::Clean,
+                notice: None,
+            }
+        } else if self.kind == Some(Kind::Attached) {
+            // Idle close drops the connection, but the next call still belongs to this browser.
+            if !situation.attended || !situation.screen || situation.setting != BrowserSetting::User {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the session can no longer attach to your browser",
+                ));
+            }
+            Chosen {
+                runtime: attach_with_start(&mut self.seams).map_err(io::Error::other)?.runtime,
+                kind: Kind::Attached,
                 notice: None,
             }
         } else {
@@ -353,17 +369,6 @@ impl LazyBrowserRuntime {
     /// The first-tool-output line, once.
     pub fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
-    }
-
-    /// `true` when the session is in the user's browser and `/airgapped on` has been turned on
-    /// since: the only reason the choice changes mid-session (§5.1). The next [`Self::runtime`]
-    /// then starts the clean browser.
-    pub fn airgap_forces_switch(&mut self) -> bool {
-        if self.kind == Some(Kind::Attached) && (self.situation)(self.thread.as_deref()).airgapped {
-            self.switch_to_clean = true;
-            return true;
-        }
-        false
     }
 }
 
@@ -519,20 +524,16 @@ mod tests {
     }
 
     #[test]
-    fn airgapped_uses_the_clean_browser_with_its_notice() {
-        let (chosen, _) = choose(
+    fn airgapped_refuses_to_choose_a_browser() {
+        let (chosen, log) = choose(
             Situation {
                 airgapped: true,
                 ..client()
             },
             never(),
         );
-        let chosen = chosen.unwrap();
-        assert_eq!(chosen.kind, Kind::Clean);
-        assert_eq!(
-            chosen.notice.as_deref(),
-            Some("the agent uses its own clean browser: airgapped; you are not signed in there")
-        );
+        assert_eq!(chosen.err().unwrap().kind(), io::ErrorKind::PermissionDenied);
+        assert!(log.lock().unwrap().clean.is_empty());
     }
 
     #[test]
@@ -674,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn the_choice_is_locked_and_only_airgapped_on_changes_it() {
+    fn the_locked_choice_refuses_to_reattach_or_launch_while_airgapped() {
         let log = Arc::new(Mutex::new(Log::default()));
         let airgapped = Arc::new(Mutex::new(false));
         let live = Arc::clone(&airgapped);
@@ -688,18 +689,18 @@ mod tests {
         lazy.runtime(Path::new("/home")).unwrap();
         assert_eq!(lazy.kind(), Some(Kind::Attached));
         assert_eq!(lazy.take_notice(), None);
-        // A setting that changes later does not move a running session.
-        assert!(!lazy.airgap_forces_switch());
         *airgapped.lock().unwrap() = true;
-        assert!(lazy.airgap_forces_switch());
-        lazy.runtime(Path::new("/home")).unwrap();
-        assert_eq!(lazy.kind(), Some(Kind::Clean));
-        assert!(lazy.take_notice().unwrap().contains("airgapped"));
+        let error = lazy.runtime(Path::new("/home")).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(lazy.kind(), Some(Kind::Attached));
         assert_eq!(log.lock().unwrap().attaches, 1);
-        // Once clean, a relaunch after `browser_close` stays clean and silent.
+        assert!(log.lock().unwrap().clean.is_empty());
+
+        *airgapped.lock().unwrap() = false;
         lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Attached));
         assert_eq!(lazy.take_notice(), None);
-        assert_eq!(log.lock().unwrap().clean.len(), 2);
+        assert_eq!(log.lock().unwrap().attaches, 2);
     }
 
     #[test]
