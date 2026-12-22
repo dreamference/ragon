@@ -646,13 +646,16 @@ jobs:
   # each with its pinned SHA-256. This job refuses any other file there, packs them with
   # scripts/package_windows_engine.ps1 (which walks the import closure again and starts the
   # executable with PATH cut to System32, so a missing DLL fails here and not on a node), checks
-  # the zip holds exactly the pinned files, and uploads it with its .sha256sums. Only a release
+  # the zip holds exactly the pinned files, has the zip answer one question
+  # (scripts/ci/windows_engine_zip_check.py, with the checkpoint staged in the pin's
+  # check_model_dir), and uploads it with its .sha256sums. Only a release
   # build on the self-hosted runner runs it: building the engine needs HIP and vcpkg on the runner.
   engine:
     name: Node engine - windows-gfx1151
     if: ${{ inputs.version != '' && (inputs.windows_engine_runner != '' || (inputs.windows_x64_runner != 'github' && vars.WINDOWS_X64_RUNNER != '')) }}
     runs-on: ${{ fromJSON(inputs.windows_engine_runner || vars.WINDOWS_X64_RUNNER || '"windows-latest"') }}
-    timeout-minutes: 15
+    # Above the serving check's own limit (LIMIT_S, 8 minutes) plus packing and upload.
+    timeout-minutes: 25
     steps:
       # The self-hosted runner reuses one work tree for every job of this repository, and
       # actions/checkout does not undo a non-cone sparse checkout (core.sparseCheckout stays in
@@ -677,7 +680,11 @@ jobs:
           sparse-checkout: |
             .github/release-engine-windows.json
             scripts/package_windows_engine.ps1
+            scripts/ci/windows_engine_zip_check.py
           sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
       - name: Package the signed-off engine
         shell: pwsh
         working-directory: engine-pin
@@ -745,6 +752,19 @@ jobs:
           # The manifest names the version, so only the release itself can repeat the proven zip.
           $same = if ($zipHash -eq $pin.proven_zip_sha256) { 'the proven zip' } else { "not byte-equal to the proven zip $($pin.proven_zip_sha256) (version or compressor); the files in it are the pinned ones" }
           Write-Output "$name sha256 $zipHash, $seen files (engine $($pin.engine_commit)): $same"
+      # The zip in dist is the one uploaded below: a DLL missing at run time, a server that does not
+      # start, a wrong answer or a timeout stops the release here. A missing model fails, never skips.
+      - name: The zip serves a completion
+        shell: pwsh
+        working-directory: engine-pin
+        env:
+          RAGON_VERSION: ${{ inputs.version }}
+          PYTHONUTF8: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pin = Get-Content -Raw .github/release-engine-windows.json | ConvertFrom-Json
+          python scripts/ci/windows_engine_zip_check.py "dist/ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip" $pin.check_model_dir
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ragon-engine-windows-gfx1151

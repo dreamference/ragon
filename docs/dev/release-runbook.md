@@ -21,6 +21,9 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   ([release-notes.md](release-notes.md)). The release-note job fails without them.
 - The engine pins (`.github/release-engine-macos.json`, `.github/release-engine-windows.json`) name the
   version being drafted.
+- The Windows release runner holds the checkpoint the Windows pin's `check_model_dir` names (the default
+  model, readable by the runner's account), with its GPU free: the engine job serves one completion from
+  the packed zip (`scripts/ci/windows_engine_zip_check.py`) and fails without it.
 - `scripts/release_asset_check.py` passes on the draft: every asset of the previous release has its
   counterpart, every node engine is there and `SHA256SUMS` covers every file.
 - A node setup on a fresh Linux account passes on the draft: a new user on a GB10 node (no `~/.cache`,

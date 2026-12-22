@@ -68,6 +68,29 @@ def test_the_packager_runs_on_the_staged_files_alone_and_starts_the_exe():
     assert ".github/release-engine-windows.json" in checkout
 
 
+def test_the_zip_that_ships_must_serve_a_completion_before_it_is_uploaded():
+    steps = job()["steps"]
+    names = [s.get("name") or s.get("uses", "").partition("@")[0] for s in steps]
+    serves = names.index("The zip serves a completion")
+    assert names.index("Package the signed-off engine") < serves
+    assert names.index("actions/setup-python") < serves < names.index("actions/upload-artifact")
+    check = steps[serves]
+    assert "if" not in check and "continue-on-error" not in check
+    assert check["working-directory"] == "engine-pin"
+    assert (
+        "python scripts/ci/windows_engine_zip_check.py "
+        '"dist/ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip" $pin.check_model_dir'
+    ) in check["run"]
+    assert check["run"].rstrip().endswith("exit $LASTEXITCODE")
+    sparse = step("actions/checkout@")["with"]["sparse-checkout"].split()
+    assert "scripts/ci/windows_engine_zip_check.py" in sparse
+    # The check ends a hung server itself, before the runner ends the job.
+    source = (ROOT / "scripts" / "ci" / "windows_engine_zip_check.py").read_text(encoding="utf-8")
+    limit = re.search(r"^LIMIT_S: Final\[float\] = ([\d.]+)$", source, re.M)
+    assert limit is not None
+    assert float(limit.group(1)) / 60 + 10 < job()["timeout-minutes"]
+
+
 def test_the_staged_files_and_the_zip_are_checked_against_the_pin():
     text = script()
     assert "which the pin does not name" in text
@@ -77,7 +100,14 @@ def test_the_staged_files_and_the_zip_are_checked_against_the_pin():
 
 def test_the_pin_names_the_signed_off_exe_and_its_dll_closure():
     pin = json.loads(PIN.read_text(encoding="utf-8"))
-    assert set(pin) == {"version", "engine_commit", "input_dir", "proven_zip_sha256", "files"}
+    assert set(pin) == {
+        "version",
+        "engine_commit",
+        "input_dir",
+        "check_model_dir",
+        "proven_zip_sha256",
+        "files",
+    }
     assert re.fullmatch(r"[0-9a-f]{40}", pin["engine_commit"])
     assert HEX64.match(pin["proven_zip_sha256"])
     files = pin["files"]
@@ -87,6 +117,7 @@ def test_the_pin_names_the_signed_off_exe_and_its_dll_closure():
     # A tracked path: no user profile and no host name.
     assert re.fullmatch(r"C:\\ragon-release\\engine-[0-9a-f]{12}", pin["input_dir"])
     assert pin["input_dir"].endswith(pin["engine_commit"][:12])
+    assert re.fullmatch(r"C:\\ragon-release\\[\w.-]+", pin["check_model_dir"])
 
 
 def test_the_packager_fails_on_a_missing_dll_and_a_loader_error():
