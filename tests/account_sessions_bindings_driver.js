@@ -1,4 +1,4 @@
-// Drives the shipped Account page (/account) in a real browser: sessions.
+// Drives the shipped Account page (/account) in a real browser: sessions and phone bindings.
 // Usage: node account_sessions_bindings_driver.js <action>
 // Env: BASE, LOGIN_URL, STATE (storage-state file), USER, PASSWORD, KIND, OTHER_MACHINE. Prints one JSON object on the last line.
 const { chromium } = require("playwright");
@@ -46,6 +46,18 @@ const rows = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(s
     await page.waitForTimeout(1500);
     await page.reload();
     await page.waitForSelector("#signin:not([hidden])", { timeout: 8000 });
+  } else if (action === "pair") {
+    await page.selectOption("#pair-kind", env.KIND);
+    await page.click("#pair-phone");
+    await page.waitForFunction(() => /\b[A-Za-z0-9]{6}\b/.test(document.querySelector("#pairing-code").textContent), null, { timeout: 8000 });
+    out.shown = (await text(page, "#pairing-code")).trim();
+  } else if (action === "bindings") {
+    await page.waitForFunction(() => document.querySelectorAll("#bindings tr").length >= 1, null, { timeout: 8000 });
+    out.bindings = await rows(page, "#bindings");
+  } else if (action === "unlink") {
+    await page.waitForFunction(() => document.querySelectorAll("#bindings tr").length >= 1, null, { timeout: 8000 });
+    await page.locator("#bindings tr", { hasText: env.KIND }).locator("button").click();
+    await page.waitForFunction(() => document.querySelectorAll("#bindings tr").length === 0, null, { timeout: 8000 });
   }
   await browser.close();
   console.log(JSON.stringify(out));
