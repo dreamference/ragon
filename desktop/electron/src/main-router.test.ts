@@ -1,21 +1,27 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import type { BrowserWindow } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
-import { AdminForwarder } from "./admin-forward";
+import { AdminForwarder, type AdminTransport } from "./admin-forward";
 import { AdminSession } from "./admin-connection";
 import { SPEECH_URL } from "./voice";
 import { INCOGNITO_MARK } from "./ask";
-import { NO_COMMAND_LINE_TOOLS } from "./git";
+import { hardenedArgs } from "./git";
+import { findRagon } from "./bridge";
 import type { FromView } from "./api";
 import { CompanyLogin } from "./company-login";
+import { writeEnvironment } from "./environments";
 import { createMessageHandler } from "./main";
 import { Nodes } from "./nodes";
 import { PetStatus } from "./pet";
 import { Prefs } from "./prefs";
 import { Previews } from "./preview";
 import { DEFAULT_SHORTCUT } from "./quick";
+import { enableRecall, HISTORY_DIR, recallIndex, writeRecall } from "./recall";
+import { makeZip, manifestText } from "./test-zip";
 import { AppServer } from "./server";
 import { Tasks } from "./tasks";
 import { TerminalMirror } from "./terminal-mirror";
@@ -25,6 +31,8 @@ import { WindowHub } from "./windows";
 const desktop = vi.hoisted(() => ({
   home: "",
   execFile: vi.fn(),
+  spawn: vi.fn(),
+  beforeRequest: vi.fn(),
   openDialog: vi.fn(),
   saveDialog: vi.fn(),
   popup: vi.fn(),
@@ -38,6 +46,7 @@ const desktop = vi.hoisted(() => ({
   clearCache: vi.fn(),
   loadUrl: vi.fn(async () => {}),
   reload: vi.fn(),
+  reloadFresh: vi.fn(),
   back: vi.fn(),
   setBounds: vi.fn(),
   setVisible: vi.fn(),
@@ -57,10 +66,13 @@ vi.mock("electron", () => ({
   nativeTheme: {},
   WebContentsView: class {
     webContents = {
+      id: 2,
       on() {}, setWebRTCIPHandlingPolicy() {}, setWindowOpenHandler() {}, focus() {},
       isDestroyed: () => false,
       loadURL: desktop.loadUrl,
       reload: desktop.reload,
+      reloadIgnoringCache: desktop.reloadFresh,
+      getURL: () => "https://example.invalid/",
       close: desktop.closePreview,
       executeJavaScriptInIsolatedWorld: async () => ({ text: "fixture selection" }),
       navigationHistory: { canGoBack: () => true, goBack: desktop.back },
@@ -70,7 +82,7 @@ vi.mock("electron", () => ({
   },
   session: { fromPartition: () => ({
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setSpellCheckerEnabled() {},
-    webRequest: { onBeforeRequest() {}, onHeadersReceived() {} },
+    webRequest: { onBeforeRequest: desktop.beforeRequest, onHeadersReceived() {} },
     on() {},
     clearStorageData: desktop.clearStorage,
     clearCache: desktop.clearCache,
@@ -80,7 +92,7 @@ vi.mock("electron", () => ({
 // Even an accidentally broadened fixture must never start an installed program or connect.
 vi.mock("node:child_process", () => {
   const block = () => { throw new Error("unexpected subprocess in IPC fixture"); };
-  const methods = { execFile: desktop.execFile, execFileSync: block, exec: block, execSync: block, spawn: block, spawnSync: block };
+  const methods = { execFile: desktop.execFile, execFileSync: block, exec: block, execSync: block, spawn: desktop.spawn, spawnSync: block };
   return { ...methods, default: methods };
 });
 
@@ -92,27 +104,39 @@ const bounds = { x: 1, y: 2, width: 3, height: 4 };
 const site = "https://example.invalid/";
 const quick = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null };
 const terminal = { processId: "terminal-fixture", threadId: thread, cwd: relative, title: "Test", exitCode: null };
-const noRagon = "ragon is not installed";
-const noAdmin = "ragon-admin is not on PATH";
-const absoluteRepo = "a repository is named by its absolute path";
-const noFolder = "not a folder";
-const disabledPr = "the pull-request tab is off";
+
+const adminTarget = { url: "https://admin.example.invalid", nodeId: "223e4567-e89b-42d3-a456-426614174111", token: "fixture" };
+const fixtureCa = "fixture CA";
+const fixtureReply = { status: 200, body: { nodes: ["fixture-node"] } };
+
+function fakeChild() {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(),
+    unref: vi.fn(), kill: vi.fn(),
+  });
+  const input = vi.spyOn(child.stdin, "write");
+  return { child, input };
+}
 
 function fixture() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-router-"));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "desktop-router-")));
   const agent = path.join(home, ".ragon");
   const file = path.join(home, document);
   desktop.home = home;
   const ask = path.join(agent, "ask", thread);
   fs.mkdirSync(ask, { recursive: true });
   fs.writeFileSync(file, "sample");
+  // An executable fixture path also keeps the macOS command-line-tools probe off the host.
+  for (const name of ["git", "code", "ptyxis"]) fs.writeFileSync(path.join(home, name), "", { mode: 0o700 });
   for (const [key, value] of Object.entries({
-    HOME: home, USERPROFILE: home, CODEX_HOME: agent, PATH: home, RAGON_BIN: "", RAGON_ADMIN: "",
+    HOME: home, USERPROFILE: home, CODEX_HOME: agent, PATH: home, RAGON_BIN: "", RAGON_ADMIN: "", RAGON_GH: "",
     RAGON_INSTALL_DIR: home, LOCALAPPDATA: home, XDG_DATA_HOME: home, XDG_DATA_DIRS: home,
+    APPDATA: home, SHELL: path.join(home, "fixture-shell"), ComSpec: path.join(home, "fixture-shell"),
     SQLITE_HOME: "", RAGON_TEST_GIT_REPOS_DELAY_MS: "",
   })) vi.stubEnv(key, value);
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  desktop.execFile.mockImplementation(() => { throw new Error("unexpected executable in IPC fixture"); });
+  desktop.execFile.mockReset().mockImplementation(() => { throw new Error("unexpected executable in IPC fixture"); });
+  desktop.spawn.mockReset().mockImplementation(() => { throw new Error("unexpected spawn in IPC fixture"); });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     expect(url).toBe(SPEECH_URL);
     return new Response(JSON.stringify({ text: " fixture transcript " }));
@@ -129,13 +153,13 @@ function fixture() {
     setFullScreen: vi.fn(), setAlwaysOnTop: vi.fn(),
   };
   const own = window as unknown as BrowserWindow;
-  const server = new AppServer(null, { deliver: vi.fn(), busyChanged: vi.fn() });
+  const deliver = vi.fn();
+  const server = new AppServer(null, { deliver, busyChanged: vi.fn() });
   const session = new AdminSession(() => agent, home);
-  const adminForwarder = new AdminForwarder(async () => null, async () => {
-    throw new Error("unexpected admin transport in IPC fixture");
-  });
+  const adminTransport = vi.fn<AdminTransport>(async () => ({ status: 200, body: JSON.stringify(fixtureReply.body) }));
+  const adminForwarder = new AdminForwarder(async () => adminTarget, adminTransport, async () => fixtureCa);
   const accountIpc = {
-    server, session, ragon: () => null, locale: () => "en",
+    server, session, ragon: () => findRagon(null), locale: () => "en",
     companyLogin: new CompanyLogin(desktop.openExternal),
   };
   const nodes = new Nodes();
@@ -150,16 +174,26 @@ function fixture() {
   const newWindow = vi.fn();
   const showThread = vi.fn();
   const sendTerminals = vi.fn();
+  const offline = vi.fn(async (_thread: string | null, _what: string, _cwd?: string | null) => {});
+  const send = vi.fn();
+  const sendPet = vi.fn();
+  const petStatus = new PetStatus();
+  const syncHost = { start: vi.fn() };
+  const taskEvent = vi.fn();
   const handle = createMessageHandler({
     accountIpc, adminForwarder, adminSession: session, appWindows: new Map([[1, { win: own, kind: "full", target }]]),
     hub, server, prefs, terminals, previews, openWindow, newWindow, showThread, sendTerminals,
-    nodes, tasks: new Tasks(vi.fn()), petStatus: new PetStatus(), syncHost: null,
+    nodes, tasks: new Tasks(taskEvent), petStatus, syncHost,
     session: new WindowSession(path.join(home, "windows.json")),
-    offline: async () => {}, paintTheme: vi.fn(), send: vi.fn(),
-    sendPet: vi.fn(), sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
+    offline, paintTheme: vi.fn(), send,
+    sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
     syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false,
   });
-  return { home, agent, ask, file, nodes, target, window, own, handle, prefs, terminals, openWindow, newWindow, showThread, sendTerminals };
+  return {
+    home, agent, ask, file, nodes, target, window, own, handle, prefs, terminals, openWindow,
+    newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
+    taskEvent, adminTransport,
+  };
 }
 
 afterEach(() => {
@@ -183,13 +217,18 @@ type Cases = { [Type in FromView["type"]]: (f: Fixture) => Scenario<Type> | Prom
 const value = (answer: unknown, check?: () => void): Outcome => ({ value: answer, check });
 const refusal = (message: string): Outcome => ({ refusal: message });
 const state = { self: "1", owners: { [thread]: "1" }, fallback: "1" };
-const prBase = { root: relative, thread: null };
-const worktreeBase = { sourceCwd: relative, root: null };
 
-function stubRagon(home: string, ...replies: Array<[args: string[], stdout: string]>): string {
-  const executable = path.join(home, "ragon-fixture");
-  fs.writeFileSync(executable, "");
-  vi.stubEnv("RAGON_BIN", executable);
+type Reply = [args: string[], stdout: string];
+
+function fixtureProgram(home: string, setting: "RAGON_BIN" | "RAGON_ADMIN" | "RAGON_GH"): string {
+  const executable = path.join(home, setting.toLowerCase() + "-fixture");
+  fs.writeFileSync(executable, "", { mode: 0o700 });
+  vi.stubEnv(setting, executable);
+  return executable;
+}
+
+function stubCli(home: string, setting: "RAGON_BIN" | "RAGON_ADMIN", replies: Reply[]): string {
+  const executable = fixtureProgram(home, setting);
   desktop.execFile.mockImplementation((file: string, args: string[], _options, callback) => {
     expect(file).toBe(executable);
     const reply = replies.find(([command]) => JSON.stringify(command) === JSON.stringify(args));
@@ -199,24 +238,204 @@ function stubRagon(home: string, ...replies: Array<[args: string[], stdout: stri
   return executable;
 }
 
+function stubRagon(home: string, ...replies: Reply[]): string {
+  return stubCli(home, "RAGON_BIN", replies);
+}
+
+function startChild(f: Fixture) {
+  const executable = fixtureProgram(f.home, "RAGON_BIN");
+  const { child, input } = fakeChild();
+  desktop.spawn.mockReturnValueOnce(child);
+  return { executable, child, input };
+}
+
 const nodeReply = JSON.stringify({ nodes: [{ name: "fixture-node" }] });
 const nodeListArgs = ["node", "list", "--json"];
 
 
+const sha = "a".repeat(40);
+const gitStatusArgs = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"];
+const gitStatus = "# branch.head topic\0# branch.upstream origin/topic\0";
+const origin = "https://github.example.invalid/example/project.git";
+const compareUrl = "https://github.example.invalid/example/project/compare/main...topic?expand=1";
+const patch = "diff --git a/fixture.txt b/fixture.txt\n--- a/fixture.txt\n+++ b/fixture.txt\n@@ -1 +1 @@\n-before\n+after\n";
+
+type GitReply = [args: string[], stdout: string | ((cwd: string, args: string[]) => string)];
+type ExecCallback = (err: null, stdout: string, stderr: string) => void;
+
+// The production Git wrapper still runs its path checks and argument construction.
+function stubGit(f: Fixture, replies: GitReply[] = [], gh?: { file: string; args: unknown[]; stdout: string }) {
+  const commands = vi.fn<(args: string[], cwd: string) => void>();
+  const stdin = { on: vi.fn(), end: vi.fn() };
+  const execGit = path.join(f.home, "git");
+  desktop.execFile.mockImplementation((file: string, args: string[], options: { cwd?: string }, reply: ExecCallback) => {
+    const { cwd } = options;
+    if (gh && file === gh.file) {
+      expect(cwd).toBe(f.home);
+      expect(args).toEqual(gh.args);
+      reply(null, gh.stdout, "");
+      return;
+    }
+    expect(file).toBe(execGit);
+    if (args[0] === "-C") {
+      expect(args).toEqual(["-C", expect.any(String), "config", "--list", "--null", "--show-scope"]);
+      expect(args[1] === f.home || args[1].startsWith(f.home + path.sep)).toBe(true);
+      reply(null, "", "");
+      return;
+    }
+    expect(cwd && (cwd === f.home || cwd.startsWith(f.home + path.sep))).toBe(true);
+    const match = [...replies, [
+      ["rev-parse", "--show-toplevel"], (dir: string) => dir,
+    ] as GitReply].find(([command]) => {
+      const expected = hardenedArgs(command);
+      return expected.length === args.length && expected.every((arg, index) => arg === "*" || arg === args[index]);
+    });
+    if (!match || !cwd) throw new Error(`no reply for fixture Git command: ${args.slice(-8).join(" ")}`);
+    const [command, stdout] = match;
+    commands(command, cwd);
+    reply(null, typeof stdout === "string" ? stdout : stdout(cwd, args), "");
+    return { stdin };
+  });
+  return { commands, stdin };
+}
+
+function gitWrite(f: Fixture, command: string[], input?: string): Outcome {
+  const { commands, stdin } = stubGit(f, [[gitStatusArgs, gitStatus], [command, ""]]);
+  return value(undefined, () => {
+    expect(commands).toHaveBeenLastCalledWith(command, f.home);
+    if (input !== undefined) expect(stdin.end).toHaveBeenCalledWith(input);
+  });
+}
+
+function worktreeFixture(f: Fixture, ...replies: GitReply[]) {
+  const root = path.join(f.agent, "worktrees");
+  const checkout = path.join(root, "1a2b", "fixture");
+  fs.mkdirSync(checkout, { recursive: true });
+  const commands = stubGit(f, [
+    [["worktree", "list", "--porcelain", "-z"], `worktree ${checkout}\0HEAD ${sha}\0detached\0\0`],
+    [["rev-parse", "--git-path", "codex-thread.json"], "codex-thread.json"],
+    ...replies,
+  ]);
+  return { root, checkout, base: { sourceCwd: f.home, root }, ...commands };
+}
+
+function stubWorktreeCreate(f: Fixture, base: string, ...extra: GitReply[]) {
+  const create = ["worktree", "add", "--detach", "--no-checkout", "*", sha];
+  const { commands, stdin } = stubGit(f, [
+    [["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`], sha],
+    [create, (_cwd, args) => {
+      const checkout = args[args.length - 2];
+      expect(path.dirname(path.dirname(checkout))).toBe(path.join(f.agent, "worktrees"));
+      fs.mkdirSync(checkout);
+      return "";
+    }],
+    [["rev-parse", "--path-format=absolute", "--git-path", "config.worktree"], (cwd) => path.join(cwd, "config.worktree")],
+    [["config", "--file", "*", "core.worktree", "*"], ""],
+    [["--work-tree=.", "reset", "--hard", "--no-recurse-submodules", sha], ""],
+    [["ls-files", "-z", "--others", "--ignored", "--exclude-standard"], ""],
+    ...extra,
+  ]);
+  const result = expect.objectContaining({ sourceRoot: f.home, sourceCwd: f.home, headSha: sha, branch: null, included: [] });
+  return { commands, stdin, result };
+}
+
+const prTab = "the pull-request tab";
+const disabledPr = "the pull-request tab is off";
+const repeatingId = "r0123456789ab";
+const bundleName = "notes-search";
+
+function prScenario(f: Fixture, args: unknown[], stdout: string, result: unknown, what = prTab, rootChecks = 2): Outcome {
+  f.prefs.write({ pullRequests: true });
+  const file = fixtureProgram(f.home, "RAGON_GH");
+  const { commands } = stubGit(f, [], { file, args, stdout });
+  return value(result, () => {
+    expect(f.offline).toHaveBeenCalledExactlyOnceWith(rootChecks === 1 ? null : thread, what, f.home);
+    expect(commands.mock.calls).toEqual(Array.from({ length: rootChecks }, () => [["rev-parse", "--show-toplevel"], f.home]));
+    expect(desktop.execFile).toHaveBeenLastCalledWith(file, args, expect.objectContaining({ cwd: f.home }), expect.any(Function));
+  });
+}
+
+function chooseBundle(home: string) {
+  const file = path.join(home, "fixture.mcpb");
+  fs.writeFileSync(file, makeZip([
+    { name: "manifest.json", data: manifestText({
+      user_config: {},
+      server: { type: "node", entry_point: "server/index.js", mcp_config: { command: "node", args: ["${__dirname}/server/index.js"] } },
+    }) },
+    { name: "server/index.js", data: "// fixture server\n" },
+  ]));
+  desktop.openDialog.mockResolvedValue({ canceled: false, filePaths: [file] });
+}
+
+async function pickBundle(f: Fixture) {
+  chooseBundle(f.home);
+  const picked = await f.handle({ type: "mcpb/pick" }, f.own);
+  expect(picked).toEqual({ token: expect.any(String), file: "fixture.mcpb", summary: expect.objectContaining({ name: bundleName }) });
+  return (picked as { token: string }).token;
+}
+
+async function seedInstalledBundle(f: Fixture) {
+  const token = await pickBundle(f);
+  await f.handle({ type: "mcpb/install", token, values: {}, replace: false }, f.own);
+}
+
+async function openPreview(f: Fixture) {
+  await f.handle({ type: "preview/open", id: relative, url: site, thread }, f.own);
+}
+
+function spawnFixture() {
+  const { child } = fakeChild();
+  desktop.spawn.mockReturnValueOnce(child);
+}
+
 const cases = {
-  "account/state": () => [{}, refusal(noRagon)],
+  "account/state": ({ home }) => {
+    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"signedIn":true,"user":"fixture"}']);
+    return [{}, value(expect.objectContaining({ reachable: true, signedIn: true, user: "fixture" }))];
+  },
   "account/signIn": () => [{ mode: "signIn", username: "fixture", password: "fixture-only" }, value(expect.objectContaining({ ok: false }))],
   "account/signOut": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyStart": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyCancel": () => [{}, value({ ok: true })],
-  "work/start": () => [{}, refusal(noRagon)],
-  "work/send": () => [{ message: { id: 1, method: "initialize" } }, refusal("the agent's server is not running")],
+  "work/start": (f) => {
+    const { executable } = startChild(f);
+    return [{}, value(expect.objectContaining({ started: true, ask_root: path.dirname(f.ask) }), () => {
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(executable,
+        ["-c", "features.code_mode_host=true", "app-server"], expect.objectContaining({ stdio: ["pipe", "pipe", "pipe"] }));
+      expect(f.syncHost.start).toHaveBeenCalledOnce();
+    })];
+  },
+  "work/send": async (f) => {
+    const { input } = startChild(f);
+    await f.handle({ type: "work/start" }, f.own);
+    const message = { id: 1, method: "initialize", params: { clientInfo: { name: "fixture" } }, jsonrpc: "2.0" };
+    return [{ message }, value(null, () => {
+      expect(input).toHaveBeenCalledExactlyOnceWith(JSON.stringify({
+        id: "1␟1", method: "initialize", params: { clientInfo: { name: "fixture" } },
+      }) + "\n");
+    })];
+  },
   "work/stop": () => [{}, value(null)],
   "work/target": ({ target }) => [{}, value(target)],
-  "work/airgapped": () => [{ thread }, value({ level: "off", source: noRagon })],
-  "work/advisor-status": () => [{}, value({ state: "unknown", node: null, level: null })],
-  "work/advise": () => [{ question: "fixture", cwd: null }, value({ ok: false, reason: noRagon })],
-  "work/airgapped-default": () => [{ level: "off" }, refusal(noRagon)],
+  "work/airgapped": ({ home }) => {
+    const answer = { level: "on", source: "fixture override" };
+    stubRagon(home, [["airgapped", "--json", "--thread", thread], JSON.stringify(answer)]);
+    return [{ thread }, value(answer)];
+  },
+  "work/advisor-status": ({ home }) => {
+    stubRagon(home, [["advise", "--status"], "advisor node: fixture-node\nlevel: auto\n"]);
+    return [{}, value({ state: "on", node: "fixture-node", level: "auto" })];
+  },
+  "work/advise": ({ home }) => {
+    const executable = stubRagon(home, [["advise", "fixture"], "fixture answer\n"]);
+    return [{ question: "fixture", cwd: home }, value({ ok: true, text: "fixture answer" }, () => {
+      expect(desktop.execFile).toHaveBeenCalledWith(executable, ["advise", "fixture"], expect.objectContaining({ cwd: home }), expect.any(Function));
+    })];
+  },
+  "work/airgapped-default": ({ home }) => {
+    stubRagon(home, [["airgapped", "default", "on"], "default is on"]);
+    return [{ level: "on" }, value("default is on")];
+  },
   "work/attach": () => [{ name: document, kind: "file", data }, value({ bytes: 6, path: expect.stringContaining(document) })],
   "ask/upload": () => [{ thread, name: document, kind: "file", data }, value({ bytes: 6, path: expect.stringContaining(document) })],
   "ask/incognito": ({ ask }) => [{ thread }, value(null, () => {
@@ -265,20 +484,61 @@ const cases = {
     await nodes.list(executable);
     return [{ choice: "fixture-node" }, value("selected")];
   },
-  "status/text": () => [{ kind: "devices" }, refusal(noRagon)],
+  "status/text": ({ home }) => {
+    stubRagon(home, [["web", "devices"], "fixture device"]);
+    return [{ kind: "devices" }, value("ragon web devices\nfixture device")];
+  },
   "night/list": () => [{}, value({ tasks: [], reports: [] })],
-  "night/report": () => [{ name: "fixture" }, refusal("not a report")],
-  "night/add": () => [{ repo: relative, task: "fixture", test: null }, refusal(noRagon)],
-  "night/drop": () => [{ repo: relative, id: relative }, refusal(noRagon)],
+  "night/report": ({ agent }) => {
+    const reports = path.join(agent, "night", "archive", "reports");
+    fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, "fixture.md"), "# Fixture morning report");
+    return [{ name: "fixture.md", archived: true }, value("# Fixture morning report")];
+  },
+  "night/add": ({ home }) => {
+    stubRagon(home, [["night", "add", "--test", "fixture-check", "--best-of", "2", "fixture"], "queued"]);
+    return [{ repo: home, task: "fixture", test: "fixture-check", bestOf: 2 }, value("queued")];
+  },
+  "night/drop": ({ home }) => {
+    stubRagon(home, [["night", "drop", relative], "dropped"]);
+    return [{ repo: home, id: relative }, value("dropped")];
+  },
   "night/status": () => [{}, value({ timer: process.platform === "linux" ? "off" : "unsupported", window: null })],
-  "night/every-add": () => [{ repo: relative, task: "fixture", test: null, cadence: "daily", weekday: null }, refusal(noAdmin)],
-  "night/every-list": () => [{}, refusal(noAdmin)],
-  "night/every-drop": () => [{ id: relative }, refusal(noAdmin)],
-  "night/details": () => [{ id: "" }, refusal("not a task")],
-  "night/apply": () => [{ cwd: relative, id: relative }, refusal(noRagon)],
+  "night/every-add": ({ home }) => {
+    stubCli(home, "RAGON_ADMIN", [[["night", "every", "add", "--daily", "--", "fixture"], "scheduled"]]);
+    return [{ repo: home, task: "fixture", test: null, cadence: "daily", weekday: null }, value("scheduled")];
+  },
+  "night/every-list": ({ home }) => {
+    const row = { id: repeatingId, repo: home, task: "fixture", cadence: "daily" };
+    stubCli(home, "RAGON_ADMIN", [[["night", "every", "list"], JSON.stringify(row)]]);
+    return [{}, value([expect.objectContaining(row)])];
+  },
+  "night/every-drop": ({ home }) => {
+    stubCli(home, "RAGON_ADMIN", [[["night", "every", "drop", repeatingId], "stopped"]]);
+    return [{ id: repeatingId }, value("stopped")];
+  },
+  "night/details": ({ agent }) => {
+    const night = path.join(agent, "night");
+    fs.mkdirSync(path.join(night, "tasks"), { recursive: true });
+    fs.mkdirSync(path.join(night, "logs"));
+    fs.writeFileSync(path.join(night, "tasks", "fixture.json"), JSON.stringify({ session: thread }));
+    fs.writeFileSync(path.join(night, "logs", "fixture.last.txt"), "fixture result\n");
+    fs.writeFileSync(path.join(night, "logs", "fixture.diff"), patch);
+    return [{ id: relative }, value({ result: "fixture result", diff: patch, transcript: null, session: thread })];
+  },
+  "night/apply": ({ home }) => {
+    stubRagon(home, [["night", "apply", relative], "applied"]);
+    return [{ cwd: home, id: relative }, value("applied")];
+  },
   "night/note": () => [{ id: relative }, value(null)],
   "night/archive": () => [{ query: "fixture" }, value({ tasks: [], reports: [] })],
-  "night/run": () => [{}, refusal(noAdmin)],
+  "night/run": ({ home }) => {
+    const admin = fixtureProgram(home, "RAGON_ADMIN");
+    spawnFixture();
+    return [{}, value(null, () => {
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(admin, ["night", "run"], { detached: true, stdio: "ignore" });
+    })];
+  },
   "automations/request": () => [{ method: "GET", path: "/api/automations" }, value(expect.objectContaining({ automations: [] }))],
   "notify/test": () => [{}, value(null, () => expect(desktop.notify).toHaveBeenCalledOnce())],
   "insights": () => [{}, value(expect.objectContaining({ sessions: 0 }))],
@@ -286,37 +546,153 @@ const cases = {
   "personal/write": ({ agent }) => [{ text: "fixture instructions" }, value(null, () => {
     expect(fs.readFileSync(path.join(agent, "AGENTS.md"), "utf8")).toBe("fixture instructions");
   })],
-  "recall/index": () => [{}, value({})],
-  "recall/write": () => [{ thread, updatedAt: 1, markdown: "fixture" }, refusal("searching earlier questions is off")],
+  "recall/index": ({ agent }) => {
+    enableRecall(agent);
+    writeRecall(agent, thread, 42, "fixture");
+    return [{}, value({ [thread]: 42 })];
+  },
+  "recall/write": ({ agent, prefs }) => {
+    prefs.write({ recallQuestions: true });
+    enableRecall(agent);
+    return [{ thread, updatedAt: 42, markdown: "fixture" }, value(null, () => {
+      expect(recallIndex(agent)).toEqual({ [thread]: 42 });
+      expect(fs.readFileSync(path.join(agent, HISTORY_DIR, `${thread}.md`), "utf8")).toBe("fixture");
+    })];
+  },
   "recall/prune": () => [{ keep: [thread] }, value(0)],
   "monitor/status": () => [{}, value({ state: "unknown", lines: [] })],
   "voice/transcribe": () => [{ mime: "audio/webm", data }, value({ text: "fixture transcript" })],
   "context-menu": ({ own }) => [{ x: 1, y: 2, editable: false, selection: "" }, value(null, () => {
     expect(desktop.popup).toHaveBeenCalledWith({ window: own, x: 1, y: 2 });
   })],
-  "git/repos": () => [{ cwd: relative }, value([])],
-  "git/missing": () => [{}, value(process.platform === "darwin" ? NO_COMMAND_LINE_TOOLS : null)],
-  "git/status": () => [{ root: relative }, refusal(absoluteRepo)],
-  "git/diff": () => [{ root: relative, scope: "unstaged" }, refusal(absoluteRepo)],
-  "git/log": () => [{ root: relative }, refusal(absoluteRepo)],
-  "git/changes": () => [{ root: relative }, refusal(absoluteRepo)],
-  "git/stage": () => [{ root: relative, paths: [document] }, refusal(absoluteRepo)],
-  "git/unstage": () => [{ root: relative, paths: [document] }, refusal(absoluteRepo)],
-  "git/discard": () => [{ root: relative, paths: [document] }, refusal(absoluteRepo)],
-  "git/apply": () => [{ root: relative, patch: "fixture" }, refusal(absoluteRepo)],
-  "git/commit": () => [{ root: relative, message: "fixture", all: false }, refusal(absoluteRepo)],
-  "git/push": () => [{ ...prBase, force: false }, refusal(absoluteRepo)],
-  "git/pull-request": () => [prBase, refusal(absoluteRepo)],
-  "git/branches": () => [{ root: relative }, refusal(absoluteRepo)],
-  "git/origin": () => [{ dir: relative }, value(null)],
+  "git/repos": (f) => {
+    stubGit(f);
+    return [{ cwd: f.home }, value([f.home])];
+  },
+  "git/missing": () => [{}, value(null)],
+  "git/status": (f) => {
+    stubGit(f, [[gitStatusArgs, gitStatus + "? fixture.txt\0"]]);
+    return [{ root: f.home }, value(expect.objectContaining({
+      root: f.home, branch: "topic", upstream: "origin/topic",
+      files: [{ path: document, staged: ".", unstaged: "?", from: null }],
+    }))];
+  },
+  "git/diff": (f) => {
+    stubGit(f, [[["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3"], patch]]);
+    return [{ root: f.home, scope: "staged" }, value({ scope: "staged", against: "HEAD", diff: patch })];
+  },
+  "git/log": (f) => {
+    stubGit(f, [[["log", "-n30", "--format=%H%x1f%s%x1f%an%x1f%at%x1e"], `${sha}\x1ffixture change\x1ffixture\x1f42\x1e`]]);
+    return [{ root: f.home }, value([{ sha, subject: "fixture change", author: "fixture", time: 42 }])];
+  },
+  "git/changes": (f) => {
+    stubGit(f, [
+      [["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], sha],
+      [["diff", "--numstat", "--no-color", "--no-ext-diff", "--no-renames", "HEAD", "--"], "4\t2\tfixture.txt\n"],
+    ]);
+    return [{ root: f.home }, value({ added: 4, removed: 2 })];
+  },
+  "git/stage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["add", "--", document])],
+  "git/unstage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["restore", "--staged", "--", document])],
+  "git/discard": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["restore", "--worktree", "--", document])],
+  "git/apply": (f) => [{ root: f.home, patch, cached: true }, gitWrite(f, ["apply", "--whitespace=nowarn", "--recount", "--cached", "-"], patch)],
+  "git/commit": (f) => {
+    const { stdin, commands } = stubGit(f, [
+      [["add", "-A"], ""], [["commit", "--quiet", "--file=-"], ""], [["rev-parse", "HEAD"], sha],
+    ]);
+    return [{ root: f.home, message: " fixture ", all: true }, value(sha, () => {
+      expect(commands.mock.calls.slice(1).map(([args]) => args[0])).toEqual(["add", "commit", "rev-parse"]);
+      expect(stdin.end).toHaveBeenCalledExactlyOnceWith("fixture\n");
+    })];
+  },
+  "git/push": (f) => {
+    stubGit(f, [[gitStatusArgs, gitStatus], [["push", "--porcelain"], "pushed"]]);
+    return [{ root: f.home, thread, force: false }, value("pushed", () => {
+      expect(f.offline).toHaveBeenCalledExactlyOnceWith(thread, "a push", f.home);
+    })];
+  },
+  "git/pull-request": (f) => {
+    stubGit(f, [
+      [gitStatusArgs, gitStatus],
+      [["remote", "get-url", "origin"], origin],
+      [["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], "refs/remotes/origin/main"],
+    ]);
+    return [{ root: f.home, thread }, value(compareUrl, () => {
+      expect(f.offline).toHaveBeenCalledExactlyOnceWith(thread, "the forge's pull-request page", f.home);
+      expect(desktop.openExternal).toHaveBeenCalledExactlyOnceWith(compareUrl);
+    })];
+  },
+  "git/branches": (f) => {
+    stubGit(f, [
+      [gitStatusArgs, gitStatus],
+      [["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/"], "main\ntopic\n"],
+    ]);
+    return [{ root: f.home }, value({ current: "topic", branches: ["topic", "main"] })];
+  },
+  "git/origin": (f) => {
+    stubGit(f, [[["remote", "get-url", "origin"], origin + "\n"]]);
+    return [{ dir: f.home }, value(origin)];
+  },
   "open/url": () => [{ url: site, thread }, value(site, () => expect(desktop.openExternal).toHaveBeenCalledWith(site))],
-  "worktree/create": () => [{ ...worktreeBase, base: null, withChanges: false }, refusal(noFolder)],
-  "worktree/bind": () => [{ checkout: relative, thread }, refusal(absoluteRepo)],
-  "worktree/list": () => [worktreeBase, refusal(noFolder)],
-  "worktree/remove": () => [{ ...worktreeBase, checkout: relative, snapshot: null }, refusal(noFolder)],
-  "worktree/restore": () => [{ ...worktreeBase, snapshot: relative }, refusal(noFolder)],
-  "worktree/branch": () => [{ checkout: relative, name: relative }, refusal(absoluteRepo)],
-  "worktree/handoff": () => [{ direction: "toLocal", worktree: relative, local: relative, root: null, thread }, refusal("the local checkout is named by its absolute path")],
+  "worktree/create": (f) => {
+    const { result } = stubWorktreeCreate(f, "topic");
+    return [{ sourceCwd: f.home, root: null, base: "topic", withChanges: false }, value(result)];
+  },
+  "worktree/bind": (f) => {
+    const { checkout } = worktreeFixture(f);
+    return [{ checkout, thread }, value(undefined, () => {
+      expect(JSON.parse(fs.readFileSync(path.join(checkout, "codex-thread.json"), "utf8"))).toEqual({ version: 1, ownerThreadId: thread });
+    })];
+  },
+  "worktree/list": (f) => {
+    const { base, checkout } = worktreeFixture(f);
+    fs.writeFileSync(path.join(checkout, "codex-thread.json"), JSON.stringify({ version: 1, ownerThreadId: thread }));
+    return [base, value([expect.objectContaining({ root: checkout, sourceRoot: f.home, headSha: sha, owner: thread })])];
+  },
+  "worktree/remove": (f) => {
+    const { base, checkout, commands } = worktreeFixture(f, [["worktree", "remove", "--force", "*"], (_cwd, args) => {
+      expect(args.at(-1)).toBe(checkout);
+      fs.rmSync(checkout, { recursive: true });
+      return "";
+    }]);
+    return [{ ...base, checkout, snapshot: null }, value(null, () => {
+      expect(commands).toHaveBeenLastCalledWith(["worktree", "remove", "--force", "*"], f.home);
+      expect(fs.existsSync(path.dirname(checkout))).toBe(false);
+    })];
+  },
+  "worktree/restore": (f) => {
+    const { result, stdin } = stubWorktreeCreate(f, `${sha}^`,
+      [["diff", "--binary", `${sha}^`, sha], patch],
+      [["apply", "--binary", "--whitespace=nowarn", "-"], ""],
+    );
+    return [{ sourceCwd: f.home, root: null, snapshot: sha }, value(result, () => {
+      expect(stdin.end).toHaveBeenCalledExactlyOnceWith(patch);
+    })];
+  },
+  "worktree/branch": (f) => {
+    const { checkout, commands } = worktreeFixture(f,
+      [["check-ref-format", "--branch", "topic"], ""], [["switch", "--quiet", "-c", "topic"], ""],
+    );
+    return [{ checkout, name: "topic" }, value("topic", () => {
+      expect(commands).toHaveBeenLastCalledWith(["switch", "--quiet", "-c", "topic"], checkout);
+    })];
+  },
+  "worktree/handoff": (f) => {
+    const { checkout, root, commands } = worktreeFixture(f,
+      [["status", "--porcelain", "--untracked-files=all"], ""],
+      [["rev-parse", "HEAD"], sha],
+      [["rev-parse", "--absolute-git-dir"], (cwd) => cwd],
+      [["read-tree", "HEAD"], ""], [["add", "-A"], ""],
+      [["write-tree"], sha], [["rev-parse", "HEAD^{tree}"], sha],
+      [["symbolic-ref", "--quiet", "--short", "HEAD"], "topic"],
+      [["switch", "--quiet", "--detach"], ""], [["switch", "--quiet", "topic"], ""],
+    );
+    return [{ direction: "toLocal", worktree: checkout, local: f.home, root, thread }, value({ snapshot: null }, () => {
+      expect(commands.mock.calls.slice(-2)).toEqual([
+        [["switch", "--quiet", "--detach"], checkout], [["switch", "--quiet", "topic"], f.home],
+      ]);
+    })];
+  },
   "office/preview": ({ home }) => {
     const officeFile = path.join(home, "fixture.odt");
     fs.writeFileSync(officeFile, "");
@@ -326,14 +702,44 @@ const cases = {
   "env/write": ({ home }) => [{ project: home, environment: { name: "Fixture" } }, value(".ragon/environments/default.toml", () => {
     expect(fs.readFileSync(path.join(home, ".ragon", "environments", "default.toml"), "utf8")).toContain('name = "Fixture"');
   })],
-  "task/run": ({ home }) => [{ project: home, cwd: home, file: "missing.toml", action: "setup", thread }, refusal("has no environment missing.toml")],
+  "task/run": async (f) => {
+    const script = "echo fixture";
+    const file = await writeEnvironment(f.home, { name: "Fixture", setup: script });
+    spawnFixture();
+    const [shell, flags] = process.platform === "win32"
+      ? [process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c"]]
+      : [path.join(f.home, "fixture-shell"), ["-l", "-c"]];
+    return [{ project: f.home, cwd: f.home, file, action: "setup", thread }, value("task-1", () => {
+      expect(f.offline).toHaveBeenCalledExactlyOnceWith(thread, "a project's own script (nothing sandboxes it)", f.home);
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(shell, [...flags, script], expect.objectContaining({ cwd: f.home }));
+      expect(f.taskEvent).toHaveBeenCalledExactlyOnceWith({ id: "task-1", kind: "started", label: "Setup: Fixture", cwd: f.home });
+    })];
+  },
   "task/stop": () => [{ id: relative }, value(null)],
-  "open/terminal": () => [{ dir: relative }, refusal(noFolder)],
-  "open/editor": () => [{ dir: relative, editor: null }, refusal(noFolder)],
-  "open/folder": ({ home }) => [{ dir: home }, value(null)],
+  "open/terminal": ({ home }) => {
+    spawnFixture();
+    return [{ dir: home }, value(null, () => {
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(home, "ptyxis"),
+        ["--new-window", "--working-directory", home], expect.objectContaining({ cwd: home }));
+    })];
+  },
+  "open/editor": ({ home }) => {
+    spawnFixture();
+    return [{ dir: home, editor: "code" }, value(null, () => {
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(home, "code"), [home], expect.objectContaining({ cwd: home }));
+    })];
+  },
+  "open/folder": ({ home }) => [{ dir: home }, value(null, () => expect(desktop.openPath).toHaveBeenCalledExactlyOnceWith(home))],
   "open/reveal": ({ file }) => [{ path: file }, value(null, () => expect(desktop.reveal).toHaveBeenCalledWith(file))],
-  "editors/list": () => [{}, value(expect.any(Array))],
-  "editor/open": () => [{ root: relative, path: document, line: null, editor: null }, refusal("open a file inside a project")],
+  "editors/list": ({ home }) => [{}, value(expect.arrayContaining([expect.objectContaining({ id: "code", command: path.join(home, "code") })]))],
+  "editor/open": (f) => {
+    stubGit(f);
+    spawnFixture();
+    return [{ root: f.home, path: document, line: 42, editor: "code" }, value(null, () => {
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(f.home, "code"),
+        ["--goto", `${f.file}:42`], expect.objectContaining({ cwd: f.home }));
+    })];
+  },
   "docs/open": ({ home, file }) => {
     const doc = "documents/1";
     stubRagon(home, [["docs", "locate", doc, "--json"], JSON.stringify({ path: file })]);
@@ -364,10 +770,29 @@ const cases = {
     fs.writeFileSync(memory, "before");
     return [{ name: "MEMORY.md", text: "after" }, value(null, () => expect(fs.readFileSync(memory, "utf8")).toBe("after"))];
   },
-  "mcpb/pick": () => [{}, value(null, () => expect(desktop.openDialog).toHaveBeenCalledOnce())],
-  "mcpb/install": () => [{ token: relative, values: {}, replace: false }, refusal("choose the bundle's file again")],
-  "mcpb/remove": () => [{ name: relative }, value(null)],
-  "mcpb/list": () => [{}, value([])],
+  "mcpb/pick": ({ home }) => {
+    chooseBundle(home);
+    return [{}, value({ token: expect.any(String), file: "fixture.mcpb", summary: expect.objectContaining({ name: bundleName, signed: false }) },
+      () => expect(desktop.openDialog).toHaveBeenCalledOnce())];
+  },
+  "mcpb/install": async (f) => {
+    const token = await pickBundle(f);
+    const dir = path.join(f.agent, "mcpb", bundleName);
+    return [{ token, values: {}, replace: false }, value(expect.objectContaining({ name: bundleName, dir }), () => {
+      expect(fs.readFileSync(path.join(dir, "server", "index.js"), "utf8")).toBe("// fixture server\n");
+      expect(desktop.execFile).not.toHaveBeenCalled();
+    })];
+  },
+  "mcpb/remove": async (f) => {
+    await seedInstalledBundle(f);
+    return [{ name: bundleName }, value(null, () => {
+      expect(fs.existsSync(path.join(f.agent, "mcpb", bundleName))).toBe(false);
+    })];
+  },
+  "mcpb/list": async (f) => {
+    await seedInstalledBundle(f);
+    return [{}, value([expect.objectContaining({ name: bundleName })])];
+  },
   "folder/check": ({ home }) => [{ dir: home }, value(true)],
   "preview/open": ({ window }) => [{ id: relative, url: site, thread }, value(null, () => {
     expect(window.contentView.addChildView).toHaveBeenCalledOnce();
@@ -375,10 +800,31 @@ const cases = {
   })],
   "preview/navigate": () => [{ id: relative, url: site, thread }, value(null)],
   "preview/go": () => [{ id: relative, step: "back" }, value(null)],
-  "preview/reload": () => [{ id: relative }, value(null)],
+  "preview/reload": async (f) => {
+    await openPreview(f);
+    return [{ id: relative, fresh: true }, value(null, () => {
+      expect(desktop.reloadFresh).toHaveBeenCalledOnce();
+      expect(desktop.reload).not.toHaveBeenCalled();
+    })];
+  },
   "preview/place": () => [{ id: relative, bounds, visible: true }, value(null)],
   "preview/pick": () => [{ id: relative }, value(null)],
-  "preview/allow-once": () => [{ id: relative, site: "example.invalid" }, value(null)],
+  "preview/allow-once": async (f) => {
+    await openPreview(f);
+    const [, beforeRequest] = desktop.beforeRequest.mock.calls[0];
+    const decide = (url: string, callback: ReturnType<typeof vi.fn>) => beforeRequest({ url, webContentsId: 2, resourceType: "mainFrame" }, callback);
+    const url = "https://allow-once.example.invalid/";
+    const decision = vi.fn();
+    decide(url, decision);
+    expect(decision).toHaveBeenLastCalledWith({ cancel: true });
+    return [{ id: relative, site: new URL(url).hostname }, value(null, () => {
+      expect(desktop.reload).toHaveBeenCalledOnce();
+      decide(url, decision);
+      expect(decision).toHaveBeenLastCalledWith({ cancel: false });
+      decide("https://other.example.invalid/", decision);
+      expect(decision).toHaveBeenLastCalledWith({ cancel: true });
+    })];
+  },
   "preview/devtools": () => [{ id: relative }, refusal("turn on Developer mode")],
   "preview/console": () => [{ thread }, value([])],
   "preview/close": () => [{ id: relative }, value(null)],
@@ -395,13 +841,24 @@ const cases = {
     expect(prefs.read().theme).toBe("dark");
   })],
   "quick/status": () => [{}, value(quick)],
-  "pr/list": () => [{ ...prBase, inbox: "open" }, refusal(disabledPr)],
-  "pr/view": () => [{ ...prBase, number: 1 }, refusal(disabledPr)],
-  "pr/diff": () => [{ ...prBase, number: 1 }, refusal(disabledPr)],
-  "pr/review": () => [{ ...prBase, number: 1, verdict: "comment", body: "fixture" }, refusal(disabledPr)],
-  "pr/activity": () => [{ ...prBase, number: 1 }, refusal(disabledPr)],
-  "pr/create": () => [{ ...prBase, draft: { title: "Fixture", body: "", base: null, draft: true } }, refusal(disabledPr)],
-  "pr/status": () => [{ root: relative }, value("The pull-request tab is off.")],
+  "pr/list": (f) => [{ root: f.home, thread, inbox: "open" },
+    prScenario(f, ["pr", "list", "--state", "open", "--limit", "50", "--json", expect.stringContaining("number,title,")],
+      '[{"number":42,"title":"Fixture"}]', [{ number: 42, title: "Fixture" }])],
+  "pr/view": (f) => [{ root: f.home, thread, number: 42 },
+    prScenario(f, ["pr", "view", "42", "--json", expect.stringContaining("number,title,body,")],
+      '{"number":42,"body":"Fixture details"}', { number: 42, body: "Fixture details" })],
+  "pr/diff": (f) => [{ root: f.home, thread, number: 42 },
+    prScenario(f, ["pr", "diff", "42", "--color", "never"], patch, patch)],
+  "pr/review": (f) => [{ root: f.home, thread, number: 42, verdict: "comment", body: "fixture" },
+    prScenario(f, ["pr", "review", "42", "--comment", "--body", "fixture"], "", "Submitted.")],
+  "pr/activity": (f) => [{ root: f.home, thread, number: 42 },
+    prScenario(f, ["pr", "view", "42", "--json", "comments,reviews"], '{"comments":[{"body":"fixture"}],"reviews":[]}',
+      { comments: [{ body: "fixture" }], reviews: [] })],
+  "pr/create": (f) => [{ root: f.home, thread, draft: { title: "Fixture", body: "draft text", base: "main", draft: true } },
+    prScenario(f, ["pr", "create", "--title=Fixture", "--body=draft text", "--base=main", "--draft"],
+      "https://github.example.invalid/example/project/pull/42\n", "https://github.example.invalid/example/project/pull/42", "creating a pull request")],
+  "pr/status": (f) => [{ root: f.home },
+    prScenario(f, ["auth", "status"], "fixture signed in\n", "fixture signed in", prTab, 1)],
   "board/read": () => [{ sqliteHome: null }, value([])],
   "dialog/open-image": () => [{}, value(null, () => expect(desktop.openDialog).toHaveBeenCalledOnce())],
   "dialog/open-folder": ({ home }) => {
@@ -437,9 +894,71 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   }
 });
 
-it("routes Admin messages through the real forwarder without contacting a node", async () => {
-  const { handle, own } = fixture();
-  await expect(handle({ type: "admin/nodes" } as unknown as FromView, own)).rejects.toThrow("Admin mode is not connected");
+it("forwards a vetted Admin action through the injected transport", async () => {
+  const { handle, own, adminTransport } = fixture();
+  const action = {
+    node: adminTarget.nodeId, action: "node.power-config.show", inputs: {},
+    nonce: "123e4567-e89b-42d3-a456-426614174000",
+  };
+  await expect(handle({ type: "admin/run", ...action, inputs: { extra: "fixture" } } as unknown as FromView, own))
+    .rejects.toThrow();
+  expect(adminTransport).not.toHaveBeenCalled();
+  await expect(handle({ type: "admin/run", ...action } as unknown as FromView, own)).resolves.toEqual(fixtureReply);
+  expect(adminTransport).toHaveBeenCalledOnce();
+  const [request] = adminTransport.mock.calls[0];
+  expect(request).toMatchObject({ method: "POST", url: `${adminTarget.url}/api/admin/run`, ca: fixtureCa });
+  expect(JSON.parse(request.body ?? "")).toEqual(action);
+});
+
+it("routes Admin reads through the real forwarder without contacting a node", async () => {
+  const { handle, own, adminTransport } = fixture();
+  await expect(handle({ type: "admin/nodes" } as unknown as FromView, own)).resolves.toEqual(fixtureReply);
+  expect(adminTransport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    method: "GET", url: `${adminTarget.url}/api/admin/nodes`, ca: fixtureCa, body: null,
+  }));
+});
+
+it("keeps the pull-request and recall switches off by default", async () => {
+  const { agent, handle, own, home, offline } = fixture();
+  await expect(handle({ type: "pr/list", root: home, thread, inbox: "open" }, own)).rejects.toThrow(disabledPr);
+  await expect(handle({ type: "pr/status", root: home }, own)).resolves.toBe("The pull-request tab is off.");
+  await expect(handle({ type: "recall/write", thread, updatedAt: 42, markdown: "fixture" }, own))
+    .rejects.toThrow("searching earlier questions is off");
+  await expect(handle({ type: "recall/index" }, own)).resolves.toEqual({});
+  expect(recallIndex(agent)).toEqual({});
+  expect(offline).not.toHaveBeenCalled();
+  expect(desktop.execFile).not.toHaveBeenCalled();
+});
+
+it("delivers the cached initialize reply to the requesting window", async () => {
+  const f = fixture();
+  const { input, child } = startChild(f);
+  await f.handle({ type: "work/start" }, f.own);
+  await f.handle({ type: "work/send", message: { id: 1, method: "initialize" } }, f.own);
+  const result = { userAgent: "fixture" };
+  const response = { id: "1␟1", result };
+  child.stdout.write(JSON.stringify(response) + "\n");
+  expect(f.deliver).toHaveBeenCalledWith({ channel: "work://message", payload: response });
+  f.hub.incoming(response);
+  await expect(f.handle({ type: "work/send", message: { id: 2, method: "initialize" } }, f.own)).resolves.toBeNull();
+  expect(f.send).toHaveBeenCalledExactlyOnceWith(f.own, { channel: "work://message", payload: { id: 2, result } });
+  expect(input).toHaveBeenCalledOnce();
+});
+
+it("writes a vetted approval reply and updates the pet", async () => {
+  const f = fixture();
+  const { input, child } = startChild(f);
+  await f.handle({ type: "work/start" }, f.own);
+  const request = { id: 42, method: "item/fileChange/requestApproval", params: { threadId: thread } };
+  child.stdout.write(JSON.stringify(request) + "\n");
+  expect(f.deliver).toHaveBeenCalledWith({ channel: "work://message", payload: request });
+  f.hub.incoming(request);
+  expect(f.petStatus.observe(request)).toBe(true);
+  const message = { id: 42, result: { decision: "accept" } };
+  await expect(f.handle({ type: "work/send", message }, f.own)).resolves.toBeNull();
+  expect(input).toHaveBeenCalledExactlyOnceWith(JSON.stringify(message) + "\n");
+  expect(f.sendPet).toHaveBeenCalledOnce();
+  expect(f.petStatus.answered(42)).toBe(false);
 });
 
 it("keeps the opened preview wired to navigation, placement, selection and close", async () => {
@@ -451,8 +970,7 @@ it("keeps the opened preview wired to navigation, placement, selection and close
   await handle({ type: "preview/go", id: relative, step: "back" }, own);
   expect(desktop.back).toHaveBeenCalledOnce();
   await handle({ type: "preview/reload", id: relative }, own);
-  await handle({ type: "preview/allow-once", id: relative, site: "example.invalid" }, own);
-  expect(desktop.reload).toHaveBeenCalledTimes(2);
+  expect(desktop.reload).toHaveBeenCalledOnce();
   await handle({ type: "preview/place", id: relative, bounds, visible: true }, own);
   expect(desktop.setBounds).toHaveBeenCalledWith(bounds);
   expect(desktop.setVisible).toHaveBeenLastCalledWith(true);
