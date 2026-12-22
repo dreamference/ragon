@@ -352,7 +352,7 @@ mod tests {
         port
     }
 
-    #[tokio::test]
+    #[test]
     async fn primary_page_requires_the_paired_web_signin_origin() {
         let fixture = tempfile::tempdir().unwrap();
         let (tls, ca) = tls_fixture(&fixture.path().join("paired-tls"));
