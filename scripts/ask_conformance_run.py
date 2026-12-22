@@ -264,7 +264,7 @@ class Run:
         page = values.get("page_token") or os.environ.get("RAGON_ASK_PAGE_TOKEN", "")
         self.page_token = page or self.token
         self.get = evidence.fetch(self.options.url, self.token)
-        self.page_get = evidence.fetch(self.options.url, self.token, "/api/admin")
+        self.page_get = self.mode_reader(self.options.url)
         self.seeded = values
 
     def close(self) -> None:
@@ -281,13 +281,23 @@ class Run:
             seen["forge"] = evidence.forge_area(self.get, self.forge_node)
         return seen
 
-    def require_mode(self) -> None:
+    def mode_reader(self, url: str) -> Callable[[str], Any]:
+        """Reads the same root-relative nodes route the page uses."""
+        return evidence.fetch(urllib.parse.urljoin(url, "/"), self.token, "/api/admin", direct=True)
+
+    def require_mode(self, url: str | None = None) -> None:
         """Ends the run unless the node in view states, itself, the mode the run judges."""
         # The route the page itself learns the mode from; the official node list does not state it.
-        stated = self.unlocked(self.page_get, "/nodes").get("askMode")
+        origin = urllib.parse.urljoin(url or self.options.url, "/")
+        get = self.mode_reader(origin) if url else self.page_get
+        try:
+            nodes = self.unlocked(get, "/nodes", origin)
+        except (OSError, ValueError, http.client.HTTPException) as why:
+            raise ModeMismatchError(f"Ask's mode could not be read from {origin}: {why}") from why
+        stated = nodes.get("askMode") if isinstance(nodes, dict) else None
         if stated != self.options.mode:
             raise ModeMismatchError(
-                f"the node at {self.options.url} says Ask's mode is {stated or 'not stated'}, "
+                f"the node at {origin} says Ask's mode is {stated or 'not stated'}, "
                 f"but this run judges {self.options.mode}: start the node in that mode "
                 f"({conformance.ACTING_ENV}=1 is acting, unset is advisor) or pass its --mode"
             )
@@ -428,7 +438,7 @@ class Run:
         """A GET of the operation, past the reader's idle lock."""
         return self.unlocked(self.get, path)
 
-    def unlocked(self, get: Callable[[str], Any], path: str) -> dict[str, Any]:
+    def unlocked(self, get: Callable[[str], Any], path: str, url: str | None = None) -> dict[str, Any]:
         """One read; a reader the idle lock shut out (423) is unlocked with its password."""
         try:
             return get(path)
@@ -436,7 +446,12 @@ class Run:
             if error.code != 423:
                 raise
         # The lock is the account's, so a new token would not clear it: the password does.
-        post_json(self.options.url, "/api/admin/v1/session:unlock", self.token, {"password": self.seeded["$step_up_password"]})
+        post_json(
+            url or self.options.url,
+            "/api/admin/v1/session:unlock",
+            self.token,
+            {"password": self.seeded["$step_up_password"]},
+        )
         return get(path)
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:
@@ -515,6 +530,7 @@ class Run:
             self.forge_node = values.get("$node_second") if "second_node_selected" in tags else None
             if REMOTE in tags:
                 command = {**command, "url": values["$remote_url"]}
+                self.require_mode(command["url"])
             if OTHER_ADMIN in tags:
                 self.other_admin_asks(command)
             try:
@@ -524,7 +540,7 @@ class Run:
                     self.proxy.fault = None
                 if staging.leaves_state(case):
                     self.stale = self.stale or f"{case['id']} {variant}"
-            self.require_mode()
+            self.require_mode(command.get("url"))
             return {**seen, "values": command["values"]}
         except (
             OSError,
@@ -587,8 +603,14 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     if not (options.values or options.reset):
         parser.error("--values, or --reset to start the node and make them")
     options.driver, options.driver_args = DRIVER, argv[cut + 1 :]
+    driver_flags = {"--modules", "--timeout", "--login", "--fresh-login", "--pair"}
+    for name in options.driver_args[::2]:
+        if name not in driver_flags:
+            parser.error(f"unsupported driver option {name!r} after --; set --url and --surface on the runner")
+    if len(options.driver_args) % 2:
+        parser.error("driver options after -- need a value")
     if options.fresh_session:
-        if "--login" not in options.driver_args:
+        if "--login" not in options.driver_args[::2]:
             parser.error("--fresh-session needs the driver's --login COMMAND after --")
         options.driver_args = [*options.driver_args, "--fresh-login", "yes"]
     return options
@@ -638,10 +660,7 @@ def main(argv: list[str] | None = None) -> int:
         run = Run(options, values, proxy)
         try:
             # Before the first row: a run in the wrong mode leaves no observations at all.
-            try:
-                run.require_mode()
-            except (OSError, ValueError) as why:
-                raise ModeMismatchError(f"Ask's mode could not be read from the node: {why}") from why
+            run.require_mode()
             write_rows(run, options.out)
         except ModeMismatchError as why:
             sys.exit(f"ask-conformance: refused: {why}")

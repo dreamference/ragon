@@ -6,9 +6,18 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { act, confirmation, decide, follow, leftBehind, openArea, signInLink } from "./ask_conformance_drive.mjs";
+import { act, confirmation, decide, follow, leftBehind, openArea, requirePageOrigin, signInLink } from "./ask_conformance_drive.mjs";
 
 const driver = fileURLToPath(new URL("./ask_conformance_drive.mjs", import.meta.url));
+
+test("the rendered page must stay on the selected row origin", () => {
+  const selected = "https://node.invalid:8443";
+  requirePageOrigin({ url: () => `${selected}/admin` }, selected);
+  assert.throws(
+    () => requirePageOrigin({ url: () => "https://node.invalid:9443/admin" }, selected),
+    /the conformance page left the selected origin/,
+  );
+});
 
 for (const names of [["studio"], ["askconf-a", "attic"], []]) {
   test(`refuses a node list of ${JSON.stringify(names)}`, async () => {
