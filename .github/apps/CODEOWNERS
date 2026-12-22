@@ -431,6 +431,7 @@
 
 # Nodes & Remote Access
 /dreamference/advisor/                          @dreamference/nodes
+/dreamference/advisor/windows_service_manager.py @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
