@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,11 @@ def _git(repo: Path, *args: str) -> None:
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="The rollout writes a file by a POSIX heredoc to an absolute path; "
+    "the audit does not read a Windows drive path there",
+)
 def test_the_audit_credits_the_ledger_the_real_hook_wrote(tmp_path):
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
