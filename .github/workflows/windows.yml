@@ -169,6 +169,8 @@ jobs:
         run: |
           pip install --no-deps -e .
           pip install requests rich
+          # For the launcher tests: tests/pairing_live.rs runs the accounts service from this checkout.
+          pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: ${{ matrix.target }}
