@@ -140,3 +140,67 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     await expect(settings.getByRole("group", { name: "Pairing and remote access" })).toBeVisible({ timeout: 30_000 });
   });
 });
+
+test.describe("packaged desktop languages", () => {
+  let app: DrivenApp | null = null;
+  let stub: Stub;
+
+  test.beforeEach(async () => { stub = await startStub("pong"); });
+  test.afterEach(async () => {
+    await closeDriven(app);
+    app = null;
+    await stub.close();
+  });
+
+  async function start(enabled: boolean) {
+    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stub.url, RAGON_HIDDEN: "1" }, 45_000, home => {
+      const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
+      fs.mkdirSync(prefs, { recursive: true });
+      fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
+      const codex = path.join(home, ".ragon");
+      fs.mkdirSync(codex);
+      if (enabled) fs.writeFileSync(path.join(codex, "config.toml"), "[features]\ndesktop_languages = true\n");
+    });
+    await expect(app.page.locator(".new-question")).toHaveText("New question");
+    return app;
+  }
+
+  async function appearance(page: DrivenApp["page"]) {
+    await page.locator(".avatar-button").click();
+    await page.getByRole("menuitem", { name: /^Settings/ }).click();
+    await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  }
+
+  test("shares one language between the Ask and Work windows", async () => {
+    const { browser, page } = await start(true);
+    const newWindow = browser.contexts()[0].waitForEvent("page");
+    await page.evaluate(async () => {
+      const bridge = (window as Window & { electronBridge: { sendMessageFromView(message: unknown): Promise<unknown> } }).electronBridge;
+      await bridge.sendMessageFromView({ type: "window/new", view: "work" });
+    });
+    const work = await newWindow;
+    await expect(work.locator(".new-thread-button")).toHaveText("New chat");
+    await appearance(page);
+    const languages = page.locator(".settings-page select").first();
+    await expect(languages.locator("option")).toHaveCount(21, { timeout: 5_000 });
+    expect(await languages.locator("option").evaluateAll(options =>
+      options.slice(0, 3).map(option => (option as HTMLOptionElement).value))).toEqual(["", "en", "pt"]);
+    await languages.selectOption("pt");
+    await expect(page.getByRole("heading", { name: "Aparência" })).toBeVisible();
+    await expect(work.locator(".new-thread-button")).toHaveText("Nova conversa");
+    await page.locator(".settings-home").click();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    await expect(page.locator(".work")).toHaveAttribute("lang", "pt");
+    await expect(work.locator(".work")).toHaveAttribute("lang", "pt");
+  });
+
+  test("keeps English and hides the picker with the switch omitted", async () => {
+    const { page } = await start(false);
+    // This is the preference Admin already saves. With the switch off, Ask keeps its current UI.
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("New question");
+    await appearance(page);
+    await expect(page.locator(".settings-page select")).toHaveCount(0);
+  });
+});
