@@ -214,6 +214,11 @@ export function registerKeysHelp(target: {
   lazyHelp(target.actionHelp, "admin.key.list", () => keysText.adminKeyListHelp);
   lazyHelp(target.actionHelp, "admin.key.revoke", () => keysText.adminKeyRevokeHelp);
   lazyHelp(target.fieldHelp, "admin.key.revoke.key", () => keysText.adminKeyFieldHelp);
+  lazyHelp(target.actionHelp, ADMIN_KEY_MINT, () => keysText.mintHelp);
+  lazyHelp(target.fieldHelp, `${ADMIN_KEY_MINT}.name`, () => keysText.mintNameHelp);
+  lazyHelp(target.fieldHelp, `${ADMIN_KEY_MINT}.scope`, () => keysText.mintScopeHelp);
+  lazyHelp(target.fieldHelp, `${ADMIN_KEY_MINT}.actions`, () => keysText.mintActionsHelp);
+  lazyHelp(target.fieldHelp, `${ADMIN_KEY_MINT}.expires`, () => keysText.mintExpiresHelp);
   lazyHelp(target.actionHelp, "node.user.stop", () => keysText.userStopHelp);
   lazyHelp(target.fieldHelp, "node.user.stop.name", () => keysText.userStopNameHelp);
   lazyHelp(target.fieldHelp, "node.user.stop.device", () => keysText.userStopDeviceHelp);

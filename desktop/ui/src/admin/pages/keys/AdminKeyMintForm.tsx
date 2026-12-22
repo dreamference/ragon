@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { vetAdminInputs } from "../../../../../shared/policy";
 import { askAnchor } from "../../ask/anchors";
+import { Help } from "../../help/Help";
 import { Confirmation, Once, StepUpRefused, submit, type Refusal } from "../../ActionForm";
 import { needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request } from "../../transport";
 import { keysText as text } from "./english";
@@ -79,9 +80,11 @@ export function AdminKeyMintForm({ action, node, transport, onMint }: {
       setRefused(undefined);
       setPending({ action: action.id, node: node.id, inputs });
     }}>
+      <Help action={action} />
       <label>{action.inputs.name.label}
         <input {...askAnchor("keys", "admin.key.mint.name")} required autoComplete="off" value={name} onChange={event => setName(event.currentTarget.value)} />
       </label>
+      <Help action={action} field="name" />
       <label>{text.mintScope}
         <select {...askAnchor("keys", "admin.key.mint.scope")} value={scope} onChange={event => {
           const next = ADMIN_KEY_SCOPES.find(scope => scope === event.currentTarget.value);
@@ -93,16 +96,19 @@ export function AdminKeyMintForm({ action, node, transport, onMint }: {
           {ADMIN_KEY_SCOPES.map(scope => <option key={scope}>{scope}</option>)}
         </select>
       </label>
+      <Help action={action} field="scope" />
       <label>{action.inputs.actions.label}
         <select {...askAnchor("keys", "admin.key.mint.actions")} multiple required value={actions} onChange={event =>
           setActions(Array.from(event.currentTarget.selectedOptions, option => option.value))}>
           {grantable.map(id => <option key={id}>{id}</option>)}
         </select>
       </label>
+      <Help action={action} field="actions" />
       <label>{action.inputs.expires.label}
         <input {...askAnchor("keys", "admin.key.mint.expires")} required autoComplete="off" aria-describedby={expiryHint}
           value={expires} onChange={event => setExpires(event.currentTarget.value)} />
       </label>
+      <Help action={action} field="expires" />
       <p id={expiryHint}>{text.mintExpiryHint}</p>
       <button {...askAnchor("keys", "admin.key.mint")} disabled={busy || Boolean(secret) || !grantable.length}>{action.label}</button>
     </form>
