@@ -73,8 +73,13 @@ after(async () => {
 });
 
 // The review card stays covered: these renderers run with the app's Ask action switch on (a built app has it off).
-const actionsOn = page => page.route("**/src/admin/askSwitch.ts", route => route.fulfill({ contentType: "text/javascript",
-  body: "export const ASK_ACTIONS_IN_APP = true;\nexport const ASK_IN_APP = true;\n" }));
+// The real module with that one switch turned on, so a switch added later is still exported.
+const actionsOn = page => page.route("**/src/admin/askSwitch.ts", async route => {
+  const real = await route.fetch();
+  const body = (await real.text()).replace(/(ASK_ACTIONS_IN_APP\s*=\s*)false/, "$1true");
+  assert.match(body, /ASK_ACTIONS_IN_APP\s*=\s*true/);
+  await route.fulfill({ response: real, body });
+});
 
 async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1280, height: 800 }, clock = false, heading = "Fleet overview" } = {}) {
   const context = await browser.newContext({ bypassCSP: true, locale, viewport });
