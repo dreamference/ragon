@@ -69,7 +69,7 @@ data class ResolvedFile(val fsPath: String, val displayPath: String, val rootPat
 
 /** A path from the server, resolved inside the project's folders or refused (the port of `resolveWorkspaceFile`). */
 object WorkspaceFiles {
-    private val shortGitName = Regex("git~\d+")
+    private val shortGitName = Regex("git~[0-9]+")
 
     /** Recognizes Git metadata aliases on every host, including Windows path aliases. */
     fun isGitAlias(segment: String): Boolean {
