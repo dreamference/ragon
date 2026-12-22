@@ -1136,3 +1136,4 @@
 /tests/test_model_gate_openai.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
+/tests/test_advisor_real.py                     @dreamference/nodes
