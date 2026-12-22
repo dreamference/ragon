@@ -4,7 +4,11 @@ import importlib.util
 import json
 import math
 import re
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 
 def _load():
@@ -93,6 +97,7 @@ def test_main_check_exit_codes(tmp_path, capsys):
     assert WINDOWS.main(["--check", str(previous), str(current)]) == 1
     assert "FLAG" in capsys.readouterr().out
     assert WINDOWS.main([str(previous), str(current)]) == 0
+    assert "FLAG" in capsys.readouterr().out
     assert WINDOWS.main(["--check", str(current), str(previous)]) == 0
 
 
@@ -245,6 +250,41 @@ def test_313_huge_integer_bar_is_unmeasured_not_a_crash(tmp_path, capsys):
     cur = _write(tmp_path, "c.json", _rec313("m1", 20.0, 10**310, 200.0))
     assert WINDOWS.main([prev, cur]) == 0
     assert "number out of range" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("machine", "expected_bars"),
+    [
+        (
+            "m1",
+            [
+                "first word [row 32768] 20 -> 20 s (-0.0 %) ok",
+                "writing UNMEASURED (number out of range in the current report)",
+                "sessions [row 4] 200 -> 200 tok/s (-0.0 %) ok",
+            ],
+        ),
+        (
+            "m2",
+            [
+                f"{label} UNMEASURED (unmatched: box differs (m1 v m2))"
+                for label in ("first word", "writing", "sessions")
+            ],
+        ),
+    ],
+)
+def test_313_integer_beyond_python_digit_limit(tmp_path, machine, expected_bars):
+    prev = _write(tmp_path, "p.json", _rec313("m1", 20, 100, 200))
+    raw = _rec313(machine, 20, "oversized", 200).replace('"oversized"', "1" + "0" * 4500)
+    cur = _write(tmp_path, "c.json", raw)
+    result = subprocess.run(
+        [sys.executable, "-X", "int_max_str_digits=4300", WINDOWS.__file__, "--check", prev, cur],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert result.stdout == f"Windows speed d box {machine}: " + "; ".join(expected_bars) + "\n"
 
 
 def test_unmatched_reports_ignore_overflowing_bars(tmp_path, capsys):

@@ -215,10 +215,14 @@ def digest_line(
 
 
 def _load(path: Path) -> object:
-    """The stored report with decimals kept exact, or None when the file is missing or not JSON."""
+    """The stored report with numbers kept exact, or None when the file is missing or not JSON."""
     try:
         return json.loads(
-            path.read_text(encoding="utf-8"), parse_float=Decimal, parse_constant=lambda _c: None
+            path.read_text(encoding="utf-8"),
+            parse_float=Decimal,
+            # Let each bar's range check handle integers beyond int()'s digit limit.
+            parse_int=Decimal,
+            parse_constant=lambda _c: None,
         )
     except ArithmeticError:  # an exponent beyond the decimal range
         return _UnreadableError()
