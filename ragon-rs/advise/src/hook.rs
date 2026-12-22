@@ -149,7 +149,8 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
 }
 
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
-fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
+fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
+    let mut user_text = user.ok_or_else(|| ended("skipped", "advisor packet exceeds the size limit"))?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
@@ -176,7 +177,7 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
     };
     let _ = std::fs::remove_file(&env.skip_file);
     let (tx, rx) = mpsc::channel();
-    let (system_owned, mut user_text, queue_wait) = (system.to_string(), user.to_string(), env.queue_wait);
+    let queue_wait = env.queue_wait;
     let work = move || {
         let model = match model {
             Some(model) => model,
@@ -186,7 +187,7 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
         let queue_deadline = Instant::now() + queue_wait;
         let mut retry = false;
         loop {
-            let content = match client::complete_with_timeout(&endpoint, &model, &system_owned, &user_text, 700, remaining()?) {
+            let content = match client::complete_with_timeout(&endpoint, &model, packet::SYSTEM_PROMPT, &user_text, 700, remaining()?) {
                 Ok(content) => content,
                 Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
                 Err(CallError::Busy) if Instant::now() < queue_deadline => {
@@ -375,9 +376,16 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     let data: Value = serde_json::from_str(input).ok()?;
     let session = data["session_id"].as_str().unwrap_or("session").to_string();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
-    let rollout_text = rollout::read(Path::new(data["transcript_path"].as_str()?))?;
-    let items = rollout::parse(&rollout_text);
     let store = Store::new(&env.home);
+    let rollout_text = match rollout::read(Path::new(data["transcript_path"].as_str()?)) {
+        Ok(text) => text,
+        Err(rollout::ReadError::TooLarge) => {
+            store.log_transcript_limit(&session);
+            return None;
+        }
+        Err(rollout::ReadError::Unavailable) => return None,
+    };
+    let items = rollout::parse(&rollout_text);
     let mut state = store.load(&session).unwrap_or_else(|| State { head: git_head(&cwd), ..State::default() });
     let initial = state.clone();
 
@@ -438,14 +446,9 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
 
     let current_diff = diff();
     let ledger_text = ledger(&rollout_text, &cwd);
-    let Some(user) = packet::build(&Inputs { items: &items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars }) else {
-        if state != initial {
-            store.save(&session, &state);
-        }
-        return None;
-    };
+    let user = packet::build(&Inputs { items: &items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars });
     let started = Instant::now();
-    let result = consult(env, packet::SYSTEM_PROMPT, &user);
+    let result = consult(env, user);
     let millis = started.elapsed().as_millis();
 
     // The consult counts as asked even when it failed: the same gate does not fire again at once.
@@ -501,10 +504,9 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
 pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
     let store = Store::new(&env.home);
     let diff = git_diff(cwd, "HEAD");
-    let user = packet::build(&Inputs { items: &[Item::User(question.to_string())], ledger: "", diff: &diff.text, question, cap_chars: env.cap_chars })
-        .ok_or_else(|| "advisor packet exceeds the size limit".to_string())?;
+    let user = packet::build(&Inputs { items: &[Item::User(question.to_string())], ledger: "", diff: &diff.text, question, cap_chars: env.cap_chars });
     let started = Instant::now();
-    let result = consult(env, packet::SYSTEM_PROMPT, &user);
+    let result = consult(env, user);
     let millis = started.elapsed().as_millis();
     match result {
         Ok(answer) => {
