@@ -95,6 +95,7 @@ import { chronological, moveToSection, nextAttention, pinnedFirst, readThreadPag
 import { TerminalHub, decode, terminalMessage, type TerminalSession } from "./terminal";
 import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
+import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
@@ -517,7 +518,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const [tasks, setTasks] = useState<TaskView[]>([]);
   const [wtSettings, setWtSettings] = useState<WorktreeSettings>(worktreeSettings(null));
-  const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null });
+  const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null, cloudEnvironment: null });
+  const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
+  const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
   const [envs, setEnvs] = useState<{ project: string; found: bridge.LocalEnvironment[]; problems: string[] } | null>(null);
   const [newEnvs, setNewEnvs] = useState<bridge.LocalEnvironment[]>([]);
@@ -670,7 +673,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const desktop = (config as { desktop?: Record<string, unknown> | null } | null)?.desktop;
         setWtSettings(worktreeSettings(desktop));
         // Local or Worktree for new threads: the user's choice, shared with `/worktree on|off`.
-        setNewChoice((choice) => ({ ...choice, mode: defaultCheckout(desktop) }));
+        setNewChoice((choice) => (choice.mode === "cloud" ? choice : { ...choice, mode: defaultCheckout(desktop) }));
         setBoard({ on: boardOn(config), sqliteHome: sqliteHome(config) });
       }).catch(() => {});
       client.request("configRequirements/read", undefined).then((answer) => {
@@ -1078,6 +1081,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const openThread = async (threadId: string) => {
     setReposOpen(false);
+    setActiveCloudTask(null);
     dispatch({ type: "select", threadId });
     if (prefsRef.current.unreadThreads.includes(threadId)) updatePrefs({ unreadThreads: prefsRef.current.unreadThreads.filter((id) => id !== threadId) });
     setDrawer(false);
@@ -1318,6 +1322,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const newQuestion = () => {
+    setActiveCloudTask(null);
     dispatch({ type: "select", threadId: null });
     setDrawer(false);
   };
@@ -1325,6 +1330,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // New thread, like Ctrl+N, only clears the selection: the thread starts with its first message
   // (`sendWork`), so a click never leaves an empty "(new thread)" behind.
   const newThread = () => {
+    setActiveCloudTask(null);
     dispatch({ type: "select", threadId: null });
     setDrawer(false);
   };
@@ -1438,7 +1444,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return effortFor(model, prefs.effort);
   })();
 
-  const sendsAsAsk = view === "ask" || startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject });
+  const startingInCloud = view === "work" && !selected && HOST === "electron" && newChoice.mode === "cloud" && Boolean(newChoice.cloudEnvironment);
+  const sendsAsAsk = view === "ask" || (!startingInCloud && startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject }));
   const { count: contextCount, messageForSend } = usePromptEstimate(selected?.usage ?? null, draft, pending, effort, !sendsAsAsk);
 
   /** The thread's collaboration mode for its next turn: Plan when it (or, for a new thread, the composer) is in Plan mode. */
@@ -1479,6 +1486,31 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
+    if (startingInCloud && newChoice.cloudEnvironment) {
+      const promptText = message.trim();
+      if (!promptText) return;
+      const from = draftKeyRef.current;
+      const branch = (newChoice.base ?? newBranches?.current ?? "main").trim() || "main";
+      const env = newChoice.cloudEnvironment;
+      setSending(true);
+      setDraftFor(from, "");
+      try {
+        const created = await bridge.cloud.create({
+          environmentId: env.id,
+          environmentLabel: env.label,
+          branch,
+          prompt: promptText,
+        });
+        setActiveCloudTask(created);
+        promptHistory.push(promptText);
+      } catch (error) {
+        setDraftFor(from, message);
+        notice(error);
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     // The draft this message came from: a new thread's is cleared, not the thread's it starts.
     // No folder to start in (APP_UI_MATCH Q1): the first message runs as a chat with no workspace.
     if (sendsAsAsk) {
@@ -3130,6 +3162,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const findNodes = () => {
     if (HOST !== "electron") return;
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
+    bridge.cloud
+      .environments()
+      .then((answer) => {
+        const list = answer.enabled ? answer.environments : [];
+        setCloudEnvs(list);
+        if (!answer.enabled) {
+          setNewChoice((current) => (current.mode === "cloud" ? { ...current, mode: "local", cloudEnvironment: null } : current));
+        }
+      })
+      .catch(() => setCloudEnvs([]));
   };
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
@@ -3701,6 +3743,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               <h1>Ask Ragon</h1>
               <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}.</p>
             </div>
+          ) : activeCloudTask ? (
+            <CloudTaskView
+              task={activeCloudTask}
+              onUpdate={setActiveCloudTask}
+              onNewChat={newThread}
+              notice={notice}
+            />
           ) : (
             <div className="empty ask-empty work-empty">
               <RagonMark size={56} />
@@ -3734,8 +3783,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <PositionRail container={turnsRef} count={selected ? selected.turns.reduce((sum, turn) => sum + turn.items.filter((item) => item.type === "userMessage").length, 0) : 0} chat={selected?.thread.id ?? null} />
         </OpenFileContext.Provider>
 
-        {view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? (
-          newChoice.mode === "worktree" ? <NewThreadOptions hideMode choice={newChoice} onChange={setNewChoice} branches={newBranches} environments={newEnvs} /> : null
+        {view === "work" && !selected && !activeCloudTask && HOST === "electron" ? (
+          newChoice.mode === "worktree" && newBranches && bridge.git.available() ? (
+            <NewThreadOptions hideMode choice={newChoice} onChange={setNewChoice} branches={newBranches} environments={newEnvs} />
+          ) : newChoice.mode === "cloud" ? (
+            <NewThreadOptions hideMode choice={newChoice} onChange={setNewChoice} branches={newBranches} environments={newEnvs} cloudEnvironments={cloudEnvs} />
+          ) : null
         ) : null}
         {selected && !agentsHidden ? (
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
@@ -3754,7 +3807,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (view !== "work" || HOST !== "electron" || !bridge.git.available()) return null;
           const others = busyHere(state, links, workFolder, selected?.thread.id ?? null);
           if (!others.length) return null;
-          const inWorktree = selected ? selectedLink?.location === "worktree" : newChoice.mode === "worktree";
+          const inWorktree = selected ? selectedLink?.location === "worktree" : newChoice.mode === "worktree" || newChoice.mode === "cloud";
           if (inWorktree) return null;
           const first = state.threads[others[0]].thread;
           return (
@@ -3775,9 +3828,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
-        {canCompose && !selected ? (
-          <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
-            onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes} onLocation={findNodes}
+        {canCompose && !selected && !(view === "work" && activeCloudTask) ? (
+          <StartRow
+            mode={view === "work" && !selected && HOST === "electron" && (Boolean(newBranches && bridge.git.available()) || cloudEnvs.length > 0 || newChoice.mode === "cloud") ? newChoice.mode : null}
+            worktree={Boolean(view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available())}
+            onMode={(mode) => setNewChoice({ ...newChoice, mode, cloudEnvironment: null })}
+            cloudEnvironments={view === "work" && HOST === "electron" ? cloudEnvs : []}
+            cloudEnvironment={newChoice.mode === "cloud" ? newChoice.cloudEnvironment ?? null : null}
+            onCloudEnvironment={(env) =>
+              setNewChoice((current) => ({
+                ...current,
+                mode: "cloud",
+                cloudEnvironment: env,
+                base: current.mode === "cloud" && current.base ? current.base : newBranches?.current ?? "main",
+              }))
+            }
+            nodes={otherNodes}
+            onLocation={findNodes}
             onNode={(choice) => void bridge.nodes.use(choice).then(() => bridge.relaunchApp()).catch(notice)}
             projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
             project={startingProject ? { id: startingProject.id, name: startingProject.name, hasFolder: primaryFolder(startingProject) !== null } : null}
@@ -3808,7 +3875,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <button className="link-button" onClick={() => void bridge.windows.showThread(selected.thread.id).catch(notice)}>Go to that window</button>
             <button className="primary" onClick={() => void bridge.windows.take(selected.thread.id).then(setWindowsState).catch(notice)}>Use the composer here</button>
           </div>
-        ) : canCompose ? (
+        ) : canCompose && !(view === "work" && !selected && activeCloudTask) ? (
           <Composer
             draft={draft} setDraft={setDraft} placeholder={placeholder}
             prediction={selected && !selected.activeTurnId ? suggestions[selected.thread.id]?.[0] ?? null : null}
@@ -3892,7 +3959,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <TaskFolderDialog client={client} notice={notice} onClose={() => setTaskFolderOpen(false)}
           onPick={(folder) => {
             setNewProject(null);
-            setNewChoice({ ...newChoice, mode: "local" });
+            setNewChoice({ ...newChoice, mode: "local", cloudEnvironment: null });
             setNewCwd(folder);
             setTaskFolderOpen(false);
             document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();

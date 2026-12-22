@@ -1,0 +1,253 @@
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  createCloudTask,
+  listCloudEnvironments,
+  readCloudAuth,
+  readCloudTask,
+  remoteSessionsEnabled,
+  validateCloudBaseUrl,
+} from "./cloud-tasks";
+
+const tempDirs: string[] = [];
+
+function makeHome(configToml?: string, authJson?: unknown): { home: string; codexHome: string } {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-cloud-tasks-test-"));
+  tempDirs.push(home);
+  const codexHome = path.join(home, ".ragon");
+  fs.mkdirSync(codexHome, { recursive: true });
+  if (configToml !== undefined) fs.writeFileSync(path.join(codexHome, "config.toml"), configToml);
+  if (authJson !== undefined) fs.writeFileSync(path.join(codexHome, "auth.json"), JSON.stringify(authJson));
+  return { home, codexHome };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("remote_sessions switch gate", () => {
+  it("stays off by default when missing, false or non-boolean", async () => {
+    expect(remoteSessionsEnabled(null)).toBe(false);
+    const missing = makeHome();
+    expect(remoteSessionsEnabled(missing.codexHome)).toBe(false);
+    const explicitOff = makeHome("[features]\nremote_sessions = false\n", { OPENAI_API_KEY: "tok-1" });
+    expect(remoteSessionsEnabled(explicitOff.codexHome)).toBe(false);
+    const stringVal = makeHome('[features]\nremote_sessions = "true"\n', { OPENAI_API_KEY: "tok-1" });
+    expect(remoteSessionsEnabled(stringVal.codexHome)).toBe(false);
+
+    const transport = vi.fn();
+    const listed = await listCloudEnvironments(explicitOff.codexHome, explicitOff.home, {
+      httpTransport: transport,
+      httpsTransport: transport,
+    });
+    expect(listed).toEqual({ enabled: false, environments: [], error: null });
+    await expect(
+      createCloudTask(
+        explicitOff.codexHome,
+        explicitOff.home,
+        { environmentId: "env_1", environmentLabel: "Alpha", branch: "main", prompt: "fix test" },
+        { httpTransport: transport, httpsTransport: transport },
+      ),
+    ).rejects.toThrow("Remote sessions are switched off.");
+    await expect(
+      readCloudTask(
+        explicitOff.codexHome,
+        explicitOff.home,
+        { id: "task_1", environmentId: "env_1", environmentLabel: "Alpha", branch: "main", prompt: "fix test" },
+        { httpTransport: transport, httpsTransport: transport },
+      ),
+    ).rejects.toThrow("Remote sessions are switched off.");
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("enables only when [features] remote_sessions = true", () => {
+    const on = makeHome("[features]\nremote_sessions = true\n");
+    expect(remoteSessionsEnabled(on.codexHome)).toBe(true);
+  });
+});
+
+describe("cloud base URL and credential rules", () => {
+  it("accepts HTTPS primary nodes and loopback HTTP while refusing vendor hosts and remote HTTP", () => {
+    expect(validateCloudBaseUrl("https://primary.local:8000/backend-api/")).toBe("https://primary.local:8000/backend-api");
+    expect(validateCloudBaseUrl("https://primary.local:8000")).toBe("https://primary.local:8000/backend-api");
+    expect(validateCloudBaseUrl("http://127.0.0.1:18080/backend-api")).toBe("http://127.0.0.1:18080/backend-api");
+    expect(validateCloudBaseUrl("http://localhost:8000/")).toBe("http://localhost:8000/backend-api");
+
+    for (const bad of [
+      "https://chatgpt.com/backend-api",
+      "https://chat.openai.com/backend-api",
+      "https://api.openai.com/backend-api",
+      "http://primary.local:8000/backend-api",
+      "https://user:pass@primary.local:8000/backend-api",
+      "https://primary.local:8000/backend-api?x=1",
+      "https://primary.local:8000/backend-api/../admin",
+    ]) {
+      expect(() => validateCloudBaseUrl(bad), bad).toThrow();
+    }
+  });
+
+  it("reads active v2 auth.json tokens and requires a pinned CA for HTTPS", async () => {
+    const { home, codexHome } = makeHome(
+      'chatgpt_base_url = "https://primary.local:8000/backend-api/"\n[features]\nremote_sessions = true\n',
+      {
+        version: 2,
+        active: "node-primary",
+        entries: {
+          "node-primary": { tokens: { access_token: "jwt-token-abc" } },
+        },
+      },
+    );
+    expect(readCloudAuth(codexHome, {})).toEqual({ token: "jwt-token-abc", activeNodeId: "node-primary" });
+
+    // Without nodes/node-primary/ca.pem, HTTPS fails closed before dialling.
+    const httpsTransport = vi.fn();
+    await expect(
+      createCloudTask(
+        codexHome,
+        home,
+        { environmentId: "env_1", environmentLabel: "Alpha", branch: "main", prompt: "run" },
+        { env: {}, httpsTransport },
+      ),
+    ).rejects.toThrow("The primary node's certificate is not pinned.");
+    expect(httpsTransport).not.toHaveBeenCalled();
+
+    // Pinning the CA allows the HTTPS transport with the pinned PEM and bearer header.
+    const pinDir = path.join(codexHome, "nodes", "node-primary");
+    fs.mkdirSync(pinDir, { recursive: true });
+    const fakePem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    fs.writeFileSync(path.join(pinDir, "ca.pem"), fakePem);
+    httpsTransport.mockResolvedValueOnce({ status: 200, body: JSON.stringify({ id: "task_abc123" }) });
+    const created = await createCloudTask(
+      codexHome,
+      home,
+      { environmentId: "env_1", environmentLabel: "Alpha", branch: "feature/x", prompt: "ship feature" },
+      { env: {}, httpsTransport },
+    );
+    expect(created.id).toBe("task_abc123");
+    expect(httpsTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "POST",
+        url: "https://primary.local:8000/backend-api/wham/tasks",
+        ca: fakePem,
+        headers: expect.objectContaining({ Authorization: "Bearer jwt-token-abc" }),
+      }),
+    );
+  });
+});
+
+describe("end-to-end cloud lifecycle over loopback HTTP", () => {
+  it("lists environments, submits a task with environment and branch, and follows status through diff", async () => {
+    let pollCount = 0;
+    let submittedBody: Record<string, unknown> | null = null;
+    const diff = "diff --git a/hello.txt b/hello.txt\nnew file mode 100644\n--- /dev/null\n+++ b/hello.txt\n@@ -0,0 +1 @@\n+from cloud\n";
+
+    const server = http.createServer((req, res) => {
+      expect(req.headers.authorization).toBe("Bearer loopback-bearer");
+      if (req.method === "GET" && req.url === "/backend-api/wham/environments") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify([
+            { id: "env_alpha", label: "Alpha Env", is_pinned: false, task_count: 1 },
+            { id: "env_beta", label: "Beta Env", is_pinned: true, task_count: 3 },
+          ]),
+        );
+        return;
+      }
+      if (req.method === "POST" && req.url === "/backend-api/wham/tasks") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          submittedBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ task: { id: "task_99" }, id: "task_99" }));
+        });
+        return;
+      }
+      if (req.method === "GET" && req.url === "/backend-api/wham/tasks/task_99") {
+        pollCount += 1;
+        const done = pollCount >= 2;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            current_user_turn: {
+              id: "task_99_u",
+              turn_status: "completed",
+              input_items: [{ type: "message", role: "user", content: [{ content_type: "text", text: "Add hello.txt" }] }],
+              output_items: [],
+            },
+            current_assistant_turn: {
+              id: "task_99_a",
+              turn_status: done ? "completed" : "in_progress",
+              input_items: [],
+              output_items: done
+                ? [{ type: "message", role: "assistant", content: [{ content_type: "text", text: "Created hello.txt." }] }]
+                : [],
+            },
+            current_diff_task_turn: done
+              ? {
+                  id: "task_99_d",
+                  turn_status: "completed",
+                  output_items: [{ type: "pr", output_diff: { diff } }],
+                }
+              : null,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      const { home, codexHome } = makeHome(
+        `chatgpt_base_url = "http://127.0.0.1:${port}/backend-api/"\n[features]\nremote_sessions = true\n`,
+        { OPENAI_API_KEY: "loopback-bearer" },
+      );
+
+      const envs = await listCloudEnvironments(codexHome, home, { env: {} });
+      expect(envs).toEqual({
+        enabled: true,
+        error: null,
+        environments: [
+          { id: "env_alpha", label: "Alpha Env", isPinned: false, taskCount: 1 },
+          { id: "env_beta", label: "Beta Env", isPinned: true, taskCount: 3 },
+        ],
+      });
+
+      const task = await createCloudTask(
+        codexHome,
+        home,
+        { environmentId: "env_beta", environmentLabel: "Beta Env", branch: "release/0.9.12", prompt: "Add hello.txt" },
+        { env: {} },
+      );
+      expect(submittedBody).toEqual({
+        new_task: { environment_id: "env_beta", branch: "release/0.9.12" },
+        input_items: [
+          { type: "message", role: "user", content: [{ content_type: "text", text: "Add hello.txt" }] },
+        ],
+      });
+      expect(task.status).toBe("pending");
+
+      const running = await readCloudTask(codexHome, home, task, { env: {} });
+      expect(running.status).toBe("in_progress");
+      expect(running.diff).toBe("");
+
+      const completed = await readCloudTask(codexHome, home, task, { env: {} });
+      expect(completed.status).toBe("completed");
+      expect(completed.assistantMessages).toEqual(["Created hello.txt."]);
+      expect(completed.diff).toBe(diff);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});

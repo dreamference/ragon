@@ -4,7 +4,24 @@
 // browser against another transport. Nothing else in the UI touches Electron.
 
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
+import type {
+  CloudCreateInput,
+  CloudEnvironment,
+  CloudEnvironmentsAnswer,
+  CloudTaskRef,
+  CloudTaskSnapshot,
+  CloudTaskStatus,
+} from "../../shared/cloud-tasks";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
+
+export type {
+  CloudCreateInput,
+  CloudEnvironment,
+  CloudEnvironmentsAnswer,
+  CloudTaskRef,
+  CloudTaskSnapshot,
+  CloudTaskStatus,
+};
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
 import type { WindowsState } from "./windows";
@@ -557,6 +574,13 @@ export interface NodeList {
 export const nodes = {
   list: () => send<NodeList>({ type: "node/list" }),
   use: (choice: string) => send<string>({ type: "node/use", choice }),
+};
+
+/** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
+export const cloud = {
+  environments: () => send<CloudEnvironmentsAnswer>({ type: "cloud/environments" }),
+  create: (input: CloudCreateInput) => send<CloudTaskSnapshot>({ type: "cloud/create", ...input }),
+  task: (task: CloudTaskRef) => send<CloudTaskSnapshot>({ type: "cloud/task", ...task }),
 };
 
 /** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */

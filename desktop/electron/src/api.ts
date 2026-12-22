@@ -231,7 +231,11 @@ export type FromView =
   | { type: "preview/allow-once"; id: string; site: string }
   | { type: "preview/devtools"; id: string }
   | { type: "preview/close"; id: string }
-  | { type: "preview/clear" };
+  | { type: "preview/clear" }
+  /** Node-backed cloud tasks (cloud-tasks.ts), gated behind `[features] remote_sessions`. */
+  | { type: "cloud/environments" }
+  | { type: "cloud/create"; environmentId: string; environmentLabel: string; branch: string; prompt: string }
+  | { type: "cloud/task"; id: string; environmentId: string; environmentLabel: string; branch: string; prompt: string };
 
 /** What the page hears, re-dispatched by the preload as `MessageEvent`s whose `data` is one of these. */
 export type ForView =

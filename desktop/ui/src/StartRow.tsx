@@ -25,18 +25,36 @@ export function projectChipName(project: StartProject | null, folder: string): s
   return last ?? "Choose project";
 }
 
-/** The rows of the location menu (rule 25): Local, Worktree (only where git is there), then one row per other node. Never "Cloud". */
-export function locationRows(opts: { worktree: boolean; nodes: StartNode[] }): { id: string; label: string }[] {
+export interface StartCloudEnvironment {
+  id: string;
+  label: string;
+}
+
+/**
+ * The rows of the location menu: Local, Worktree (only where git is there), cloud execution
+ * environments (only when `[features] remote_sessions` is on), then one row per other node.
+ */
+export function locationRows(opts: {
+  worktree: boolean;
+  nodes: StartNode[];
+  cloudEnvironments?: StartCloudEnvironment[];
+}): { id: string; label: string }[] {
   return [
     { id: "local", label: "Local" },
     ...(opts.worktree ? [{ id: "worktree", label: "Worktree" }] : []),
+    ...(opts.cloudEnvironments ?? []).map((env) => ({ id: `cloud:${env.id}`, label: `Cloud: ${env.label}` })),
     ...opts.nodes.map((node) => ({ id: `node:${node.choice}`, label: `Node: ${node.name}` })),
   ];
 }
 
 /** The chip's word for the chosen place. */
-export function locationLabel(mode: "local" | "worktree"): string {
-  return mode === "worktree" ? "Worktree" : "Local";
+export function locationLabel(
+  mode: "local" | "worktree" | "cloud",
+  cloudEnvironment?: StartCloudEnvironment | null,
+): string {
+  if (mode === "worktree") return "Worktree";
+  if (mode === "cloud") return cloudEnvironment ? `Cloud: ${cloudEnvironment.label}` : "Cloud";
+  return "Local";
 }
 
 export interface StartNode {
@@ -45,13 +63,19 @@ export interface StartNode {
 }
 
 export function StartRow(props: {
-  /** The new chat's place: null hides the Local / Worktree rows (no git here). */
-  mode: "local" | "worktree" | null;
+  /** The new chat's place: null hides the Local / Worktree rows unless `worktree` or cloud options say otherwise. */
+  mode: "local" | "worktree" | "cloud" | null;
+  /** Whether a git repository is open for a local worktree; defaults to `mode !== null`. */
+  worktree?: boolean;
   onMode: (mode: "local" | "worktree") => void;
+  /** Cloud execution environments offered by the primary node when `[features] remote_sessions` is on. */
+  cloudEnvironments?: StartCloudEnvironment[];
+  cloudEnvironment?: StartCloudEnvironment | null;
+  onCloudEnvironment?: (environment: StartCloudEnvironment) => void;
   /** The other nodes this client could use; picking one switches the app to it. */
   nodes: StartNode[];
   onNode: (choice: string) => void;
-  /** The location menu is opening: the time to look for `nodes`. */
+  /** The location menu is opening: the time to look for `nodes` and cloud environments. */
   onLocation: () => void;
   projects: StartProject[];
   project: StartProject | null;
@@ -67,6 +91,9 @@ export function StartRow(props: {
   const [query, setQuery] = useState("");
   const shown = matchProjects(props.projects, query);
   const close = () => { setMenu(null); setQuery(""); };
+  const activeMode = props.mode ?? "local";
+  const canWorktree = props.worktree ?? props.mode !== null;
+  const activeRowId = activeMode === "cloud" && props.cloudEnvironment ? `cloud:${props.cloudEnvironment.id}` : activeMode;
   return (
     <div className="start-row">
       <span className="picker-anchor">
@@ -92,19 +119,30 @@ export function StartRow(props: {
       </span>
       <span className="picker-anchor">
         <button className="chip location-chip" aria-haspopup="menu" aria-expanded={menu === "location"} onClick={() => { if (menu === "location") close(); else { setMenu("location"); props.onLocation(); } }}>
-          <Icon name={props.mode === "worktree" ? "gitFork" : "monitor"} size={12} /><span className="chip-label">{locationLabel(props.mode ?? "local")}</span><Icon name="chevronDown" size={12} />
+          <Icon name={activeMode === "worktree" ? "gitFork" : activeMode === "cloud" ? "globe" : "monitor"} size={12} /><span className="chip-label">{locationLabel(activeMode, props.cloudEnvironment)}</span><Icon name="chevronDown" size={12} />
         </button>
         {menu === "location" ? (
           <div className="picker location-menu" role="menu" aria-label="Work in" onKeyDown={(event) => event.key === "Escape" && close()}>
             <h3>Work in</h3>
-            {locationRows({ worktree: props.mode !== null, nodes: props.nodes }).map((row) => (
-              <button key={row.id} role="menuitemradio" aria-checked={row.id === (props.mode ?? "local")}
-                onClick={() => { close(); if (row.id.startsWith("node:")) props.onNode(row.id.slice(5)); else props.onMode(row.id as "local" | "worktree"); }}>{row.label}</button>
+            {locationRows({ worktree: canWorktree, nodes: props.nodes, cloudEnvironments: props.cloudEnvironments }).map((row) => (
+              <button key={row.id} role="menuitemradio" aria-checked={row.id === activeRowId}
+                onClick={() => {
+                  close();
+                  if (row.id.startsWith("node:")) {
+                    props.onNode(row.id.slice(5));
+                  } else if (row.id.startsWith("cloud:")) {
+                    const id = row.id.slice(6);
+                    const env = (props.cloudEnvironments ?? []).find((entry) => entry.id === id);
+                    if (env) props.onCloudEnvironment?.(env);
+                  } else {
+                    props.onMode(row.id as "local" | "worktree");
+                  }
+                }}>{row.label}</button>
             ))}
           </div>
         ) : null}
       </span>
-      {(props.project ? !props.project.hasFolder : !props.folder) && props.needsFiles ? (
+      {activeMode !== "cloud" && (props.project ? !props.project.hasFolder : !props.folder) && props.needsFiles ? (
         <span className="start-note" role="status">
           This needs files: choose a folder to work in.
           <button className="link-button" onClick={props.onAddFolder}>Add folder</button>

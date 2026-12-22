@@ -370,7 +370,18 @@ html[data-host="electron"] .work.review-open .thread-pane .bar { padding-right: 
 .worktree-header { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; }
 .worktree-header .link-button, .panel-tabs .link-button { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 .chip.location { gap: 4px; }
-.chip.location.worktree { background: var(--accent-soft); color: var(--text); }
+.chip.location.worktree, .chip.location.cloud { background: var(--accent-soft); color: var(--text); }
+.new-thread-options input { font-size: 12.5px; padding: 2px 6px; border-radius: var(--radius-sm); max-width: 180px; }
+.cloud-task-view { max-width: var(--column); width: 100%; margin: 16px auto 28px; padding: 0 20px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box; }
+.cloud-task-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.cloud-task-badges, .cloud-task-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cloud-task-id { font-size: 12px; color: var(--muted); }
+.cloud-status-completed { background: var(--accent-soft); color: var(--text); }
+.cloud-status-failed { color: var(--danger); }
+.cloud-diff-panel { border: 1px solid var(--line); border-radius: var(--radius-md, 8px); padding: 10px 12px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+.cloud-diff-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.cloud-diff-stats { color: var(--muted); font-family: var(--font-code); font-size: 12px; }
+.cloud-diff-files { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .menu-anchor { position: relative; display: inline-flex; }
 .menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 8; display: flex; flex-direction: column; min-width: 200px; padding: 4px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-focus); }
 .menu > button { border: none; background: none; text-align: left; padding: 6px 10px; border-radius: var(--radius-sm); }

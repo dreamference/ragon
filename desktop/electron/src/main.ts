@@ -51,6 +51,7 @@ import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
+import { createCloudTask, listCloudEnvironments, readCloudTask } from "./cloud-tasks";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -681,6 +682,23 @@ export async function main(options: MainOptions): Promise<void> {
         if (!ragon) throw new Error("ragon is not installed");
         return nodes.list(ragon);
       }
+      case "cloud/environments":
+        return listCloudEnvironments(codexHome(), app.getPath("home"));
+      case "cloud/create":
+        return createCloudTask(codexHome(), app.getPath("home"), {
+          environmentId: message.environmentId,
+          environmentLabel: message.environmentLabel,
+          branch: message.branch,
+          prompt: message.prompt,
+        });
+      case "cloud/task":
+        return readCloudTask(codexHome(), app.getPath("home"), {
+          id: message.id,
+          environmentId: message.environmentId,
+          environmentLabel: message.environmentLabel,
+          branch: message.branch,
+          prompt: message.prompt,
+        });
       case "status/text": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
