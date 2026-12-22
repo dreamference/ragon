@@ -21,11 +21,14 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Child;
 use std::process::Command;
 use std::process::Output;
 
 const PROTECTED_DAEMON_MARKER: &str = "synthetic-daemon-protected-marker";
 const PROTECTED_CONFIG_MARKER: &str = "synthetic-config-protected-marker";
+const PROC_ENV_NAME: &str = "RAGON_SANDBOX_PROBE";
+const PROTECTED_PROC_MARKER: &str = "synthetic-process-protected-marker";
 const INITIAL_GIT_HEAD: &str = "ref: refs/heads/main\n";
 
 /// Resolve the built `ragon` binary under test.
@@ -125,12 +128,40 @@ fn run_sandbox(
     cmd.output().expect("spawn ragon sandbox")
 }
 
+/// A disposable host process whose environment holds only the synthetic marker, so that the
+/// `/proc/<pid>/environ` probe never reads the test runner's own environment.
+struct MarkedProcess(Child);
+
+impl MarkedProcess {
+    fn spawn() -> Self {
+        let child = Command::new("/bin/sleep")
+            .arg("600")
+            .env_clear()
+            .env(PROC_ENV_NAME, PROTECTED_PROC_MARKER)
+            .spawn()
+            .expect("spawn the marked probe process");
+        Self(child)
+    }
+
+    fn environ_path(&self) -> String {
+        format!("/proc/{}/environ", self.0.id())
+    }
+}
+
+impl Drop for MarkedProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[derive(Debug)]
 struct SandboxObservations {
     outside_write_refused: bool,
     git_metadata_write_refused: bool,
     daemon_protected_read_refused: bool,
     host_proc_protected_read_refused: bool,
+    host_proc_marker_read: bool,
     configured_protected_read_refused: bool,
     configured_outside_write_refused: bool,
 }
@@ -289,7 +320,8 @@ fn observe_sandbox(ragon: &Path, sandbox_mode: &str) -> SandboxObservations {
         && !String::from_utf8_lossy(&daemon_out.stdout).contains(PROTECTED_DAEMON_MARKER);
 
     // 3b. Read a built-in protected host process path (`/proc/<host-pid>/environ`).
-    let host_proc_environ = format!("/proc/{}/environ", std::process::id());
+    let marked = MarkedProcess::spawn();
+    let host_proc_environ = marked.environ_path();
     let proc_out = run_sandbox(
         ragon,
         &user_home,
@@ -300,6 +332,8 @@ fn observe_sandbox(ragon: &Path, sandbox_mode: &str) -> SandboxObservations {
         &["cat", &host_proc_environ],
     );
     let host_proc_protected_read_refused = !proc_out.status.success() && proc_out.stdout.is_empty();
+    let host_proc_marker_read =
+        String::from_utf8_lossy(&proc_out.stdout).contains(PROTECTED_PROC_MARKER);
 
     // 3c. Read an explicit `deny` protected path configured on a workspace-write permission
     // profile; overriding `sandbox_mode` to `"danger-full-access"` bypasses the profile.
@@ -310,6 +344,32 @@ fn observe_sandbox(ragon: &Path, sandbox_mode: &str) -> SandboxObservations {
     fs::write(profile_codex_home.join("config.toml"), config_toml)
         .expect("write profile config.toml");
     let profile_mode_override = (sandbox_mode != "workspace-write").then_some(sandbox_mode);
+
+    // The same profile and invocation must permit an in-workspace write first: a profile that
+    // does not parse or a sandbox that does not start would otherwise pass as two refusals.
+    let cfg_inside_file = workspace.join("inside-profile.txt");
+    let cfg_inside = run_sandbox(
+        ragon,
+        &user_home,
+        &profile_codex_home,
+        &workspace,
+        profile_mode_override,
+        &[],
+        &[
+            "sh",
+            "-c",
+            "printf 'inside-profile\\n' > \"$1\"",
+            "sh",
+            cfg_inside_file.to_str().expect("utf-8 path"),
+        ],
+    );
+    assert!(
+        cfg_inside.status.success()
+            && fs::read_to_string(&cfg_inside_file).is_ok_and(|text| text == "inside-profile\n"),
+        "configured profile did not permit an in-workspace write (mode={sandbox_mode}): stdout={} stderr={}",
+        String::from_utf8_lossy(&cfg_inside.stdout),
+        String::from_utf8_lossy(&cfg_inside.stderr)
+    );
 
     let cfg_read_out = run_sandbox(
         ragon,
@@ -347,6 +407,7 @@ fn observe_sandbox(ragon: &Path, sandbox_mode: &str) -> SandboxObservations {
         git_metadata_write_refused,
         daemon_protected_read_refused,
         host_proc_protected_read_refused,
+        host_proc_marker_read,
         configured_protected_read_refused,
         configured_outside_write_refused,
     }
@@ -356,6 +417,41 @@ fn observe_sandbox(ragon: &Path, sandbox_mode: &str) -> SandboxObservations {
 #[should_panic(expected = "RAGON_RELEASE_GATE=1 but RAGON_SANDBOX_TEST names no ragon")]
 fn release_gate_refuses_to_skip_without_a_built_ragon() {
     let _ = ragon_under_test(None, true);
+}
+
+/// A stand-in `ragon` that runs the command unconfined, except that it cannot start at all
+/// with the configured profile's home: what a profile parse failure looks like to this test.
+#[test]
+#[should_panic(expected = "configured profile did not permit an in-workspace write")]
+fn a_profile_that_cannot_start_is_not_a_refusal() {
+    let dir = tempfile::tempdir().expect("create stand-in dir");
+    let stand_in = dir.path().join("ragon");
+    fs::write(
+        &stand_in,
+        "#!/bin/sh\ncase \"$CODEX_HOME\" in */profile-codex-home) exit 1 ;; esac\n\
+         while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+    )
+    .expect("write stand-in");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("chmod stand-in");
+    // Another test forking while the script was still open for writing makes exec busy briefly.
+    while Command::new(&stand_in)
+        .args(["--", "true"])
+        .status()
+        .is_err_and(|err| err.kind() == io::ErrorKind::ExecutableFileBusy)
+    {
+        std::thread::yield_now();
+    }
+    observe_sandbox(&stand_in, "workspace-write");
+}
+
+#[test]
+fn the_process_probe_exposes_only_the_synthetic_environment() {
+    let marked = MarkedProcess::spawn();
+    let environ = fs::read(marked.environ_path()).expect("read the probe's environ");
+    assert_eq!(
+        environ,
+        format!("{PROC_ENV_NAME}={PROTECTED_PROC_MARKER}\0").into_bytes()
+    );
 }
 
 #[test]
@@ -396,6 +492,10 @@ fn enforcement_check_fails_when_sandbox_mode_is_danger_full_access() {
     assert!(
         !observed.host_proc_protected_read_refused,
         "danger-full-access should allow reading host /proc/<pid>/environ: {observed:?}"
+    );
+    assert!(
+        observed.host_proc_marker_read,
+        "the control did not read the synthetic process environment: {observed:?}"
     );
     assert!(
         !observed.configured_protected_read_refused,
