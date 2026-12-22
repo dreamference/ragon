@@ -155,7 +155,11 @@ nav:
           - Benchmarks: reference/benchmarks.md
           - Run the benchmarks yourself: run-benchmarks.md
           - SWE-bench history: reference/swe-bench-history.md
+      - Releases and versions: releases/index.md
       - Compare:
+          - Overview: compare/overview.md
+          - Claude Code: compare/claude-code.md
+          - Codex: compare/codex.md
           - Ollama: compare/ollama.md
 
 markdown_extensions:
