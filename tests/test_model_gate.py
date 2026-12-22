@@ -1494,3 +1494,45 @@ def test_install_reply_obeys_primary_boolean_switch(live, monkeypatch, role, ena
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(url, timeout=5)
         assert refused.value.code == 403
+
+
+def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatch, tmp_path):
+    distribution = tmp_path / "distribution"
+    distribution.mkdir()
+    asset = "Ragon-0.9.12-arm64.dmg"
+    payload = b"test installer" * 8192
+    (distribution / asset).write_bytes(payload)
+    (distribution / "private.txt").write_text("outside the distribution contract", encoding="utf-8")
+    (distribution / "Ragon-0.9.12-x64.dmg").symlink_to(distribution / "private.txt")
+    base = f"http://127.0.0.1:{live['port']}/ragon/v1/desktop"
+    monkeypatch.delenv("RAGON_DESKTOP_DISTRIBUTION", raising=False)
+    with pytest.raises(urllib.error.HTTPError) as disabled:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert disabled.value.code == 404
+
+    monkeypatch.setenv("RAGON_DESKTOP_DISTRIBUTION", str(distribution))
+    placement = live["state"] / "placement.json"
+    placement.write_text('{"role":"primary","node_id":"P"}', encoding="utf-8")
+    with urllib.request.urlopen(f"{base}/{asset}", timeout=5) as response:
+        assert response.read() == payload
+    request = urllib.request.Request(f"{base}/{asset}", method="HEAD")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        assert response.headers["Content-Length"] == str(len(payload))
+        assert response.read() == b""
+
+    for filename in ["private.txt", "../distribution/private.txt", "Ragon-0.9.12-x64.dmg"]:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(f"{base}/{filename}", timeout=5)
+        assert refused.value.code == 404
+    placement.write_text(
+        json.dumps({
+            "role": "secondary",
+            "node_id": "P",
+            "key": "ab" * 24,
+            "primary": {"node_id": "other", "host": "peer", "port": 1, "ca_file": "ca"},
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(urllib.error.HTTPError) as secondary:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert secondary.value.code == 404
