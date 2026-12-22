@@ -935,3 +935,6 @@
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
 /tests/test_night_shift_admin_exec_0911.py       @dreamference/quality
+/desktop/ui/src/i18n/desktop.tsx                 @dreamference/desktop
+/desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop
+/desktop/ui/src/i18n/desktop.test.ts             @dreamference/desktop
