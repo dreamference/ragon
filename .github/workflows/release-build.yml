@@ -166,6 +166,8 @@ jobs:
           RAGON_TEST_MAKENSIS: makensis
           RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS: "1"
           RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER: "1"
+          RAGON_SSHD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_SSHD_CONTAINER: "1"
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:
