@@ -935,8 +935,8 @@ mod tests {
         assert_eq!(hooks["state"].as_table().unwrap().len(), 2);
     }
 
-    fn look_setting(args: &[std::ffi::OsString]) -> Option<toml::Table> {
-        let text = args.iter().filter_map(|arg| arg.to_str()).find(|arg| arg.starts_with("hooks") && arg.contains("look-hook"))?;
+    fn hooks_setting(args: &[std::ffi::OsString]) -> Option<toml::Table> {
+        let text = args.iter().filter_map(|arg| arg.to_str()).find(|arg| arg.starts_with("hooks="))?;
         toml::from_str(text).ok()
     }
 
@@ -954,27 +954,34 @@ mod tests {
         for windows in [false, true] {
             let plan = Plan { groups: plan.groups.clone(), ..Plan::default() };
             let args = with_hooks_in(vec!["ragon".into()], plan, &home, false, windows);
-            let parsed = look_setting(&args).expect("desk hooks registered");
+            let parsed = hooks_setting(&args).expect("desk hooks registered");
             let hooks = &parsed["hooks"];
             let pre = hooks["PreToolUse"].as_array().unwrap();
-            let snap_groups: Vec<&toml::Value> = pre
-                .iter()
-                .filter(|g| g["hooks"][0]["command"].as_str().is_some_and(|c| c.ends_with("desk snapshot")))
-                .collect();
-            assert_eq!(snap_groups.len(), 1);
-            assert_eq!(snap_groups[0]["matcher"].as_str(), Some("Bash|apply_patch"));
-            assert_eq!(snap_groups[0]["hooks"][0]["command"].as_str().unwrap().starts_with('"'), windows);
-            assert_eq!(hooks["PostToolUse"].as_array().unwrap().iter().filter(|g| g["hooks"][0]["command"].as_str().is_some_and(|c| c.ends_with("desk look-hook"))).count(), 1);
-            assert_eq!(hooks["Stop"].as_array().unwrap().len(), 2);
-            let command = hooks["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
-            assert_eq!(command.starts_with('"'), windows);
+            assert_eq!(pre.len(), 1);
+            assert_eq!(pre[0]["matcher"].as_str(), Some("Bash|apply_patch"));
+            let post = hooks["PostToolUse"].as_array().unwrap();
+            assert_eq!(post.len(), 1);
+            let stop = hooks["Stop"].as_array().unwrap();
+            assert_eq!(stop.len(), 2);
+            assert_eq!(stop[0]["hooks"][0]["command"].as_str(), Some("./project-hook"));
+            let exe = std::env::current_exe().unwrap();
+            for (group, args) in [(&pre[0], "desk snapshot"), (&post[0], "desk look-hook"), (&stop[1], "desk look-hook")] {
+                let command = group["hooks"][0]["command"].as_str().unwrap();
+                if windows {
+                    let program = crate::compaction::powershell_literal(&exe.to_string_lossy());
+                    let script = crate::compaction::decode_windows_hook_script(command).unwrap();
+                    assert_eq!(script, format!("$ErrorActionPreference='Stop'; & {program} {args}; exit $LASTEXITCODE"));
+                } else {
+                    assert_eq!(command, format!("{} {args}", shell_word(&exe.to_string_lossy())));
+                }
+            }
         }
     }
 
     #[test]
     fn a_bare_session_registers_no_desk_hooks() {
         let args = with_hooks_in(vec!["ragon".into()], Plan::default(), Path::new("/tmp/ragon-home-unused"), true, false);
-        assert!(look_setting(&args).is_none());
+        assert!(hooks_setting(&args).is_none());
         assert!(args.iter().filter_map(|arg| arg.to_str()).all(|arg| !arg.contains("desk snapshot")));
     }
 
@@ -989,7 +996,7 @@ mod tests {
             (&groups[1].handlers[0].command, "desk look-hook"),
         ] {
             let script = crate::compaction::decode_windows_hook_script(command).unwrap();
-            assert!(script.contains(&format!(r"& 'C:\Program Files\Ragon''s bin\ragon.exe' {args};")));
+            assert_eq!(script, format!(r"$ErrorActionPreference='Stop'; & 'C:\Program Files\Ragon''s bin\ragon.exe' {args}; exit $LASTEXITCODE"));
         }
         assert_eq!(snap.event, "PreToolUse");
         assert_eq!(snap.matcher.as_deref(), Some("Bash|apply_patch"));
