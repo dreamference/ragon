@@ -31,6 +31,50 @@ def test_the_cause_comes_from_the_start_output(text, cause):
     assert start_failure.classify(text) == cause
 
 
+_ARGV = "docker run -d --oom-score-adj=800 --name dreamference-vllm-8000 image"
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        f"\U0001f680 Starting GB10 vLLM Server: {_ARGV}",
+        f"Command '{_ARGV.split()}' returned non-zero exit status 125.",
+        "unknown flag near --oom-score-adj=800",
+        "oom-score-adj=800 --name dreamference-vllm-8000 image",  # the tail cut the line
+    ],
+)
+def test_an_echoed_argument_is_no_cause(echo):
+    log = f"{echo}\ndocker: Error response from daemon: invalid mount config."
+    assert start_failure.classify(log) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Out of memory: Killed process 4242 (python3)",
+        "the container was OOM-killed",
+        "kernel: oom-kill:constraint=CONSTRAINT_MEMCG",
+        "OOM",
+    ],
+)
+def test_a_real_oom_after_the_launch_line_is_still_memory(line):
+    log = f"\U0001f680 Starting GB10 vLLM Server: {_ARGV}\n{line}"
+    assert start_failure.classify(log) == "memory"
+
+
+def test_the_real_launch_line_names_no_cause():
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    with mock.patch.object(VLLMServerManager, "is_docker_available", return_value=True):
+        command = VLLMServerManager().build_launch_command(
+            model=DEFAULT_MODEL_ALIAS, engine="ragon"
+        )
+    assert any(part.startswith("--oom-score-adj=") for part in command)
+    log = f"\U0001f680 Starting GB10 vLLM Server: {' '.join(command)}\nexit status 1"
+    assert start_failure.classify(log) is None
+
+
 def test_only_the_tail_of_a_long_log_counts():
     old = "port is already allocated\n" + "x" * (start_failure.TAIL_BYTES + 10)
     assert start_failure.classify(old) is None

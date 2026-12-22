@@ -40,10 +40,18 @@ _PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     (
         MEMORY,
         re.compile(
-            r"not enough (?:gpu )?memory|out of memory|\boom\b|cannot allocate memory|memory guard",
+            # A tail cut inside `--oom-score-adj` leaves the flag's end without its dashes.
+            r"not enough (?:gpu )?memory|out of memory|\boom\b(?!-score|-kill-disable)"
+            r"|cannot allocate memory|memory guard",
             re.I,
         ),
     ),
+)
+
+# What a log echoes back says what was asked for, not what went wrong: the launch line, the argument
+# list of a failed subprocess, and any long option quoted elsewhere.
+_ECHOES: Final[re.Pattern[str]] = re.compile(
+    r"Starting [^\n]*Server: [^\n]*|Command '\[[^\n]*\]'|(?<![\w-])--[A-Za-z][\w-]*(?:=[^\s'\",\]]*)?"
 )
 
 
@@ -51,9 +59,9 @@ def classify(text: str) -> str | None:
     """The cause a start's output names (`port`, `gpu` or `memory`), or None when it names none.
 
     A port clash is checked first and a busy GPU before memory, so "CUDA out of memory" reads as
-    memory while "all devices busy" does not.
+    memory while "all devices busy" does not. Echoed commands and arguments are not evidence.
     """
-    tail = text[-TAIL_BYTES:]
+    tail = _ECHOES.sub(" ", text[-TAIL_BYTES:])
     for cause, pattern in _PATTERNS:
         if pattern.search(tail):
             return cause
