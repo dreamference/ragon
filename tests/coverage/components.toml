@@ -1,0 +1,112 @@
+# Python slice of the component registry. An exact file takes precedence
+# over a direct-child glob or recursive directory.
+
+[python."py:accounts"]
+class = "S"
+teams = ["nodes", "security"]
+paths = ["dreamference/accounts/"]
+
+[python."py:admin"]
+class = "P"
+teams = ["quality"]
+paths = ["dreamference/admin/"]
+
+[python."py:advisor"]
+class = "P"
+teams = ["quality"]
+paths = ["dreamference/advisor/"]
+
+[python."py:audit"]
+class = "S"
+teams = ["security"]
+paths = ["dreamference/audit/"]
+
+[python."py:chat"]
+class = "P"
+teams = ["web"]
+paths = ["dreamference/chat/"]
+
+[python."py:cli"]
+class = "P"
+teams = ["agent"]
+paths = ["dreamference/cli/"]
+
+[python."py:config"]
+class = "P"
+teams = ["agent"]
+paths = ["dreamference/config/"]
+
+[python."py:context_engine"]
+class = "P"
+teams = ["code-index"]
+paths = ["dreamference/context_engine/"]
+
+[python."py:forge"]
+class = "S"
+teams = ["nodes", "security"]
+paths = ["dreamference/forge/"]
+
+[python."py:hardware"]
+class = "P"
+teams = ["models"]
+paths = ["dreamference/hardware/"]
+
+[python."py:mcp_server"]
+class = "P"
+teams = ["code-index"]
+paths = ["dreamference/mcp_server/"]
+
+[python."py:night_shift"]
+class = "P"
+teams = ["night-shift"]
+paths = ["dreamference/night_shift/"]
+
+[python."py:node"]
+class = "P"
+teams = ["nodes"]
+paths = ["dreamference/node/"]
+
+[python."py:remote"]
+class = "S"
+teams = ["nodes", "security"]
+paths = ["dreamference/remote/"]
+
+[python."py:runner"]
+class = "P"
+teams = ["agent"]
+paths = ["dreamference/runner/"]
+
+[python."py:swe_bench"]
+class = "T"
+teams = ["benchmarks"]
+paths = ["dreamference/swe_bench/"]
+
+[python."py:vllm_server"]
+class = "P"
+teams = ["models"]
+paths = ["dreamference/vllm_server/"]
+
+[python."py:host-safety"]
+class = "S"
+teams = ["models"]
+paths = ["dreamference/vllm_server/host_safety_setup.py", "dreamference/vllm_server/psi_watchdog.py", "dreamference/vllm_server/vllm_server_manager.py"]
+
+[python."py:release-signature"]
+class = "S"
+teams = ["release", "security"]
+paths = ["dreamference/release_signature.py"]
+
+[python."py:root"]
+class = "P"
+teams = ["web"]
+paths = ["dreamference/*.py"]
+
+[python."py:website"]
+class = "T"
+teams = ["docs"]
+paths = ["website/src/"]
+
+[python."py:scripts"]
+class = "T"
+teams = ["quality"]
+paths = ["scripts/"]
