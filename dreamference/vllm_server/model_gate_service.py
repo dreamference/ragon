@@ -1208,6 +1208,7 @@ class ModelGateService:
             await self.answer_node_route(writer, method, path)
             or await self.answer_choice_route(reader, writer, request)
             or await self.answer_placement_route(reader, writer, request, peer_address)
+            or await self.answer_relay_account(reader, writer, request, peer_address)
             or await self.control.answer(reader, writer, request)
             or await self.answer_cloud_route(reader, writer, request, peer_address)
         ):
@@ -1325,6 +1326,31 @@ class ModelGateService:
         writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
         await writer.drain()
 
+    def relay_placement_enabled(self, config: "Config | None") -> bool:
+        """Whether the primary may use the paired-host controller."""
+        if not self.control.enabled(self.state_dir):
+            return False
+        if config is not None:
+            return config.role == gate_placement.PRIMARY
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        return not self.placement.unusable and not node.get("secondary")
+
+    async def answer_relay_account(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        peer_address: str,
+    ) -> bool:
+        """Dispatches the controller account routes before model proxying."""
+        if request[1].split("?", 1)[0] not in gate_control.ACCOUNT_ROUTES:
+            return False
+        if not await self.precheck_session(writer, request[2], peer_address):
+            return True
+        return await self.control.answer_account(
+            reader, writer, request, self.relay_placement_enabled(self.placement.config())
+        )
+
     async def answer_front_door(
         self,
         reader: asyncio.StreamReader,
@@ -1386,8 +1412,7 @@ class ModelGateService:
         user = await self.admit_session(writer, headers, context)
         if user is None:
             return
-        kind = self.auth.client_kind(headers)
-        if await self.control.attach(reader, writer, headers, (kind, context[0])):
+        if await self.attach_controller(reader, writer, headers, (config, context[0])):
             return
         decision = await self.decide_placement(config, user, headers)
         if decision.kind == gate_placement.REFUSE:
@@ -1407,6 +1432,32 @@ class ModelGateService:
             (decision.target, decision.ticket),
             (config, decision.receipt),
         )
+
+    async def attach_controller(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        context: tuple["Config | None", str],
+    ) -> bool:
+        """Drives a paired host, or uses the existing owner's drive and admin watch policy."""
+        config, peer_address = context
+        watch = self.control.header(headers, gate_control.WATCH_HEADER)
+        if not self.relay_placement_enabled(config) or watch is not None:
+            return await self.control.attach(
+                reader, writer, headers, (self.auth.client_kind(headers), peer_address)
+            )
+        maintenance = self.placement.check_maintenance()
+        if maintenance is not None:
+            await self.respond_placement_refusal(writer, maintenance)
+            return True
+        account = await self.control.pairing_account(headers)
+        target = self.control.paired_target(account.sub) if account is not None else None
+        if account is None or target is None:
+            return False
+        host, client_id = target
+        await self.control.drive(reader, writer, (headers, host, account), client_id=client_id)
+        return True
 
     @classmethod
     def load_router(cls) -> Any:  # noqa: ANN401 - the module, loaded only for a primary that asks for the router
@@ -1660,6 +1711,9 @@ class ModelGateService:
             return
         user, handed = found
         route: tuple[Target | None, str | None] = (None, None)
+        if handed is not None and handed.startswith(gate_placement.RELAY_TARGET):
+            await self.attach_relay_ticket(reader, writer, headers, (config, user, handed))
+            return
         if handed is not None:
             route = self.placement.forward_ticket(config, handed, user) or (None, None)
             if route[0] is None:
@@ -1676,6 +1730,29 @@ class ModelGateService:
         await self.carry_session(
             reader, writer, headers, (user, peer_address), route, (config, None)
         )
+
+    async def attach_relay_ticket(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        context: tuple["Config | None", str, str],
+    ) -> None:
+        """Redeems a primary-issued relay ticket while its host is still paired and linked."""
+        config, owner, handed = context
+        target = (
+            self.control.paired_target(owner, handed.removeprefix(gate_placement.RELAY_TARGET))
+            if config is not None
+            and self.relay_placement_enabled(config)
+            and self.placement.check_maintenance() is None
+            else None
+        )
+        if target is None:
+            await self.control.answer_json(writer, 503, {"detail": "This host is not available"})
+            return
+        host, client_id = target
+        account = gate_control.RelayAccount(owner, host.owner_name)
+        await self.control.drive(reader, writer, (headers, host, account), client_id=client_id)
 
     async def respond_placement_refusal(
         self, writer: asyncio.StreamWriter, decision: "Decision"
@@ -1910,7 +1987,9 @@ class ModelGateService:
                 writer, 200 if accepted else FORBIDDEN, "OK" if accepted else "Forbidden", {}
             )
             return
-        decision = await self.placement.place(config, user, hint or {}, caller)
+        decision = await self.place_relays(config, headers, caller)
+        if decision is None:
+            decision = await self.placement.place(config, user, hint or {}, caller)
         if decision.kind == gate_placement.REFUSE:
             await self.respond_placement_refusal(writer, decision)
             return
@@ -1928,6 +2007,23 @@ class ModelGateService:
             await self.respond(
                 writer, 200, "OK", {"node": config.node_id, "ticket": decision.ticket, **why}
             )
+
+    async def place_relays(
+        self, config: "Config", headers: list[tuple[bytes, bytes]], caller: str
+    ) -> "Decision | None":
+        """Places the caller's account on its paired host when the primary can offer one."""
+        if (
+            not self.relay_placement_enabled(config)
+            or self.placement.check_maintenance() is not None
+        ):
+            return None
+        account = await self.control.pairing_account(headers)
+        if account is None:
+            return None
+        target = self.control.paired_target(account.sub)
+        if target is None:
+            return None
+        return self.placement.relay_ticket(config, caller, account.sub, target[0].server_id)
 
     async def precheck_session(
         self, writer: asyncio.StreamWriter, headers: list[tuple[bytes, bytes]], peer_address: str
