@@ -78,6 +78,12 @@ SUITES: tuple[Suite, ...] = (
         sets={"RAGON_KEYCLOAK_CONTAINER_TESTS": "1", "RAGON_E2E_REQUIRE": "1"},
     ),
     Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
+    Suite(
+        "refine-exec",
+        ("tests/test_ragon_refine_exec.py",),
+        needs=("RAGON_E2E_RAGON",),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite("desktop-parity", ("tests/test_desktop_parity.py",), needs=("RAGON_T9_BINARY",)),
     Suite(
         "memory-sessions",
