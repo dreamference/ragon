@@ -4,7 +4,7 @@ A hook is a command of your own that Ragon runs at a fixed moment in a session, 
 
 ## Where hooks are written
 
-Write them in `~/.ragon/hooks.json`, or in a `[hooks]` table in `~/.ragon/config.toml`. A [plugin](../extend/skills.md) can also bring hooks. This example runs a script before every shell command:
+Write them in `~/.ragon/hooks.json`, or in a `[hooks]` table in `~/.ragon/config.toml`. A [plugin](overview.md#what-ragon-adds) can also bring hooks. This example runs a script before every shell command:
 
 ```json
 {
