@@ -52,7 +52,7 @@ Unlike a DGX Spark node, a Mac node has nothing in front of the model: no sign-i
 - **The Neural Engine** helps read long prompts. Set `RAGON_METAL_ANE=0` to use the GPU only.
 - **The same tools**: `ragon`, `ragon web`, the desktop app, `ragon server start|stop|status` and node discovery. Other computers [connect](connect.md) as to any node.
 - **Sessions sized to your memory.** A 64 GB Mac (64 GB entry-tier) runs two conversations of 131K tokens; a 128 GB Mac runs four. When memory runs short the server answers `503` and asks the client to retry, and recovers when the pressure is gone.
-- **Structured output** is off by default on the Mac. Speed is the same with it on.
+- Structured output is off by default on the Mac. Speed is the same with it on.
 
 How fast it is: [Mac node speed](mac-speed.md).
 

@@ -1,8 +1,8 @@
 # macOS node sidecars
 
-Search, image search, voice input and a private Git server on a Mac node, next to the model.
+**Planned** Search, image search, voice input and a private Git server on a Mac node, next to the model. These are not shipped yet; see [Apple silicon Mac](mac.md) for what a Mac node does today.
 
-**Planned** These are not shipped yet; see [Apple silicon Mac](mac.md) for what a Mac node does today. The services and ports are on [Sidecars on every node](sidecars.md).
+The services and ports are on [Sidecars on every node](sidecars.md).
 
 ## The plan
 

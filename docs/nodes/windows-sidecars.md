@@ -1,8 +1,8 @@
 # Windows node sidecars
 
-Search, image search, voice input and a private Git server on a Windows node, next to the model.
+**Planned** Search, image search, voice input and a private Git server on a Windows node, next to the model. These are not shipped yet; see [Windows on AMD Ryzen AI Max](windows.md) for what a Windows node does today.
 
-**Planned** These are not shipped yet; see [Windows on AMD Ryzen AI Max](windows.md) for what a Windows node does today. The services and ports are on [Sidecars on every node](sidecars.md).
+The services and ports are on [Sidecars on every node](sidecars.md).
 
 ## The planned default
 
