@@ -214,6 +214,7 @@
 /ragon-code-rs/src/index/quiet_hours.rs           @dreamference/code-index
 /dreamference/context_engine/                   @dreamference/code-index
 /dreamference/mcp_server/                       @dreamference/code-index
+/tests/test_code_index_search.py                 @dreamference/code-index
 /dreamference/mcp_server/web_tools.py           @dreamference/web
 /dreamference/cli/code_index_setup.py           @dreamference/code-index
 /ragon-rs/src/code_index.rs                      @dreamference/code-index
