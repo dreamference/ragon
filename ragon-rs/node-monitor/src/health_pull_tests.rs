@@ -161,10 +161,10 @@ fn stamp(now: Duration) -> LookupStamp {
 
 /// The inventory a primary with these paired nodes and this `config.toml` has.
 fn inventory(config: &str, nodes: &[&str]) -> Option<HealthInventory> {
-    let dir = "/home/.config/dreamference";
+    let dir = "/fixture/.config/dreamference";
     let files: Vec<String> = nodes.iter().map(|n| format!("{n}.json")).collect();
     let mut host = FakeHost {
-        home: Some("/home".into()),
+        home: Some("/fixture".into()),
         ..Default::default()
     }
     .file(&format!("{dir}/config.toml"), config)
@@ -351,9 +351,9 @@ fn switched_off_nothing_is_scheduled_and_running_pulls_stop() {
 
 #[test]
 fn a_node_with_a_primary_never_pulls() {
-    let dir = "/home/.config/dreamference";
+    let dir = "/fixture/.config/dreamference";
     let host = FakeHost {
-        home: Some("/home".into()),
+        home: Some("/fixture".into()),
         ..Default::default()
     }
     .file(&format!("{dir}/config.toml"), ON)
