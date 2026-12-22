@@ -410,7 +410,11 @@ def test_remote_help_lists_commands_after_prose(monkeypatch: pytest.MonkeyPatch)
         "Windows node on this LAN: ragon node remote code\n"
         "    ragon node remote place [<node> | --auto | --clear]"
     )
-    monkeypatch.setattr(sys.modules[__name__], "usage", lambda _binary, _words: help_text)
+
+    def answer(_binary: str, words: list[str]) -> str:
+        return "Usage: ragon node remote <COMMAND> | list" if words == ["node"] else help_text
+
+    monkeypatch.setattr(sys.modules[__name__], "usage", answer)
     commands = [
         ("a.md", 1, ["node", "remote", "place", "--auto"]),
         ("a.md", 2, ["node", "remote", "place", "--clear"]),
