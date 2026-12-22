@@ -674,6 +674,11 @@ export async function newProject(page: Page, name: string, goal?: string): Promi
   return ((await header.getAttribute("title")) ?? "").split("\n")[1] ?? "";
 }
 
+/** A folder's last part, as the project chip reads it: Windows paths use backslashes. */
+export function folderName(folder: string): string {
+  return folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
+}
+
 /** Work in a folder that exists: New chat and File › Open Folder by their keys, the folder chooser answered with `folder` (once). */
 export async function workIn(app: ElectronApplication, page: Page, folder: string): Promise<void> {
   await app.evaluate(({ dialog }, chosen) => {
@@ -685,5 +690,5 @@ export async function workIn(app: ElectronApplication, page: Page, folder: strin
   }, folder);
   await page.keyboard.press("ControlOrMeta+n");
   await page.keyboard.press("ControlOrMeta+o");
-  await expect(page.locator(".project-chip")).toHaveText(folder.split("/").filter(Boolean).pop() ?? folder);
+  await expect(page.locator(".project-chip")).toHaveText(folderName(folder));
 }
