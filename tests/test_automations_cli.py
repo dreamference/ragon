@@ -24,7 +24,7 @@ def test_the_launcher_dispatches_automations_before_it_looks_for_a_model() -> No
     assert '"automations"' in without_model_match.group(1)
     assert '"automations"' in subcommands_match.group(1)
     assert launcher.index('user_args[index] == "automations"') < launcher.index(
-        "if !needs_model(&user_args, subcommand)"
+        "if !needs_model(command, &user_args, subcommand)"
     )
 
 
