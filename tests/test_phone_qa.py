@@ -8,6 +8,7 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shlex
 import shutil
@@ -238,7 +239,12 @@ MGMT_HOST = "box.example.test"
 RELAY_HOST = "relay.example.test"
 NODE_OVERLAY_IP = "100.64.0.1"
 CLIENT_OVERLAY_IP = "100.101.102.103"
-PAIR_CODE = "48291037"
+OTHER_PEERS = {
+    "spark-1": "spark-1-self",
+    "owner-phone": "owner-phone",
+    "sdk_gphone64_arm64": "sdk-gphone64-arm64",
+}
+OTHER_WEB_DEVICES = {"0123456789abcdef": "owner-laptop"}
 SETUP_SECRET = "NB-SETUP-KEY-SYNTHETIC-9912"
 
 STANDIN_PLAYWRIGHT_JS = r"""
@@ -300,6 +306,7 @@ function createPage(caPem) {
   let currentUrl = "about:blank";
   let currentHtml = "";
   let cookieJar = "";
+  let signedIn = false;
   const fields = {};
   const responseWaiters = [];
   const urlWaiters = [];
@@ -309,6 +316,14 @@ function createPage(caPem) {
       if (urlWaiters[i].pred(new URL(currentUrl))) {
         const w = urlWaiters.splice(i, 1)[0];
         w.resolve();
+      }
+    }
+  };
+
+  const answer = (respObj) => {
+    for (let i = responseWaiters.length - 1; i >= 0; i -= 1) {
+      if (responseWaiters[i].pred(respObj)) {
+        responseWaiters.splice(i, 1)[0].resolve(respObj);
       }
     }
   };
@@ -354,6 +369,10 @@ function createPage(caPem) {
     },
     locator: (selector) => ({
       first: () => page.locator(selector),
+      waitFor: async () => {
+        const shown = selector.startsWith("#done") ? signedIn : currentHtml.includes('id="signin"');
+        if (!shown) throw new Error(`${selector} never became visible`);
+      },
       fill: async (val) => {
         fields[selector] = String(val);
       },
@@ -375,41 +394,23 @@ function createPage(caPem) {
         return hasMarker ? 1 : 0;
       },
       click: async () => {
-        if (selector.includes('form[action="/pair"]')) {
+        if (selector === "#do-signin") {
           const u = new URL(currentUrl);
-          const postUrl = `${u.origin}/pair`;
+          const postUrl = `${u.origin}/api/admin/v1/access/logins`;
           const payload = JSON.stringify({
-            code: fields["#code"] || "",
-            name: fields["#name"] || "",
+            username: fields["#username"] || "",
+            password: fields["#password"] || "",
           });
-          const reqHeaders = {
-            "content-type": "application/json",
-            origin: u.origin,
-            ...(cookieJar ? { cookie: cookieJar } : {}),
-          };
+          const reqHeaders = { "content-type": "application/json", origin: u.origin };
           const raw = await httpsReq(postUrl, "POST", reqHeaders, payload, caPem);
           if (raw.headers["set-cookie"]) {
             cookieJar = raw.headers["set-cookie"].split(";")[0];
+            signedIn = true;
           }
-          const respObj = makeResponse(raw, postUrl, "POST", reqHeaders);
-          for (let i = responseWaiters.length - 1; i >= 0; i -= 1) {
-            if (responseWaiters[i].pred(respObj)) {
-              const w = responseWaiters.splice(i, 1)[0];
-              w.resolve(respObj);
-            }
-          }
-          if (raw.headers["location"]) {
-            currentUrl = new URL(raw.headers["location"], postUrl).toString();
-            const homeRaw = await httpsReq(
-              currentUrl,
-              "GET",
-              cookieJar ? { cookie: cookieJar } : {},
-              null,
-              caPem,
-            );
-            currentHtml = homeRaw.body;
-            notifyUrl();
-          }
+          answer(makeResponse(raw, postUrl, "POST", reqHeaders));
+        }
+        if (selector === '#done a[href="/"]') {
+          await page.goto(`${new URL(currentUrl).origin}/`);
         }
       },
     }),
@@ -442,6 +443,7 @@ import hashlib
 import json
 import pathlib
 import shutil
+import subprocess
 import sys
 
 state_dir = pathlib.Path(__file__).resolve().parents[1] / "emu_state"
@@ -489,14 +491,12 @@ elif "sha256sum /data/app/" in cmd:
         digest = cfg.get("override_device_apk_sha") or hashlib.sha256(apk_p.read_bytes()).hexdigest()
         print(f"{digest}  /data/app/~~nb1/io.netbird.client-1/base.apk")
 elif "===CERTFILE:" in cmd:
-    want_user = "/data/misc/user/0/cacerts-added" in cmd
-    folder = state_dir / ("user_cacerts" if want_user else "system_cacerts")
-    prefix = "/data/misc/user/0/cacerts-added" if want_user else "/system/etc/security/cacerts"
-    if folder.is_dir():
-        for cert_file in sorted(folder.iterdir()):
-            if cert_file.is_file():
-                print(f"===CERTFILE:{prefix}/{cert_file.name}===")
-                print(cert_file.read_text(encoding="utf-8"))
+    root = str(state_dir / "root")
+    script = cmd.replace("su 0 true >/dev/null 2>&1", "false")
+    for top in ("/system/", "/apex/", "/data/"):
+        script = script.replace(f" {top}", f" {root}{top}")
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True).stdout
+    sys.stdout.write(out.replace(root, ""))
 elif "resolve-activity --brief io.netbird.client" in cmd:
     print("io.netbird.client/.MainActivity")
 elif 'IFS= read -r val && input text "$val"' in cmd:
@@ -506,7 +506,8 @@ elif 'IFS= read -r val && input text "$val"' in cmd:
         if cfg.get("register_node_peer", True):
             peers_file = pathlib.Path(cfg["peers_file"])
             peers = json.loads(peers_file.read_text(encoding="utf-8"))
-            peers["sdk_gphone64_x86_64"] = "sdk_gphone64_x86_64-peer"
+            for n in range(cfg.get("new_peers", 1)):
+                peers[f"sdk_gphone64_x86_64-{n}"] = f"sdk-gphone64-x86-64-{n}"
             peers_file.write_text(json.dumps(peers), encoding="utf-8")
 elif "ip -o -4 addr show" in cmd:
     if cfg.get("tun_active", True) and (state_dir / "enrolled").is_file():
@@ -521,6 +522,8 @@ elif "ip route get " in cmd:
     route_dev = cfg.get("route_dev", "tun0")
     print(f"{target} dev {route_dev} src {cfg['client_ip']} uid 0")
 elif "logcat -d" in cmd:
+    if cfg.get("logcat_fails"):
+        sys.exit(1)
     print(cfg.get("logcat_line", "I/NetBird: management and relay connected"))
 """
 
@@ -613,10 +616,10 @@ def _make_cdp_handler() -> type[BaseHTTPRequestHandler]:
     return CdpHandler
 
 
-def _paired_home_response(mode: str) -> tuple[int, str]:
+def _signed_in_home_response(mode: str) -> tuple[int, str]:
     responses: dict[str, tuple[int, str]] = {
         "http_502": (502, "<html><body>bad gateway</body></html>"),
-        "stay_unpaired": (401, '<html data-unpaired="1"><body>locked</body></html>'),
+        "stay_locked": (401, '<html data-unpaired="1"><body>locked</body></html>'),
     }
     return responses.get(
         mode,
@@ -628,30 +631,12 @@ def _paired_home_response(mode: str) -> tuple[int, str]:
     )
 
 
-def _is_device_paired(cookie: str, devices_file: Path) -> bool:
-    if "ragon_device=dev01234567" not in cookie:
-        return False
-    devs = json.loads(devices_file.read_text(encoding="utf-8"))
-    return "dev01234567" in devs
-
-
-def _accept_pair_post(
-    payload: dict[str, Any],
-    origin: str,
-    devices_file: Path,
-) -> bool:
-    if payload.get("code") != PAIR_CODE or not origin or origin == "null":
-        return False
-    devs = json.loads(devices_file.read_text(encoding="utf-8"))
-    devs["dev01234567"] = payload.get("name") or "phone"
-    devices_file.write_text(json.dumps(devs), encoding="utf-8")
-    return True
-
-
 def _make_web_handler(
-    devices_file: Path,
+    accounts_file: Path,
     mode: str = "ok",
 ) -> type[BaseHTTPRequestHandler]:
+    """The base's browser contract: a locked 401, `/signin`, and no `/pair` page at all."""
+
     class OverlayWebHandler(BaseHTTPRequestHandler):
         def log_message(self, *_args: Any) -> None:
             return
@@ -673,26 +658,31 @@ def _make_web_handler(
             self.wfile.write(data)
 
         def do_GET(self) -> None:
-            if urllib.parse.urlsplit(self.path).path == "/pair":
-                self._reply(200, '<html><body><form action="/pair"></form></body></html>')
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/signin":
+                self._reply(200, '<html><body><form id="signin"></form></body></html>')
                 return
-            if _is_device_paired(self.headers.get("Cookie") or "", devices_file):
-                status, html = _paired_home_response(mode)
+            accounts = json.loads(accounts_file.read_text(encoding="utf-8"))
+            user = (self.headers.get("Cookie") or "").partition("ragon_session=")[2]
+            if path == "/" and user in accounts:
+                status, html = _signed_in_home_response(mode)
                 self._reply(status, html)
                 return
-            self._reply(401, '<html data-unpaired="1"><head><title>Pair</title></head></html>')
+            self._reply(401, '<html data-unpaired="1"><head><title>Ragon</title></head></html>')
 
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or "0")
             payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-            if not _accept_pair_post(payload, self.headers.get("Origin") or "", devices_file):
+            accounts = json.loads(accounts_file.read_text(encoding="utf-8"))
+            user = str(payload.get("username") or "")
+            if (
+                urllib.parse.urlsplit(self.path).path != "/api/admin/v1/access/logins"
+                or accounts.get(user) != payload.get("password")
+                or not self.headers.get("Origin")
+            ):
                 self._reply(403, "forbidden")
                 return
-            self._reply(
-                303,
-                "",
-                {"Location": "/", "Set-Cookie": "ragon_device=dev01234567; Secure; HttpOnly"},
-            )
+            self._reply(200, "{}", {"Set-Cookie": f"ragon_session={user}; Secure; HttpOnly"})
 
     return OverlayWebHandler
 
@@ -701,6 +691,7 @@ def _write_node_standins(
     bin_dir: Path,
     peers_file: Path,
     devices_file: Path,
+    accounts_file: Path,
     endpoint_ports: tuple[int, int],
     revoke_peers: bool = True,
 ) -> tuple[Path, Path]:
@@ -711,12 +702,28 @@ def _write_node_standins(
         "#!/usr/bin/env python3\n"
         "import json, pathlib, sys\n"
         f"peers_file = pathlib.Path({str(peers_file)!r})\n"
+        f"accounts_file = pathlib.Path({str(accounts_file)!r})\n"
         "args = sys.argv[1:]\n"
-        "if args == ['remote', 'peers']:\n"
+        "def accounts():\n"
+        "    return json.loads(accounts_file.read_text(encoding='utf-8'))\n"
+        "if args[:3] == ['node', 'user', 'add']:\n"
+        "    first = input('Password: ')\n"
+        "    assert input('Again: ') == first\n"
+        "    accounts_file.write_text(json.dumps({**accounts(), args[3]: first}))\n"
+        "elif args[:3] == ['node', 'user', 'remove']:\n"
+        "    rest = accounts()\n"
+        "    del rest[args[3]]\n"
+        "    accounts_file.write_text(json.dumps(rest))\n"
+        "elif args == ['node', 'user', 'list']:\n"
+        "    for name in accounts():\n"
+        "        print(f'{name}\\tuser')\n"
+        "elif args == ['remote', 'peers']:\n"
         "    peers = json.loads(peers_file.read_text(encoding='utf-8'))\n"
         "    for name, label in sorted(peers.items()):\n"
         "        print(f'  {name:<28} {label:<52} connected')\n"
         "elif args[:2] == ['remote', 'revoke']:\n"
+        "    with open(str(peers_file) + '.revoked', 'a') as log:\n"
+        "        log.write(args[2] + '\\n')\n"
         f"    if {revoke_peers!r}:\n"
         "        peers = json.loads(peers_file.read_text(encoding='utf-8'))\n"
         "        peers = {k: v for k, v in peers.items() if v != args[2] and k != args[2]}\n"
@@ -743,7 +750,7 @@ def _write_node_standins(
         f"devices_file = pathlib.Path({str(devices_file)!r})\n"
         "args = sys.argv[1:]\n"
         "if args == ['web', 'pair']:\n"
-        f"    print('Pairing code: {PAIR_CODE[:4]} {PAIR_CODE[4:]}')\n"
+        "    print('Pairing was replaced by sign-in. Use your Ragon username and password.')\n"
         "elif args == ['web', 'devices']:\n"
         "    devs = json.loads(devices_file.read_text(encoding='utf-8'))\n"
         "    for dev_id, name in sorted(devs.items()):\n"
@@ -799,9 +806,11 @@ def _synthetic_overlay_env(
         (OVERLAY_HOST, MGMT_HOST, RELAY_HOST),
     )
     devices_file = tmp_path / "web-devices.json"
-    devices_file.write_text("{}", encoding="utf-8")
+    devices_file.write_text(json.dumps(OTHER_WEB_DEVICES), encoding="utf-8")
     peers_file = tmp_path / "remote-peers.json"
-    peers_file.write_text('{"spark-1": "spark-1-self"}', encoding="utf-8")
+    peers_file.write_text(json.dumps(OTHER_PEERS), encoding="utf-8")
+    accounts_file = tmp_path / "accounts.json"
+    accounts_file.write_text("{}", encoding="utf-8")
 
     relay_cert = priv_leaf if opts.get("untrusted_relay_cert") else web_cert
     relay_key = priv_leaf_key if opts.get("untrusted_relay_cert") else web_key
@@ -810,7 +819,7 @@ def _synthetic_overlay_env(
         "web",
         web_cert,
         web_key,
-        _make_web_handler(devices_file, mode=str(opts.get("web_mode", "ok"))),
+        _make_web_handler(accounts_file, mode=str(opts.get("web_mode", "ok"))),
     )
     mgmt_srv, mgmt_port = _start_https_server(
         tmp_path,
@@ -831,16 +840,20 @@ def _synthetic_overlay_env(
     cdp_port = int(cdp_srv.server_address[1])
 
     servers = (web_srv, mgmt_srv, relay_srv, cdp_srv)
+    env: dict[str, Any] = {}
     try:
-        yield _configure_synthetic_files(
+        env = _configure_synthetic_files(
             tmp_path,
             monkeypatch,
             opts,
             (staging_pem, priv_pem),
-            (peers_file, devices_file),
+            (peers_file, devices_file, accounts_file),
             (web_port, mgmt_port, relay_port, cdp_port),
         )
+        yield env
     finally:
+        if env.get("broken_store") is not None:
+            env["broken_store"].chmod(0o700)
         for srv in servers:
             srv.shutdown()
             srv.server_close()
@@ -851,11 +864,11 @@ def _configure_synthetic_files(
     monkeypatch: pytest.MonkeyPatch,
     opts: dict[str, Any],
     ca_pems: tuple[str, str],
-    state_files: tuple[Path, Path],
+    state_files: tuple[Path, Path, Path],
     ports: tuple[int, int, int, int],
 ) -> dict[str, Any]:
     staging_pem, priv_pem = ca_pems
-    peers_file, devices_file = state_files
+    peers_file, devices_file, accounts_file = state_files
     web_port, mgmt_port, relay_port, cdp_port = ports
 
     staging_ca_file = tmp_path / "staging-root.pem"
@@ -885,12 +898,15 @@ def _configure_synthetic_files(
     adb_bin.chmod(0o755)
 
     emu_state = sdk_root / "emu_state"
-    (emu_state / "system_cacerts").mkdir(parents=True, exist_ok=True)
-    (emu_state / "user_cacerts").mkdir(parents=True, exist_ok=True)
+    system_store = emu_state / "root/system/etc/security/cacerts"
+    user_store = emu_state / "root/data/misc/user/0/cacerts-added"
+    system_store.mkdir(parents=True, exist_ok=True)
+    user_store.mkdir(parents=True, exist_ok=True)
+    (emu_state / "root/apex/com.android.conscrypt").mkdir(parents=True, exist_ok=True)
     if opts.get("trust_staging_in_system_store", True):
-        (emu_state / "system_cacerts" / "1a2b3c4d.0").write_text(staging_pem, encoding="utf-8")
+        (system_store / "1a2b3c4d.0").write_text(staging_pem, encoding="utf-8")
     if opts.get("leak_private_ca_into_user_store", False):
-        (emu_state / "user_cacerts" / "9f8e7d6c.0").write_text(priv_pem, encoding="utf-8")
+        (user_store / "9f8e7d6c.0").write_text(priv_pem, encoding="utf-8")
 
     (emu_state / "config.json").write_text(
         json.dumps(
@@ -908,6 +924,8 @@ def _configure_synthetic_files(
                 "client_ip": opts.get("client_ip", CLIENT_OVERLAY_IP),
                 "expected_setup_key": SETUP_SECRET,
                 "peers_file": str(peers_file),
+                "new_peers": opts.get("new_peers", 1),
+                "logcat_fails": opts.get("logcat_fails", False),
             }
         ),
         encoding="utf-8",
@@ -918,10 +936,23 @@ def _configure_synthetic_files(
     apk_file.write_bytes(apk_bytes)
     apk_sha = hashlib.sha256(apk_bytes).hexdigest()
 
+    # Accounts are managed by the `ragon-admin` on PATH, as on a real accounts node.
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    broken_store = {
+        "unreadable_system_store": system_store,
+        "unreadable_user_store": user_store.parent,
+        "unreadable_user_cert": user_store / "0badc0de.0",
+    }.get(str(opts.get("broken_store", "")))
+    if broken_store is not None:
+        if not broken_store.exists():
+            broken_store.write_text("unreadable", encoding="utf-8")
+        broken_store.chmod(0)
+
     ragon_bin, admin_bin = _write_node_standins(
         tmp_path / "bin",
         peers_file,
         devices_file,
+        accounts_file,
         (mgmt_port, relay_port),
         revoke_peers=bool(opts.get("revoke_peers", True)),
     )
@@ -964,6 +995,10 @@ def _configure_synthetic_files(
         "apk_sha": apk_sha,
         "staging_pem": staging_pem,
         "priv_pem": priv_pem,
+        "peers_file": peers_file,
+        "devices_file": devices_file,
+        "accounts_file": accounts_file,
+        "broken_store": broken_store,
     }
 
 
@@ -1053,6 +1088,16 @@ def test_overlay_scheduling_stays_disabled_until_staging_run_is_authorised(
     assert "WantedBy=timers.target" in timer_txt
 
 
+def _assert_only_owned_resources_removed(env: dict[str, Any], owned: list[str]) -> None:
+    """Whatever the outcome: others' peers and web devices stay, the run's account is gone."""
+    peers = json.loads(env["peers_file"].read_text(encoding="utf-8"))
+    assert OTHER_PEERS.items() <= peers.items()
+    revoked = Path(str(env["peers_file"]) + ".revoked")
+    assert (revoked.read_text(encoding="utf-8").split() if revoked.exists() else []) == owned
+    assert json.loads(env["devices_file"].read_text(encoding="utf-8")) == OTHER_WEB_DEVICES
+    assert json.loads(env["accounts_file"].read_text(encoding="utf-8")) == {}
+
+
 def test_scheduled_overlay_command_passes_end_to_end_with_full_synthetic_fixtures(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -1101,6 +1146,9 @@ def test_scheduled_overlay_command_passes_end_to_end_with_full_synthetic_fixture
         assert ev["stagingCertTrust"]["privateNodeCaAbsent"] is True
         assert ev["pageLoad"]["httpStatus"] == 200
         assert ev["pageLoad"]["finalHost"] == OVERLAY_HOST
+        assert ev["pageLoad"]["signInMethod"] == "real-form-submit(/login.js)"
+        assert report["source"] == "live-run"
+        _assert_only_owned_resources_removed(env, ["sdk-gphone64-x86-64-0"])
 
 
 @pytest.mark.parametrize(
@@ -1143,11 +1191,31 @@ def test_scheduled_overlay_command_passes_end_to_end_with_full_synthetic_fixture
             "spark-1/android:app=pass,overlay=pass,staging-cert=FAIL,page=pass",
         ),
         (
+            {"new_peers": 2},
+            "spark-1/android:app=pass,overlay=FAIL,staging-cert=pass,page=pass",
+        ),
+        *[
+            pytest.param(
+                overrides,
+                "spark-1/android:app=pass,overlay=pass,staging-cert=FAIL,page=pass",
+                marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads through file modes"),
+            )
+            for overrides in (
+                {"broken_store": "unreadable_system_store"},
+                {"broken_store": "unreadable_user_store"},
+                {"broken_store": "unreadable_user_cert"},
+            )
+        ],
+        (
+            {"logcat_fails": True},
+            "spark-1/android:app=pass,overlay=pass,staging-cert=FAIL,page=pass",
+        ),
+        (
             {"web_mode": "http_502"},
             "spark-1/android:app=pass,overlay=pass,staging-cert=pass,page=FAIL",
         ),
         (
-            {"web_mode": "stay_unpaired"},
+            {"web_mode": "stay_locked"},
             "spark-1/android:app=pass,overlay=pass,staging-cert=pass,page=FAIL",
         ),
     ],
@@ -1172,6 +1240,10 @@ def test_scheduled_overlay_command_requires_each_independent_evidence_pillar(
         assert "PHONE-OVERLAY-QA FAIL:" in out
         assert expected_fragment in out
         assert "iphone=unconfirmed" in out
+        ambiguous = overrides.get("new_peers", 1) > 1 or not overrides.get(
+            "register_node_peer", True
+        )
+        _assert_only_owned_resources_removed(env, [] if ambiguous else ["sdk-gphone64-x86-64-0"])
 
 
 def _valid_offline_overlay_fixture() -> dict[str, Any]:
@@ -1223,6 +1295,9 @@ def _valid_offline_overlay_fixture() -> dict[str, Any]:
                         "relayTlsVerified": True,
                         "relayIssuer": "CN=(STAGING) Pretend Pear X1",
                         "tlsHandshakeErrors": 0,
+                        "systemStoreScanned": True,
+                        "userStoreScanned": True,
+                        "logcatRead": True,
                     },
                     "pageLoad": {
                         "ok": True,
@@ -1230,10 +1305,10 @@ def _valid_offline_overlay_fixture() -> dict[str, Any]:
                         "finalHost": OVERLAY_HOST,
                         "finalScheme": "https:",
                         "httpStatus": 200,
-                        "unpairedLockStatus": 401,
+                        "signedOutLockStatus": 401,
                         "referrerPolicy": "no-referrer",
-                        "pairedUnlocked": True,
-                        "pairMethod": "real-form-submit(/pair.js)",
+                        "signedInUnlocked": True,
+                        "signInMethod": "real-form-submit(/login.js)",
                         "domMarker": "Ragon",
                     },
                 },
@@ -1266,6 +1341,14 @@ def _mutate_offline_fixture(bundle: dict[str, Any], case: str) -> None:
         "cert_matches_private_node_ca": lambda: ev["stagingCertTrust"].__setitem__(
             "stagingRootSha256", bundle["forbiddenNodeCaSha256"]
         ),
+        "cert_system_store_not_scanned": lambda: ev["stagingCertTrust"].pop("systemStoreScanned"),
+        "cert_user_store_not_scanned": lambda: ev["stagingCertTrust"].__setitem__(
+            "userStoreScanned", False
+        ),
+        "cert_logcat_not_read": lambda: ev["stagingCertTrust"].pop("logcatRead"),
+        "page_retired_pairing": lambda: ev["pageLoad"].__setitem__(
+            "signInMethod", "real-form-submit(/pair.js)"
+        ),
         "page_lan_ip_host": lambda: ev["pageLoad"].__setitem__("finalHost", "192.168.50.10"),
         "page_missing_dom_marker": lambda: ev["pageLoad"].__setitem__("domMarker", ""),
         "iphone_falsely_confirmed": lambda: bundle.__setitem__(
@@ -1290,6 +1373,10 @@ def _mutate_offline_fixture(bundle: dict[str, Any], case: str) -> None:
         "cert_non_staging_issuer",
         "cert_matches_private_node_ca",
         "missing_pageLoad",
+        "cert_system_store_not_scanned",
+        "cert_user_store_not_scanned",
+        "cert_logcat_not_read",
+        "page_retired_pairing",
         "page_lan_ip_host",
         "page_missing_dom_marker",
         "iphone_falsely_confirmed",
@@ -1322,7 +1409,16 @@ def test_offline_overlay_fixtures_with_any_missing_evidence_fail(
     )
     good_argv = _extract_scheduled_exec_argv(capsys.readouterr().out)
     assert phone_qa.main(good_argv) == 0
-    assert "PHONE-OVERLAY-QA PASS:" in capsys.readouterr().out
+    assert "PHONE-OVERLAY-FIXTURE PASS:" in capsys.readouterr().out
+    reports = tmp_path / "good-reports"
+    assert not (reports / "overlay-latest.json").exists()
+    assert not (reports / "overlay-latest.md").exists()
+    written = json.loads((reports / "overlay-fixture-latest.json").read_text(encoding="utf-8"))
+    assert written["source"] == "offline-fixture"
+    assert written["scheduled"] is True
+    assert written["platforms"]["android"]["status"] == "fixture-pass"
+    assert written["platforms"]["android"]["confirmed"] is False
+    assert "not a box run" in (reports / "overlay-fixture-latest.md").read_text(encoding="utf-8")
 
     bad_bundle = copy.deepcopy(_valid_offline_overlay_fixture())
     _mutate_offline_fixture(bad_bundle, missing_or_bad_case)
@@ -1346,4 +1442,4 @@ def test_offline_overlay_fixtures_with_any_missing_evidence_fail(
     rc_bad = phone_qa.main(bad_argv)
     out_bad = capsys.readouterr().out
     assert rc_bad == 1, f"case {missing_or_bad_case} unexpectedly passed: {out_bad}"
-    assert "PHONE-OVERLAY-QA FAIL:" in out_bad
+    assert "PHONE-OVERLAY-FIXTURE FAIL:" in out_bad

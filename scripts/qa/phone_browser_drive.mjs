@@ -250,6 +250,36 @@ async function submitDevicesForm(ownerPage, actionPath) {
   return postResp;
 }
 
+// Submit the real /signin form; returns the sign-in page response once "#done" shows.
+async function signInWithAccount(page, baseUrl, req) {
+  const signinResp = await page.goto(`${baseUrl}/signin`, {
+    waitUntil: "domcontentloaded",
+    timeout: 30_000,
+  });
+  if (!signinResp || signinResp.status() !== 200) {
+    throw new Error(`/signin returned status=${signinResp ? signinResp.status() : 0}`);
+  }
+  await page.locator("#signin:not([hidden])").waitFor({ state: "visible", timeout: 20_000 });
+  await page.locator("#username").fill(req.username);
+  await page.locator("#password").fill(req.password);
+  // login.js (ragon-rs/web/static) POSTs the credentials to /api/admin/v1/access/logins, then, in
+  // app-session mode, the tokens to /api/admin/v1/access/session; "#done" shows when both succeed.
+  const [sessionApiResp] = await Promise.all([
+    page.waitForResponse(
+      (resp) =>
+        resp.url().endsWith("/api/admin/v1/access/logins") && resp.request().method() === "POST",
+      { timeout: 30_000 },
+    ),
+    page.locator("#do-signin").click(),
+  ]);
+  if (sessionApiResp.status() !== 200) {
+    const errBody = await sessionApiResp.text().catch(() => "");
+    throw new Error(`/api/admin/v1/access/logins failed with ${sessionApiResp.status()}: ${errBody.slice(0, 160)}`);
+  }
+  await page.locator("#done:not([hidden])").waitFor({ state: "visible", timeout: 20_000 });
+  return signinResp;
+}
+
 async function runFlow(req, nextLine) {
   const engine = req.engine;
   const cdpPort = req.cdpPort || 9222;
@@ -388,31 +418,7 @@ async function runFlow(req, nextLine) {
     }
 
     // 4. Sign in with the test account created for this run on the node.
-    const signinResp = await page.goto(`${req.baseUrl}/signin`, {
-      waitUntil: "domcontentloaded",
-      timeout: 30_000,
-    });
-    if (!signinResp || signinResp.status() !== 200) {
-      throw new Error(`/signin returned status=${signinResp ? signinResp.status() : 0}`);
-    }
-    await page.locator("#signin:not([hidden])").waitFor({ state: "visible", timeout: 20_000 });
-    await page.locator("#username").fill(req.username);
-    await page.locator("#password").fill(req.password);
-    // login.js (ragon-rs/web/static) POSTs the credentials to /api/admin/v1/access/logins, then, in
-    // app-session mode, the tokens to /api/admin/v1/access/session; "#done" shows when both succeed.
-    const [sessionApiResp] = await Promise.all([
-      page.waitForResponse(
-        (resp) =>
-          resp.url().endsWith("/api/admin/v1/access/logins") && resp.request().method() === "POST",
-        { timeout: 30_000 },
-      ),
-      page.locator("#do-signin").click(),
-    ]);
-    if (sessionApiResp.status() !== 200) {
-      const errBody = await sessionApiResp.text().catch(() => "");
-      throw new Error(`/api/admin/v1/access/logins failed with ${sessionApiResp.status()}: ${errBody.slice(0, 160)}`);
-    }
-    await page.locator("#done:not([hidden])").waitFor({ state: "visible", timeout: 20_000 });
+    await signInWithAccount(page, req.baseUrl, req);
 
     // 5. Open Ragon UI, run one Ask turn, and verify the answer arrives.
     await Promise.all([
@@ -618,20 +624,34 @@ function collectAppInstallationEvidence(adb, req) {
   }
 }
 
-function scanAdbCertDir(adb, dirPaths) {
-  const script =
+function scanAdbCertDir(adb, dirPaths, { mustExist = [] } = {}) {
+  // Each directory ends in exactly one SCANNED, ABSENT or UNREADABLE line. A directory is ABSENT
+  // only when its parent can be listed; otherwise "not there" and "not allowed" look the same.
+  const audit =
     `for dir in ${dirPaths.join(" ")}; do ` +
-    '[ -d "$dir" ] || continue; ' +
-    'for f in "$dir"/*; do [ -f "$f" ] || continue; ' +
+    'if [ -d "$dir" ] && ls "$dir" >/dev/null 2>&1; then ' +
+    'for f in "$dir"/*; do [ -e "$f" ] || continue; ' +
     'printf "===CERTFILE:%s===\\n" "$f"; ' +
     'sed -n "/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p" "$f"; ' +
-    "done; done";
+    'done; printf "===SCANNED:%s===\\n" "$dir"; ' +
+    'elif [ ! -d "$dir" ] && ls "${dir%/*}" >/dev/null 2>&1; then printf "===ABSENT:%s===\\n" "$dir"; ' +
+    'else printf "===UNREADABLE:%s===\\n" "$dir"; fi; done';
+  // The user store is closed to the shell user; a rootable emulator image reads it through su.
+  const script = `run=""; su 0 true >/dev/null 2>&1 && run="su 0"; $run sh -c '${audit}'`;
   const out = execFileSync(adb, ["shell", script], {
     encoding: "utf8",
     timeout: 30_000,
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
-  });
+  }).replace(/\r/g, "");
+  const lines = out.split("\n");
+  for (const dir of dirPaths) {
+    const scanned = lines.includes(`===SCANNED:${dir}===`);
+    const absent = lines.includes(`===ABSENT:${dir}===`);
+    if (!(scanned || (absent && !mustExist.includes(dir)))) {
+      throw new Error(`certificate store ${dir} was not scanned`);
+    }
+  }
   const entries = [];
   const chunks = out.split("===CERTFILE:");
   for (const chunk of chunks.slice(1)) {
@@ -647,7 +667,10 @@ function scanAdbCertDir(adb, dirPaths) {
     } catch {
       sha256 = "";
     }
-    if (certPath && sha256) {
+    if (!sha256) {
+      throw new Error(`certificate file ${certPath} could not be read`);
+    }
+    if (certPath) {
       entries.push({ certPath, sha256 });
     }
   }
@@ -715,6 +738,7 @@ async function collectStagingCertTrustEvidence(adb, req, chromeCommandLine) {
   const cmdLine = String(chromeCommandLine || "");
   const chromeIgnoreCertErrors =
     !cmdLine.startsWith("chrome") || cmdLine.includes("--ignore-certificate-errors");
+  const audit = { systemStoreScanned: false, userStoreScanned: false, logcatRead: false };
   try {
     const stagingRootPem = String(req.stagingRootCaPem || "");
     const stagingRootSha256 = x509DerSha256(stagingRootPem);
@@ -724,6 +748,7 @@ async function collectStagingCertTrustEvidence(adb, req, chromeCommandLine) {
       return {
         ok: false,
         chromeIgnoreCertErrors,
+        ...audit,
         systemStoreCertPath: "",
         stagingRootSha256,
         privateNodeCaAbsent: false,
@@ -737,11 +762,14 @@ async function collectStagingCertTrustEvidence(adb, req, chromeCommandLine) {
       };
     }
 
-    const systemCerts = scanAdbCertDir(adb, [
-      "/system/etc/security/cacerts",
-      "/apex/com.android.conscrypt/cacerts",
-    ]);
+    const systemCerts = scanAdbCertDir(
+      adb,
+      ["/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts"],
+      { mustExist: ["/system/etc/security/cacerts"] },
+    );
+    audit.systemStoreScanned = true;
     const userCerts = scanAdbCertDir(adb, ["/data/misc/user/0/cacerts-added"]);
+    audit.userStoreScanned = true;
     const matchedSystem = systemCerts.find((item) => item.sha256 === stagingRootSha256);
     const systemStoreCertPath = matchedSystem ? matchedSystem.certPath : "";
     const forbiddenInSystem = forbiddenNodeSha
@@ -755,19 +783,19 @@ async function collectStagingCertTrustEvidence(adb, req, chromeCommandLine) {
     const mgmt = await verifyTlsEndpoint(req.managementUrl, stagingRootPem, req.tlsConnectHost);
     const relay = await verifyTlsEndpoint(req.relayUrl, stagingRootPem, req.tlsConnectHost);
 
-    let tlsHandshakeErrors = 0;
-    try {
-      const logcat = runAdb(adb, ["shell", "logcat", "-d", "-t", "500"], 15_000);
-      tlsHandshakeErrors = logcat
-        .split("\n")
-        .filter((line) =>
-          /(certificate signed by unknown authority|SSLHandshakeException|Trust anchor for certification path not found)/i.test(
-            line,
-          ),
-        ).length;
-    } catch {
-      tlsHandshakeErrors = 0;
+    // A logcat that cannot be read, or reads empty, says nothing about handshake errors.
+    const logcat = runAdb(adb, ["shell", "logcat", "-d", "-t", "500"], 15_000);
+    if (!logcat) {
+      throw new Error("logcat returned nothing");
     }
+    audit.logcatRead = true;
+    const tlsHandshakeErrors = logcat
+      .split("\n")
+      .filter((line) =>
+        /(certificate signed by unknown authority|SSLHandshakeException|Trust anchor for certification path not found)/i.test(
+          line,
+        ),
+      ).length;
 
     const mgmtStaging = Boolean(mgmt.verified && STAGING_ISSUER_RE.test(mgmt.issuer));
     const relayStaging = Boolean(relay.verified && STAGING_ISSUER_RE.test(relay.issuer));
@@ -782,6 +810,7 @@ async function collectStagingCertTrustEvidence(adb, req, chromeCommandLine) {
     return {
       ok,
       chromeIgnoreCertErrors,
+      ...audit,
       systemStoreCertPath,
       stagingRootSha256,
       privateNodeCaAbsent,
@@ -797,6 +826,7 @@ async function collectStagingCertTrustEvidence(adb, req, chromeCommandLine) {
     return {
       ok: false,
       chromeIgnoreCertErrors,
+      ...audit,
       systemStoreCertPath: "",
       stagingRootSha256: "",
       privateNodeCaAbsent: false,
@@ -980,6 +1010,11 @@ async function collectOverlayPathEvidence(adb, req) {
   }
 }
 
+function redact(err, secret) {
+  const text = String(err && err.message ? err.message : err);
+  return secret ? text.split(secret).join("***") : text;
+}
+
 async function collectOverlayPageLoadEvidence(page, req) {
   const overlayHost = String(req.overlayHost || "").trim().toLowerCase();
   const baseUrl = String(req.overlayWebUrl || "").replace(/\/+$/, "");
@@ -990,10 +1025,10 @@ async function collectOverlayPageLoadEvidence(page, req) {
       finalHost: "",
       finalScheme: "",
       httpStatus: 0,
-      unpairedLockStatus: 0,
+      signedOutLockStatus: 0,
       referrerPolicy: "",
-      pairedUnlocked: false,
-      pairMethod: "",
+      signedInUnlocked: false,
+      signInMethod: "",
       domMarker: "",
       error: "Android Chrome CDP session was not available",
     };
@@ -1009,54 +1044,25 @@ async function collectOverlayPageLoadEvidence(page, req) {
       waitUntil: "domcontentloaded",
       timeout: 30_000,
     });
-    const unpairedLockStatus = lockResp ? lockResp.status() : 0;
+    const signedOutLockStatus = lockResp ? lockResp.status() : 0;
     const unpairedAttr = await page.locator("html").getAttribute("data-unpaired");
-    if (unpairedLockStatus !== 401 || unpairedAttr !== "1") {
+    if (signedOutLockStatus !== 401 || unpairedAttr !== "1") {
       throw new Error(
-        `Expected unpaired 401 on overlay /, got status=${unpairedLockStatus} data-unpaired=${unpairedAttr}`,
+        `Expected signed-out 401 on overlay /, got status=${signedOutLockStatus} data-unpaired=${unpairedAttr}`,
       );
     }
 
-    const pairResp = await page.goto(`${baseUrl}/pair`, {
-      waitUntil: "domcontentloaded",
-      timeout: 30_000,
-    });
-    if (!pairResp || pairResp.status() !== 200) {
-      throw new Error(`Overlay GET /pair returned status=${pairResp ? pairResp.status() : 0}`);
-    }
-    const pairHeaders = await pairResp.allHeaders();
-    if (pairHeaders["referrer-policy"] !== "no-referrer") {
+    const signinResp = await signInWithAccount(page, baseUrl, req);
+    const signinHeaders = await signinResp.allHeaders();
+    if (signinHeaders["referrer-policy"] !== "no-referrer") {
       throw new Error(
-        `Expected Referrer-Policy: no-referrer on overlay /pair, got ${pairHeaders["referrer-policy"] || "(absent)"}`,
+        `Expected Referrer-Policy: no-referrer on overlay /signin, got ${signinHeaders["referrer-policy"] || "(absent)"}`,
       );
     }
-    if (!/^\d{8}$/.test(String(req.pairCode || ""))) {
-      throw new Error("overlay flow requires an 8-digit pairCode");
-    }
-    await page.locator("#code").fill(String(req.pairCode));
-    await page.locator("#name").fill(req.deviceName || "qa-overlay-android");
-
-    const navToRoot = page.waitForURL((url) => url.pathname === "/", { timeout: 20_000 });
-    navToRoot.catch(() => {});
-    const [postPairResp] = await Promise.all([
-      page.waitForResponse(
-        (resp) => new URL(resp.url()).pathname === "/pair" && resp.request().method() === "POST",
-        { timeout: 20_000 },
-      ),
-      page.locator('form[action="/pair"] button[type="submit"]').click(),
+    await Promise.all([
+      page.waitForURL((url) => url.pathname === "/", { timeout: 30_000 }),
+      page.locator('#done a[href="/"]').click(),
     ]);
-    const postHeaders = await postPairResp
-      .request()
-      .allHeaders()
-      .catch(() => postPairResp.request().headers());
-    const postOrigin = postHeaders["origin"] || "";
-    if (postPairResp.status() !== 303 && postPairResp.status() !== 200) {
-      throw new Error(`Overlay POST /pair failed with status=${postPairResp.status()}`);
-    }
-    if (!postOrigin || postOrigin === "null") {
-      throw new Error(`Expected concrete same-origin Origin on overlay POST /pair`);
-    }
-    await navToRoot;
     await page.waitForLoadState("domcontentloaded");
 
     const homeResp = await page.goto(`${baseUrl}/`, {
@@ -1069,19 +1075,19 @@ async function collectOverlayPageLoadEvidence(page, req) {
     const finalParsed = new URL(page.url());
     const finalHost = finalParsed.hostname.toLowerCase();
     const finalScheme = finalParsed.protocol;
-    const afterPairAttr = await page.locator("html").getAttribute("data-unpaired");
-    const pairedUnlocked = afterPairAttr !== "1";
+    const signedInAttr = await page.locator("html").getAttribute("data-unpaired");
+    const signedInUnlocked = signedInAttr !== "1";
     const markerCount = await page.locator("[data-ragon-web], #app, .composer, main").count();
     const title = ((await page.title()) || "").trim();
     const domMarker = markerCount > 0 ? title || "ragon-web" : "";
-    const pairMethod = "real-form-submit(/pair.js)";
+    const signInMethod = "real-form-submit(/login.js)";
     const ok = Boolean(
       httpStatus === 200 &&
         finalScheme === "https:" &&
         finalHost === overlayHost &&
         isOverlayDnsHost(finalHost) &&
         referrerPolicy === "no-referrer" &&
-        pairedUnlocked &&
+        signedInUnlocked &&
         domMarker,
     );
     return {
@@ -1090,12 +1096,12 @@ async function collectOverlayPageLoadEvidence(page, req) {
       finalHost,
       finalScheme,
       httpStatus,
-      unpairedLockStatus,
+      signedOutLockStatus,
       referrerPolicy,
-      pairedUnlocked,
-      pairMethod,
+      signedInUnlocked,
+      signInMethod,
       domMarker,
-      ...(ok ? {} : { error: "overlay node page did not finish paired HTTPS 200 load" }),
+      ...(ok ? {} : { error: "overlay node page did not finish signed-in HTTPS 200 load" }),
     };
   } catch (err) {
     return {
@@ -1104,12 +1110,12 @@ async function collectOverlayPageLoadEvidence(page, req) {
       finalHost: "",
       finalScheme: "",
       httpStatus: 0,
-      unpairedLockStatus: 0,
+      signedOutLockStatus: 0,
       referrerPolicy: "",
-      pairedUnlocked: false,
-      pairMethod: "",
+      signedInUnlocked: false,
+      signInMethod: "",
       domMarker: "",
-      error: String(err && err.message ? err.message : err).slice(0, 240),
+      error: redact(err, req.password).slice(0, 240),
     };
   }
 }
