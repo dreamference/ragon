@@ -1,6 +1,6 @@
 """Row 79: the sign-in request must reload the running server's auth (patch 0042).
 
-The desktop's sign-in saves a session through `ragon_launcher::auth::signin_rpc::sign_in`; the
+The desktop's sign-in saves a session through `ragon_launcher::auth::signin_rpc::sign_in_with_replacement`; the
 server only sees it, and the open thread only stays signed in under the right account, when the
 handler then reloads the auth manager and announces the account. A handler that saved without
 reloading leaves the desktop signed out while the session is valid. The real proof is the packaged
@@ -34,7 +34,7 @@ def _at(body: list[str], needle: str) -> int:
 
 def test_a_successful_sign_in_reloads_the_servers_auth_before_it_answers():
     body = _handler()
-    saved = _at(body, "signin_rpc::sign_in(")
+    saved = _at(body, "signin_rpc::sign_in_with_replacement(")
     guard = _at(body, "if result.is_ok()")
     reload = _at(body, "self.auth_manager.reload()")
     answer = _at(body, "send_result(request_id")
