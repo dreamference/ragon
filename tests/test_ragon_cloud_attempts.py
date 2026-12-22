@@ -178,3 +178,46 @@ def test_cloud_diff_keeps_the_number_of_an_attempt_after_one_without_a_patch(tmp
             assert checkout.changed() == []
 
     run(go())
+
+
+@pytest.mark.parametrize("switched_on", [True, False], ids=["on", "off"])
+def test_cloud_apply_lands_only_the_chosen_attempt(tmp_path, switched_on):
+    checkout = Checkout(tmp_path / "checkout")
+    # With the switch off there is one attempt, so the second is one more invalid choice.
+    found = 2 if switched_on else 1
+    refused = {
+        "0": "attempts must be between 1 and 4",
+        "two": "attempts must be an integer between 1 and 4",
+        str(found + 1): f"Attempt {found + 1} not available; only {found} attempt(s) found",
+    }
+
+    async def go():
+        async with submitted(
+            tmp_path, checkout, checkout.patches, switched_on=switched_on
+        ) as cloud:
+            for attempt, message in refused.items():
+                code, _, err = await cloud("apply", "--attempt", attempt)
+                assert code != 0 and message in err
+                assert checkout.changed() == []
+            code, out, err = await cloud("apply", "--attempt", str(found))
+            assert code == 0, out + err
+            assert checkout.changed() == [FILES[found - 1]]
+            assert (checkout.folder / FILES[found - 1]).read_text(encoding="utf-8") == "changed\n"
+            assert checkout.git("rev-parse", "HEAD") == checkout.head
+
+    run(go())
+
+
+def test_cloud_apply_never_lands_another_attempt_for_one_without_a_patch(tmp_path):
+    checkout = Checkout(tmp_path / "checkout")
+
+    async def go():
+        async with submitted(tmp_path, checkout, ["", checkout.patches[1]]) as cloud:
+            code, _, err = await cloud("apply", "--attempt", "1")
+            assert code != 0 and "Attempt 1 has no diff" in err
+            assert checkout.changed() == []
+            code, out, err = await cloud("apply", "--attempt", "2")
+            assert code == 0, out + err
+            assert checkout.changed() == [FILES[1]]
+
+    run(go())
