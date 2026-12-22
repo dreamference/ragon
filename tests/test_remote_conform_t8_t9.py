@@ -4,7 +4,8 @@ Each scenario runs against an unmodified `codex app-server` on loopback and thro
 same app-server on a Unix socket; the summaries must be equal ("same as on loopback"). T8 floods the
 connection with requests and leaves a large answer unread; T9 runs `fs/*`, `command/exec` and
 `process/spawn` and compares every answer after ids, times and paths are normalized.
-Needs RAGON_CONFORM_CODEX (tests/remote_conform.py).
+Needs RAGON_CONFORM_CODEX (tests/remote_conform.py). The PTY proof also needs the built
+release candidate named by RAGON_CONFORM_RAGON.
 """
 
 import asyncio
@@ -138,3 +139,87 @@ def test_t9_files_and_exec_answer_the_same_through_the_front_door(tmp_path, quie
     assert (
         exec_results[0]["result"]["exitCode"] == 3 and "out" in exec_results[0]["result"]["stdout"]
     )
+
+
+async def spawned_pty_sizes(attach, home, _model):
+    """Measure a live PTY before and after the resize acknowledgement."""
+    rpc = await attach()
+    initialized = await rpc.call(
+        "initialize",
+        {
+            "clientInfo": {"name": "pty-conform", "version": "0"},
+            "capabilities": {"experimentalApi": True},
+        },
+    )
+    assert "result" in initialized, initialized
+    await rpc.send({"method": "initialized"})
+    handle = "resize-fixture"
+    initial = {"rows": 24, "cols": 80}
+    resized = {"rows": 41, "cols": 113}
+    reply = await rpc.call(
+        "process/spawn",
+        {
+            "command": ["sh", "-c", "stty -echo && stty size && read -r line && stty size"],
+            "cwd": str(home),
+            "processHandle": handle,
+            "tty": True,
+            "size": initial,
+            "timeoutMs": 10_000,
+        },
+    )
+    assert reply.get("result") == {}, reply
+    while True:
+        # A delta may arrive before the spawn reply, and a line may span deltas.
+        output = pty_output(rpc, handle)
+        if b"\n" in output:
+            break
+        message = await rpc.read(timeout=5)
+        assert message and message.get("method") != "process/exited", message
+
+    missing = await rpc.call(
+        "process/resizePty", {"processHandle": "never-spawned", "size": resized}
+    )
+    assert missing.get("error", {}).get("code") == -32600, missing
+    assert "no active process" in missing["error"]["message"], missing
+    reply = await rpc.call("process/resizePty", {"processHandle": handle, "size": resized})
+    assert reply.get("result") == {}, reply
+    reply = await rpc.call(
+        "process/writeStdin",
+        {"processHandle": handle, "deltaBase64": base64.b64encode(b"measure\n").decode()},
+    )
+    assert reply.get("result") == {}, reply
+    # A fast child can exit before the write acknowledgement.
+    exited = next(
+        (
+            frame
+            for direction, frame in rpc.log
+            if direction == "in" and frame.get("method") == "process/exited"
+        ),
+        None,
+    )
+    if exited is None:
+        exited = await rpc.until("process/exited", timeout=5)
+    assert exited["params"]["processHandle"] == handle, exited
+    assert exited["params"]["exitCode"] == 0, exited
+    return pty_output(rpc, handle).splitlines(), missing["error"]
+
+
+def pty_output(rpc, handle):
+    """Join the PTY's stdout deltas without assuming WebSocket chunk boundaries."""
+    return b"".join(
+        base64.b64decode(frame["params"]["deltaBase64"])
+        for direction, frame in rpc.log
+        if direction == "in"
+        and frame.get("method") == "process/outputDelta"
+        and frame["params"]["processHandle"] == handle
+        and frame["params"]["stream"] == "stdout"
+    )
+
+
+def test_spawned_pty_resize_matches_the_pinned_server(tmp_path, quiet, signed_in):  # noqa: F811
+    reference = binary("codex")
+    candidate = binary("ragon")
+    want = asyncio.run(direct(reference, tmp_path, spawned_pty_sizes))
+    got = asyncio.run(gated(candidate, tmp_path, spawned_pty_sizes))
+    assert want[0] == [b"24 80", b"41 113"], want
+    assert got == want, (want, got)
