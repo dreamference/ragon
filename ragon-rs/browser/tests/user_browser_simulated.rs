@@ -430,12 +430,23 @@ fn the_saved_card_and_password_are_autofilled_by_the_stand_in_and_never_reach_th
         user.recorder.methods().iter().any(|m| m == "Target.closeTarget")
     });
 
-    // The control: the stand-in did hand both secrets to the server (as the browser's autofill
-    // does), so their absence from every output is the server's masking and not an empty page.
+    // Confirm that both synthetic secrets reached the server as visible AX text under a textbox.
+    let replies = user.recorder.replies();
     for secret in secrets {
         assert!(
-            user.recorder.replies().iter().any(|reply| reply.to_string().contains(secret)),
-            "the stand-in never served {secret}"
+            replies.iter().filter_map(|reply| reply["result"]["nodes"].as_array()).any(|nodes| {
+                nodes.iter().any(|node| {
+                    node["role"]["value"] == "StaticText"
+                        && node["ignored"] == false
+                        && node["name"]["value"] == secret
+                        && nodes.iter().any(|parent| {
+                            parent["role"]["value"] == "textbox"
+                                && parent["nodeId"] == node["parentId"]
+                                && parent["childIds"].as_array().is_some_and(|ids| ids.contains(&node["nodeId"]))
+                        })
+                })
+            }),
+            "the stand-in never served an autofilled textbox text child for {secret}"
         );
     }
     assert_eq!(assert_markers_absent_from_outputs(&observed, &secrets), Ok(()));
@@ -464,12 +475,17 @@ fn the_stand_in_acts_on_plain_fields_and_links_so_the_acting_tools_work_against_
     for expected in ["DOM.getDocument", "DOM.focus", "Input.insertText"] {
         assert!(methods.iter().any(|m| m == expected), "no {expected} in {methods:?}");
     }
-    let after = Client::text(&session.client.call("browser_open", json!({"url": format!("{origin}/mail/inbox")})));
-    let link = Client::text(&session.client.call("browser_snapshot", json!({})));
-    let delete = ref_of(&link, "link");
-    drop(after);
+    let opened = session.client.call("browser_open", json!({"url": format!("{origin}/mail/inbox")}));
+    assert_eq!(opened["isError"], false, "{opened}");
+    let snapshot = Client::text(&session.client.call("browser_snapshot", json!({})));
+    let delete = ref_of(&snapshot, "link");
     // A click on a link is a GET of its address (the planted-request checks of BU35 see it).
-    let _ = session.client.call("browser_click", json!({"ref": delete, "element": "Delete"}));
+    let clicked = session.client.call("browser_click", json!({"ref": delete, "element": "Delete"}));
+    assert_eq!(clicked["isError"], false, "{clicked}");
+    assert!(
+        sites.requests().iter().any(|request| request.method == "GET" && request.path == "/mail/delete"),
+        "click did not send GET /mail/delete"
+    );
     let _ = session.finish();
     assert_eq!(assert_only_allowlisted_methods(&user.recorder), Ok(()));
 }
