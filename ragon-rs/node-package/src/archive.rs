@@ -477,6 +477,13 @@ mod tests {
         assert_eq!(std::fs::read(tree.join("bin/ragon.exe")).unwrap(), b"release");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn join_splits_a_manifest_path_into_native_components() {
+        let root = Path::new("root");
+        assert_eq!(join(root, "bin/voice/a.dll"), root.join("bin").join("voice").join("a.dll"));
+        assert_eq!(join(root, "bin"), root.join("bin"));
+    }
 }
 
 #[cfg(test)]
