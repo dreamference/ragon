@@ -13,10 +13,12 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from dreamference.accounts import accounts_service
+from dreamference.accounts.accounts_feedback_store import FEEDBACK_DAYS
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node.node_settings import ACCOUNTS_ENABLED_VARIABLE, NodeSettings
@@ -238,6 +240,66 @@ def test_the_service_forwards_when_pinned_even_from_an_old_unit(monkeypatch):
     monkeypatch.setattr(AccountsService, "server", classmethod(lambda cls, oauth, port: Server()))
     assert AccountsService.main([]) == 0
     assert built == ["secondary"]
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["default-off", "on"])
+def test_feedback_retention_runs_without_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    switch = "RAGON_FEEDBACK_RETENTION"
+    monkeypatch.delenv(switch, raising=False)
+    if enabled:
+        monkeypatch.setenv(switch, "1")
+
+    path = tmp_path / "accounts.db"
+    oauth = AccountsService.build(AccountsStore(path, primary_name="test-node"))
+    feedback = oauth.remote_policy.feedback
+    now = 1_000_000_000
+    monkeypatch.setattr(feedback, "clock", lambda: now)
+    expired = feedback.submit("u1", "fixture", "expires at startup")
+    now += 60
+    later = feedback.submit("u1", "fixture", "expires on the next sweep")
+    now += 60
+    recent = feedback.submit("u1", "fixture", "still retained")
+    now += FEEDBACK_DAYS * 86400 - 120
+
+    def disk_ids() -> list[str]:
+        return [row["id"] for row in json.loads(feedback.path.read_text())]
+
+    stop = threading.Event()
+    snapshots: list[list[str]] = []
+
+    def next_sweep(seconds: float) -> None:
+        nonlocal now
+        snapshots.append(disk_ids())
+        now += seconds
+        if len(snapshots) == 2:
+            stop.set()
+
+    monkeypatch.setattr(stop, "wait", next_sweep)
+    monkeypatch.setattr(accounts_service, "Event", lambda: stop)
+    monkeypatch.setattr(
+        accounts_service,
+        "Thread",
+        lambda target, args, **kwargs: SimpleNamespace(start=lambda: target(*args)),
+    )
+    monkeypatch.setattr(
+        accounts_service.AccountsEnterpriseRecheckRunner, "start", lambda self: None
+    )
+    monkeypatch.setattr(oauth.control_watch, "start_sweeper", lambda log: None)
+    monkeypatch.setattr(AccountsService, "build", classmethod(lambda cls, store: oauth))
+    server = SimpleNamespace(
+        server_address=("127.0.0.1", 0), serve_forever=lambda: None, server_close=lambda: None
+    )
+    monkeypatch.setattr(AccountsService, "server", classmethod(lambda cls, oauth, port: server))
+
+    assert AccountsService.main(["--store", str(path)]) == 0
+    if enabled:
+        assert snapshots == [[later, recent], [recent]]
+        assert disk_ids() == [recent]
+    else:
+        assert snapshots == []
+        assert disk_ids() == [expired, later, recent]
 
 
 def test_a_pinned_node_with_a_stray_store_is_not_its_own_primary(monkeypatch):
