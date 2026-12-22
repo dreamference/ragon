@@ -186,6 +186,22 @@ def test_the_mac_qa_first_window_still_fails_a_broken_app_while_the_node_is_clos
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the check is bash")
+def test_the_mac_qa_first_window_fails_without_a_launch_when_the_stand_in_never_starts(
+    tmp_path, monkeypatch
+):
+    stand_in = tmp_path / "never_starts.py"
+    stand_in.write_text("raise SystemExit(1)\n")
+    program(tmp_path / "stubs" / "sleep", "exit 0\n")
+    module = desktop_qa()
+    monkeypatch.setattr(module, "STAND_IN", stand_in)
+    monkeypatch.setitem(globals(), "desktop_qa", lambda: module)
+    (tmp_path / "asked").write_text("not launched")
+    verdict, asked, _ = run_first_window(tmp_path, 403, "exit 0\n")
+    assert verdict.startswith("fail|the stand-in model server did not start"), verdict
+    assert asked == "not launched"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the check is bash")
 def test_the_mac_qa_first_window_uses_the_node_that_answers(tmp_path):
     verdict, asked, node_port = run_first_window(tmp_path, 200, ASKS_THE_SERVER)
     assert verdict.startswith("pass|"), verdict
