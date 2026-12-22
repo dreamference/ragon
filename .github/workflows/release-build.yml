@@ -824,16 +824,31 @@ jobs:
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
           python scripts/release_check_suites.py --only keycloak keycloak-browser
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
-      # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
-      # binary test is a failure here.
+      # remote-sessions conformance (T1-T12) and remote control (T15, attach-check, bare --remote,
+      # relay-forward, --watch and the two-host box-proof legs on loopback; audit row 137). Any skip
+      # in these suites is a failure here.
       - name: Test remote control against the built ragon
         env:
+          RAGON_REQUIRE_CONFORM: "1"
           RAGON_REQUIRE_RELAY_FORWARD: "1"
+          RAGON_CONFORM_HERMETIC_PRIMARY: "1"
         run: |
+          sudo apt-get install -y --no-install-recommends openssl strace
           pip install -e ".[dev]" pytest
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
-          python -m pytest tests/test_remote_control_t15.py -q -rs
+          test -x "$RAGON_CONFORM_RAGON"
+          junit="$(mktemp)"
+          python -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py -q -rs -p no:cacheprovider --junitxml="$junit"
+          python - "$junit" <<'PY'
+          from pathlib import Path
+          import sys
+          from scripts.release_check_suites import junit_counts
+
+          tests, skipped, bad = junit_counts(Path(sys.argv[1]))
+          if tests == 0 or skipped or bad:
+              raise SystemExit(f"remote conform/control check failed: tests={tests} skipped={skipped} failed={bad}")
+          PY
           # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
           # against the same ragon: under the release gate a missing binary fails instead of skipping.
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
