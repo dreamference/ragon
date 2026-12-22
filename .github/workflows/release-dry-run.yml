@@ -103,6 +103,39 @@ jobs:
       windows_x64_runner: ${{ inputs.windows_x64_runner || 'box' }}
       macos_runner: ${{ inputs.macos_runner || 'mac' }}
 
+  # The Remote / nodes surface against the real binary just built: `ragon --remote` on a pseudo-terminal
+  # against the real `ragon app-server`, and `ragon node pair` against a real sshd (tests/test_e2e_*.py;
+  # the audit's "Remote / nodes" row). RAGON_E2E_REQUIRE=1 makes a missing tool a failure, not a skip.
+  e2e-remote:
+    needs: build
+    if: ${{ needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RAGON_E2E_REQUIRE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-binaries
+          path: dist
+      - name: Real binary, sshd and bubblewrap
+        run: |
+          gunzip -c "dist/ragon-$(uname -m)-unknown-linux-gnu.gz" > "$RUNNER_TEMP/ragon"
+          chmod 755 "$RUNNER_TEMP/ragon"
+          sudo apt-get install -y --no-install-recommends openssh-server bubblewrap
+          # Ubuntu 24.04 refuses unprivileged user namespaces to bwrap by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          echo "RAGON_E2E_RAGON=$RUNNER_TEMP/ragon" >> "$GITHUB_ENV"
+      - run: python -m pip install pytest
+      - name: Remote session
+        run: python -m pytest tests/test_e2e_remote_session.py -q
+      - name: ragon node pair (red until a Linux node answers `ragon node id`; see tests/test_e2e_node_pair.py)
+        continue-on-error: true
+        run: python -m pytest tests/test_e2e_node_pair.py -q
+
   # The env-gated conformance suites on the release node; a skip or an unarmed node fails the dry run.
   suites:
     needs: [gate, build]
