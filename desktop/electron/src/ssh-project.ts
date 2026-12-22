@@ -1,7 +1,9 @@
+import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "smol-toml";
 import { ChildProcess } from "../../shared/server";
+import { socketStdio } from "./ssh-socket";
 
 export function sshProjectsEnabled(home: string | null): boolean {
   if (!home) return false;
@@ -29,12 +31,13 @@ export function sshProjectTarget(host: unknown, cwd: unknown): { host: string; c
 
 const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
 const cwdMarker = "RAGON_PROJECT_CWD=";
+const start = "ragon app-server daemon start </dev/null >/dev/null";
 const bootstrap = [
   'cd -P "$1" || exit',
   'project_cwd=$PWD; cd "$HOME" || exit',
   'export PATH="$HOME/.local/bin:$PATH"',
   // Start also bootstraps a missing managed daemon. It reuses a running one, preserving active turns.
-  "ragon app-server daemon start </dev/null >/dev/null || exit",
+  `${start} || exit`,
   `printf '${cwdMarker}%s\\n' "$project_cwd"`,
   "exec ragon app-server proxy",
 ].join("\n");
@@ -48,6 +51,9 @@ function sshArgs(host: string, cwd: string): string[] {
     "--", host, `sh -lc ${quote(bootstrap)} ragon-ssh-project ${quote(cwd)}`,
   ];
 }
+
+const spawnSocket = ((file: string, args: string[], options: SpawnOptionsWithoutStdio) =>
+  socketStdio(spawn(file, args, options), cwdMarker)) as typeof spawn;
 
 const approvalMethods = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]);
 
@@ -105,7 +111,7 @@ export class SshProject {
           this.close(detail);
           if (!opening) this.disconnected(detail);
         },
-      });
+      }, { spawn: spawnSocket });
       this.child = child;
       child.start();
     });
