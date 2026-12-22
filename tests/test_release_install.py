@@ -3704,6 +3704,7 @@ def test_an_unlisted_plugin_mirror_on_a_signed_release_stops_the_install(tmp_pat
 #   RAGON_E2E_NODE_IMAGE=<image with the node venv at /opt/node-venv, e.g. a Dockerfile
 #       `FROM python:3.12-slim` + `RUN python -m venv /opt/node-venv && /opt/node-venv/bin/pip install
 #       <prior release dreamference wheel>`; its admin must accept `night migrate --from-update`>
+#   RAGON_E2E_NODE_VERSION=<the prior release that wheel is, e.g. 0.9.10>
 #   RAGON_E2E_UPDATE_BIN_NO_MIGRATION=<same build with run_night_migration skipped> (negative control)
 # The test key is the public half swapped into ragon-rs/release-signing.pub for the Codex export build.
 
@@ -3711,11 +3712,16 @@ E2E_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN")
 E2E_KEY = os.environ.get("RAGON_E2E_UPDATE_KEY")
 E2E_SKIPPED_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
 E2E_IMAGE = os.environ.get("RAGON_E2E_NODE_IMAGE")
+E2E_NODE_VERSION = os.environ.get("RAGON_E2E_NODE_VERSION")
 E2E_WINDOW = "01:30-06:45"
 
 needs_container = pytest.mark.skipif(
-    not (E2E_BIN and E2E_KEY and E2E_IMAGE and shutil.which("docker") and shutil.which("openssl")),
-    reason="set RAGON_E2E_UPDATE_BIN, RAGON_E2E_UPDATE_KEY and RAGON_E2E_NODE_IMAGE (and have docker and openssl)",
+    not (
+        all((E2E_BIN, E2E_KEY, E2E_IMAGE, E2E_NODE_VERSION))
+        and shutil.which("docker")
+        and shutil.which("openssl")
+    ),
+    reason="set RAGON_E2E_UPDATE_BIN, _UPDATE_KEY, _NODE_IMAGE and _NODE_VERSION (with docker and openssl)",
 )
 
 E2E_SERVER = r"""
@@ -3844,8 +3850,18 @@ def assert_launcher_updated(out):
     assert "ragon: ragon from the release" in out, out
 
 
+def assert_node_kept_and_serving(out):
+    """The prior release's wheel stayed as it was and the canary is served, in both builds."""
+    before = _scenario_json(out, "state before: ")
+    after = _scenario_json(out, "state after: ")
+    assert before["package"] == E2E_NODE_VERSION, before
+    assert after["package"] == before["package"], (before, after)  # the wheel is not updated
+    canary = _scenario_json(out, "canary after: ")
+    assert canary["passed"] is True and "get_weather" in canary["line"], canary
+
+
 def assert_night_migration_ran(out):
-    """The real admin migrated the seeded Night Shift state, the wheel stayed, the canary is served.
+    """The real admin migrated the seeded Night Shift state.
 
     The shared positive assertion of both tests: the update test must pass it, and the control
     (a build that skips `run_night_migration`) must fail it.
@@ -3853,16 +3869,10 @@ def assert_night_migration_ran(out):
     before = _scenario_json(out, "state before: ")
     after = _scenario_json(out, "state after: ")
     assert before["timer"] is True and before["templates"] == 1 and before["window"] is None, before
-    assert after["package"] == before["package"] != "9.9.9", (
-        before,
-        after,
-    )  # the wheel is not updated
     assert any("Night Shift migrated" in line for line in _scenario_lines(out, "update> ")), out
     assert after["timer"] is False, after
     assert after["window"] == ["ACTIVE", E2E_WINDOW], after
     assert after["templates"] == 0 and after["saved"] == 1, after
-    canary = _scenario_json(out, "canary after: ")
-    assert canary["passed"] is True and "get_weather" in canary["line"], canary
 
 
 def run_update_in_container(tmp_path, binary):
@@ -3892,7 +3902,7 @@ def run_update_in_container(tmp_path, binary):
     )  # fmt: skip
     result = subprocess.run(
         [
-            "docker", "run", "--rm",
+            "docker", "run", "--rm", "--pull=never",
             "--network", "none",
             "--platform", "linux/amd64" if target.startswith("x86_64") else "linux/arm64",
             "--add-host", "api.github.com:127.0.0.1",
@@ -3912,6 +3922,7 @@ def run_update_in_container(tmp_path, binary):
 def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration(tmp_path):
     out = run_update_in_container(tmp_path, E2E_BIN)
     assert_launcher_updated(out)
+    assert_node_kept_and_serving(out)
     assert_night_migration_ran(out)
 
 
@@ -3921,6 +3932,7 @@ def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_m
 def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(tmp_path):
     out = run_update_in_container(tmp_path, E2E_SKIPPED_BIN)
     assert_launcher_updated(out)  # the signed update itself succeeds in both builds
+    assert_node_kept_and_serving(out)
     with pytest.raises(AssertionError):
         assert_night_migration_ran(out)
     after = _scenario_json(out, "state after: ")
@@ -3944,17 +3956,17 @@ def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatc
         )
         return types.SimpleNamespace(node=node)
 
-    good = ["docker", "run", "--rm", "--network", "none", "--platform", "linux/amd64",
+    good = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--platform", "linux/amd64",
             "--add-host", "api.github.com:127.0.0.1", "-v", "/t/fixture:/fixture:ro",
             "-v", "/b/ragon:/ragon-under-test:ro", "img:1", "sh", "/fixture/scenario.sh"]  # fmt: skip
     assert allowed(request(), good)
-    assert allowed(request(), [*good[:12], "/b/ragon-nomig:/ragon-under-test:ro", *good[13:]])
+    assert allowed(request(), [*good[:13], "/b/ragon-nomig:/ragon-under-test:ro", *good[14:]])
     bad = [
         [*good[:2], "--privileged", *good[2:]],
-        [*good[:4], "host", *good[5:]],
+        [*good[:5], "host", *good[6:]],
         [*good, "-v", "/:/host:ro"],
-        [*good[:13], "img:2", *good[14:]],
-        [*good[:12], "/other/ragon:/ragon-under-test:ro", *good[13:]],
+        [*good[:14], "img:2", *good[15:]],
+        [*good[:13], "/other/ragon:/ragon-under-test:ro", *good[14:]],
         ["podman", *good[1:]],
     ]
     for argv in bad:

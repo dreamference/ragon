@@ -577,18 +577,18 @@ def _throwaway_update_container(request, argv) -> bool:
         os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION"),
     } - {None, ""}
     image = os.environ.get("RAGON_E2E_NODE_IMAGE")
-    if len(words) != 16 or not image or Path(words[0]).name != "docker":
+    if len(words) != 17 or not image or Path(words[0]).name != "docker":
         return False
-    fixture, binary = words[10], words[12]
+    fixture, binary = words[11], words[13]
     return (
-        words[1:6] == ["run", "--rm", "--network", "none", "--platform"]
-        and words[6] in ("linux/amd64", "linux/arm64")
-        and words[7:10] == ["--add-host", "api.github.com:127.0.0.1", "-v"]
+        words[1:7] == ["run", "--rm", "--pull=never", "--network", "none", "--platform"]
+        and words[7] in ("linux/amd64", "linux/arm64")
+        and words[8:11] == ["--add-host", "api.github.com:127.0.0.1", "-v"]
         and fixture.endswith("/fixture:/fixture:ro")
-        and words[11] == "-v"
+        and words[12] == "-v"
         and binary.endswith(":/ragon-under-test:ro")
         and binary[: -len(":/ragon-under-test:ro")] in binaries
-        and words[13:] == [image, "sh", "/fixture/scenario.sh"]
+        and words[14:] == [image, "sh", "/fixture/scenario.sh"]
     )
 
 
