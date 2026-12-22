@@ -17,6 +17,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 ENROLL = "/backend-api/wham/remote/control/server/enroll"
 PEOPLE = {
     "tok-owner": {"sub": "u-owner", "name": "owner", "role": "user"},
+    "tok-device": {"sub": "u-owner", "name": "owner", "role": "user"},
     "tok-admin": {"sub": "u-admin", "name": "admin", "role": "admin"},
     "tok-other": {"sub": "u-other", "name": "other", "role": "user"},
 }
@@ -102,7 +103,7 @@ class Host:
                 )
 
 
-async def world():
+async def world(*, desktop=False):
     accounts = Accounts()
     control = control_module.ModelGateControl(
         ("127.0.0.1", 9), accounts.fetch, ModelGateService.respond, lambda _line: None
@@ -113,8 +114,9 @@ async def world():
         (b"x-codex-installation-id", b"inst-1"),
     ]
     body = {"name": "laptop", "os": "linux", "arch": "a", "app_server_version": "v"}
+    enroll_path = control_module.DESKTOP_SERVER_PATH + "/enroll" if desktop else ENROLL
     status, enrolled = await control.hosts.handle(
-        "POST", ENROLL, headers, json.dumps({**body, "installation_id": "inst-1"}).encode()
+        "POST", enroll_path, headers, json.dumps({**body, "installation_id": "inst-1"}).encode()
     )
     assert status == 200, enrolled
     host = Host(control)
@@ -144,12 +146,15 @@ async def world():
 
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
+    host.enrolled = enrolled
     return control, accounts, host, record, server, port
 
 
-async def attach(port, bearer, watch=None):
+async def attach(port, bearer, watch=None, *, paired_client=None):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     extra = f"Ragon-Watch: {watch}\r\n" if watch else ""
+    if paired_client is not None:
+        extra += f"Ragon-Paired-Client: {paired_client}\r\n"
     writer.write(
         (
             "GET / HTTP/1.1\r\nHost: gate\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -164,11 +169,13 @@ async def attach(port, bearer, watch=None):
     return status, head, router.WsLink(reader, writer, server_side=False)
 
 
-async def http(port, method, path, bearer=None):
+async def http(port, method, path, bearer=None, *, body=None):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     auth = f"Authorization: Bearer {bearer}\r\n" if bearer else ""
+    payload = json.dumps(body).encode() if body is not None else b""
     writer.write(
-        f"{method} {path} HTTP/1.1\r\nHost: gate\r\n{auth}Content-Length: 0\r\n\r\n".encode()
+        f"{method} {path} HTTP/1.1\r\nHost: gate\r\n{auth}Content-Length: {len(payload)}\r\n\r\n".encode()
+        + payload
     )
     raw = await asyncio.wait_for(reader.read(), 2)
     writer.close()
@@ -180,9 +187,9 @@ async def recv(link):
     return await asyncio.wait_for(link.recv(), 2)
 
 
-def run(body):
+def run(body, *, desktop=False):
     async def main():
-        made = await world()
+        made = await world(desktop=desktop)
         try:
             await body(*made)
         finally:
@@ -442,3 +449,80 @@ def test_the_watch_routes_over_the_real_accounts_service(tmp_path):
         lines[1]["inputs"]["threads"] == ["th-1"]
         and lines[1]["inputs"]["owner"] == owner["user_id"]
     )
+
+
+def test_desktop_requires_its_paired_device_credential_and_revokes_the_live_stream():
+    async def body(control, accounts, host, record, server, port):
+        pair_route = control_module.DESKTOP_SERVER_PATH + "/pair"
+        claim_route = control_module.relay.CLAIM_PATH
+        environment_url = (
+            control_module.relay.DESKTOP_PREFIX + f"environments/{record.environment_id}/clients"
+        )
+        assert (await attach(port, "tok-device"))[0] == 418  # no default desktop attach
+        assert (await attach(port, "tok-device", watch=record.server_id))[0] == 403
+        assert (
+            await http(
+                port,
+                "POST",
+                ENROLL.replace("/enroll", "/pair"),
+                host.enrolled["remote_control_token"],
+                body={"manual_code": True},
+            )
+        )[0] == 404
+
+        status, pair = await http(
+            port,
+            "POST",
+            pair_route,
+            host.enrolled["remote_control_token"],
+            body={"manual_code": True},
+        )
+        assert status == 200
+        code = {"manual_pairing_code": pair["manual_pairing_code"], "display_name": "Test device"}
+        assert (await http(port, "POST", claim_route, "tok-other", body=code))[0] == 404
+        status, device = await http(port, "POST", claim_route, "tok-device", body=code)
+        assert status == 200
+        status, paired = await http(
+            port, "POST", pair_route + "/status", host.enrolled["remote_control_token"], body=code
+        )
+        assert (status, paired) == (200, {"claimed": True})
+        status, devices = await http(port, "GET", environment_url, "tok-owner")
+        assert status == 200
+        assert [(d["client_id"], d["display_name"]) for d in devices["items"]] == [
+            (device["client_id"], "Test device"),
+        ]
+        assert device["client_token"] not in json.dumps(devices)
+        assert (await attach(port, "tok-device", paired_client=device["client_id"]))[0] == 403
+        assert (await attach(port, "tok-other", paired_client=device["client_token"]))[0] == 403
+
+        status, _, client = await attach(port, "tok-device", paired_client=device["client_token"])
+        assert status == 101
+        await client.send({"id": 1, "method": "thread/list", "params": {}})
+        assert await recv(client) == {"id": 1, "result": {"m": "thread/list"}}
+        await client.send({"id": 2, "method": "remoteControl/pairing/start", "params": {}})
+        assert (await recv(client))["error"]["code"] == -32600
+        assert all(m.get("method") != "remoteControl/pairing/start" for m in host.seen)
+
+        assert (
+            await http(port, "DELETE", environment_url + "/" + device["client_id"], "tok-owner")
+        )[0] == 200
+        assert await recv(client) is None
+        assert (await attach(port, "tok-device", paired_client=device["client_token"]))[0] == 403
+        assert (await http(port, "GET", environment_url, "tok-owner"))[1]["items"] == []
+
+    run(body, desktop=True)
+
+
+def test_disabling_the_desktop_disconnects_a_paired_device_and_a_stopped_host_refuses_it():
+    async def body(control, accounts, host, record, server, port):
+        pair = control.hosts.pair(record, {"manual_code": True})
+        signed_in_device = await control.identify("tok-device")
+        device = control.hosts.claim(signed_in_device, pair)
+        status, _, client = await attach(port, "tok-device", paired_client=device["client_token"])
+        assert status == 101
+        await host.close()
+        await host.tasks[0]
+        assert await recv(client) is None
+        assert (await attach(port, "tok-device", paired_client=device["client_token"]))[0] == 403
+
+    run(body, desktop=True)

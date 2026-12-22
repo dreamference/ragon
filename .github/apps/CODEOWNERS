@@ -946,3 +946,5 @@
 /tests/test_night_shift_admin_exec_0911.py       @dreamference/quality
 /desktop/electron/src/remote-awake.ts @dreamference/desktop
 /desktop/electron/e2e/remote-awake-native.cjs @dreamference/desktop
+/desktop/electron/src/remote-sessions.ts          @dreamference/desktop
+/desktop/ui/src/RemoteSessions.tsx                @dreamference/desktop
