@@ -126,4 +126,8 @@ describe("the look", () => {
     expect(rules).toMatch(/\.settings-view \.settings-sidebar \{[^}]*flex-direction: column;/);
     expect(rules).toMatch(/\.work:has\(> \.page\) > \.thread-pane \{ display: none; \}/);
   });
+  it("sizes the answers' files dialog only: the header's Files button shares its class", () => {
+    expect(rules).toMatch(/\.dialog\.ask-files \{[^}]*width: min\(640px/);
+    expect(rules).not.toMatch(/(^|[}\n,])\s*\.ask-files\s*[{,]/);
+  });
 });
