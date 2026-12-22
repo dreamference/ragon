@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -52,7 +53,12 @@ CHAT_REPOS_TABLE: Final[str] = "chat_repos"
 FULL_ACCESS_KEY: Final[str] = "full_access"
 
 
-ACCOUNTS_MARKER = "accounts"
+ACCOUNTS_MARKER: Final[str] = "accounts"
+BRIDGE_TELEGRAM_DIR: Final[str] = "bridge-telegram"
+WINDOWS_PREFIX: Final[str] = "win"
+DEFAULT_PROGRAM_DATA: Final[str] = r"C:\ProgramData"
+RAGON_NODE_SUBDIR: Final[str] = "Ragon"
+NODE_ID_FILE: Final[str] = "node-id"
 
 
 class AdminChatActions:
@@ -97,22 +103,35 @@ class AdminChatActions:
             return Path(raw.strip())
         return Path.home() / ".ragon"
 
-    @classmethod
-    def chat_dir(cls) -> Path:
-        """Resolves `<codex_home>/chat` (or supervised `$RAGON_NODE_DIR/bridge-telegram`)."""
+    @staticmethod
+    def _supervised_node_dir() -> Path | None:
         node_dir = os.environ.get("RAGON_NODE_DIR")
         if node_dir and node_dir.strip():
-            bridge_dir = Path(node_dir.strip()) / "bridge-telegram"
-            if bridge_dir.is_dir():
-                return bridge_dir
+            return Path(node_dir.strip())
+        if (
+            sys.platform.startswith(WINDOWS_PREFIX)
+            and not (os.environ.get("CODEX_HOME") or "").strip()
+        ):
+            program_data = os.environ.get("PROGRAMDATA") or DEFAULT_PROGRAM_DATA
+            candidate = Path(program_data) / RAGON_NODE_SUBDIR
+            if (candidate / NODE_ID_FILE).exists():
+                return candidate
+        return None
+
+    @classmethod
+    def chat_dir(cls) -> Path:
+        """Resolves `<codex_home>/chat` (or supervised `<node_dir>/bridge-telegram`)."""
+        node_dir = cls._supervised_node_dir()
+        if node_dir is not None:
+            return node_dir / BRIDGE_TELEGRAM_DIR
         return cls._codex_home() / "chat"
 
     @classmethod
     def _secret_roots(cls) -> list[Path]:
         roots: list[Path] = []
-        node_dir = os.environ.get("RAGON_NODE_DIR")
-        if node_dir and node_dir.strip():
-            roots.append(Path(node_dir.strip()))
+        node_dir = cls._supervised_node_dir()
+        if node_dir is not None:
+            roots.append(node_dir)
         roots.append(Path.home())
         return roots
 
@@ -209,7 +228,11 @@ class AdminChatActions:
                     secret_token = cls._clean_telegram_token(candidate.read_text(encoding="utf-8"))
                 if secret_token is not None:
                     break
-        inline_token = cls._clean_telegram_token(data.get("token"))
+        inline_token = (
+            None
+            if cls._supervised_node_dir() is not None
+            else cls._clean_telegram_token(data.get("token"))
+        )
         token = secret_token or inline_token
         if token is None:
             return None
@@ -508,8 +531,8 @@ class AdminChatActions:
             if isinstance(existing, list)
             else []
         )
-        node_dir = os.environ.get("RAGON_NODE_DIR")
-        secret_base = Path(node_dir.strip()) if node_dir and node_dir.strip() else cdir
+        node_dir = cls._supervised_node_dir()
+        secret_base = node_dir if node_dir is not None else cdir
         cls._write_private(secret_base / "secrets" / TELEGRAM_SECRET_NAME, f"{token}\n")
         metadata = {"consented": int(time.time()), "users": users}
         cls._write_private(cdir / "telegram.json", json.dumps(metadata, indent=2) + "\n")
