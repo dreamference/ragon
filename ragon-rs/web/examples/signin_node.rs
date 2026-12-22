@@ -28,7 +28,9 @@ async fn main() {
     } else {
         Ipv4Addr::LOCALHOST
     };
-    let listener = tokio::net::TcpListener::bind((host, port)).await.expect("bind");
+    let listener = tokio::net::TcpListener::bind((host, port))
+        .await
+        .expect("bind");
     let addr = listener.local_addr().unwrap();
     let config = Config {
         accounts_addr: accounts,
