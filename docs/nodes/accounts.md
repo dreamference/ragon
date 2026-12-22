@@ -9,11 +9,15 @@ a secondary's web address sends your browser on to the primary's page.
 
 ## First sign-in
 
-On a node that has no account yet, `ragon` opens the "Create an account" form directly; see
-[The first account on a node](#the-first-account-on-a-node). On a node that already runs and has just
-gained accounts through an upgrade, a one-line note comes first: it says that Ragon uses accounts, that
-your repositories and settings are unchanged and that phones need to pair again. Enter continues to the
-sign-in screen, which has four choices:
+- **Setting up the node's first account:** Run `ragon` in a terminal on that node. It opens the
+  "Create an account" form directly. If you connect from another computer before the first account
+  exists, Ragon tells you where to create it. See [The first account on a node](#the-first-account-on-a-node).
+- **Connecting to a node that already has accounts:** On a fresh installation, Ragon opens the
+  sign-in screen directly. If you used Ragon on this computer before accounts were added, you may
+  first see an upgrade note. Your repositories and settings stay as they were, and phones need to
+  pair again. Press Enter to open the sign-in screen.
+
+The sign-in screen has four choices:
 
 | Choice | Use it when |
 |---|---|
@@ -28,8 +32,7 @@ still has an empty password from an older version cannot sign in with it any mor
 on any surface, asks for a new password first, as after an admin reset. There is no email address and no
 display name. The first account created on a primary is its admin and the screen says so.
 
-If the node cannot reach its primary, the screen says so and offers `r` to retry. There is no
-start without an account.
+If the node cannot reach its primary, the screen says so and offers `r` to retry.
 
 ### The first account on a node
 
