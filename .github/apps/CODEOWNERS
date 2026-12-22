@@ -196,6 +196,8 @@
 /scripts/release_notes.py                       @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
+/scripts/publish_homebrew.sh                    @dreamference/release
+/tests/test_homebrew_release.py                  @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
 /scripts/plugin_mirror.py                       @dreamference/release
 /scripts/plugin_mirror_proof.sh                 @dreamference/release
