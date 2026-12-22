@@ -1170,6 +1170,19 @@ class GatePlacement:
             taken += piece
         raise OSError("node response too large")
 
+    @staticmethod
+    def caller_key(config: Config, values: dict[bytes, bytes]) -> tuple[str, bytes | None]:
+        """Who a call says it is from, and the key it must be signed with (None: not a caller)."""
+        try:
+            caller = values[NODE_HEADER].decode("ascii")
+        except (KeyError, UnicodeError):
+            return "", None
+        if config.role == PRIMARY:
+            peer = config.peers.get(caller)
+            return caller, peer.key if peer is not None else None
+        primary = config.primary
+        return caller, config.key if primary is not None and caller == primary.node_id else None
+
     def verify_call(
         self, config: Config, request: tuple[str, str, bytes], values: dict[bytes, bytes]
     ) -> str | None:
@@ -1200,16 +1213,7 @@ class GatePlacement:
         self, config: Config, request: tuple[str, str, str], values: dict[bytes, bytes]
     ) -> str | None:
         """`verify_call` for a body known only by its SHA-256; a call is accepted once."""
-        try:
-            caller = values[NODE_HEADER].decode("ascii")
-        except (KeyError, UnicodeError):
-            return None
-        if config.role == PRIMARY:
-            peer = config.peers.get(caller)
-            key = peer.key if peer is not None else None
-        else:
-            primary = config.primary
-            key = config.key if primary is not None and caller == primary.node_id else None
+        caller, key = self.caller_key(config, values)
         now = self.clock()
         if key is None or not NodeCall.verify_digest(key, request, values, now):
             return None

@@ -906,3 +906,61 @@ def test_cloud_calls_between_old_and_updated_nodes(
                 assert task["status"] == "completed"
 
     run(go())
+
+
+# -- a node call before its body ---------------------------------------------------------------
+
+
+async def announce(c, headers, *, tls=True, length=mgc.REPORT_BODY_LIMIT, wait=3):
+    """Send a report call's head and no body; the gate's answer, or b"" when it waits for it."""
+    node = c.nodes["P"]
+    target = mgp.Target("P", "127.0.0.1", node["port"], c.cas["P"], "localhost")
+    over = {"ssl": target.context(), "server_hostname": "localhost"} if tls else {}
+    reader, writer = await asyncio.open_connection("127.0.0.1", node["port"], **over)
+    lines = [f"POST {mgc.REPORT_PATH} HTTP/1.1", "Host: localhost"]
+    lines += [f"{n}: {v}" for n, v in headers]
+    lines += [f"Content-Length: {length}", "Connection: close"]
+    writer.write(("\r\n".join(lines) + "\r\n\r\n").encode())
+    await writer.drain()
+    try:
+        return await asyncio.wait_for(reader.read(200), wait), writer
+    except TimeoutError:
+        return b"", writer
+
+
+def signed(caller="S", stamp=None):
+    return mgp.NodeCall.headers(KEY, caller, "POST", mgc.REPORT_PATH, b"", stamp or time.time())
+
+
+@pytest.mark.parametrize("case", ["unsigned", "stranger", "stale", "plain"])
+def test_a_report_body_is_not_read_for_a_caller_that_cannot_be_a_node(tmp_path, case):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P")
+            headers = {
+                "unsigned": [],
+                "stranger": signed("Z"),
+                "stale": signed(stamp=time.time() - 120),
+                "plain": signed(),
+            }[case]
+            answer, writer = await announce(c, headers, tls=case != "plain")
+            writer.close()
+            return answer
+
+    answer = run(go())
+    assert answer and status(answer) == 401
+
+
+def test_only_a_few_report_bodies_are_held_at_once(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P")
+            held = [await announce(c, signed(stamp=time.time() + i), wait=0.3) for i in range(2)]
+            third = await announce(c, signed(stamp=time.time() + 2))
+            for _, writer in [*held, third]:
+                writer.close()
+            return [a for a, _ in held], third[0]
+
+    held, third = run(go())
+    assert held == [b"", b""]
+    assert third and status(third) == 503

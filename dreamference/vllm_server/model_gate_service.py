@@ -146,6 +146,8 @@ HTTP_BAD_REQUEST: Final[int] = 400
 CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
 # The longest a refused node call is drained, so that the caller can still read the refusal.
 NODE_DRAIN_S: Final[float] = 2.0
+# Node reports (16 MB each) held in memory at once; a node sends a refused one again later.
+CLOUD_REPORT_SLOTS: Final[int] = 2
 REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
 REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
 HTTP_NOT_FOUND: Final[int] = 404
@@ -374,6 +376,7 @@ class ModelGateService:
         self.cloud = GateCloud(state_dir)
         self.cloud.note_restart()
         self.cloud_jobs: set[asyncio.Future[Any]] = set()
+        self.cloud_reports_reading = 0
         self.ids: list[str] = []
         self.ids_at = 0.0
 
@@ -2568,11 +2571,12 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         request: tuple[str, str, list[tuple[bytes, bytes]]],
         config: "Config",
-    ) -> tuple[str, bytes] | None:
+    ) -> tuple[str, bytes | None] | None:
         """The calling node and its body; None refuses the call.
 
         TLS, the length and the caller's signature are checked on the head, so nothing of the
-        body is read for a caller that is not one of this node's own.
+        body is read for a caller that is not one of this node's own. A node whose report finds
+        every slot taken gets no body: it is answered to try again later.
         """
         method, route, headers = request
         reporting = route == gate_cloud.REPORT_PATH
@@ -2586,12 +2590,18 @@ class ModelGateService:
         if signed is None:
             return None
         caller, digest = signed
-        body = await self.read_capped_body(reader, headers, limit)
+        if reporting and self.cloud_reports_reading >= CLOUD_REPORT_SLOTS:
+            return caller, None
+        self.cloud_reports_reading += reporting
+        try:
+            body = await self.read_capped_body(reader, headers, limit)
+        finally:
+            self.cloud_reports_reading -= reporting
         if body is None or hashlib.sha256(body).hexdigest() != digest:
             return None
         return caller, body
 
-    async def answer_cloud_route(
+    async def answer_cloud_route(  # noqa: PLR0911
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
@@ -2639,6 +2649,15 @@ class ModelGateService:
             await self.discard_refused_call(reader)
             return True
         caller, body = call
+        if body is None:
+            await self.respond(
+                writer,
+                gate_placement.HTTP_UNAVAILABLE,
+                "Service Unavailable",
+                {"error": {"message": "Try again later.", "code": "unavailable"}},
+            )
+            await self.drain_refused_body(reader, gate_cloud.REPORT_BODY_LIMIT)
+            return True
         if reporting:
             status, document = self.cloud.report_call(caller, body)
             await self.respond(
