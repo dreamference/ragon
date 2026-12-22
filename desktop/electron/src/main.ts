@@ -953,7 +953,7 @@ export function createMessageHandler({
       case "work/start": {
         const started = server.start();
         syncHost?.start();
-        return started;
+        return started.started ? started : { ...started, approve_for_me: await server.approvalReviewStatus() };
       }
       case "remote-sessions":
         return isControllerAction(message) ? remoteSessions.handle(own.webContents.id, message) : server.remoteSessions(message);

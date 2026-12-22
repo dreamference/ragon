@@ -9,6 +9,8 @@
 // `classify`, and `BusyTracker` keeps the marker Night Shift reads to know whether a turn is
 // running (§8.3). No Electron here, so this tests on its own.
 
+import { isIP } from "node:net";
+import { parse as parseToml } from "smol-toml";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -117,6 +119,32 @@ export function servedModel(home: string): string | null {
     return typeof name === "string" ? name : null;
   } catch {
     return null;
+  }
+}
+
+/** Reads the user's desktop feature switch and the launcher's local provider settings. */
+export function approvalReviewConfig(home: string | null, requireLocal = false): boolean {
+  if (!home) return false;
+  try {
+    const config = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8")) as {
+      features?: { approve_for_me?: unknown };
+      model_provider?: unknown;
+      model_providers?: { ragon?: { base_url?: string } };
+    };
+    if (config.features?.approve_for_me !== true) return false;
+    if (!requireLocal) return true;
+    const provider = new URL(config.model_providers?.ragon?.base_url ?? "");
+    const catalog = JSON.parse(fs.readFileSync(path.join(home, "model_catalog.json"), "utf8"));
+    const host = provider.hostname.replace(/^\[|\]$/g, "");
+    const loopback = host === "localhost" || (isIP(host) === 4 && host.startsWith("127."))
+      || (isIP(host) === 6 && host.startsWith("::") && Number(host.slice(2)) === 1);
+    return config.model_provider === "ragon"
+      && ["http:", "https:"].includes(provider.protocol)
+      && loopback
+      && catalog?.models?.length === 1
+      && catalog.models[0]?.auto_review_model_override == null;
+  } catch {
+    return false;
   }
 }
 
