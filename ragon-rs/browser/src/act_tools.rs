@@ -998,6 +998,7 @@ struct FormMeta {
 }
 
 struct PageInspection {
+    browser_user_rules: bool,
     documents: Vec<crate::snapshot::Document>,
     controls: HashMap<u32, ControlInfo>,
     forms: HashMap<FormScopeId, FormMeta>,
@@ -1040,19 +1041,9 @@ impl PageInspection {
             for &fid in &meta.field_ids {
                 if let Some(fctrl) = self.controls.get(&fid) {
                     let secret = fctrl.secret_kind().is_some();
-                    let filled = fctrl.is_filled();
-                    let value = if secret {
-                        if filled {
-                            "[masked]".to_owned()
-                        } else {
-                            String::new()
-                        }
-                    } else if let Some((_, text)) = typed.filter(|(id, _)| *id == fid) {
-                        typed_listed = true;
-                        text.to_owned()
-                    } else {
-                        fctrl.current_value().unwrap_or_default().to_owned()
-                    };
+                    let replacement = typed.filter(|(id, _)| *id == fid).map(|(_, text)| text);
+                    typed_listed |= replacement.is_some();
+                    let value = fctrl.prompt_value(replacement, self.browser_user_rules);
                     form_fields.push(FormField {
                         name: fctrl.field_name(),
                         value,
@@ -1066,7 +1057,7 @@ impl PageInspection {
         {
             form_fields.push(FormField {
                 name: fctrl.field_name(),
-                value: text.to_owned(),
+                value: fctrl.prompt_value(Some(text), self.browser_user_rules),
                 secret: false,
             });
         }
@@ -1310,8 +1301,38 @@ impl ControlInfo {
         None
     }
 
+    fn masks_value(&self, browser_user_rules: bool) -> bool {
+        self.secret_kind().is_some()
+            || (browser_user_rules && self.is_field_candidate() && self.has_card_autocomplete())
+    }
+
+    fn has_card_autocomplete(&self) -> bool {
+        self.attr("autocomplete").is_some_and(|tokens| {
+            tokens.split_ascii_whitespace().any(|token| {
+                token
+                    .get(..3)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cc-"))
+            })
+        })
+    }
+
+    fn prompt_value(&self, replacement: Option<&str>, browser_user_rules: bool) -> String {
+        if self.masks_value(browser_user_rules) {
+            if replacement.map_or_else(|| self.is_filled(), |text| !text.is_empty()) {
+                "[masked]".to_owned()
+            } else {
+                String::new()
+            }
+        } else {
+            replacement
+                .or_else(|| self.current_value())
+                .unwrap_or_default()
+                .to_owned()
+        }
+    }
+
     fn triggers_autofill_popup(&self) -> bool {
-        if self.secret_kind().is_some() {
+        if self.secret_kind().is_some() || self.has_card_autocomplete() {
             return true;
         }
         let Some(ac) = self.attr("autocomplete") else {
@@ -1319,7 +1340,7 @@ impl ControlInfo {
         };
         ac.split_ascii_whitespace().any(|tok| {
             let lower = tok.to_ascii_lowercase();
-            lower == "username" || lower == "webauthn" || lower.starts_with("cc-")
+            lower == "username" || lower == "webauthn"
         })
     }
 
@@ -1758,7 +1779,7 @@ pub(crate) fn secret_backend_ids(
         Ok(inspection) => inspection
             .controls
             .values()
-            .filter(|ctrl| ctrl.secret_kind().is_some())
+            .filter(|ctrl| ctrl.masks_value(inspection.browser_user_rules))
             .map(|ctrl| ctrl.backend_node_id)
             .collect(),
         Err(_) => std::collections::HashSet::new(),
@@ -1865,6 +1886,7 @@ fn inspect_active_page(
     builder.finalize_forms();
 
     Ok(PageInspection {
+        browser_user_rules: session.browser_user_rules_enabled(),
         documents,
         controls: builder.controls,
         forms: builder.forms,
@@ -5868,9 +5890,6 @@ mod tests {
         attached: bool,
         click_nav: &[(u32, &str)],
     ) -> MutationFixture {
-        let dir = crate::downloads::canonical_tempdir();
-        let channel = channel_in(dir.path());
-        let turn = FakeTurnOwner::start(&channel, "turn-1");
         let mut root = ax_root("Notes");
         root["childIds"] = json!(["10", "11", "12", "13", "14", "15", "16", "17"]);
         let mut pwd_ax = ax_labeled(11, "textbox", "Current password", true, &[]);
@@ -5956,8 +5975,25 @@ mod tests {
             pages.insert(copy.url.clone(), copy);
         }
         pages.insert(page.url.clone(), page);
+        open_mutation_fixture(
+            crate::downloads::canonical_tempdir(),
+            pages,
+            page_url,
+            attached,
+        )
+    }
+
+    fn open_mutation_fixture(
+        dir: tempfile::TempDir,
+        pages: HashMap<String, MockPage>,
+        page_url: &str,
+        attached: bool,
+    ) -> MutationFixture {
+        let channel = channel_in(dir.path());
+        let turn = FakeTurnOwner::start(&channel, "turn-1");
         let (runtime, state, recorded) = ActMockState::spawn_as(pages, attached);
-        let session = BrowserSession::with_runtime(runtime);
+        let session = BrowserSession::with_runtime(runtime)
+            .with_user_rules_from_config(dir.path(), &dir.path().join("req.toml"));
         let gate = ConfigNavigationGate::with_airgap_reader(
             dir.path().to_path_buf(),
             dir.path().join("req.toml"),
@@ -6482,6 +6518,115 @@ mod tests {
         );
         assert_eq!(typed["result"]["isError"], false, "{typed}");
         assert!(!prompts.iter().any(|p| p.contains("Carry-over")), "{prompts:?}");
+    }
+
+    fn assert_saved_card_value_visibility(enable_rules: bool) {
+        const SAVED_VALUE: &str = "synthetic-cardholder-value";
+        let dir = crate::downloads::canonical_tempdir();
+        if enable_rules {
+            std::fs::write(
+                dir.path().join("config.toml"),
+                "[features]\nbrowser_user_rules = true\n",
+            )
+            .unwrap();
+        }
+        let url = "http://127.0.0.1:8080/checkout";
+        let mut root = ax_root("Checkout");
+        root["childIds"] = json!(["10", "12"]);
+        let mut value = ax_labeled(11, "StaticText", SAVED_VALUE, false, &[]);
+        value["parentId"] = json!("10");
+        let page = MockPage {
+            url: url.to_owned(),
+            title: "Checkout".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![
+                root,
+                ax_labeled(10, "combobox", "Cardholder", false, &["11"]),
+                value,
+                ax_labeled(12, "button", "Save", false, &[]),
+            ],
+            dom_root: dom_doc(vec![dom_el(
+                5,
+                "form",
+                &[("action", "/save"), ("method", "post")],
+                vec![
+                    dom_el(
+                        10,
+                        "input",
+                        &[
+                            ("name", "holder"),
+                            ("autocomplete", "section-pay billing CC-NAME"),
+                        ],
+                        vec![],
+                    ),
+                    dom_el(12, "button", &[], vec![dom_text("Save")]),
+                ],
+            )]),
+            focused_id: None,
+            field_values: [(10, SAVED_VALUE.to_owned())].into(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let (rd, ad, _state, _recorded, _dir, channel, _turn) =
+            open_mutation_fixture(dir, [(url.to_owned(), page)].into(), url, false);
+        for (tool, args, expected) in [
+            ("browser_snapshot", json!({}), "Cardholder"),
+            ("browser_read", json!({}), "Save"),
+            ("browser_find", json!({"text": "Cardholder"}), "Cardholder"),
+        ] {
+            let response = run_single_tool(
+                Arc::clone(&rd),
+                Arc::clone(&ad),
+                &channel,
+                "turn-1",
+                tool,
+                args,
+            );
+            assert_eq!(response["result"]["isError"], false, "{tool}: {response}");
+            let output = response["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(output.contains(expected), "{tool}: {output}");
+            assert_eq!(
+                output.contains(SAVED_VALUE),
+                !enable_rules,
+                "{tool}: {output}"
+            );
+        }
+
+        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": save, "element": "Save"}),
+            |_| "deny",
+        );
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
+        let expected = if enable_rules {
+            "[masked]"
+        } else {
+            SAVED_VALUE
+        };
+        assert!(
+            prompts[0].contains(&format!("holder={expected}")),
+            "{prompts:?}"
+        );
+        assert_eq!(prompts[0].contains(SAVED_VALUE), !enable_rules, "{prompts:?}");
+    }
+
+    #[test]
+    fn browser_user_rules_on_masks_saved_card_values() {
+        assert_saved_card_value_visibility(true);
+    }
+
+    #[test]
+    fn browser_user_rules_default_off_preserves_existing_output() {
+        assert_saved_card_value_visibility(false);
     }
 
     #[test]
@@ -7066,6 +7211,7 @@ mod tests {
         forms: Vec<(FormScopeId, FormMeta)>,
     ) -> PageInspection {
         PageInspection {
+            browser_user_rules: false,
             documents: Vec::new(),
             controls: controls
                 .into_iter()

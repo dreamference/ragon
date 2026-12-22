@@ -41,6 +41,7 @@ struct RequirementsDocument {
 #[derive(Default, Deserialize)]
 struct Features {
     browser_use: Option<bool>,
+    browser_user_rules: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -157,6 +158,15 @@ impl BrowserConfig {
                 .browser_use
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
+    }
+
+    /// Enable the additional rules for saved-card fields when explicitly configured.
+    pub(crate) fn browser_user_rules_enabled(&self) -> bool {
+        self.managed
+            .features
+            .browser_user_rules
+            .or(self.user.features.browser_user_rules)
+            .unwrap_or(false)
     }
 
     pub fn allow_history_access(&self) -> bool {

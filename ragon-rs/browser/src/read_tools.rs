@@ -596,6 +596,7 @@ pub struct BrowserSession {
     saved_downloads: Vec<PathBuf>,
     /// The runtime already refuses downloads of its own and denies permissions (`BU18`).
     hardened: bool,
+    browser_user_rules: bool,
     /// What each conversation read in the user's own browser, for the carry-over question (§7.1).
     carry: crate::carry::CarryHandle,
     /// Chooses the browser at the first tool call and locks it (`BU13`, §5.1).
@@ -685,6 +686,7 @@ impl BrowserSession {
             popups: Vec::new(),
             closing: false,
             carry: crate::carry::CarryHandle::default(),
+            browser_user_rules: false,
         }
     }
 
@@ -700,6 +702,20 @@ impl BrowserSession {
         });
         session.chooser = Some(chooser);
         session
+    }
+
+    pub(crate) fn with_user_rules_from_config(
+        mut self,
+        codex_home: &Path,
+        requirements_file: &Path,
+    ) -> Self {
+        self.browser_user_rules = crate::config::BrowserConfig::load(codex_home, requirements_file)
+            .is_ok_and(|config| config.browser_user_rules_enabled());
+        self
+    }
+
+    pub(crate) fn browser_user_rules_enabled(&self) -> bool {
+        self.browser_user_rules
     }
 
     /// The line to show on the first tool output when the clean browser was not asked for.
@@ -764,6 +780,7 @@ impl BrowserSession {
             popups: Vec::new(),
             closing: false,
             carry: crate::carry::CarryHandle::default(),
+            browser_user_rules: false,
         }
     }
 
@@ -2702,18 +2719,11 @@ impl BrowserDispatcher<ConfigNavigationGate> {
     }
 
     pub fn new(codex_home: PathBuf, requirements_file: PathBuf) -> Self {
-        let requirements = requirements_file.clone();
-        let choice = real_choice(&codex_home, &requirements);
+        let choice = real_choice(&codex_home, &requirements_file);
+        let session = BrowserSession::with_choice(choice)
+            .with_user_rules_from_config(&codex_home, &requirements_file);
         let gate = ConfigNavigationGate::new(codex_home.clone(), requirements_file);
-        Self {
-            codex_home,
-            session: Mutex::new(BrowserSession::with_choice(choice)),
-            gate,
-            shot_counters: Mutex::new(HashMap::new()),
-            #[cfg(test)]
-            after_read_handler: Mutex::new(None),
-            poll_interval: DEFAULT_POLL_INTERVAL,
-        }
+        Self::with_session_and_gate(codex_home, session, gate)
     }
 }
 
