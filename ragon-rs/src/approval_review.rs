@@ -116,7 +116,7 @@ fn is_read_only_probe(action: &Value) -> bool {
     };
     match args.as_slice() {
         ["pwd"] => true,
-        ["/bin/sh" | "/bin/bash" | "/bin/zsh", "-c", "pwd"] => true,
+        [shell, "-c", "pwd"] => is_system_shell(shell),
         [shell, "-NoProfile", "-Command", "Get-Location" | "pwd"] => {
             let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
             ["powershell.exe", "pwsh.exe"]
@@ -125,6 +125,20 @@ fn is_read_only_probe(action: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+// The app-server keeps the path it found the shell at (the account's own, else the first on PATH), so the same
+// bash is `/bin/bash` on one computer and `/usr/bin/bash` on another. A shell outside these folders, for
+// example one in the project, is not trusted to be a shell.
+fn is_system_shell(path: &str) -> bool {
+    let Some((folder, name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    matches!(name, "sh" | "bash" | "zsh")
+        && matches!(
+            folder,
+            "/bin" | "/usr/bin" | "/usr/local/bin" | "/opt/homebrew/bin"
+        )
 }
 
 #[cfg(test)]
@@ -141,12 +155,27 @@ mod tests {
             "tty": false
         });
         assert!(is_read_only_probe(&probe));
+        for shell in [
+            "/bin/sh",
+            "/usr/bin/bash",
+            "/usr/bin/zsh",
+            "/opt/homebrew/bin/bash",
+        ] {
+            let mut found = probe.clone();
+            found["command"][0] = json!(shell);
+            assert!(is_read_only_probe(&found), "{shell}");
+        }
 
         for (field, value) in [
             ("tool", json!("network_access")),
             ("command", json!(["/bin/bash", "-c", "pwd; echo extra"])),
             ("command", json!(["/bin/bash", "-c", "pwd > output"])),
             ("command", json!(["/bin/bash", "-lc", "pwd"])),
+            ("command", json!(["/usr/bin/bash", "-lc", "pwd"])),
+            ("command", json!(["/home/user/project/bash", "-c", "pwd"])),
+            ("command", json!(["/usr/bin/../../tmp/bash", "-c", "pwd"])),
+            ("command", json!(["bash", "-c", "pwd"])),
+            ("command", json!(["/usr/bin/fish", "-c", "pwd"])),
             ("command", json!(["/bin/bash", "-c", "pwd", "extra"])),
             ("sandbox_permissions", json!("require_escalated")),
             ("sandbox_permissions", json!("with_additional_permissions")),
