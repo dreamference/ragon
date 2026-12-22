@@ -7,6 +7,7 @@ import type { ErrorNotification } from "./protocol/v2/ErrorNotification";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { ServerRequest } from "./protocol/ServerRequest";
 import type { PermissionProfileSummary } from "./protocol/v2/PermissionProfileSummary";
+import type { ItemGuardianApprovalReviewCompletedNotification } from "./protocol/v2/ItemGuardianApprovalReviewCompletedNotification";
 import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { ThreadGoal } from "./protocol/v2/ThreadGoal";
 import type { Thread } from "./protocol/v2/Thread";
@@ -37,6 +38,7 @@ export interface TurnView {
   checklist?: Checklist | null;
   /** Each MCP tool call's progress messages, by item id (`item/mcpToolCall/progress`, DESKTOP §16 B11). */
   progress?: Record<string, string[]>;
+  approvalReviews?: Record<string, Pick<ItemGuardianApprovalReviewCompletedNotification, "action" | "review">>;
 }
 
 /** The agent's to-do list for a turn: its steps with their status, and why it changed, if it said. */
@@ -175,7 +177,7 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
       const longer = streamed?.type === "agentMessage" && item.type === "agentMessage" && streamed.text.length > item.text.length;
       return longer ? streamed : item;
     });
-    return { ...turn, items: [...items, ...before.items.filter((item) => !listed.has(item.id))], diff: turn.diff ?? before.diff, checklist: turn.checklist ?? before.checklist ?? null };
+    return { ...turn, items: [...items, ...before.items.filter((item) => !listed.has(item.id))], diff: turn.diff ?? before.diff, checklist: turn.checklist ?? before.checklist ?? null, approvalReviews: turn.approvalReviews ?? before.approvalReviews };
   });
   const inSnapshot = new Set(snapshot.map((turn) => turn.id));
   return [...merged, ...known.filter((turn) => turn.status === "inProgress" && !inSnapshot.has(turn.id))];
@@ -282,6 +284,13 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
         })),
         activeTurnId: view.activeTurnId === turn.id ? null : view.activeTurnId,
       }));
+    }
+    case "item/autoApprovalReview/completed": {
+      const { threadId, turnId, reviewId, review, action } = notification.params;
+      return withThread(state, threadId, (view) => withTurn(view, turnId, (turn) => ({
+        ...turn,
+        approvalReviews: { ...turn.approvalReviews, [reviewId]: { review, action } },
+      })));
     }
     case "item/started":
     case "item/completed": {
@@ -600,13 +609,12 @@ const PERMISSION_ROWS: { id: string | null; label: string; detail: string; warni
 /**
  * The permission picker's rows (§8.2): Codex's three names in its order, then our own Read only as a
  * fourth choice (owner answer 6: it is kept, never dropped). At `/airgapped on` Full access is shown disabled with the
- * reason. That is a courtesy: the refusal that binds is the server's. "Approve for me" waits for the
- * automatic reviewer and is shown disabled until the server offers a profile for it.
+ * reason. The desktop host advertises whether the local reviewer is available.
  */
-export function permissionChoices(profiles: PermissionProfileSummary[], airgappedOn: boolean): PermissionChoice[] {
+export function permissionChoices(profiles: PermissionProfileSummary[], airgappedOn: boolean, approveForMe = false): PermissionChoice[] {
   return PERMISSION_ROWS.map((row) => {
-    const profile = row.id === null ? undefined : profiles.find((entry) => entry.id === row.id);
-    const reason = row.id === null
+    const profile = profiles.find((entry) => entry.id === (row.id ?? ":workspace"));
+    const reason = row.id === null && !approveForMe
       ? "not available in this build yet"
       : profile && !profile.allowed
         ? "not allowed by this machine's requirements"

@@ -332,3 +332,93 @@ test.describe("packaged desktop languages", () => {
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
   });
 });
+
+for (const enabled of [false, true]) {
+  test(`packaged approval review switch ${enabled ? "on" : "off"}`, async () => {
+    test.setTimeout(240_000);
+    const safeCommand = process.platform === "win32" ? "Get-Location" : "pwd";
+    const rationale = "This command only reports the working directory.";
+    const reviewRequests: string[] = [];
+    let requestNumber = 0;
+    let nextCommand: string | null = safeCommand;
+    const responder = await startStub((body) => {
+      const id = `approval-fixture-${++requestNumber}`;
+      const input = JSON.stringify(body.input ?? []);
+      const message = (text: string) => ({
+        type: "message", id, role: "assistant", content: [{ type: "output_text", text }],
+      });
+      if ([body.instructions, body.text].some((value) => JSON.stringify(value)?.includes("risk_level"))) {
+        reviewRequests.push(input);
+        return message(JSON.stringify({ risk_level: "low", user_authorization: "high", outcome: "allow", rationale }));
+      }
+      const command = nextCommand;
+      if (!command) return message("The command turn finished.");
+      nextCommand = null;
+      const tools = body.tools as { name?: string }[] | undefined;
+      const unified = tools?.some((tool) => tool.name === "exec_command");
+      return {
+        type: "function_call", id, call_id: id,
+        name: unified ? "exec_command" : "shell_command",
+        arguments: JSON.stringify({
+          [unified ? "cmd" : "command"]: command,
+          login: false,
+          ...(command !== safeCommand ? { sandbox_permissions: "require_escalated", justification: "The fixture requests execution outside the sandbox." } : {}),
+        }),
+      };
+    });
+    let launched: DrivenApp | null = null;
+    try {
+      expect(exe, "no packaged app: run npm run package first").not.toBeNull();
+      launched = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: responder.url, RAGON_HIDDEN: "1" }, 90_000, (home) => {
+        const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
+        fs.mkdirSync(prefs, { recursive: true });
+        fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
+        const ragon = path.join(home, ".ragon");
+        fs.mkdirSync(path.join(ragon, "rules"), { recursive: true });
+        fs.writeFileSync(path.join(ragon, "config.toml"), `[features]
+approve_for_me = ${enabled}
+code_mode = false
+`);
+        fs.writeFileSync(path.join(ragon, "rules", "default.rules"), `prefix_rule(pattern=[${JSON.stringify(safeCommand)}], decision="prompt", justification="The fixture asks before inspecting the folder.")
+`);
+      }, (home) => ["--work", "--cwd", home]);
+      const { page } = launched;
+      const permissions = page.getByRole("button", { name: /^Change permissions/ });
+      await permissions.click();
+      const auto = page.getByRole("menuitemradio", { name: /^Approve for me/ });
+      if (enabled) {
+        await expect(auto).toBeEnabled();
+        await auto.click();
+      } else {
+        await expect(auto).toBeDisabled();
+        await page.keyboard.press("Escape");
+      }
+      const composer = page.getByRole("textbox", { name: "Message", exact: true });
+      const send = async (prompt: string) => {
+        await composer.fill(prompt);
+        await page.keyboard.press("Enter");
+      };
+      const approval = page.locator("[data-approval-requested='1']");
+      await send("Report the fixture's working directory.");
+      if (!enabled) {
+        await expect(approval).toBeVisible({ timeout: 60_000 });
+        expect(reviewRequests).toHaveLength(0);
+        return;
+      }
+      await expect(page.getByRole("status").filter({ hasText: rationale })).toContainText(/approved.*low risk/i, { timeout: 60_000 });
+      await expect(page.getByText("The command turn finished.", { exact: true })).toBeVisible();
+      await expect(approval).toHaveCount(0);
+      expect(reviewRequests).toHaveLength(1);
+      expect(responder.requests.some((body) => (body.input as { type: string; output?: unknown }[] | undefined)?.some((item) =>
+        item.type === "function_call_output" && JSON.stringify(item.output).includes(path.basename(launched!.home))))).toBe(true);
+      nextCommand = process.platform === "win32" ? "Write-Output approval-fixture" : "echo approval-fixture";
+      await send("Request the fixture command with elevated permissions.");
+      await expect(approval).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByText("The fixture requests execution outside the sandbox.")).toBeVisible();
+      expect(reviewRequests).toHaveLength(1);
+    } finally {
+      await closeDriven(launched);
+      await responder.close();
+    }
+  });
+}

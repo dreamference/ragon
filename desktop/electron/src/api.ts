@@ -279,6 +279,7 @@ export type ForView =
 
 export interface Started {
   served_model: string | null;
+  approve_for_me?: boolean;
   /** The node's Slower mode label (older Mac), when the launcher left one. */
   slower_mode?: string | null;
   started: boolean;

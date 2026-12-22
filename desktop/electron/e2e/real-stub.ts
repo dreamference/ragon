@@ -14,7 +14,9 @@ export interface Stub {
 
 const sse = (events: { type: string }[]): string => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-export async function startStub(answer: string): Promise<Stub> {
+type Output = Record<string, unknown> & { type: string };
+
+export async function startStub(answer: string | ((body: Record<string, unknown>) => Output)): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -30,12 +32,16 @@ export async function startStub(answer: string): Promise<Stub> {
         } catch {
           requests.push({});
         }
+        const body = requests.at(-1) ?? {};
+        const item = typeof answer === "function"
+          ? answer(body)
+          : { type: "message", role: "assistant", id: "msg-1", content: [{ type: "output_text", text: answer }] };
         const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         res.end(
           sse([
             { type: "response.created", response: { id: "resp-1" } } as never,
-            { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "msg-1", content: [{ type: "output_text", text: answer }] } } as never,
+            { type: "response.output_item.done", item } as never,
             { type: "response.completed", response: { id: "resp-1", usage } } as never,
           ]),
         );

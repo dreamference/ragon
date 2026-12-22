@@ -701,7 +701,7 @@ export async function main(options: MainOptions): Promise<void> {
       case "work/start": {
         const started = server.start();
         syncHost?.start();
-        return started;
+        return started.started ? started : { ...started, approve_for_me: await server.approvalReviewStatus() };
       }
       case "work/send": {
         // Routed per window, refused when the thread's composer is in another window (windows.ts),

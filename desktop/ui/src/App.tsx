@@ -235,6 +235,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
+  const [approveForMe, setApproveForMe] = useState(false);
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
   // The Advisor line (advisor.ts): `ragon advise --status`, read when the server is ready and after a consult; "waiting" while one runs.
   const [advisor, setAdvisor] = useState<bridge.AdvisorStatus | null>(null);
@@ -656,7 +657,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
       // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
-      bridge.startServer().then((again) => setSlowerMode(again.slower_mode ?? null)).catch(() => {});
+      bridge.startServer().then((again) => {
+        setSlowerMode(again.slower_mode ?? null);
+        setApproveForMe(again.approve_for_me === true);
+      }).catch(() => setApproveForMe(false));
       dispatch({ type: "server", status: "ready" });
       const [list, permissions, level, target, stored] = await Promise.all([
         client.request("thread/list", { limit: 200 }),
@@ -1034,7 +1038,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
   }, [state.selected, state.server, notice]);
 
-  const choices = permissionChoices(profiles, airgap?.level === "on");
+  const choices = permissionChoices(profiles, airgap?.level === "on", view === "work" && approveForMe);
   useEffect(() => {
     const current = choices.find((choice) => choice.id === profile);
     if (!current || current.disabled) setProfile(":workspace");
@@ -2555,7 +2559,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const openTerminal = (title = "Terminal", script: string | null = null, place: Prefs["terminalPlace"] = prefsRef.current.terminalPlace) => {
     const cwd = workFolder ?? (view === "work" ? newCwd.trim() || null : null);
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
-    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
+    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: profile === ":approve-for-me" ? ":workspace" : profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
       (processId, code, error) => {
         setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, exitCode: code, error } : entry)));
         if (bridge.terminals.available()) bridge.terminals.publish({ ...session, exitCode: code, error }).catch(() => {});
@@ -4308,6 +4312,11 @@ function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert:
         ];
       })}
       {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
+      {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
+        <div key={id} className="turn-note" role="status">
+          {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}
+        </div>
+      ))}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
       {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
