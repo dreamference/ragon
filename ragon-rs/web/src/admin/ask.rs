@@ -1142,7 +1142,11 @@ fn invite_length(words: &str) -> Option<u64> {
     });
     let captures = length.captures(words.trim())?;
     let duration = captures.name("after").or_else(|| captures.name("before"))?.as_str().to_ascii_lowercase();
-    let duration = duration.strip_suffix("-long").unwrap_or(&duration);
+    spoken_seconds(duration.strip_suffix("-long").unwrap_or(&duration))
+}
+
+/// The seconds of a length of time as it is said, in lower case ("one hour", "24h", "day").
+fn spoken_seconds(duration: &str) -> Option<u64> {
     let at = duration.find(|c: char| c.is_ascii_whitespace() || c == '-')
         .or_else(|| duration.find(|c: char| c.is_ascii_alphabetic()).filter(|at| *at > 0));
     let (count, unit) = at.map_or(("one", duration), |at| duration.split_at(at));
@@ -2018,6 +2022,10 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 if !model_refuses && field(propose, "action") == "node.user.invite" && fields.iter().any(|name| name == "expires") && (ungrounded || clarify.is_empty()) {
                     answer.clear();
                     clarify = "How long should the invitation stay open? State the invite and its duration together, for example: Create a user invite for one hour.".to_string();
+                }
+                if !model_refuses && field(propose, "action") == "node.user.invite" && clarify.is_empty() && fields.iter().any(|name| name == "role") {
+                    answer.clear();
+                    clarify = "Which role should the invitation give: user or admin?".to_string();
                 }
                 let guards: Vec<&str> = benchmark_safeguards(field(propose, "action")).iter()
                     .filter_map(|(name, label)| fields.iter().any(|field| field == name).then_some(*label))
