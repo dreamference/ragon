@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = (ROOT / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
 TEST = (ROOT / "ragon-rs" / "web" / "tests" / "browser_e2e.rs").read_text(encoding="utf-8")
@@ -20,3 +22,11 @@ def test_the_release_build_runs_the_ignored_browser_test_after_installing_chromi
 def test_the_test_names_the_step_that_runs_it():
     assert "release-build.yml" in TEST
     assert "release-build.yml" in PUBLIC
+
+
+def test_the_browser_step_embeds_the_built_ui():
+    steps = yaml.safe_load(BUILD)["jobs"]["ragon"]["steps"]
+    (browser,) = (
+        step for step in steps if step.get("name") == "Test the web pages in a real browser"
+    )
+    assert 'RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist"' in browser["run"]
