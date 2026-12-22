@@ -14,6 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 E2E = ROOT / "desktop" / "electron" / "e2e"
 STEP = "Packaged app against the real ragon"
+APPROVAL_STEP = "Packaged command approval gate (shellApprovalDeny)"
 
 
 def desktop_steps() -> list[dict]:
@@ -33,6 +34,7 @@ def test_the_packaged_app_runs_after_make_and_before_the_deb_check():
     assert (
         order.index("Build the app")
         < order.index(STEP)
+        < order.index(APPROVAL_STEP)
         < order.index("ragon-app answers after an install")
     )
 
@@ -72,9 +74,34 @@ def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
     assert "RAGON_REAL_E2E" not in step.get("env", {}) and "RAGON_REAL_E2E" not in step["run"]
 
 
-def test_the_approval_spec_is_not_picked_up_by_the_release_selector_and_stays_out_of_stand_in_runs():
-    # The release step selects specs by the substring `real-app` and demands exactly the original file's
-    # passes; the early approval spec (tracker #292) must match neither until it is wired into the 0.9.12 gate.
+def test_the_approval_gate_selects_its_packaged_spec_and_requires_every_case():
+    step = next(s for s in desktop_steps() if s.get("name") == APPROVAL_STEP)
+    script = step["run"]
+    assert step["working-directory"] == "desktop/electron"
+    assert step["shell"] == "bash -eo pipefail {0}"
+    assert re.search(
+        r"^RAGON_REAL_E2E=1 xvfb-run -a npx playwright test "
+        r"-c e2e/playwright\.config\.ts real-gate-approval 2>&1 \| tee e2e-real-approval\.log$",
+        script,
+        re.M,
+    )
+    spec = (E2E / "real-gate-approval.e2e.ts").read_text()
+    expected = len(re.findall(r"^\s*test\(", spec, re.M))
+    assert expected > 0
+    assert re.search(
+        rf"^grep -Eq '\^ \+{expected} passed' e2e-real-approval\.log \|\| .*exit 1",
+        script,
+        re.M,
+    )
+    assert re.search(
+        r"^if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real-approval\.log; then .*exit 1",
+        script,
+        re.M,
+    )
+
+
+def test_the_approval_spec_runs_only_in_its_own_packaged_step():
+    # Keep the original packaged smoke cases and the approval cases on separate pass guards.
     step = next(s for s in desktop_steps() if s.get("name") == STEP)
     selector = re.search(r"playwright test -c e2e/playwright\.config\.ts (\S+)", step["run"]).group(
         1
