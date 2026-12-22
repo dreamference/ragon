@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { vetAdminInputs } from "../../../../../shared/policy";
-import { Confirmation, Once, submit } from "../../ActionForm";
+import { askAnchor } from "../../ask/anchors";
+import { Confirmation, Once, StepUpRefused, submit, type Refusal } from "../../ActionForm";
 import { needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request } from "../../transport";
 import { keysText as text } from "./english";
 import { ADMIN_KEY_SCOPES, type AdminKeyScope } from "./keys";
@@ -17,6 +18,8 @@ export function AdminKeyMintForm({ action, node, transport, onMint }: {
   const [actions, setActions] = useState<string[]>([]);
   const [expires, setExpires] = useState("");
   const [pending, setPending] = useState<Request>();
+  const [required, setRequired] = useState(false);
+  const [refused, setRefused] = useState<Refusal>();
   const [secret, setSecret] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -25,18 +28,34 @@ export function AdminKeyMintForm({ action, node, transport, onMint }: {
 
   async function mint(request: Request, password: string) {
     setPending(undefined);
+    setRefused(undefined);
     setBusy(true);
     try {
       const result = await submit(transport, request, password);
-      if (needsStepUp(result) || !result.once?.key) throw new Error(text.failed);
+      if (needsStepUp(result)) {
+        setRequired(true);
+        setRefused("proof");
+        setPending(request);
+        return;
+      }
+      if (!result.once?.key) throw new Error(text.failed);
       setSecret(result.once.key);
       setName("");
       setActions([]);
       setExpires("");
       setStatus(text.mintCreated);
-      await onMint();
-    } catch {
-      setError(text.failed);
+      try {
+        await onMint();
+      } catch {
+        // Inventory refresh cannot change the confirmed result or its one-time value.
+      }
+    } catch (error) {
+      if (error instanceof StepUpRefused) {
+        setRefused(error.reason);
+        setPending(request);
+      } else {
+        setError(text.failed);
+      }
     } finally {
       setBusy(false);
     }
@@ -56,13 +75,15 @@ export function AdminKeyMintForm({ action, node, transport, onMint }: {
         setError(text.mintInvalid);
         return;
       }
+      setRequired(false);
+      setRefused(undefined);
       setPending({ action: action.id, node: node.id, inputs });
     }}>
       <label>{action.inputs.name.label}
-        <input required autoComplete="off" value={name} onChange={event => setName(event.currentTarget.value)} />
+        <input {...askAnchor("keys", "admin.key.mint.name")} required autoComplete="off" value={name} onChange={event => setName(event.currentTarget.value)} />
       </label>
       <label>{text.mintScope}
-        <select value={scope} onChange={event => {
+        <select {...askAnchor("keys", "admin.key.mint.scope")} value={scope} onChange={event => {
           const next = ADMIN_KEY_SCOPES.find(scope => scope === event.currentTarget.value);
           if (next) {
             setScope(next);
@@ -73,21 +94,21 @@ export function AdminKeyMintForm({ action, node, transport, onMint }: {
         </select>
       </label>
       <label>{action.inputs.actions.label}
-        <select multiple required value={actions} onChange={event =>
+        <select {...askAnchor("keys", "admin.key.mint.actions")} multiple required value={actions} onChange={event =>
           setActions(Array.from(event.currentTarget.selectedOptions, option => option.value))}>
           {grantable.map(id => <option key={id}>{id}</option>)}
         </select>
       </label>
       <label>{action.inputs.expires.label}
-        <input required autoComplete="off" aria-describedby={expiryHint}
+        <input {...askAnchor("keys", "admin.key.mint.expires")} required autoComplete="off" aria-describedby={expiryHint}
           value={expires} onChange={event => setExpires(event.currentTarget.value)} />
       </label>
       <p id={expiryHint}>{text.mintExpiryHint}</p>
-      <button disabled={busy || Boolean(secret) || !grantable.length}>{action.label}</button>
+      <button {...askAnchor("keys", "admin.key.mint")} disabled={busy || Boolean(secret) || !grantable.length}>{action.label}</button>
     </form>
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}
-    {pending && <Confirmation {...{ action, node }} inputs={pending.inputs} accounts
+    {pending && <Confirmation {...{ action, node }} inputs={pending.inputs} accounts stepUp={required} refused={refused}
       close={() => setPending(undefined)} confirm={password => void mint(pending, password)} />}
     {secret && <Once values={{ key: secret }} close={() => setSecret(undefined)} />}
   </section>;

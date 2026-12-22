@@ -10,9 +10,8 @@ export type Exchange = (request: RestRequest) => Promise<AdminAnswer>;
 
 type Fields = Record<string, unknown>;
 
-// Actions that stay on the old route: v1 asks a mint for a scope the Keys page does not collect
-// yet, cannot confirm a fleet run, and alone knows whether a pair code is for an admin (danger).
-const NOT_ON_V1 = new Set(["admin.key.mint", "fleet.run", "signal.pair-code", "chat.pair-code"]);
+// The old route can confirm a fleet run and knows whether a pair code is for an admin (danger).
+const NOT_ON_V1 = new Set(["fleet.run", "signal.pair-code", "chat.pair-code"]);
 // v1 takes these only when the `node` input is the node in the path.
 const OWN_NODE = new Set(["diag.bundle", "energy.show", "backup.destinations", "services.restart",
   "storage.clean", "storage.usage", "quiet-hours.set"]);
@@ -134,6 +133,8 @@ function servedByV1(fields: Fields, found: AdminRoute): boolean {
   const inputs = (fields.inputs ?? {}) as Fields;
   // v1 reshapes every other success body and drops fields the pages read.
   if (!found.answers || NOT_ON_V1.has(action)) return false;
+  // Scoped mints belong to v1; older callers omit scope and use the legacy contract.
+  if (action === "admin.key.mint" && !Object.hasOwn(inputs, "scope")) return false;
   // A v1 refusal keeps only a code and a message; these pages read more of the old body (the
   // sidecars' reason, a backup's greyed note).
   if (isSidecarsActionId(action) || action.startsWith("backup.")) return false;

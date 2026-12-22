@@ -1649,6 +1649,45 @@
   },
   {
     "page": "keys",
+    "id": "admin.key.mint",
+    "kind": "action",
+    "action": "admin.key.mint",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "admin.key.mint.actions",
+    "kind": "field",
+    "action": "admin.key.mint",
+    "field": "actions",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "admin.key.mint.expires",
+    "kind": "field",
+    "action": "admin.key.mint",
+    "field": "expires",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "admin.key.mint.name",
+    "kind": "field",
+    "action": "admin.key.mint",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "admin.key.mint.scope",
+    "kind": "field",
+    "action": "admin.key.mint",
+    "field": "scope",
+    "perNode": false
+  },
+  {
+    "page": "keys",
     "id": "admin.key.revoke",
     "kind": "action",
     "action": "admin.key.revoke",

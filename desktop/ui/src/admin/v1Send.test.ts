@@ -59,6 +59,23 @@ describe("sendOnV1", () => {
     expect(wire.sent).toHaveLength(1);
   });
 
+  it("mints a scoped Admin key over v1 with confirmation and proof", async () => {
+    const once = { key: "sample" };
+    const wire = exchange({ status: 200, body: { summary: "created", once } });
+    const inputs = { name: "audit", scope: "read", actions: ["cert.list"], expires: "7d" };
+    const answer = await sendOnV1("admin/run", run("admin.key.mint", inputs, { stepUp: "s1" }), wire.send);
+    expect(wire.sent).toHaveLength(1);
+    expect(wire.sent[0]).toMatchObject({
+      method: "POST",
+      url: "/api/admin/v1/nodes/node-a/admin-keys:mint",
+      headers: { "Admin-Step-Up": "s1", "Idempotency-Key": "n1" },
+    });
+    expect(JSON.parse(wire.sent[0].body!)).toEqual({
+      ...inputs, confirm: { action: "admin.key.mint", nodeId: node, target: inputs.name },
+    });
+    expect(answer).toEqual({ status: 200, body: { ok: true, result: { summary: "created", once } } });
+  });
+
   it("leaves what v1 cannot take to the old route", () => {
     const wire = exchange();
     expect(sendOnV1("admin/run", run("admin.key.mint"), wire.send)).toBeNull();
