@@ -125,6 +125,8 @@
 /scripts/release_notes.py                       @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
+/scripts/scoop_manifest.py                       @dreamference/release
+/tests/test_scoop_manifest.py                    @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
 /scripts/mac_engine_stage.py                    @dreamference/release
 /scripts/mac_clients_stage.py                   @dreamference/release
