@@ -91,6 +91,12 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON",),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
+    Suite(
+        "mcp-flat-tools",
+        ("tests/test_ragon_mcp_flat_tools.py",),
+        needs=("RAGON_E2E_RAGON",),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite("windows-installer", ("tests/test_windows_installer.py",), needs=("RAGON_TEST_MAKENSIS",)),
 )
 
