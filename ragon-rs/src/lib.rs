@@ -2676,8 +2676,17 @@ mod tests {
         std::fs::write(&requirements, "allow_browser_and_computer_use = true\n")?;
         assert_eq!(declare(&app, false, true).await[2], command.as_str());
         std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
+        assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        assert!(!marker.exists());
+        assert!(!note.exists());
+
+        std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = true\n")?;
         assert!(declare(&app, false, true).await.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
+
         std::fs::write(&requirements, "allow_browser_and_computer_use = true\n[features]\nbrowser_use = false\n")?;
+        assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], false);
         assert_eq!(
             declare(&["--enable", "browser_use", "app-server"], false, true).await,
             ["ragon", "--enable", "browser_use", "app-server"],
