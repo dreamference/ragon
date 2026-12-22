@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import os
 from collections.abc import Iterator, Mapping
@@ -12,9 +13,12 @@ from typing import Any
 
 import pytest
 
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.availability import READY, AdminAvailability
 from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+from dreamference.admin.fleet_file import FleetFile
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
@@ -25,6 +29,7 @@ from dreamference.vllm_server.model_gate_placement import LOCAL, REFUSE, GatePla
 LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
 MEMBER_NODE = "22222222-2222-4222-8222-222222222222"
 PASSPHRASE = "correct-horse-battery-staple"
+FLEET_TEST_PASSWORD = "synthetic-fleet-passphrase-42"
 TEST_BUDGET_MB = 4096
 
 BATCH4_ACTIONS = (
@@ -198,7 +203,6 @@ def test_fleet_run_export_and_import_round_trip(
     assert any(r["node"] == MEMBER_NODE for r in NodePairing.paired())
 
     # Also verify `fleet.import` opens a v0.9.9.2 fleet file explicitly sealed with `n = 2**15`.
-    import base64
     import json
     import os
     from datetime import UTC, datetime
@@ -245,6 +249,92 @@ def test_fleet_run_export_and_import_round_trip(
     shown_after = _run("placement.show", {})
     by_id_after = {row["id"]: row for row in shown_after["fields"]["nodes"]}
     assert by_id_after[LOCAL_NODE]["accepts"] is True
+
+
+@pytest.fixture
+def fleet_accounts_backup(cluster_home: Path) -> tuple[dict[str, Any], str]:
+    """Export a synthetic primary account through the Admin runner."""
+    store = AccountsStore(primary_name="fleet-fixture", audit_sink=lambda _line: None)
+    with contextlib.closing(store.db):
+        user = store.create_user("backup-account", FLEET_TEST_PASSWORD)
+    exported = _run("fleet.export", {"passphrase": PASSPHRASE, "accounts": True})
+    assert exported["ok"] is True
+    return exported["fields"]["file"], user["user_id"]
+
+
+@pytest.fixture
+def fleet_restore_home(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """Switch to an empty home after exporting the backup from the primary."""
+    home = tmp_path / "restore-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(home / ".ragon"))
+    monkeypatch.setattr(
+        "dreamference.config.config_path_resolver.ConfigPathResolver.user_path",
+        classmethod(lambda _cls: home / ".config" / "dreamference" / "config.toml"),
+    )
+    return home
+
+
+def test_fleet_import_restores_account_sign_in(
+    fleet_accounts_backup: tuple[dict[str, Any], str], fleet_restore_home: Path
+) -> None:
+    upload, user_id = fleet_accounts_backup
+    path = AdminAccounts(fleet_restore_home).store_path
+    assert not path.exists()
+
+    restored = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+    assert restored["ok"] is True
+    assert "accounts" in restored["fields"]["sections"]
+    assert path.is_file()
+
+    store = AccountsStore(path, primary_name="fleet-fixture", audit_sink=lambda _line: None)
+    with contextlib.closing(store.db):
+        oauth = AccountsService.build(store)
+        status, _, tokens = oauth.password_grant(
+            {
+                "username": "backup-account",
+                "password": FLEET_TEST_PASSWORD,
+                "client_id": "fleet-restore-test",
+            }
+        )
+        assert status == 200
+        status, _, identity = oauth.userinfo({"authorization": f"Bearer {tokens['access_token']}"})
+        assert status == 200
+        assert identity["sub"] == user_id
+
+
+def test_fleet_import_damaged_accounts_preserves_existing_store(
+    fleet_accounts_backup: tuple[dict[str, Any], str], fleet_restore_home: Path
+) -> None:
+    upload, _ = fleet_accounts_backup
+    sections = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)
+    database = base64.b64decode(sections["accounts"])
+    sqlite_header = b"SQLite format 3\x00"
+    assert database.startswith(sqlite_header)
+    damaged_database = sqlite_header + bytes(len(database) - len(sqlite_header))
+    sections["accounts"] = base64.b64encode(damaged_database).decode("ascii")
+    damaged = FleetFile.seal(sections, PASSPHRASE)
+    damaged_upload = {
+        **upload,
+        "size": len(damaged),
+        "data": base64.b64encode(damaged).decode("ascii"),
+    }
+
+    path = AdminAccounts(fleet_restore_home).store_path
+    existing = AccountsStore(path, primary_name="fleet-fixture", audit_sink=lambda _line: None)
+    with contextlib.closing(existing.db):
+        existing.create_user("existing-account", FLEET_TEST_PASSWORD)
+    before = path.read_bytes()
+
+    restored = _run("fleet.import", {"file": damaged_upload, "passphrase": PASSPHRASE})
+    assert (restored["ok"], restored["summary"]) == (False, "accounts")
+    assert path.read_bytes() == before
 
 
 def test_an_unreadable_workspace_entry_does_not_hide_the_others(
