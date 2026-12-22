@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import (
     KEY_SECRET_IN_LABEL,
     KEY_STORE_UNAVAILABLE,
@@ -33,6 +34,7 @@ from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.invites import KIND_INVITE, AccountsInvites, Sender
 from dreamference.accounts.lifecycle import AccountLifecycle
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node.node_settings import NodeSettings
 
 ACCOUNTS_PREFIXES: Final[tuple[str, str]] = ("node.user.", "node.group.")
@@ -119,6 +121,10 @@ class AdminAccounts:
     def store_path(self) -> Path:
         """Path to the primary's existing ``accounts.db`` file."""
         return self.home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
+
+    def shared_throttle_enabled(self) -> bool:
+        """Whether the primary operator enabled the shared password throttle."""
+        return AccountsService.shared_throttle_enabled(ConfigPathResolver.user_path(self.home))
 
     @property
     def groups_path(self) -> Path:
@@ -376,7 +382,11 @@ class AdminAccounts:
         groups_map, membership, fleet_limits = self._read_groups_raw()
         groups_obj = AccountsGroups(self.groups_path) if self.groups_path.exists() else None
         raw_users = store.list_users(sessions=False)
-        unlocks = AccountsUnlocks(store)
+        locked_for_user = (
+            store.shared_password_lock
+            if self.shared_throttle_enabled()
+            else AccountsUnlocks(store).locked_for
+        )
         users_out: list[dict[str, Any]] = []
         for row in raw_users:
             username = row["username"]
@@ -405,7 +415,7 @@ class AdminAccounts:
             if not row["service"]:
                 entry["userId"] = str(uid)
                 entry["hasPassword"] = row["has_password"]
-                locked_for = unlocks.locked_for(username)
+                locked_for = locked_for_user(username)
                 entry["locked"] = locked_for > 0
                 entry["lockedFor"] = locked_for
             if include_sessions and not row["service"]:

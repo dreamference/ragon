@@ -637,6 +637,27 @@ class AccountsStore:
             times[len(times) - PASSWORD_GLOBAL_FAILURES - 1] + PASSWORD_GLOBAL_WINDOW_S - now
         )
 
+    def shared_password_lock(self, username: str) -> int:
+        """Whole seconds left on the longest active remote address or hourly lock."""
+        now = self._throttle_clock()
+        account = username.lower()
+        addresses = self.db.execute(
+            "SELECT source, until FROM browser_password_attempts"
+            " WHERE account = ? AND failures = 0 AND until > ?",
+            (account, now),
+        )
+        return max(
+            self._global_wait(account, now),
+            max(
+                (
+                    math.ceil(until - now)
+                    for source, until in addresses
+                    if not self.loopback_source(source)
+                ),
+                default=0,
+            ),
+        )
+
     def browser_password(
         self, username: str, password: str, source: str
     ) -> tuple[dict[str, Any] | None, int]:
