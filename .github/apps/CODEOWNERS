@@ -400,6 +400,7 @@
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
 /ragon-rs/signal/windows/stage_runtime.py        @dreamference/messengers
+/ragon-rs/chat/tests/fixtures/                   @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
 /ragon-rs/signal/src/cli/arguments.rs            @dreamference/messengers
 /ragon-rs/signal/src/native_link.rs              @dreamference/messengers
@@ -936,3 +937,4 @@
 /tests/coverage/components.toml             @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+/ragon-rs/chat/tests/matrix_contract.rs            @dreamference/messengers

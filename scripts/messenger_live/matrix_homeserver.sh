@@ -131,6 +131,13 @@ sudo -n systemctl restart docker.service
     fail "stopped homeserver came back with Docker"
 echo "Matrix lifecycle: explicit stop survived Docker restart"
 
+ragon-admin matrix start --network tailscale
+expect_status "Container:   running"
+[[ $(docker container inspect -f '{{.Id}}' "$container") == "$container_id" ]] ||
+    fail "start did not reuse the stopped container"
+login
+echo "Matrix lifecycle: explicit start reused the stopped container and its account"
+
 ragon-admin matrix remove --yes
 expect_status "Matrix: not set up"
 docker info >/dev/null
