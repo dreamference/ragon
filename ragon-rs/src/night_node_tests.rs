@@ -5,11 +5,23 @@
 use super::*;
 use std::process::Command;
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ragon-night-node-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap_or_default();
-    dir
+fn scratch(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("ragon-night-node-{name}-"))
+        .tempdir()
+        .expect("private fixture directory")
+}
+
+#[test]
+fn same_named_fixtures_are_isolated_and_cleaned_up() {
+    let first = scratch("isolation");
+    let second = scratch("isolation");
+    assert_ne!(first.path(), second.path());
+
+    let first_path = first.path().to_path_buf();
+    drop(first);
+    assert!(!first_path.exists());
+    assert!(second.path().is_dir());
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -21,11 +33,11 @@ const SLUG: &str = "demo-1a2b3c4d5e";
 
 /// A node's state folder with its job store, and a sender's repository whose one commit was pushed
 /// to `jobs/repos/<SLUG>.git` (as `git push` through the forced command leaves it). Returns the
-/// places and the base commit.
-fn node(name: &str) -> (Places, String) {
+/// fixture directory guard, places and base commit.
+fn node(name: &str) -> (tempfile::TempDir, Places, String) {
     let root = scratch(name);
-    let jobs = root.join("state").join("jobs");
-    let sender = root.join("sender");
+    let jobs = root.path().join("state").join("jobs");
+    let sender = root.path().join("sender");
     std::fs::create_dir_all(&sender).unwrap_or_default();
     for args in [
         &["init", "-q", "-b", "main"][..],
@@ -40,7 +52,7 @@ fn node(name: &str) -> (Places, String) {
     std::fs::create_dir_all(&bare).unwrap_or_default();
     git(&bare, &["init", "-q", "--bare"]);
     git(&sender, &["push", "-q", &bare.to_string_lossy(), &format!("HEAD:refs/night/x")]);
-    (Places::for_jobs(&jobs), base)
+    (root, Places::for_jobs(&jobs), base)
 }
 
 fn request(id: &str, base: &str, task: &str) -> Value {
@@ -63,7 +75,7 @@ const ID: &str = "20261214-0900-abc";
 
 #[test]
 fn a_submit_is_dropped_for_the_service_and_imported_as_the_linux_node_records_it() {
-    let (places, base) = node("submit");
+    let (_root, places, base) = node("submit");
     let (code, reply) = ask(&places, "night-submit", &encoded(&request(ID, &base, "Add a line to hello.txt")));
     assert_eq!(code, 0, "{reply}");
     assert_eq!(reply["status"], "queued");
@@ -95,7 +107,7 @@ fn a_submit_is_dropped_for_the_service_and_imported_as_the_linux_node_records_it
 
 #[test]
 fn bad_requests_are_refused_with_the_reason_the_sender_records() {
-    let (places, base) = node("refused");
+    let (_root, places, base) = node("refused");
     let refused = |request: Value| {
         let (code, reply) = ask(&places, "night-submit", &encoded(&request));
         assert_eq!(code, 2, "{reply}");
@@ -128,7 +140,7 @@ fn bad_requests_are_refused_with_the_reason_the_sender_records() {
 
 #[test]
 fn a_drop_the_service_refuses_on_import_becomes_a_failed_task_that_says_why() {
-    let (places, base) = node("tampered");
+    let (_root, places, base) = node("tampered");
     assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 0);
     // Something rewrote the drop between the answer and the import.
     let path = places.inbox.join(format!("{ID}.submit.json"));
@@ -147,7 +159,7 @@ fn a_drop_the_service_refuses_on_import_becomes_a_failed_task_that_says_why() {
 
 #[test]
 fn cancel_fetched_recover_and_prune() {
-    let (places, base) = node("cancel");
+    let (_root, places, base) = node("cancel");
     let second = "20261214-0901-def";
     for id in [ID, second] {
         assert_eq!(ask(&places, "night-submit", &encoded(&request(id, &base, "t"))).0, 0);
@@ -196,7 +208,7 @@ fn cancel_fetched_recover_and_prune() {
 
 #[test]
 fn the_window_comes_from_the_nodes_config_and_may_cross_midnight() {
-    let (places, base) = node("window");
+    let (_root, places, base) = node("window");
     let at = |text: &str| NaiveTime::parse_from_str(text, "%H:%M").unwrap_or_default();
     let (start, end, text) = window(&places);
     assert_eq!(text, "01:00-07:00");
@@ -218,7 +230,7 @@ fn the_window_comes_from_the_nodes_config_and_may_cross_midnight() {
 
 #[test]
 fn the_scheduled_worker_consumes_one_live_tick_inside_the_current_window() {
-    let (places, base) = node("timer");
+    let (_root, places, base) = node("timer");
     ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
     import(&places);
     let timer = places.queue.join(TIMER);
@@ -276,7 +288,7 @@ echo '{"type":"turn.completed"}'
 #[cfg(unix)]
 #[test]
 fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the_sender_fetches() {
-    let (places, base) = node("run");
+    let (_root, places, base) = node("run");
     let mut sent = request(ID, &base, "Add a line to hello.txt");
     sent["test"] = json!("test -f hello.txt");
     assert_eq!(ask(&places, "night-submit", &encoded(&sent)).0, 0);
@@ -335,7 +347,7 @@ fn ascii_json(value: &Value) -> String {
 
 #[test]
 fn a_long_non_ascii_request_comes_on_standard_input() {
-    let (places, base) = node("stdin");
+    let (_root, places, base) = node("stdin");
     let text = format!("夜間作業: {}", "夜".repeat(MAX_TASK_CHARS - 6));
     assert_eq!(text.chars().count(), MAX_TASK_CHARS);
     let encoded = base64::engine::general_purpose::URL_SAFE.encode(ascii_json(&request(ID, &base, &text)));
@@ -361,7 +373,7 @@ fn a_long_non_ascii_request_comes_on_standard_input() {
 #[test]
 fn the_private_folders_are_made_and_closed_by_sid_to_three_accounts() {
     let root = scratch("private");
-    let queue = root.join("night");
+    let queue = root.path().join("night");
     close_private(&queue, true).expect("close");
     for name in PRIVATE {
         assert!(queue.join(name).is_dir(), "{name}");
@@ -382,7 +394,6 @@ fn the_private_folders_are_made_and_closed_by_sid_to_three_accounts() {
             "/Q"
         ]
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A path's access list as `icacls /save` writes it (SDDL, UTF-16): whether it is protected, and
@@ -426,7 +437,7 @@ fn access(path: &Path) -> (bool, Vec<String>) {
 #[test]
 fn on_windows_the_private_folders_stop_inheriting_the_job_accounts_read() {
     let root = scratch("private-acl");
-    let queue = root.join("night");
+    let queue = root.path().join("night");
     std::fs::create_dir_all(queue.join("homes").join("t1")).expect("homes");
     std::fs::create_dir_all(queue.join("tasks")).expect("tasks");
     std::fs::write(queue.join("homes").join("t1").join("session.jsonl"), "secret").expect("session");
@@ -468,12 +479,11 @@ fn on_windows_the_private_folders_stop_inheriting_the_job_accounts_read() {
     std::fs::remove_dir_all(queue.join("reports")).expect("remove reports");
     close_private(&queue, false).expect("remade");
     assert_eq!(held_by(&queue.join("reports")), (true, three));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn the_same_task_sent_twice_before_the_service_imports_it_is_answered_and_a_changed_one_is_refused() {
-    let (places, base) = node("pending-twice");
+    let (_root, places, base) = node("pending-twice");
     let first = request(ID, &base, "Add a line to hello.txt");
     assert_eq!(ask(&places, "night-submit", &encoded(&first)).0, 0);
     // The service has not imported the drop: the retry finds the pending file, not a queue record.
@@ -495,7 +505,7 @@ fn the_same_task_sent_twice_before_the_service_imports_it_is_answered_and_a_chan
 
 #[test]
 fn a_cancel_leaves_a_finished_task_as_it_is_and_the_submit_note_names_the_window() {
-    let (places, base) = node("terminal");
+    let (_root, places, base) = node("terminal");
     // A queued task whose drop is not imported yet is answered as queued by status and fetched.
     ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
     assert_eq!(ask(&places, "night-fetched", ID), (0, json!({"status": "queued"})));
@@ -545,7 +555,7 @@ fn a_request_is_read_with_or_without_base64_padding_and_url_safe_letters() {
 
 #[test]
 fn an_unreadable_or_malformed_window_falls_back_to_the_default() {
-    let (places, _base) = node("window-fallback");
+    let (_root, places, _base) = node("window-fallback");
     for config in ["[night]\nwindow = \"soon\"\n", "[night]\nwindow = 7\n", "not = [toml", "[other]\nwindow = \"09:00-17:00\"\n"] {
         std::fs::write(&places.config, config).unwrap_or_default();
         assert_eq!(window(&places).2, DEFAULT_WINDOW, "config {config:?}");
@@ -563,7 +573,7 @@ fn an_unreadable_or_malformed_window_falls_back_to_the_default() {
 
 #[test]
 fn the_submit_note_says_whether_the_node_works_it_now_or_in_the_next_night() {
-    let (places, _base) = node("window-note");
+    let (_root, places, _base) = node("window-note");
     std::fs::write(&places.config, "[night]\nwindow = \"22:00-06:00\"\n").unwrap_or_default();
     let at = |text: &str| NaiveTime::parse_from_str(text, "%H:%M").unwrap_or_default();
     assert_eq!(window_note(&places, at("23:00")), "this node's night run starts it within a minute (its window is 22:00-06:00)");
