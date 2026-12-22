@@ -393,7 +393,9 @@ async fn the_apps_session_opens_the_apps_own_calls_only() {
     let mut compared = 0;
     for path in routes.iter().map(|route| concrete(route)).chain(more.map(str::to_string)) {
         for method in ["GET", "POST", "PATCH", "DELETE"] {
-            if own.contains(&(method, path.as_str())) || (matches!(method, "PATCH" | "DELETE") && path == "/api/automations/x") {
+            // `x` and `index` are automation ids to an edit, which is the app's own call.
+            let edit = matches!(method, "PATCH" | "DELETE") && matches!(path.as_str(), "/api/automations/x" | "/api/automations/index");
+            if edit || own.contains(&(method, path.as_str())) {
                 continue;
             }
             let (bare, _, _) = call(&server, from(request(method, &path, None), LOCAL)).await;
