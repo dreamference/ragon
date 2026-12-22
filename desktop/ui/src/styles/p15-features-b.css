@@ -1,0 +1,387 @@
+/* A file an Ask answer made (DESKTOP_PARITY_CLAUDE §4.1): a card that opens it beside the answer. */
+.made-file {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  margin: 6px 0;
+  max-width: 420px;
+}
+.made-file > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.made-file > summary::-webkit-details-marker { display: none; }
+.made-file-name { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.made-file-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.made-file-kind { color: var(--muted); font-size: 12px; }
+.made-file-open {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--canvas);
+  color: var(--text);
+  padding: 3px 12px;
+  cursor: pointer;
+}
+.made-file-open:hover { background: var(--hover); }
+.made-file[open] { max-width: none; }
+.made-file[open] > summary { border-bottom: 1px solid var(--line); }
+/* Quick Entry's box (QuickView.tsx, DESKTOP_PARITY_CLAUDE §4.2): one composer in a small frameless window. */
+html.quick-page, html.quick-page body, html.quick-page #root { height: 100%; overflow: hidden; }
+html.quick-page body { margin: 0; background: var(--canvas); }
+.quick-box {
+  box-sizing: border-box;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  -webkit-app-region: drag;
+}
+.quick-row { display: flex; gap: 12px; align-items: flex-start; flex: 1; min-height: 0; }
+.quick-row textarea {
+  -webkit-app-region: no-drag;
+  flex: 1;
+  height: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--size-prose);
+  line-height: 1.45;
+}
+.quick-hint { margin: 0; color: var(--faint); font-size: 12px; }
+/* Its recent questions (DESKTOP §16 B24): one line each, the window grown by a line per question (quick.ts `quickSize`). */
+.quick-recent { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; border-top: 1px solid var(--line); -webkit-app-region: no-drag; }
+.quick-recent button { height: 26px; padding: 0 6px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quick-recent button:hover, .quick-recent button:focus-visible { background: var(--hover); color: var(--text); }
+.quick-entry .dialog-note.warning { color: var(--danger); }
+.quick-row textarea, .quick-row textarea:focus, .quick-row textarea:focus-visible { border: none; box-shadow: none; outline: none; padding: 0; border-radius: 0; }
+
+/* A link in an answer (LinkDialog.tsx, DESKTOP_PARITY_CLAUDE §2.4): clickable, and the dialog that shows it in full first. */
+.markdown .web-link { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.markdown .web-link:focus-visible { outline: 2px solid var(--focus-ring); border-radius: 2px; }
+.link-dialog { width: min(560px, calc(100vw - 32px)); }
+.link-dialog h3 { margin: 0 0 10px; }
+.link-site { margin: 0 0 4px; font-weight: 600; font-size: 15px; }
+.link-url { margin: 0 0 12px; }
+.link-url code { display: block; padding: 8px 10px; background: var(--code-bg); border-radius: var(--radius-sm); overflow-wrap: anywhere; white-space: pre-wrap; font-size: 12.5px; }
+.link-dialog .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+
+/* Continue in a project (DESKTOP §16 B33): the projects with a folder, each by name and primary folder. */
+.continue-dialog { width: min(560px, calc(100vw - 32px)); }
+.continue-dialog h3 { margin: 0 0 10px; }
+.continue-targets { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+.continue-target { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 10px; }
+.continue-name { font-weight: 600; }
+.continue-folder { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.continue-dialog .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* An incognito question (DESKTOP_PARITY_CLAUDE §4.3): a dashed frame round the thread and a note that leaving deletes it. */
+.thread-pane.incognito { outline: 2px dashed var(--muted); outline-offset: -6px; }
+.incognito-banner { display: flex; gap: 10px; align-items: flex-start; margin: 12px auto 4px; max-width: 760px; padding: 10px 14px; border: 1px dashed var(--muted); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font-size: 13px; line-height: 1.45; }
+.incognito-banner svg { flex: none; margin-top: 2px; }
+.chip.incognito-toggle { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--muted); }
+.chip.incognito-toggle.active { border-style: dashed; border-color: var(--text); color: var(--text); background: var(--selected); }
+
+/* Fork from here, edit in a new thread, and queue edits (DESKTOP_PARITY §4.5 item 22). */
+/* The actions under a reply show on hover or focus, as Codex's do (study F116); each is an icon with its name for a reader and a tooltip. */
+.turn-actions { opacity: 0; transition: opacity var(--motion-fast); }
+.turn:hover .turn-actions, .turn-actions:focus-within { opacity: 1; }
+.turn-actions .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.worked-for { display: flex; align-items: center; gap: 10px; margin: 6px 0; color: var(--faint); font-size: 12px; }
+.worked-for::after { content: ""; flex: 1; border-top: 1px solid var(--line, var(--hover)); }
+.queued-edit { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 2px 6px; }
+.queued .icon:disabled { opacity: 0.35; }
+
+/* Inline diff editing (item 16): a hunk's lines edited in place in the review pane. */
+.hunk-editor { padding: 8px; background: var(--code-bg); }
+.hunk-editor textarea { width: 100%; box-sizing: border-box; font-family: var(--font-code); font-size: 13px; line-height: 1.4; color: var(--text); background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 8px; resize: vertical; tab-size: 4; }
+.hunk-editor .buttons { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+/* Projects (projects.ts, ProjectDialog.tsx): the dialog's folders and files, and the project a new thread starts in. */
+.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(90vh - 16px); overflow: auto; }
+.project-dialog .field { margin-top: 14px; }
+.project-dialog .optional { color: var(--muted); font-weight: 400; }
+.project-context { margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px 12px 12px; transition: border-color 120ms var(--ease), background 120ms var(--ease); }
+.project-context.dragging { border-color: var(--accent); background: var(--accent-soft); }
+.project-context-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.project-context-items { list-style: none; margin: 0 0 8px; padding: 0; max-height: 180px; overflow: auto; }
+.project-context-items li { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
+.project-context-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-drop { display: block; width: 100%; padding: 14px 8px; border: 1px dashed var(--line); border-radius: var(--radius-md); background: transparent; color: var(--muted); text-align: center; cursor: pointer; }
+.project-drop:hover, .project-drop:focus-visible { color: var(--text); border-color: var(--muted); }
+.project-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+.project-dialog h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
+.project-folders, .project-files { list-style: none; margin: 0 0 8px; padding: 0; }
+.project-folders li, .project-files li { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-width: 0; }
+.project-folders code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.project-add-folder { display: flex; gap: 8px; margin-bottom: 4px; }
+.project-add-folder input { flex: 1; min-width: 0; }
+.project-instructions { width: 100%; box-sizing: border-box; font: inherit; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--canvas); color: var(--text); padding: 8px; resize: vertical; }
+.project.server-project.starting > h2 { color: var(--accent-text); }
+.starting-project { color: var(--muted); }
+.project.server-project h2 .menu-anchor { margin-left: auto; display: inline-flex; }
+.project.server-project h2 .menu-anchor .project-action { margin-left: 0; }
+
+/* Activity's Needs you tab (item 17): why each thread is listed. */
+.attention-state { font-size: 11px; font-weight: 500; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--hover); color: var(--muted); white-space: nowrap; }
+.attention-state.waiting { background: var(--accent-soft); color: var(--accent-text); }
+.activity-filters .spacer { flex: 1; }
+/* Export the thread (exportthread.ts): its options and the exact text it saves. */
+.dialog.export-dialog { width: min(760px, calc(100vw - 32px)); }
+.export-options { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 8px; }
+.export-preview { max-height: 45vh; overflow: auto; white-space: pre-wrap; word-break: break-word; background: var(--code-bg); border-radius: var(--radius-sm); padding: 10px 12px; font-family: var(--font-code); font-size: 12.5px; }
+/* A project's page in Ask (ProjectPage.tsx, DESKTOP_PARITY_CLAUDE §4.7). */
+.project-page { max-width: 720px; margin: 24px auto; padding: 0 20px; display: grid; gap: 12px; }
+.project-page header { display: flex; align-items: center; gap: 10px; }
+.project-page header h1 { font-size: 20px; margin: 0; flex: 1; }
+.project-page h2 { font-size: 13px; font-weight: 600; margin: 8px 0 6px; color: var(--muted); }
+.project-instructions-text { white-space: pre-wrap; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); max-height: 220px; overflow: auto; }
+.project-page .project-files li span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-questions { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.project-add-files { display: inline-flex; align-items: center; gap: 6px; justify-self: start; }
+/* Scheduled (item 18, the owner's decision 7): a finished run opened on its result, changes and transcript. */
+.night-details pre { max-height: 40vh; overflow: auto; }
+/* A Work thread's Night Shift tasks (NightCards.tsx, DESKTOP §16 B40): a card, never a message. */
+.night-card { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px 14px 12px; margin: 12px auto; background: var(--panel); }
+.night-card > header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.night-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.night-card-state { margin: 6px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.night-note { margin-top: 10px; padding: 8px 12px; border-left: 3px solid var(--line-strong); background: var(--canvas); border-radius: var(--radius-sm); font-size: 13px; }
+.night-note-head { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.night-card-summary { margin: 4px 0; font-size: 13px; }
+.night-card-commands { font-size: 12px; color: var(--muted); }
+.night-cmd { user-select: all; }
+.night-card-said { margin: 8px 0 0; }
+.night-card .buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.night-transcript { white-space: pre-wrap; font-family: var(--font-code); font-size: 12.5px; background: var(--code-bg); border-radius: var(--radius-sm); padding: 8px 10px; }
+/* Other devices (SYNC Phase 1): a thread from another device, read only. */
+.synced-transcript td { padding-bottom: 12px; }
+.synced-item { margin: 8px 0; }
+.synced-item.user p { white-space: pre-wrap; margin: 2px 0 0; }
+.synced-item.command code { font-family: var(--font-code); font-size: 12.5px; white-space: pre-wrap; }
+.synced-item.command pre { white-space: pre-wrap; font-family: var(--font-code); font-size: 12px; background: var(--code-bg); border-radius: var(--radius-sm); padding: 6px 8px; max-height: 14em; overflow: auto; margin: 4px 0 0; }
+/* Other devices, live (SYNC Phase 2, §18.4): where the thread runs, its approvals, the messages
+   still queued, the composer and "New thread on <device>". Phones are the main user: everything
+   wraps, and the buttons share the row on a narrow screen (the @media rules at the end). */
+.synced-banner { margin: 4px 0 8px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-text); font-size: 13px; }
+.synced-banner.offline { background: var(--hover); color: var(--muted); }
+.synced-live .approval { margin: 10px 0; }
+.synced-live .approval pre { white-space: pre-wrap; word-break: break-word; font-family: var(--font-code); font-size: 12.5px; margin: 8px 0 0; }
+.synced-files { margin: 8px 0 0; padding-left: 18px; font-family: var(--font-code); font-size: 12.5px; word-break: break-all; }
+.synced-queued { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.synced-queued li { display: flex; gap: 8px; align-items: baseline; }
+.synced-queued .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.synced-error { color: var(--danger); font-size: 13px; margin: 6px 0; overflow-wrap: anywhere; }
+.synced-composer { display: grid; gap: 6px; margin-top: 10px; }
+.synced-composer textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; }
+.synced-composer .buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.synced-composer .buttons .spacer { flex: 1; }
+.synced-composer select { min-width: 0; max-width: 100%; font-size: 13px; }
+.synced-start { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.synced-start > summary { cursor: pointer; font-weight: 500; }
+.synced-start .field select { max-width: 100%; min-width: 0; }
+.night-context { display: block; margin: 4px 0 8px; color: var(--muted); }
+
+/* Several windows (DESKTOP_ELECTRON §13): a thread mirrored read-only while another window holds its
+   composer, a pane away in a window of its own, and that pane's window. */
+.composer-mirror { display: flex; align-items: center; gap: 10px; max-width: calc(var(--column) + 32px); width: calc(100% - 32px); margin: 6px auto 16px; padding: 10px 14px; border: 1px dashed var(--line-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--muted); }
+.composer-mirror .spacer { flex: 1; }
+.approval-host.mirrored { opacity: 0.6; }
+
+/* Scheduled: whether Night Shift runs by itself (DESKTOP §16 B5). */
+.night-timer { margin: 0 0 8px; font-size: 13px; }
+.night-timer.off { color: var(--danger); }
+/* First run (DESKTOP §16 B6). */
+/* First run (owner answer 10): a page of its own, one step at a time, dots for the place. */
+.welcome-page { position: fixed; inset: 0; z-index: 40; background: var(--canvas); display: flex; justify-content: center; overflow-y: auto; }
+.welcome-page .welcome { width: 100%; max-width: 640px; padding: 56px 24px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; }
+.welcome-page h2 { font-size: 24px; font-weight: 600; margin: 24px 0 0; }
+.welcome-page p { margin: 0; line-height: 1.55; }
+.welcome-page .welcome-head { justify-content: space-between; }
+.welcome-question { color: var(--muted); margin-top: 6px !important; }
+.welcome-choice.selected { border-color: var(--accent); background: var(--accent-soft); }
+.welcome-buttons { display: flex; gap: 8px; justify-content: center; margin-top: 18px; }
+.welcome-buttons button { min-width: 140px; border-radius: 999px; padding: 9px 18px; }
+.welcome-dots { display: flex; gap: 6px; justify-content: center; margin-top: 10px; }
+.welcome-dots span { width: 28px; height: 3px; border-radius: 2px; background: var(--line); }
+.welcome-dots span.on { background: var(--text); }
+.dialog.welcome { max-width: 560px; }
+.welcome-head { display: flex; align-items: center; gap: 12px; }
+.welcome-choices { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.welcome-choice { display: flex; gap: 12px; align-items: flex-start; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); }
+.welcome-choice:hover, .welcome-choice:focus-visible { border-color: var(--accent); }
+.welcome-body { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+/* Another thread working in this checkout (DESKTOP §16 B9). */
+.checkout-clash { display: flex; align-items: center; gap: 8px; max-width: calc(var(--column) + 32px); width: calc(100% - 32px); margin: 0 auto 6px; padding: 7px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--notice); font-size: 13px; flex-wrap: wrap; }
+/* Work's sidebar by date (DESKTOP §16 B10). */
+.search .order-toggle { flex: none; color: var(--muted); }
+.search .order-toggle.on { color: var(--accent); }
+/* Review findings on their lines (DESKTOP §16 B12). */
+.review-finding { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: var(--radius-sm); padding: 6px 10px; margin: 4px 0; font-size: 13px; }
+.review-finding-head { display: flex; align-items: center; gap: 6px; }
+.review-finding-where { color: var(--muted); font-family: var(--font-code); font-size: 12px; margin-left: auto; }
+.review-finding p { margin: 6px 0 0 20px; white-space: pre-wrap; }
+.review-finding .buttons { margin: 6px 0 0 20px; display: flex; gap: 6px; }
+.review-findings-elsewhere { margin: 8px 0; }
+.review-findings-elsewhere h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); font-weight: 500; }
+/* An image the served model cannot see (DESKTOP §16 B13). */
+.attachment.unseen { border-color: var(--danger); }
+.attachment-warning { color: var(--danger); font-size: 11px; white-space: nowrap; }
+
+/* The menu on a file's path (DESKTOP §16 B14): at the pointer, above everything. */
+.menu.path-menu { right: auto; z-index: 40; }
+
+/* Diagrams in answers (DESKTOP §16 B15). */
+.diagram { margin: 10px 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); overflow-x: auto; }
+.diagram-picture svg { max-width: 100%; height: auto; }
+.diagram-source summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+/* What the agent remembers (DESKTOP §16 B17). */
+.memory-files textarea { font-family: var(--font-code); font-size: 12.5px; }
+.memory-file .buttons { display: flex; gap: 6px; margin-bottom: 8px; }
+
+/* The pet's threads that need you, and its blocked state (DESKTOP §16 B18). */
+.pet-badge.blocked { background: var(--danger); }
+.pet-needs { list-style: none; margin: 4px 0 8px; padding: 0; max-height: 110px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.pet-needs button { width: 100%; text-align: left; font-size: 12px; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pet-need { font-weight: 600; margin-right: 4px; }
+.pet-need.blocked { color: var(--danger); }
+
+/* The plugin a link named (DESKTOP §16 B19). */
+.plugin-market tr.focused { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Subagent marks (DESKTOP §16 B21): the hue from the id, a lightness that reads on both themes. */
+.agent-mark { display: inline-block; font-size: 11px; line-height: 1; margin: 0 2px; vertical-align: middle; }
+
+/* Recommended MCP servers under the Add server form (mcprecommended.ts, DESKTOP §16 B26). */
+.mcp-recommended { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.mcp-recommended-entry { display: flex; gap: 8px; align-items: baseline; }
+.mcp-recommended-entry .link-button { flex: none; }
+.mcp-recommended .needs-network { color: var(--faint); }
+/* MCP bundles from a file (DESKTOP §16 B45). */
+.mcp-bundles { margin-top: 12px; }
+.mcp-bundle { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 8px 12px; margin-top: 8px; }
+.mcp-bundle-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0; font-size: 13px; }
+.mcp-bundle-facts dt { color: var(--muted); }
+.mcp-bundle-facts dd { margin: 0; overflow-wrap: anywhere; }
+.mcp-bundle-settings { display: flex; flex-direction: column; gap: 8px; border: none; padding: 0; margin: 8px 0; }
+.mcp-bundle-settings label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+/* A CSV or TSV tab as a table (ArtifactView.tsx `TableArtifact`, DESKTOP §16 B27). */
+.table-artifact { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.table-artifact .table-scroll { overflow: auto; flex: 1; padding: 0 12px 16px; }
+.table-artifact table { border-collapse: collapse; font: 13px var(--font-code); }
+.table-artifact th, .table-artifact td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; white-space: pre; max-width: 32em; overflow: hidden; text-overflow: ellipsis; }
+.table-artifact th { position: sticky; top: 0; background: var(--raised); font-weight: 600; }
+/* The tab area's New tab menu (TabArea.tsx, DESKTOP §16 B28). */
+.new-tab { position: relative; display: inline-flex; }
+.new-tab-menu { left: 0; right: auto; min-width: 140px; }
+.tab-body .terminal-host { height: 100%; }
+/* Files from answers (AskFiles.tsx, DESKTOP §16 B30). */
+.dialog.ask-files { width: min(640px, 92vw); max-height: 80vh; display: flex; flex-direction: column; }
+.ask-files-list { overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.ask-files-list h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.ask-file { display: flex; gap: 8px; align-items: center; width: 100%; padding: 4px 6px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; text-align: left; }
+.ask-file:hover, .ask-file:focus-visible { background: var(--hover); }
+.ask-file-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-file-kind { color: var(--faint); font-size: 12px; }
+
+/* The side chat (DESKTOP §16 B37): a column at the thread's right edge, the thread narrowed beside it. */
+.thread-pane:has(> .side-chat) { position: relative; padding-right: min(380px, 45%); }
+.side-chat { position: absolute; top: 0; right: 0; bottom: 0; width: min(380px, 45%); display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--panel); z-index: 2; }
+.side-chat > header { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.side-chat > header .spacer { flex: 1; }
+.side-chat-of { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); min-width: 0; }
+.side-chat-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.side-chat-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.side-chat-message { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.side-chat-message.user { align-self: flex-end; max-width: 90%; padding: 6px 10px; border-radius: var(--radius-md); background: var(--hover); white-space: pre-wrap; }
+.side-chat-message.working { color: var(--muted); }
+.side-chat-composer { display: flex; gap: 6px; align-items: flex-end; padding: 8px 10px; border-top: 1px solid var(--line); }
+.side-chat-composer textarea { flex: 1; resize: none; min-height: 40px; max-height: 30vh; field-sizing: content; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--canvas); color: var(--text); font: inherit; font-size: 13px; }
+
+/* The repository service on `ragon web` (CHAT_REPOS §10 G4, G9, G13): the repository picker, the git bar, and the Work header. */
+.repos-view { max-width: var(--column); margin: 0 auto 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); }
+.repos-header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.repos-header h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.repos-search { margin-bottom: 8px; background: var(--raised); border: 1px solid var(--line); }
+.repos-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.repo-row { border-radius: var(--radius-sm); }
+.repo-row.selected { background: var(--selected); }
+.repo-open { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; width: 100%; border: none; background: none; padding: 8px 10px; text-align: left; }
+.repo-open:hover:not(:disabled) { background: var(--hover); }
+.repo-title { font-weight: 500; font-family: var(--font-code); font-size: 13px; }
+.repo-marks { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.git-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+.git-bar-status { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-code); font-size: 12.5px; }
+.git-bar-branch { display: inline-flex; align-items: center; gap: 4px; color: var(--text); }
+.git-bar-ahead-behind { color: var(--muted); }
+.git-bar-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.git-bar-actions button { padding: 3px 10px; font-size: 12.5px; }
+.git-bar-readonly { color: var(--muted); font-size: 12.5px; }
+.git-confirm { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--raised); }
+.git-commit-input { min-width: 200px; font-size: 13px; padding: 4px 8px; }
+.git-bar-outcome { color: var(--text); font-size: 12.5px; }
+.git-bar-outcome a { color: var(--accent-text); }
+.chat-repo-header { flex-wrap: wrap; gap: 6px; }
+.chip.main-badge { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.repo-warning.notice { margin: 0; width: auto; max-width: none; padding: 2px 10px; font-size: 12px; cursor: default; }
+
+/* The Waiting for you approval strip and the full-screen read-only command output view (CHAT_REPOS §10 G7, G8). */
+.approval-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--accent-soft); color: var(--text); font-size: 13px; }
+.approval-strip-summary { display: inline-flex; align-items: center; gap: 8px; }
+.approval-strip-title { font-weight: 600; color: var(--accent-text); }
+.approval-strip-count { color: var(--muted); font-size: 12.5px; }
+.approval-strip-threads { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.approval-strip-thread { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font-size: 12.5px; }
+.approval-strip-thread:hover { background: var(--hover); }
+.approval-strip-thread-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; }
+.item.command summary .open-output { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+.output-view { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--canvas); color: var(--text); }
+.output-view-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.output-view-command { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-family: var(--font-code); font-size: 13px; }
+.output-view-command code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.output-view-controls { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.output-view-search { display: inline-flex; align-items: center; gap: 6px; }
+.output-view-search input[type="search"] { min-width: 180px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--raised); color: var(--text); font-size: 13px; }
+.output-view-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.output-view-copy-status { color: var(--muted); font-size: 12px; }
+.output-view-log { flex: 1; min-height: 0; margin: 0; padding: 14px 16px; overflow-y: auto; font-family: var(--font-code); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.output-match { background: var(--accent-soft); color: var(--text); border-radius: 2px; }
+.output-match.current { outline: 1px solid var(--accent-text); font-weight: 600; }
+
+/* Inside Telegram's webview (`bridge.js` sets `html[data-host="telegram"]`, CHAT_REPOS §10 G5; TELEGRAM_MOONSHOT §15):
+   safe-area insets from `safe_area_changed` and `content_safe_area_changed` keep top bars, full-screen sheets, and the
+   bottom composer clear of the phone's notch, status bar, Telegram header, and home indicator. */
+:root[data-host="telegram"] {
+  --tg-safe-top: 0px;
+  --tg-safe-right: 0px;
+  --tg-safe-bottom: 0px;
+  --tg-safe-left: 0px;
+  --tg-content-safe-top: 0px;
+  --tg-content-safe-right: 0px;
+  --tg-content-safe-bottom: 0px;
+  --tg-content-safe-left: 0px;
+}
+:root[data-host="telegram"] .work {
+  height: 100dvh;
+  padding-left: max(env(safe-area-inset-left, 0px), var(--tg-safe-left, 0px), var(--tg-content-safe-left, 0px));
+  padding-right: max(env(safe-area-inset-right, 0px), var(--tg-safe-right, 0px), var(--tg-content-safe-right, 0px));
+}
+:root[data-host="telegram"] .thread-pane > .bar {
+  padding-top: calc(6px + max(env(safe-area-inset-top, 0px), var(--tg-safe-top, 0px) + var(--tg-content-safe-top, 0px)));
+}
+:root[data-host="telegram"] .sidebar {
+  padding-top: calc(10px + max(env(safe-area-inset-top, 0px), var(--tg-safe-top, 0px) + var(--tg-content-safe-top, 0px)));
+  padding-bottom: calc(12px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-bottom, 0px), var(--tg-content-safe-bottom, 0px)));
+}
+:root[data-host="telegram"] .review-pane > .review-bar,
+:root[data-host="telegram"] .output-view-bar {

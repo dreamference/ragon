@@ -5,6 +5,7 @@
 // has run), and nothing is fetched from outside the bundle (the app is air-gapped; the CSP allows
 // only `'self'` fonts). Contrast is contrast.test.ts's.
 
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import admin from "./admin/admin.css?inline";
@@ -18,6 +19,16 @@ import monoLicence from "./fonts/OFL-JetBrainsMono.txt?raw";
 import readableLicence from "./fonts/OFL-AtkinsonHyperlegible.txt?raw";
 import { READABLE_FONT, cleanAppearance } from "./prefs";
 import iconsLicence from "./icons.LICENSE.txt?raw";
+
+it("loads all workspace stylesheet parts in numeric order without changing their bytes", () => {
+  const directory = new URL("./styles/", import.meta.url);
+  const parts = readdirSync(directory).filter(name => name.endsWith(".css")).sort();
+  expect(parts.map(name => name.slice(0, 3))).toEqual(
+    Array.from({ length: 22 }, (_, index) => `p${String(index + 1).padStart(2, "0")}`),
+  );
+  const joined = Buffer.concat(parts.map(name => readFileSync(new URL(name, directory))));
+  expect(Buffer.from(workspace).equals(joined)).toBe(true);
+});
 
 const css = design + fonts + workspace;
 const bundledFonts = Object.keys(import.meta.glob("./fonts/*.woff2"));
