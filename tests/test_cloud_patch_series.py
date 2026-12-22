@@ -22,10 +22,12 @@ def test_patch_numbers_are_unique():
     assert len(numbers) == len(set(numbers))
 
 
-def test_0049_touches_only_the_cloud_tasks_crate_and_names_no_vendor_host():
+def test_0049_touches_only_the_cloud_tasks_crates_and_names_no_vendor_host():
     text = PATCH_0049.read_text(encoding="utf-8")
     files = re.findall(r"^diff --git a/(\S+)", text, re.MULTILINE)
-    assert files and all(f.startswith("codex-rs/cloud-tasks/") for f in files)
+    # Outside the crate itself only the client's logger, which wrote into the user's checkout (#878).
+    outside = [f for f in files if not f.startswith("codex-rs/cloud-tasks/")]
+    assert files and set(outside) <= {"codex-rs/cloud-tasks-client/src/http.rs"}
     assert not [ln for ln in _added(text) if VENDOR.search(ln)]
 
 
