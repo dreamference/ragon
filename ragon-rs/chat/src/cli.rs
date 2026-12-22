@@ -38,7 +38,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | <messenger> group allow|disallow|list|members ... | telegram serve [--port <port>] [--data-dir <dir>] [--state-dir <dir>] | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao pair | kakao users | kakao remove <key> | kakao off | kakao relay on | kakao relay off | kakao relay status | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> | wecom group remove <chatid> | wecom group list | wecom group members add|remove <chatid> <userid> | wecom group members list <chatid> | wecom off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | <messenger> group allow|disallow|list|members|folder|history|log ... | telegram serve [--port <port>] [--data-dir <dir>] [--state-dir <dir>] | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao pair | kakao users | kakao remove <key> | kakao off | kakao relay on | kakao relay off | kakao relay status | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> | wecom group remove <chatid> | wecom group list | wecom group members add|remove <chatid> <userid> | wecom group members list <chatid> | wecom off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -144,6 +144,15 @@ impl SupervisedDirs {
     /// Whether chats pair through accounts on this node.
     pub fn accounts_mode_for(&self, env: &Environment) -> bool {
         crate::bindings::accounts_mode(&self.dir_for(env), env.accounts)
+    }
+
+    /// Where the `ragon web` this node's bridge talks to keeps its state.
+    pub fn web_state_for(&self, env: &Environment) -> PathBuf {
+        if self.is_supervised() {
+            crate::sidecar::resolve_web_state(None, self.node_dir.as_deref(), &env.codex_home)
+        } else {
+            ragon_web_server::auth::state_dir(&env.codex_home)
+        }
     }
 
     pub fn user_config_for(&self, env: &Environment) -> PathBuf {
@@ -442,7 +451,7 @@ fn has_extra_words(args: &[String]) -> bool {
         (Some("wecom"), Some("setup" | "users" | "off")) => 2,
         (Some("wecom"), Some("add" | "remove")) => 3,
         (Some("wecom"), Some("group")) => match args.get(2).map(String::as_str) {
-            Some("allow") => return false,
+            Some("allow" | "folder") => return false,
             Some("disallow" | "remove") => 4,
             Some("members") => 6,
             Some("history" | "log") => 5,
@@ -567,7 +576,18 @@ pub async fn run_cli_with_browse_supervised(
         } else {
             None
         };
-        let (code, line) = crate::groups::run_command(&dir, messenger, &args[2..]);
+        let (code, line) = match args.get(2..).unwrap_or_default() {
+            [folder, set, group, repo] if folder == "folder" && set == "set" => {
+                let state = dirs.web_state_for(&environment);
+                let open = |body: serde_json::Value| async move {
+                    let port = ragon_web_server::cli::running_port(&state);
+                    let cookie = ragon_web_server::ask_client::sign_in(&state, port).await?;
+                    ragon_web_server::ask_client::web_json(port, &cookie, "/api/repos/open", Some(&body)).await
+                };
+                crate::groups::set_folder(&dir, messenger, group, repo, open).await
+            }
+            words => crate::groups::run_command(&dir, messenger, words),
+        };
         if code == 0 {
             if !line.is_empty() {
                 println!("{line}");
@@ -792,11 +812,7 @@ pub async fn serve_with_dirs(
         dirs.user_config_for(environment)
     };
     let web_home = environment.codex_home.clone();
-    let web_state = if supervised_node {
-        crate::sidecar::resolve_web_state(None, dirs.node_dir.as_deref(), &web_home)
-    } else {
-        ragon_web_server::auth::state_dir(&web_home)
-    };
+    let web_state = if supervised_node { dirs.web_state_for(environment) } else { ragon_web_server::auth::state_dir(&web_home) };
     let web_program = (sidecar.is_none() && !supervised_node).then(|| environment.ragon.clone());
     let state_for_users = web_state.clone();
     let ragon_for_users = web_program.clone();

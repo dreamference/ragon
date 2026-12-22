@@ -48,6 +48,31 @@ pub struct Group {
     pub name: String,
     /// The named members' stable user ids.
     pub members: BTreeSet<String>,
+    /// Where the named members' tasks run (GR-6); None: answers only, no files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Folder>,
+}
+
+/// The one folder a group's tasks run in: the checkout `ragon web` made of a repository for this group.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Folder {
+    /// The repository, `<organization>/<name>`.
+    pub repo: String,
+    /// The checkout's absolute path on this node.
+    pub path: String,
+}
+
+impl Folder {
+    fn valid(&self) -> bool {
+        let path = Path::new(&self.path);
+        valid_id(&self.repo)
+            && self.path.len() <= 4096
+            && !self.path.chars().any(char::is_control)
+            && path.is_absolute()
+            && path.parent().is_some()
+            && !path.components().any(|part| matches!(part, std::path::Component::ParentDir))
+    }
 }
 
 /// The one line an unknown group gets, once (GR-1).
@@ -111,8 +136,8 @@ fn valid_name(name: &str) -> bool {
 impl PendingAudit {
     fn valid(&self) -> bool {
         valid_chat(&self.chat) && match self.change.as_str() {
-            "allow" | "disallow" => self.user.is_empty(),
-            "member-add" | "member-remove" => valid_id(&self.user),
+            "allow" | "disallow" | "folder-clear" => self.user.is_empty(),
+            "member-add" | "member-remove" | "folder-set" => valid_id(&self.user),
             _ => false,
         }
     }
@@ -178,7 +203,7 @@ impl Groups {
         }
         let groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
         if groups.allowed.iter().any(|(chat, group)| {
-            !valid_chat(chat) || !valid_name(&group.name) || group.members.iter().any(|id| !valid_id(id))
+            !valid_chat(chat) || !valid_name(&group.name) || group.members.iter().any(|id| !valid_id(id)) || group.folder.as_ref().is_some_and(|folder| !folder.valid())
         }) || groups.told.iter().any(|chat| !valid_chat(chat) || groups.allowed.contains_key(chat))
             || groups.pending.as_ref().is_some_and(|record| !record.valid())
         {
@@ -271,7 +296,7 @@ impl Groups {
             return false;
         }
         self.told.remove(chat);
-        self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), members: BTreeSet::new() });
+        self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), ..Group::default() });
         true
     }
 
@@ -289,6 +314,26 @@ impl Groups {
 
     fn remove_member(&mut self, chat: &str, user: &str) -> bool {
         self.allowed.get_mut(chat).is_some_and(|group| group.members.remove(user.trim()))
+    }
+
+    /// Where the group's tasks run, when the owner set it (GR-6).
+    pub fn folder(&self, chat: &str) -> Option<&str> {
+        self.allowed.get(chat)?.folder.as_ref().map(|folder| folder.path.as_str())
+    }
+
+    /// Sets the group's folder; false when the group is not allowed, has it already, or it is not
+    /// an absolute path. A WeCom group has none: `ragon web` makes no checkout for one.
+    fn set_folder(&mut self, chat: &str, folder: &Folder) -> bool {
+        if !folder.valid() || chat.starts_with("wecom:") {
+            return false;
+        }
+        let Some(group) = self.allowed.get_mut(chat).filter(|group| group.folder.as_ref() != Some(folder)) else { return false };
+        group.folder = Some(folder.clone());
+        true
+    }
+
+    fn clear_folder(&mut self, chat: &str) -> bool {
+        self.allowed.get_mut(chat).is_some_and(|group| group.folder.take().is_some())
     }
 
     /// The role of `sender` in `chat` for one turn (GR-2, GR-10): `owner` is the adapter's own
@@ -325,6 +370,8 @@ pub enum Change<'a> {
     Disallow { chat: &'a str },
     AddMember { chat: &'a str, user: &'a str },
     RemoveMember { chat: &'a str, user: &'a str },
+    SetFolder { chat: &'a str, folder: &'a Folder },
+    ClearFolder { chat: &'a str },
 }
 
 impl Groups {
@@ -341,6 +388,8 @@ impl Groups {
                 Change::Disallow { chat } => (groups.disallow(chat), "disallow", chat, ""),
                 Change::AddMember { chat, user } => (groups.add_member(chat, user), "member-add", chat, user.trim()),
                 Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
+                Change::SetFolder { chat, folder } => (groups.set_folder(chat, folder), "folder-set", chat, folder.repo.as_str()),
+                Change::ClearFolder { chat } => (groups.clear_folder(chat), "folder-clear", chat, ""),
             };
             if done {
                 let log = PendingAudit::log(dir)?;
@@ -363,7 +412,54 @@ impl Groups {
 pub const MESSENGERS: [&str; 5] = ["telegram", "discord", "matrix", "signal", "wecom"];
 
 /// The usage of the group commands.
-pub const GROUP_USAGE: &str = "Usage: ragon chat <messenger> group allow <group> [name] | disallow <group> | list | members add <group> <user> | members remove <group> <user> | members list <group> | history <group> [count] | log <group> [count]";
+pub const GROUP_USAGE: &str = "Usage: ragon chat <messenger> group allow <group> [name] | disallow <group> | list | members add <group> <user> | members remove <group> <user> | members list <group> | folder set <group> <organization>/<repository> | folder clear <group> | folder show <group> | history <group> [count] | log <group> [count]";
+
+/// The key of `group` as the owner names it: its id, with or without the messenger's prefix.
+fn group_key(messenger: &str, group: &str) -> Option<String> {
+    let id = group.strip_prefix(&format!("{messenger}:")).unwrap_or(group);
+    if messenger == "wecom" {
+        let id = id.strip_prefix('~').unwrap_or(id);
+        return crate::wecom::valid_id(id).then(|| crate::wecom::group_key(id));
+    }
+    valid_id(id).then(|| format!("{messenger}:{id}"))
+}
+
+/// Messengers whose servers read the messages: code never goes there (CHAT_REPOS §5.3, §9), and
+/// `ragon web` refuses a repository's turn from them.
+const NO_FOLDER: [&str; 3] = ["telegram", "discord", "wecom"];
+const NO_FOLDER_LINE: &str = "A group on this messenger cannot have a folder: its servers read the messages, and Ragon sends no code there. Repository work happens in the app.";
+
+/// `group folder set <group> <organization>/<repository>`: `ragon web` makes (or finds) this group's
+/// checkout of the repository, and the group's tasks run there. A repository and never a path: the
+/// web server's policy lets a messenger start work only in a checkout it made. `open` asks it for
+/// `(repository, messenger, group id)` and gives the checkout's path.
+pub async fn set_folder<F>(dir: &Path, messenger: &str, group: &str, repo: &str, open: impl FnOnce(serde_json::Value) -> F) -> (i32, String)
+where
+    F: Future<Output = Result<serde_json::Value, String>>,
+{
+    if NO_FOLDER.contains(&messenger) {
+        return (2, NO_FOLDER_LINE.to_string());
+    }
+    let Some(chat) = group_key(messenger, group).filter(|_| MESSENGERS.contains(&messenger)) else { return (2, GROUP_USAGE.to_string()) };
+    match Groups::try_load(dir) {
+        Ok(groups) if !groups.is_allowed(&chat) => return (1, "That group is not allowed: allow it first with `group allow`.".to_string()),
+        Ok(_) => {}
+        Err(err) => return (1, format!("The groups were not changed: {err}")),
+    }
+    let id = chat.split_once(':').map_or("", |(_, id)| id);
+    let answer = match open(json!({ "repo": repo, "bridge": messenger, "chat": id })).await {
+        Ok(answer) => answer,
+        Err(err) => return (1, format!("The folder was not set: {err}")),
+    };
+    let folder = Folder { repo: repo.to_string(), path: answer["cwd"].as_str().unwrap_or_default().to_string() };
+    let read_only = if answer["read_only"] == true { " The repository is read-only here: tasks can read it, not change it." } else { "" };
+    match Groups::apply(dir, &Change::SetFolder { chat: &chat, folder: &folder }) {
+        Ok(true) => (0, format!("Tasks of the named members of {chat} now run in {}, a checkout of {repo}. Everyone in the group can read the answers.{read_only}", folder.path)),
+        Ok(false) if Groups::load(dir).group(&chat).and_then(|group| group.folder.as_ref()) == Some(&folder) => (0, format!("{chat} has that folder already.{read_only}")),
+        Ok(false) => (1, "The folder was not set: the group is no longer allowed, or Ragon's web server named no folder.".to_string()),
+        Err(err) => (1, format!("The groups were not changed: {err}")),
+    }
+}
 
 /// Runs one `ragon chat <messenger> group ...` command (`words` are what follows `group`) against
 /// the audited store: the one entry the CLI and the Admin UI's group controls share, so every
@@ -375,14 +471,7 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
     if !MESSENGERS.contains(&messenger) {
         return usage();
     }
-    let key = |group: &str| -> Option<String> {
-        let id = group.strip_prefix(&format!("{messenger}:")).unwrap_or(group);
-        if messenger == "wecom" {
-            let id = id.strip_prefix('~').unwrap_or(id);
-            return crate::wecom::valid_id(id).then(|| crate::wecom::group_key(id));
-        }
-        valid_id(id).then(|| format!("{messenger}:{id}"))
-    };
+    let key = |group: &str| group_key(messenger, group);
     let failed = |err: std::io::Error| (1, format!("The groups were not changed: {err}"));
     let args: Vec<&str> = words.iter().map(String::as_str).collect();
     let change = |change: &Change<'_>, done: &str, nothing: &str| match Groups::apply(dir, change) {
@@ -413,6 +502,20 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
         },
         ["members", "list", group] => match (key(group), Groups::try_load(dir)) {
             (Some(chat), Ok(groups)) => (0, groups.group(&chat).map(|g| g.members.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default()),
+            (None, _) => usage(),
+            (_, Err(err)) => failed(err),
+        },
+        ["folder", ..] if NO_FOLDER.contains(&messenger) => (2, NO_FOLDER_LINE.to_string()),
+        ["folder", "clear", group] => match key(group) {
+            Some(chat) => change(&Change::ClearFolder { chat: &chat }, &format!("{chat} has no folder now: its named members get answers only. The checkout and its files stay."), "That group has no folder."),
+            None => usage(),
+        },
+        ["folder", "show", group] => match (key(group), Groups::try_load(dir)) {
+            (Some(chat), Ok(groups)) => match groups.group(&chat) {
+                None => (1, "That group is not allowed.".to_string()),
+                Some(Group { folder: Some(folder), .. }) => (0, format!("{} {}", folder.repo, folder.path)),
+                Some(_) => (0, format!("{chat} has no folder: its named members get answers only.")),
+            },
             (None, _) => usage(),
             (_, Err(err)) => failed(err),
         },
