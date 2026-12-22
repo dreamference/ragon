@@ -443,8 +443,8 @@ mod deadline_tests {
     #[test]
     fn advisor_time_limit_shares_ninety_seconds_and_rejects_late_answers() {
         let start = Instant::now();
-        let mut env = Env::new(Path::new("."));
-        env.skip_file = env.home.join("unused-test-skip-file");
+        let home = std::env::temp_dir().join(format!("advisor-clock-{}", std::process::id()));
+        let mut env = Env::new(&home);
         env.wait = Duration::from_secs(1200);
         env.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), start);
         let deadline = env.deadline.unwrap();
