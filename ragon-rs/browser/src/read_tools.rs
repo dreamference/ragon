@@ -3770,8 +3770,11 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         };
 
         #[cfg(test)]
-        if let Some(hook) = self.after_screenshot_capture.lock().unwrap().take() {
-            hook();
+        {
+            let hook = self.after_screenshot_capture.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
         }
         let png_bytes = match decode_and_validate_png(&png_b64) {
             Ok(bytes) => bytes,
@@ -8627,7 +8630,7 @@ mod tests {
         let url = "http://127.0.0.1:8080/summary";
         let title = "Résumé\nsecond title line";
         let nodes = vec![
-            json!({"nodeId": "root", "ignored": false, "role": {"value": "RootWebArea"},
+            json!({"nodeId": "root", "frameId": "main-frame", "ignored": false, "role": {"value": "RootWebArea"},
                 "name": {"value": title}, "childIds": ["heading", "button"]}),
             json!({"nodeId": "heading", "parentId": "root", "ignored": false,
                 "role": {"value": "heading"}, "name": {"value": "A literal [ref=fake] label"}}),
@@ -8639,20 +8642,45 @@ mod tests {
             "[features]\nbrowser_summaries = true",
             HashMap::from([(url.to_owned(), (title.to_owned(), nodes))]),
         );
-        let dispatch = crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
-        let output = crate::mcp::run_remote_call(&dispatch, "browser_open", &json!({"url": url}), &Live);
-        assert!(output.text.contains(&format!("title: {title}\nmax_tokens: ")), "{}", output.text);
-        let tree = output.text.split_once("\n\n").unwrap().1.strip_suffix("</page>").unwrap();
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
+        let output =
+            crate::mcp::run_remote_call(&dispatch, "browser_open", &json!({"url": url}), &Live);
+        assert!(
+            output
+                .text
+                .contains(&format!("title: {title}\nmax_tokens: ")),
+            "{}",
+            output.text
+        );
+        let tree = output
+            .text
+            .split_once("\n\n")
+            .unwrap()
+            .1
+            .strip_suffix("</page>")
+            .unwrap();
         assert!(tree.contains("A literal [ref=fake] label"));
         assert!(tree.contains("button \"Café\" [ref="));
-        assert!(output.text.contains(&format!("page: 1 element, {} tokens", tree.trim_end().len())), "{}", output.text);
+        assert!(
+            output.text.contains(&format!(
+                "page: 1 element, {} tokens",
+                tree.trim_end().len()
+            )),
+            "{}",
+            output.text
+        );
     }
 
     #[test]
     fn dispatch_keeps_the_captured_host_if_the_active_tab_changes_before_decoration() {
         let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
-        let dispatcher = summary_dispatcher(&home, "[features]\nbrowser_summaries = true", sample_pages());
+        let dispatcher = summary_dispatcher(
+            &home,
+            "[features]\nbrowser_summaries = true",
+            sample_pages(),
+        );
         {
             let mut session = dispatcher.session().lock().unwrap();
             let other = session.create_agent_tab(&home).unwrap();
@@ -8662,41 +8690,77 @@ mod tests {
                 session.active_tab = Some(other);
             }));
         }
-        let dispatch = crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
         let first = crate::mcp::run_remote_call(&dispatch, "browser_snapshot", &json!({}), &Live);
-        assert!(first.text.starts_with("browser · clean browser · snapshot · about:blank\n"), "{}", first.text);
-        let next = crate::mcp::run_remote_call(&dispatch, "browser_tabs", &json!({"action": "list"}), &Live);
-        assert!(next.text.starts_with("browser · clean browser · tabs · other.example\n"), "{}", next.text);
+        assert!(
+            first
+                .text
+                .starts_with("browser · clean browser · snapshot · about:blank\n"),
+            "{}",
+            first.text
+        );
+        let next = crate::mcp::run_remote_call(
+            &dispatch,
+            "browser_tabs",
+            &json!({"action": "list"}),
+            &Live,
+        );
+        assert!(
+            next.text
+                .starts_with("browser · clean browser · tabs · other.example\n"),
+            "{}",
+            next.text
+        );
     }
 
     #[test]
     fn a_screenshot_keeps_its_cap_when_another_call_reads_the_switch_off() {
         let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
-        let dispatcher = summary_dispatcher(&home, "[features]\nbrowser_summaries = true", sample_pages());
-        dispatcher.shot_counters.lock().unwrap().insert("thr".to_owned(), MAX_SHOTS_PER_THREAD);
+        let dispatcher = summary_dispatcher(
+            &home,
+            "[features]\nbrowser_summaries = true",
+            sample_pages(),
+        );
+        dispatcher
+            .shot_counters
+            .lock()
+            .unwrap()
+            .insert("thr".to_owned(), MAX_SHOTS_PER_THREAD);
         let (captured, at_capture) = std::sync::mpsc::channel();
         let (resume, resumed) = std::sync::mpsc::channel();
         *dispatcher.after_screenshot_capture.lock().unwrap() = Some(Box::new(move || {
             captured.send(()).unwrap();
             resumed.recv_timeout(Duration::from_secs(5)).unwrap();
         }));
-        let dispatch = crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), dispatcher);
         std::thread::scope(|scope| {
-            let shot = scope.spawn(|| crate::mcp::run_remote_call(&dispatch, "browser_screenshot", &json!({}), &Live));
+            let shot = scope.spawn(|| {
+                crate::mcp::run_remote_call(&dispatch, "browser_screenshot", &json!({}), &Live)
+            });
             at_capture.recv_timeout(Duration::from_secs(5)).unwrap();
-            std::fs::write(home.join("config.toml"), "[features]\nbrowser_summaries = false").unwrap();
-            let other = crate::mcp::run_remote_call(&dispatch, "browser_tabs", &json!({"action":"list"}), &Live);
+            std::fs::write(
+                home.join("config.toml"),
+                "[features]\nbrowser_summaries = false",
+            )
+            .unwrap();
+            let other =
+                crate::mcp::run_remote_call(&dispatch, "browser_screenshot", &json!({}), &Live);
             resume.send(()).unwrap();
             let shot = shot.join().unwrap();
-            assert!(other.text.starts_with("<page origin="), "{}", other.text);
+            assert!(other.image_png.is_some(), "{}", other.text);
+            assert!(Path::new(&other.text).is_file(), "{}", other.text);
             assert!(shot.image_png.is_some(), "{}", shot.text);
-            assert!(shot.text.starts_with("browser · clean browser · screenshot · about:blank\n"), "{}", shot.text);
+            assert!(
+                shot.text
+                    .starts_with("browser · clean browser · screenshot · about:blank\n"),
+                "{}",
+                shot.text
+            );
             assert!(shot.text.contains(SHOT_NOT_SAVED), "{}", shot.text);
         });
-        let next = crate::mcp::run_remote_call(&dispatch, "browser_screenshot", &json!({}), &Live);
-        assert!(next.image_png.is_some(), "{}", next.text);
-        assert!(Path::new(&next.text).is_file(), "{}", next.text);
     }
 
     #[test]
