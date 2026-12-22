@@ -15,10 +15,16 @@ from pathlib import Path
 import pytest
 
 openai = pytest.importorskip("openai")
-httpx = pytest.importorskip("httpx")
+try:
+    import httpx2 as httpx  # what the SDK uses since 3.75; before that, httpx
+except ImportError:
+    httpx = pytest.importorskip("httpx")
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+import recorded_engine  # noqa: E402
+import test_gate_vendor_sdks as vendor  # noqa: E402
 from mock_engine import MODEL, REPLY, MockEngine  # noqa: E402
+from test_model_gate_openai import OpenaiGate  # noqa: E402
 
 from dreamference.accounts import AccountsService, AccountsStore  # noqa: E402
 from dreamference.vllm_server.model_gate_service import ModelGateService  # noqa: E402
@@ -137,3 +143,121 @@ def test_the_sdk_with_a_wrong_key_is_refused_in_both_modes(gate):
             gate["client"]("sk-ragon-nope").chat.completions.create(
                 model=MODEL, messages=[{"role": "user", "content": "x"}]
             )
+
+
+# -- what the node lacks, with `[features] openai_api_gaps` on and off (RAGON_CLAUDE_API CA16) ---------
+
+PARAMETERS = {"type": "object", "properties": {"city": {"type": "string"}}}
+SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+PICTURE = f"data:image/png;base64,{vendor.PIXEL}"
+CALL = {"name": "weather", "arguments": '{"city": "Oslo"}'}
+SAID = '{"ok": true}'
+
+
+@pytest.fixture(params=[True, False], ids=["on", "off"])
+def recorded(request, tmp_path):
+    """A gate in front of the recorded engine: a call for a whole answer, text for a stream."""
+    running = OpenaiGate(tmp_path / "gate", request.param)
+    running.on = request.param
+    running.service.auth.check = vendor.signed_in  # the tests above are about the sign-in
+
+    def chat(body):
+        if body.get("stream"):
+            return recorded_engine.chunks({"content": SAID[:5]}, {"content": SAID[5:]})
+        call = {"index": 0, "id": "call_1", "type": "function", "function": CALL}
+        if not body.get("tools"):
+            return recorded_engine.completion()
+        return recorded_engine.completion({"content": None, "tool_calls": [call]}, "tool_calls")
+
+    def respond(body):
+        if not body.get("stream"):
+            return [{"id": "i", "call_id": "call_1", "type": "function_call", **CALL}]
+        text = {"type": "output_text", "text": SAID, "annotations": []}
+        return [{"id": "m", "type": "message", "role": "assistant", "content": [text]}]
+
+    running.engine.server.chat = chat
+    running.engine.server.responses = respond
+    yield running
+    running.stop()
+
+
+def check_what_was_read(gate, read):
+    """What either SDK read, and what the engine was asked."""
+    assert read["chat"] == read["response"] == CALL
+    assert read["chatText"] == read["responseText"] == SAID
+    notes = ("ignored=user", "ignored=truncation,tools.web_search")
+    assert (read["chatNote"], read["responseNote"]) == (notes if gate.on else (None, None))
+    assert read["older"] == (CALL if gate.on else None)
+    if gate.on:
+        assert read["missing"] == {"typed": True, "code": "unknown_url"}
+    first, second = [
+        next(b for p, _, b in gate.engine.seen if p == path)
+        for path in ("/v1/chat/completions", "/v1/responses")
+    ]
+    assert first["messages"][0]["content"][1]["image_url"]["url"] == PICTURE
+    assert second["input"][0]["content"][1]["image_url"] == PICTURE
+    assert first["response_format"]["json_schema"]["schema"] == SCHEMA
+    assert second["text"]["format"]["schema"] == SCHEMA
+    assert len(second["tools"]) == (1 if gate.on else 2)
+
+
+def test_the_python_sdk_names_what_the_node_lacks(recorded):
+    client = openai.OpenAI(
+        base_url=f"http://127.0.0.1:{recorded.port}/v1",
+        api_key=vendor.KEY,
+        max_retries=0,
+        timeout=10,
+    )
+    picture = {"type": "image_url", "image_url": {"url": PICTURE}}
+    messages = [{"role": "user", "content": [{"type": "text", "text": "What?"}, picture]}]
+    chat = {
+        "model": recorded_engine.MODEL,
+        "messages": messages,
+        "user": "u",
+        "tools": [{"type": "function", "function": {"name": "weather", "parameters": PARAMETERS}}],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "answer", "schema": SCHEMA},
+        },
+    }
+    shown = {"type": "input_image", "image_url": PICTURE, "detail": "auto"}
+    asked = [{"type": "input_text", "text": "What?"}, shown]
+    tool = {"type": "function", "name": "weather", "parameters": PARAMETERS, "strict": False}
+    response = {
+        "model": recorded_engine.MODEL,
+        "input": [{"role": "user", "content": asked}],
+        "truncation": "auto",
+        "tools": [tool, {"type": "web_search"}],
+        "text": {"format": {"type": "json_schema", "name": "answer", "schema": SCHEMA}},
+    }
+    first = client.chat.completions.with_raw_response.create(**chat)
+    second = client.responses.with_raw_response.create(**response)
+    call = first.parse().choices[0].message.tool_calls[0].function
+    item = second.parse().output[0]
+    read = {
+        "chat": {"name": call.name, "arguments": call.arguments},
+        "response": {"name": item.name, "arguments": item.arguments},
+        "chatNote": first.headers.get("ragon-compat"),
+        "responseNote": second.headers.get("ragon-compat"),
+    }
+    stream = client.chat.completions.create(**chat, stream=True)
+    read["chatText"] = "".join(c.choices[0].delta.content or "" for c in stream if c.choices)
+    events = list(client.responses.create(**response, stream=True))
+    deltas = [event.delta for event in events if event.type == "response.output_text.delta"]
+    read["responseText"] = "".join(deltas)
+    assert events[-1].type == "response.completed"
+    assert events[-1].response.output_text == SAID
+    functions = [{"name": "weather", "parameters": PARAMETERS}]
+    older = client.chat.completions.create(
+        model=recorded_engine.MODEL, messages=messages, functions=functions
+    )
+    older = older.choices[0].message.function_call
+    read["older"] = older and {"name": older.name, "arguments": older.arguments}
+    with pytest.raises(openai.NotFoundError) as error:
+        client.moderations.create(input="x")
+    read["missing"] = {"typed": True, "code": error.value.code}
+    check_what_was_read(recorded, read)
+
+
+def test_the_typescript_sdk_names_what_the_node_lacks(recorded):
+    check_what_was_read(recorded, vendor.typescript(recorded, "openai-gaps.mjs", PICTURE))

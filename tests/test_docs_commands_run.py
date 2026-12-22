@@ -116,7 +116,7 @@ def _options(text: str, heading: str) -> str:
     for line in text.splitlines():
         if line == heading:
             inside = True
-        elif inside and not line[:1].isspace():
+        elif inside and line and not line[:1].isspace():
             break
         elif inside:
             spelling = re.split(r"\s{2,}", line.strip(), maxsplit=1)[0]
@@ -421,6 +421,14 @@ def test_remote_help_lists_commands_after_prose(monkeypatch: pytest.MonkeyPatch)
         ("a.md", 3, ["node", "remote", "code"]),
     ]
     assert [item.split(":")[1] for item in refusals("ragon", commands)] == ["3"]
+
+
+def test_options_separated_by_blank_lines_are_all_read() -> None:
+    """Clap's long help puts a blank line between options; the section ends at the next heading."""
+    text = (
+        "Options:\n  -c <v>\n          Set.\n\n      --last\n          Newest.\n\nNotes:\n  --no\n"
+    )
+    assert _options(text, "Options:") == "-c <v> --last"
 
 
 def test_the_release_step_keeps_the_docs_binary_variable_for_ragon_docs() -> None:

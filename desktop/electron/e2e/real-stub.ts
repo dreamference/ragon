@@ -13,8 +13,8 @@ export interface Stub {
   close(): Promise<void>;
 }
 
-/** What the model answers a request with: a message's text, or a whole output item (a tool call). */
-export type StubResponder = (request: Record<string, unknown>, index: number) => string | Record<string, unknown>;
+/** What the model answers a request with: a message's text, or a whole output item (a tool call). A promise keeps the turn running until it resolves. */
+export type StubResponder = (request: Record<string, unknown>, index: number) => string | Record<string, unknown> | Promise<string | Record<string, unknown>>;
 
 export interface ShellCallOption {
   command: string;
@@ -85,7 +85,7 @@ export async function startStub(answer: string | StubResponder): Promise<Stub> {
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
+    req.on("end", async () => {
       const path = (req.url ?? "").split("?")[0].replace(/\/$/, "");
       if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -99,7 +99,7 @@ export async function startStub(answer: string | StubResponder): Promise<Stub> {
         }
         const index = requests.length;
         requests.push(request);
-        const reply = responder(request, index);
+        const reply = await responder(request, index);
         const rawItem = typeof reply === "string" ? messageItem(reply) : reply;
         const item =
           rawItem.type === "function_call"

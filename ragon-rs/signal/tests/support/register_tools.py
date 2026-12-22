@@ -1,17 +1,30 @@
 #!/usr/bin/env python3
 """Stand-ins for every program `ragon signal setup --number` starts: sudo, curl, sha256sum, ragon,
 hostname and the bridge binary, and behind `sudo` a signal-cli that keeps the registration state
-signal-cli keeps (nothing may follow `register` before the code is verified)."""
+signal-cli keeps (nothing may follow `register` before the code is verified).
+
+With REGISTER_LIVE_BRIDGE, the path of the real bridge binary, the node is live: the bridge's own
+commands are that binary's, `/var/lib`, `/run` and `/etc` are the scratch root's, and `systemctl`
+starts and stops the bridge from its unit file, with the signal-cli below as its signal-cli."""
 
 import json
 import os
+import shutil
+import signal
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 HOME = Path(os.environ["REGISTER_PEER_HOME"])
 NAME = Path(sys.argv[0]).name
 ARGS = sys.argv[1:]
 CODE = "123456"
+LIVE = os.environ.get("REGISTER_LIVE_BRIDGE")
+ROOT = HOME / "root"
+UNITS = Path("/etc/systemd/system")
+BRIDGE = "/usr/local/lib/ragon/ragon-signal"
 
 
 def note(*words):
@@ -19,10 +32,19 @@ def note(*words):
         log.write(json.dumps(list(words)) + "\n")
 
 
+def rooted(path):
+    return ROOT / str(path).lstrip("/")
+
+
+def registration(config):
+    """The file of what one bridge's signal-cli folder has registered."""
+    return HOME / f"{Path(config).parent.name}.json"
+
+
 def signal_cli(args):
     config, account, command = args[1], args[3], args[4:]
     note("signal-cli", config, account, *command)
-    marker = HOME / "state.json"
+    marker = registration(config)
     state = json.loads(marker.read_text()) if marker.exists() else {}
     verb = command[0]
     if verb == "register":
@@ -40,9 +62,110 @@ def signal_cli(args):
     marker.write_text(json.dumps(state))
 
 
+def signal_cli_daemon(args):
+    """`signal-cli … jsonRpc`: runs only for the account its folder has registered. The owner's
+    phone first sends the pairing code, and `/help` whenever the bridge starts after that."""
+    config, account = args[1], args[3]
+    folder = Path(config).parent.name
+    note("daemon", folder, account)
+    marker = registration(config)
+    state = json.loads(marker.read_text()) if marker.exists() else {}
+    if not state.get("verified") or state["account"] != account:
+        sys.exit(f"User {account} is not registered.")
+    lock = threading.Lock()
+
+    def say(value):
+        with lock:
+            print(json.dumps({"jsonrpc": "2.0", **value}), flush=True)
+
+    def phone():
+        code = HOME / f"{folder}.code"
+        text = "/help"
+        if code.exists():
+            text = code.read_text()
+            code.unlink()
+        data = {"timestamp": time.time_ns() // 1_000_000}
+        envelope = {"sourceUuid": "owner", "sourceDevice": 1, **data}
+        envelope["dataMessage"] = {"message": text}
+        say({"method": "receive", "params": {"envelope": envelope}})
+
+    threading.Timer(0.5, phone).start()
+    for line in sys.stdin:
+        call = json.loads(line)
+        result = {"timestamp": call["id"]}
+        if call["method"] == "listIdentities":
+            result = [{"uuid": "owner", "fingerprint": "fp", "trustLevel": "TRUSTED_VERIFIED"}]
+        elif call["method"] == "send":
+            note("sent", folder, account, call["params"].get("message", ""))
+        say({"id": call["id"], "result": result})
+
+
+def systemctl(verb, unit):
+    """What systemd does for `enable --now` and `disable --now`, without the enablement."""
+    name, _, instance = unit.removesuffix(".service").partition("@")
+    pid_file = HOME / f"{unit}.pid"
+    if verb == "enable":
+        if pid_file.exists():  # it runs already
+            return
+        file = rooted(UNITS / (f"{name}@.service" if instance else unit))
+        [start] = [
+            line.removeprefix("ExecStart=").replace("%i", instance).split()
+            for line in file.read_text().splitlines()
+            if line.startswith("ExecStart=")
+        ]
+        if start[0] != BRIDGE:
+            sys.exit(f"unexpected ExecStart: {start}")
+        with (HOME / f"{unit}.log").open("a") as log:
+            bridge = subprocess.Popen(
+                [LIVE, *(str(rooted(word)) if word[0] == "/" else word for word in start[1:])],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+            )
+        pid_file.write_text(str(bridge.pid))
+    elif pid_file.exists():
+        process = Path("/proc") / pid_file.read_text()
+        os.kill(int(process.name), signal.SIGTERM)
+        deadline = time.monotonic() + 20
+        while process.exists() and ") Z " not in (process / "stat").read_text():
+            if time.monotonic() > deadline:
+                sys.exit(f"{unit} did not stop")
+            time.sleep(0.05)
+        pid_file.unlink()
+        shutil.rmtree(ROOT / "run" / (f"{name}-{instance}" if instance else name))
+
+
+def live_root(args):
+    if args[:2] == ["install", "-d"]:
+        rooted(args[-1]).mkdir(parents=True, exist_ok=True)
+    elif args[0] == "tee":
+        rooted(args[1]).parent.mkdir(parents=True, exist_ok=True)
+        rooted(args[1]).write_text(sys.stdin.read())
+    elif args[0] == "systemctl" and args[2:3] == ["--now"]:
+        systemctl(args[1], args[3])
+
+
+def live_bridge(args):
+    state = rooted(args[args.index("--state") + 1])
+    if args[0] == "pair":  # its other end is a real `ragon web`
+        (state / "device-cookie").write_text("test-cookie")
+        return
+    words = [str(rooted(word)) if word.startswith("/var/lib/") else word for word in args]
+    if args[0] == "init":
+        words[words.index("--signal-cli") + 1] = str(HOME / "bin/signal-cli")
+    done = subprocess.run([LIVE, *words], stdout=subprocess.PIPE, text=True, check=False)
+    if args[0] == "bind":
+        (HOME / f"{state.name}.code").write_text(done.stdout.strip())
+    print(done.stdout, end="")
+    sys.exit(done.returncode)
+
+
 def sudo(args):
     if args[:1] != ["-u"]:
         note("sudo", *args)
+        if LIVE:
+            live_root(args)
         return
     command = args[2:]
     if command[0] == "env":
@@ -59,7 +182,9 @@ def sudo(args):
     else:
         given = sys.stdin.read().strip() if command[1] == "pair" else ""
         note("bridge", *command[1:], *([given] if given else []))
-        if command[1] == "bind":
+        if LIVE:
+            live_bridge(command[1:])
+        elif command[1] == "bind":
             status = HOME / "root/run/ragon-signal/status.json"
             status.parent.mkdir(parents=True, exist_ok=True)
             status.write_text('{"ownerPaired": true}')
@@ -68,10 +193,12 @@ def sudo(args):
 
 if NAME == "sudo":
     sudo(ARGS)
+elif NAME == "signal-cli":
+    signal_cli_daemon(ARGS)
 elif NAME == "ragon":
     note("ragon", *ARGS)
     if ARGS == ["web", "status"]:
-        print("ragon web is running on port 3177")
+        print(f"ragon web is running on port {os.environ.get('REGISTER_WEB_PORT', '3177')}")
     elif ARGS == ["web", "pair"]:
         print("Pairing code: 1234 5678")
     elif ARGS[:2] == ["pair", "signal"]:

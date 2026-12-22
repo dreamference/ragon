@@ -488,6 +488,18 @@ jobs:
           RAGON_REVIEW_E2E_APP="$app" xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-command-review 2>&1 | tee e2e-real-review.log
           grep -Eq '^ +2 passed' e2e-real-review.log || { echo "the packaged command review specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real-review.log; then echo "packaged command review specs skipped or failed"; exit 1; fi
+      # Tracker #935: sign-in to an MCP server ([features] desktop_mcp_signin, off by default) against a loopback
+      # server that asks for it, in the same package under the sandbox profile installed above.
+      - name: Packaged MCP server sign-in (desktop_mcp_signin)
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          npx playwright install --with-deps chromium
+          app=$(ls -d "$PWD"/out/Ragon-linux-*/Ragon | head -1)
+          test -x "$app"
+          RAGON_MCP_SIGNIN_E2E=1 RAGON_GATE_APP="$app" xvfb-run -a npx playwright test -c e2e/playwright.config.ts 2>&1 | tee e2e-real-mcp.log
+          grep -Eq '^ +3 passed' e2e-real-mcp.log || { echo "the packaged MCP sign-in specs did not all pass"; exit 1; }
+          if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real-mcp.log; then echo "packaged MCP sign-in specs skipped or failed"; exit 1; fi
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
         run: |
@@ -551,8 +563,14 @@ jobs:
             desktop/electron/out/make/deb/*/*.deb
           if-no-files-found: error
 
-  ragon:
+  # The Messengers end-to-end tests (the bridges against the real web server and accounts service),
+  # a gate of the release build: `ragon` waits for them.
+  messengers-e2e:
     needs: [test]
+    uses: ./.github/workflows/messengers-e2e.yml
+
+  ragon:
+    needs: [test, messengers-e2e]
     if: ${{ inputs.build_ragon && !failure() && !cancelled() }}
     runs-on: ${{ inputs.ragon_runner }}
     env:
@@ -699,6 +717,23 @@ jobs:
             -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
       - name: Test the automations CLI against the real implementation
         run: AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real sh ragon-rs/automations-cli/test.sh --release
+      # Tracker #159: Telegram and Signal answer a real app-server's command approvals. Where no ragon was
+      # built these two tests return ok having run nothing; the release gate turns that into a failure, and
+      # a filter that matches no test (cargo exits 0) fails on the count.
+      - name: Bridge approval tests against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_TEST_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_TEST_BIN"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          run_one() {
+            RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+            CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+              ~/.cargo/bin/cargo test --release "$@" -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/bridge-approval.log"
+            grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/bridge-approval.log" || { echo "::error::not exactly one test ran: $*"; exit 1; }
+          }
+          run_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs
+          run_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.
