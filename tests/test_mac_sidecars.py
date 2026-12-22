@@ -492,3 +492,46 @@ def test_reinstall_preserves_image_data_and_rotates_the_daemon_copy(tmp_path):
     assert store.stat().st_mode & 0o777 == 0o711
     assert (data / "existing").read_bytes() == b"image"
     assert (store / "secret").read_text() == "current"
+
+
+def test_install_hands_the_log_and_data_folders_to_the_role_account(tmp_path):
+    # Real Mac run: the daemons run as _ragon, but root-made log and data folders left launchd
+    # unable to open the log file (exit 78, the daemon never started).
+    owned = []
+    layout = make_bundle(tmp_path / "bundle")
+    MacSidecars.install(
+        layout,
+        PlatformCaps.parse(None),
+        PerLabelLaunchctl({}),
+        tmp_path / "ld",
+        tmp_path / "data",
+        tmp_path / "log",
+        owner="_ragon",
+        chown=lambda fd: owned.append(os.fstat(fd).st_ino),
+    )
+    expected = {
+        p.stat().st_ino
+        for p in (tmp_path / "log", tmp_path / "data/speech", tmp_path / "data/images")
+    }
+    # images-data is provisioned by _prepare_images; the search folder stays installer-owned.
+    assert expected <= set(owned)
+    assert (tmp_path / "data/searxng").stat().st_ino not in owned
+
+
+def test_install_never_follows_a_link_to_hand_a_folder_over(tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/speech").symlink_to(tmp_path / "elsewhere")
+    owned = []
+    with pytest.raises(OSError):
+        MacSidecars.install(
+            make_bundle(tmp_path / "bundle"),
+            PlatformCaps.parse(None),
+            PerLabelLaunchctl({}),
+            tmp_path / "ld",
+            tmp_path / "data",
+            tmp_path / "log",
+            owner="_ragon",
+            chown=lambda fd: owned.append(fd),
+        )
+    assert (tmp_path / "elsewhere").stat().st_ino not in owned

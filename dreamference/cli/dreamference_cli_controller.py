@@ -5754,12 +5754,13 @@ class DreamferenceCLIController:
                 sys.exit(1)
             if args.codex_command == _ARG_START:
                 print("🚀 Starting ragon's app-server daemon...")
-                subprocess.Popen(
-                    [codex_bin, "app-server", "daemon", "start"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
+                # The lifecycle command detaches the server and exits after its readiness probe.
+                returncode = subprocess.call(
+                    [codex_bin, "app-server", "daemon", "start"], stdout=subprocess.DEVNULL
                 )
+                if returncode != 0:
+                    print(f"❌ ragon's app-server daemon did not start (exit code {returncode}).")
+                    sys.exit(returncode)
                 print("✅ ragon's app-server daemon started.")
             elif args.codex_command == _ARG_STOP:
                 print("🛑 Stopping ragon's app-server daemon...")

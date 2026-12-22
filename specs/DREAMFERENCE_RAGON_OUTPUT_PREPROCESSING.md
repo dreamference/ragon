@@ -147,7 +147,7 @@ Four answers to the questions of the study of published work similar to Ragon Di
 | P1 | The model names line numbers and writes the retelling; the program copies the text of each line from the output. A number out of range is the only discard path left (C10, §3.4). |
 | P2 | Compare with the last good run: keep line samples of the last successful run of the same command and leave out of a digest the lines that run printed too. No model takes part; the samples are bounded and kept for one day (§3.8). |
 | P3 | The SWE check counts resolved tasks, steps and the paid model's tokens per task, and has a third arm that only hides old outputs (§9). |
-| P4 | Inside Ragon, every output older than the last 10 steps is replaced by one line naming where the whole output is: a separate setting, off by default (§2.6). |
+| P4 | Inside Ragon, every output older than the last 10 steps is replaced by one line naming where the whole output is: a separate setting, off by default (§2.6). *2026-11-30: folded into trimming, [TRIM_OLD_OUTPUT](./DREAMFERENCE_RAGON_TRIM_OLD_OUTPUT.md): batches instead of a sliding window (the sliding window re-read 10× the uncached input on SWE slice 1), N = 10 kept on the full and entry tiers, on by default on the compact tier.* |
 
 ### 0.5 Decided by the owner on 2026-12-01 (the answers to the 14 questions of the papers study)
 
@@ -201,7 +201,7 @@ The answers leave these open. Each has a proposed default, which the work list u
 | The model's answer (P1) | `LINES:` with numbers or ranges, at most 30 lines, or `none`; `SUMMARY:` with at most three sentences, cut at 400 characters |
 | One prompt inside Ragon | at most 1,500 lines and 40,000 characters of output, each line cut at 300 characters; a longer output is shown as its head (15 %), its error lines with the two lines after each (45 %) and its tail (40 %) |
 | The last good run's samples (P2) | at most 20,000 line hashes per command, 32 MB for all commands together; a line is compared with its leading time stamps removed and every run of digits made one `#` |
-| The steps kept whole (P4) | the last 10 tool outputs |
+| The steps kept whole (P4) | the last 10 tool outputs (6 on the compact tier, within a keep budget: [TRIM_OLD_OUTPUT](./DREAMFERENCE_RAGON_TRIM_OLD_OUTPUT.md) §2) |
 | The character limit (12-01 answer 5) | 20,000 characters, beside the 200 lines; either one triggers the digest |
 | The line limit (12-01 answer 5) | 300 characters; a longer line shows its first 100, the 100 around the error spot (or its last 100 when none) and its last 100, with the cut counted |
 | Context lines (12-01 answer 6) | 3 before and 3 after each of the first 5 error lines |
@@ -301,7 +301,7 @@ The outputs of the commands the agent runs in a `ragon` session (decision 3), bu
 | `inside` | `DREAMFERENCE_DIGEST_INSIDE` | An output of at least `min_lines` lines (200) or `min_chars` characters (a character limit, 12-01 answer 5; the value is set by the replay set) reaches the model as a digest without a model: the mandatory lines, the error lines with their context, a few warnings and the last 20 lines, at most 60 lines, with the raw file's path. The raw files are kept for one day. |
 | `model` | `DREAMFERENCE_DIGEST_MODEL` | With `inside` on: the node's model picks further lines by number and retells the output (P1, §3.3, §3.4). Any failure, a timeout or a number out of range leaves the digest made without it. |
 | `last_good` | `DREAMFERENCE_DIGEST_LAST_GOOD` | With `inside` on: the lines the last successful run of the same command printed too are left out of the digest (P2, §3.8). |
-| `hide_old` | `DREAMFERENCE_DIGEST_HIDE_OLD` | Separate from the others (P4): in what is sent to the model, every tool output older than the last 10 steps becomes one line naming where the whole output is, the digest's raw file or a copy kept for one day. What the session stores is unchanged, and a resumed session sends the same view. |
+| `hide_old` | `DREAMFERENCE_DIGEST_HIDE_OLD` | Separate from the others (P4): in what is sent to the model, every tool output older than the last 10 steps becomes one line naming where the whole output is, the digest's raw file or a copy kept for one day. What the session stores is unchanged, and a resumed session sends the same view. *To be replaced by trimming's one switch, `ragon_trim_old_output` ([TRIM_OLD_OUTPUT](./DREAMFERENCE_RAGON_TRIM_OLD_OUTPUT.md) §7.1): this key becomes an alias for one release and the sliding mode is deleted.* |
 
 The `hide_old` setting is the owner's confirmed design (12-01 answers 3 and 4): its own switch beside the others, off by default, and the third arm of the SWE check (§9). A step is one tool call and its output. Each decision is journalled locally (`digest/journal.jsonl` beside the raw files), never sent anywhere.
 

@@ -1,5 +1,13 @@
 # Away from home
 
+Use your node from anywhere: laptop, phone or another site, without opening a port on your router.
+
+```bash
+ragon-admin remote setup <the relay box's DNS name>     # on the DGX Spark, once
+ragon-admin remote code                                 # on the DGX Spark: prints a code
+ragon node remote join --code <the eight digits>        # on the laptop, same network
+```
+
 By default your DGX Spark is reachable only on your own network. Remote access lets your laptop, your
 phone and machines at another site reach it from anywhere, without opening a port on your router.
 It builds a private network (an *overlay*, run with [NetBird](https://netbird.io)) that the
@@ -173,42 +181,10 @@ Once remote access is set up, `ragon-admin status` also shows a **Remote Access*
 name, the overlay name and the tunnel's state. When only the box is set up it reads "box only" and
 points at `ragon-admin remote status`. A node that never ran `ragon-admin remote setup` shows no row.
 
-## How do I run a session on the primary from another computer?
+## Running sessions from another computer
 
-On a computer signed in to your primary, a bare `--remote` sends the session to the primary:
-
-```bash
-ragon --remote                  # the primary places the session on a node
-ragon --remote --node <node>    # this session on the node you name
-ragon --remote --node auto      # the least loaded node
-```
-
-Before the session starts, one line says where it goes and why: your choice, the node you used
-last, or the least loaded node. The connection trusts only the primary's pinned certificate and
-uses your signed-in account, so there is nothing to paste. `--node` works only beside a bare
-`--remote`; an explicit address after `--remote` goes to Codex unchanged, without your account's
-token.
-
-To see the primary's view first, or to choose for your next session, use:
-
-```bash
-ragon node remote place            # which node takes your next session, and the other nodes
-ragon node remote place <node>     # your next session goes to <node>
-ragon node remote place --auto     # the least loaded node
-```
-
-A chosen node is kept for two minutes. After that the node of your last session is used again. The
-command prints a plain sentence when it cannot help: sign in again with `ragon login`; "no such
-node" when the name is wrong or is not a node you may use; "that address is a secondary" when you
-asked a secondary, and it names the primary to ask instead.
-
-A node whose model is not up does not take new sessions, and the primary skips it. If no node is
-taking sessions (a benchmark run, maintenance or a model down), the line says so and the session still
-goes to a node, which may refuse it with its own reason.
-
-To watch or drive a Codex host from your own computer, `ragon --remote <address> --watch <host id>`
-and `ragon relay-forward` carry the connection to the primary under the same pinned certificate;
-see [the launcher notes](../dev/launcher.md#remote-control-through-the-primary).
+Running and steering sessions on your nodes from another computer is coming; see
+[Sessions on other nodes](remote-sessions.md).
 
 ## What if it does not work?
 

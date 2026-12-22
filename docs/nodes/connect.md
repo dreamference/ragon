@@ -1,8 +1,8 @@
 # Using a DGX Spark from another computer {#using-a-gb10-from-another-computer}
 
-`ragon` on a laptop can use the model on a DGX Spark, a Linux or Windows 11 PC on AMD Ryzen AI Max, or an Apple silicon Mac in the same network (a Linux or Windows 11 PC on AMD Ryzen AI Max and an Apple silicon Mac serve clients over the local network the same way; see [Nodes](overview.md)). The model machine is the *node*; the
-laptop is a *client*, and only the agent's prompts and answers cross the network: your code, the
-commands the agent runs and the code index stay on the laptop.
+Use the model on your node from your laptop: your code and commands stay on the laptop, and only the prompts and answers cross your network.
+
+The node can be a DGX Spark, a Linux or Windows 11 PC on AMD Ryzen AI Max, or an Apple silicon Mac ([Nodes](overview.md)). A [Mac node](mac.md#on-your-local-network) differs: it has no sign-in. The commands below set up a DGX Spark.
 
 On the DGX Spark, once:
 
@@ -10,14 +10,19 @@ On the DGX Spark, once:
 ragon-admin node enable        # asks for your password once; `--no-web` keeps the web UI private
 ```
 
+Then, on the other computer, install Ragon ([Installation](../get-started/installation.md)) and run `ragon`.
+
+## What `node enable` opens up
+
 That announces the node on the local network and lets other computers reach its web search and
-its web UI. **Anyone on your network can then use the model and search through the node**, and
-nothing is encrypted on the local network, so do this only on a network you trust; the web UI
+its web UI. Use it only on a network you trust: everyone on the network can search through the
+node, that traffic is not encrypted, and until the node has a [Ragon account](accounts.md) they can
+use its model too. The web UI
 (`ragon web`, port 3100) serves another computer or phone only after it signs in with a Ragon
 account's username and password. `ragon-admin node disable` undoes it, and `ragon-admin node status` shows what is
 announced.
 
-On the other computer, type `ragon`. It finds the node and remembers it:
+`ragon` on that computer finds the node and remembers it:
 
 | Command | What it does |
 |---|---|
@@ -31,10 +36,8 @@ If there are several nodes and none is remembered, each `ragon` session uses the
 node the one every session uses. If the node's model server is stopped or still loading, it says so
 instead of waiting.
 
-What does not work from a client yet: Gmail in `ragon`, Night Shift (`/night add` is refused: tasks
-run on the node), and anything `ragon-admin` does. The desktop app, `ragon-app`, runs its own
-bundled `ragon` against the node's model. See
-`specs/DREAMFERENCE_RAGON_NODE.md` §18 for what was measured.
+Gmail in `ragon`, Night Shift (tasks run on the node, so `/night add` is refused on a client) and
+`ragon-admin` work only on the node. The desktop app, `ragon-app`, uses the node's model.
 
 ## A second DGX Spark
 
@@ -55,8 +58,7 @@ you are sitting at manages the others, with `ragon-admin`:
 Using a node (asking its model, searching) needs no pairing. Changing one, or running something
 on it, always does. A job runs with a memory cap and a time limit (8 GB and 90 minutes unless you
 say otherwise), cannot use the GPU, and sees nothing of the other node's home folder. Uncommitted
-changes are not sent. All of this was built and tested on a single DGX Spark playing both sides; it has
-not yet run between two machines.
+changes are not sent.
 
 ## Setting up a node from far away
 
@@ -83,8 +85,7 @@ The node fetches the public weights from Hugging Face, at the exact revision you
 and resumes a download that is cut off. Every file is then checked against your copy by its
 SHA-256 checksum; only a file that Hugging Face does not carry, or whose checksum differs, is sent
 from your DGX Spark. If two machines are provisioned in one command and the download keeps failing on
-the second, it takes the files from the first over their own network. The default, `--model-source
-copy`, stays as it was.
+the second, it takes the files from the first over their own network. The default is `--model-source copy`.
 
 ## Restarting a hung node
 

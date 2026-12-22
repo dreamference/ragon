@@ -63,6 +63,8 @@ export interface Prefs {
   layout: "split" | "tabs" | "chat";
   /** Keep the machine awake while a turn runs (Settings › General). */
   preventSleep: boolean;
+  /** Keep this host reachable on external power while the desktop app is running. */
+  keepRemoteAwake: boolean;
   /** Open a document or an image the agent created in a tab when its turn ends (the artifacts viewer, Settings › General). */
   openArtifacts: boolean;
   /** A long paste becomes an attachment (DESKTOP_PARITY_CLAUDE §4.6); on by default. */
@@ -116,6 +118,9 @@ export interface Prefs {
   nightRead: string[];
   /** Where /review's findings go: into the thread, or a review thread of their own. */
   reviewDelivery: "inline" | "detached";
+  /** Overrides for approval requests in new desktop Work tasks. */
+  commandReviewer: "default" | "user";
+  commandApprovalPolicy: "default" | "on-request" | "untrusted" | "never";
   /** The shell terminal tabs run, as a login shell; null for the user's `$SHELL`. */
   terminalShell: string | null;
   /** Where a new terminal opens (DESKTOP §16 B28): the bottom panel, or a tab in the tab area. */

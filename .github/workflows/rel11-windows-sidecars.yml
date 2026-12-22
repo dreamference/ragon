@@ -16,12 +16,15 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: rel11-windows-sidecars-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      selector_only: true
+
   sidecars:
+    needs: select
+    if: needs.select.outputs.run == 'true'
     runs-on: [self-hosted, windows, rel11-win]
     timeout-minutes: 150
     env:
@@ -64,10 +67,9 @@ jobs:
           cargo --version
       - name: Sidecar crates
         shell: powershell
-        env:
-          # Kept between runs (outside the checkout), so a run after the first builds incrementally.
-          CARGO_TARGET_DIR: ${{ runner.workspace }}\..\target-rel11
         run: |
+          # Keep the incremental target outside the checkout between runs.
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_WORKSPACE '..\target-rel11'
           # ragon-rs/Cargo.toml is the launcher's package (built only in the Codex export), not a
           # workspace root: cargo walking up from a sidecar crate or from a path dependency such as
           # ../airgapped stops there. Moved aside in this checkout only, each crate is its own root.
@@ -114,8 +116,8 @@ jobs:
   # sidecars on Windows, as a NON-BLOCKING extra (the job above stays the gate). Its crates are not in
   # SIDECAR_CRATES yet because their tests are not known green on Windows; this job finds out.
   sidecars-unrun:
-    needs: sidecars
-    if: ${{ always() }}
+    needs: [select, sidecars]
+    if: ${{ !cancelled() && needs.select.outputs.run == 'true' }}
     runs-on: [self-hosted, windows, rel11-win]
     continue-on-error: true
     timeout-minutes: 90
