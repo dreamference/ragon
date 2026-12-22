@@ -8,6 +8,7 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import pytest
@@ -81,6 +82,13 @@ class ModelHandler(BaseHTTPRequestHandler):
         self.reply(data.encode(), "text/event-stream")
 
 
+class FirstRunFixture(NamedTuple):
+    home: Path
+    bin_dir: Path
+    server: ModelServer
+    scenario: str
+
+
 @pytest.fixture
 def candidate() -> Path:
     raw = os.environ.get("RAGON_FIRST_RUN_BIN")
@@ -92,7 +100,7 @@ def candidate() -> Path:
 
 
 @pytest.fixture
-def first_run_fixture(tmp_path: Path, candidate: Path, request) -> Iterator[tuple]:
+def first_run_fixture(tmp_path: Path, candidate: Path, request) -> Iterator[FirstRunFixture]:
     scenario = request.param
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -119,13 +127,13 @@ def first_run_fixture(tmp_path: Path, candidate: Path, request) -> Iterator[tupl
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            yield tmp_path, bin_dir, server, scenario
+            yield FirstRunFixture(tmp_path, bin_dir, server, scenario)
         finally:
             server.shutdown()
             thread.join()
 
 
-def run_init(fixture: tuple) -> tuple[subprocess.CompletedProcess[str], str, list[dict]]:
+def run_init(fixture: FirstRunFixture) -> tuple[subprocess.CompletedProcess[str], str, list[dict]]:
     home, bin_dir, server, scenario = fixture
     port = str(server.server_port)
     # Allowlist the entire child environment so auth, proxies and node discovery settings
@@ -168,15 +176,23 @@ def test_init_answers_on_a_fresh_home(first_run_fixture):
     assert requests[0]["model"] == DEFAULT_MODEL
 
 
-@pytest.mark.parametrize("first_run_fixture", ["host-check", "empty-answer"], indirect=True)
-def test_init_exits_nonzero_on_a_failed_step(first_run_fixture):
+@pytest.mark.parametrize(
+    ("first_run_fixture", "failure", "downloaded", "serving", "smoke_requests"),
+    [
+        ("host-check", "host settings missing", False, False, 0),
+        ("download", "the download failed", False, False, 0),
+        ("server-start", "the model server did not start", True, False, 0),
+        ("empty-answer", "ragon gave no answer", True, True, 1),
+    ],
+    indirect=["first_run_fixture"],
+)
+def test_init_exits_nonzero_on_a_failed_step(
+    first_run_fixture, failure, downloaded, serving, smoke_requests
+):
     done, log, requests = run_init(first_run_fixture)
     assert done.returncode == 1, f"{done.stdout}\n{log}"
+    assert failure in done.stdout, f"{done.stdout}\n{log}"
     assert "This node is ready" not in done.stdout
-    if first_run_fixture[-1] == "host-check":
-        assert "host settings missing" in done.stdout, f"{done.stdout}\n{log}"
-        assert not requests
-        assert not (first_run_fixture[0] / "downloaded").exists()
-    else:
-        assert "ragon gave no answer" in done.stdout, f"{done.stdout}\n{log}"
-        assert len(requests) == 1
+    assert (first_run_fixture.home / "downloaded").is_file() == downloaded
+    assert (first_run_fixture.home / "serving").is_file() == serving
+    assert len(requests) == smoke_requests

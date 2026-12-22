@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from dreamference.cli import dreamference_cli_controller as cli
 from dreamference.hardware import ModelDownloader
+from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server import HostSafetySetup, VLLMServerManager
 
 
@@ -30,6 +31,8 @@ def install() -> None:
     def download(model: str, **_kwargs: object) -> bool:
         if not (home / "host-checked").is_file():
             raise RuntimeError("model download preceded the host check")
+        if scenario == "download":
+            raise PermissionError("fixture model cache is unwritable")
         with (home / "downloaded").open("a", encoding="utf-8") as downloaded:
             downloaded.write(f"{model}\n")
         return True
@@ -37,11 +40,14 @@ def install() -> None:
     def start(manager: VLLMServerManager, *, model: str, **_kwargs: object) -> None:
         if model not in (home / "downloaded").read_text(encoding="utf-8").splitlines():
             raise RuntimeError("the server was started without the model")
+        if scenario == "server-start":
+            raise PermissionError("fixture engine cannot start")
         (home / "serving").write_text(model, encoding="utf-8")
         manager.process = RunningContainer()  # type: ignore[assignment]
 
     # The fixture has its own port. The production parser otherwise uses a fixed default.
     patch.object(cli, "DEFAULT_MODEL_PORT", port).start()
+    patch.object(NodeServiceFile, "service_path", home / "ragon-node.service").start()
     patch.object(HostSafetySetup, "check", side_effect=check_host).start()
     patch.object(ModelDownloader, "download_model", side_effect=download).start()
     patch.object(VLLMServerManager, "start_server", new=start).start()
