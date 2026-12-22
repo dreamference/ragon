@@ -123,9 +123,10 @@ fn enable_phone_page(server: &Server) {
     std::fs::write(server.config.state_dir.join(phone::PAGE_MARKER), "").unwrap();
 }
 
-const PHONE_ENDPOINTS: [(&str, &str, StatusCode); 4] = [
+const PHONE_ENDPOINTS: [(&str, &str, StatusCode); 5] = [
     ("GET", "/phone", StatusCode::OK),
     ("GET", "/phone.js", StatusCode::OK),
+    ("GET", "/phone-sw.js", StatusCode::OK),
     ("GET", "/api/phone/route", StatusCode::OK),
     ("POST", "/api/phone/cloud-task", StatusCode::SERVICE_UNAVAILABLE),
 ];
@@ -164,7 +165,7 @@ async fn a_request_without_sign_in_is_refused_on_each_route_and_nothing_is_serve
     // Even with the internet route switched on, and a forged credential.
     std::fs::write(server.config.state_dir.join(phone::INTERNET_MARKER), "").unwrap();
     for route in ROUTES {
-        for (method, uri) in [("GET", "/phone"), ("GET", "/phone.js"), ("GET", "/api/phone/route"), ("POST", "/api/phone/cloud-task"), ("GET", "/ws")] {
+        for (method, uri) in [("GET", "/phone"), ("GET", "/phone.js"), ("GET", "/phone-sw.js"), ("GET", "/api/phone/route"), ("POST", "/api/phone/cloud-task"), ("GET", "/ws")] {
             for cookie in [None, Some("ragon_session=forged"), Some("ragon_device=forged")] {
                 let (status, body) = call(&server, by(route, method, uri, cookie, Body::from("{}"))).await;
                 assert_eq!(status, StatusCode::UNAUTHORIZED, "{route} {method} {uri} {cookie:?}");
