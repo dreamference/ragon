@@ -482,7 +482,7 @@ jobs:
           xvfb-run -a npm run e2e -- --grep-invert 'gate-signin\.e2e\.ts' 2>&1 | tee e2e.log
           # A skipped spec guards nothing. The remaining fixture-bound specs need their own gate
           # inputs (such as RAGON_E2E_NODE), which this run does not supply.
-          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'node-pieces|node-chat|admin-entry|web-signin|gate-forge|admin-style-shots'; then echo "playwright skipped specs that must run"; exit 1; fi
+          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'node-pieces|node-chat|web-signin|gate-forge|admin-style-shots'; then echo "playwright skipped specs that must run"; exit 1; fi
       # Tracker #996: an SSH project on a host with an installed `ragon`, over a real sshd. The step above
       # installed bubblewrap and its AppArmor profile; a missing input or a skip fails.
       - name: SSH project against the bundled ragon
@@ -552,6 +552,19 @@ jobs:
           python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
           app="desktop/electron/out/Ragon-linux-$(node -p process.arch)/Ragon"
           python scripts/desktop_signin_release_check.py --app "$app" --version "$RAGON_VERSION"
+      - name: Packaged Admin against a disposable web primary
+        working-directory: desktop/electron
+        env:
+          RAGON_GATE_VERSION: ${{ inputs.version }}
+        shell: bash -eo pipefail {0}
+        run: |
+          python -m venv "$RUNNER_TEMP/admin-primary-venv"
+          fixture_python="$RUNNER_TEMP/admin-primary-venv/bin/python"
+          "$fixture_python" -m pip install ../..
+          app_dir=$(ls -d out/Ragon-linux-* | head -1)
+          xvfb-run -a "$fixture_python" e2e/admin-primary.py "$app_dir/Ragon" "$RAGON_GATE_VERSION" \
+            npx playwright test -c e2e/playwright.config.ts admin-entry 2>&1 | tee e2e-admin-entry.log
+          grep -Eq '^ +1 passed' e2e-admin-entry.log
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
         run: |
