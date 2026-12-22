@@ -39,7 +39,7 @@ Developer notes behind `ragon sync`. Spec: `specs/DREAMFERENCE_RAGON_SYNC.md`; w
 ## Trying it
 
 1. On the node: `ragon web start --lan` (an advertised node), then `ragon sync enable`.
-2. On the node: `ragon web pair`; on the laptop: `ragon sync enable` and type the code (or `--code`).
+2. On the node: `ragon web pair`, which shows a code for a sync agent only while the hub is on; on the laptop: `ragon sync enable` and type the code (or `--code`). A browser or a phone takes no code: it signs in with the account's username and password.
 3. Start a thread in the laptop's app; within a few seconds it is under **Other devices** in the node's `ragon web`, in the node's browser and on the phone's.
 4. `ragon sync status` on either; `ragon-admin audit egress --sync` on the node.
 5. `ragon sync disable` stops it and keeps everything; `ragon sync forget` deletes the hub's store (node) or the pairing (device).

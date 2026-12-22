@@ -15,7 +15,7 @@ import pytest
 
 from dreamference.audit import EgressAudit, StraceParser, SyncEgressAudit
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED
-from dreamference.audit.sync_egress_audit import EXEC_ID, THREAD_ID
+from dreamference.audit.sync_egress_audit import EXEC_ID, PAIRING_CODE, THREAD_ID
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
 PORT = 41234
@@ -86,7 +86,7 @@ def test_sync_egress_audit_trace_pairs_a_device_and_traces_its_agent_with_the_no
         f"echo \"$HOME|$DREAMFERENCE_VLLM_HOST|$*\" >> '{calls}'\n"
         'case "$1 $2" in\n'
         "  'web serve') mkdir -p \"$CODEX_HOME/web\"; echo '{}' > \"$CODEX_HOME/web/server.json\"; exec sleep 30 ;;\n"
-        "  'web pair') echo 'Pairing code: 1234 5678' ;;\n"
+        "  'web pair') echo 'type this code: 1234 5678' ;;\n"
         '  \'sync agent\') hub="$(dirname "$HOME")/node/.ragon/sync/hub/rollouts"; mkdir -p "$hub";'
         f" echo '{{}}' > \"$hub/{THREAD_ID}.json\" ;;\n"
         "esac\nexit 0\n",
@@ -266,3 +266,10 @@ def test_sync_egress_audit_trace_retries_the_kill_when_the_hub_is_already_gone(t
         _, _, published, exec_held, outputs = SyncEgressAudit.trace("ragon", str(work))
     assert len(kills) == 2 and (published, exec_held) == (False, True)
     assert set(outputs) == {"hub", "pair", "agent"}
+
+
+def test_the_code_pattern_matches_what_web_pair_prints() -> None:
+    """The stand-ins above print the line themselves; the real one is in the web crate."""
+    source = (Path(__file__).parent.parent / "ragon-rs/web/src/cli.rs").read_text()
+    assert "type this code: {} {}" in source
+    assert PAIRING_CODE.search("then type this code: 1234 5678").groups() == ("1234", "5678")
