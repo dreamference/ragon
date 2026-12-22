@@ -81,6 +81,23 @@ def provider(tmp_path):
     server.shutdown()
 
 
+def install_commands(home):
+    """This checkout's real `ragon-admin` and the candidate's `ragon`, where a node keeps them."""
+    admin = home / ".local" / "bin" / "ragon-admin"
+    admin.write_text(
+        "#!/bin/sh\n"
+        f"PYTHONPATH={shlex.quote(str(REPO))} exec {shlex.quote(sys.executable)} "
+        "-c 'from dreamference.cli import main; main()' \"$@\"\n"
+    )
+    admin.chmod(0o755)
+    # `ragon-admin` asks the installed `ragon` for the air-gap level, and takes "on" when there is none to ask;
+    # reading an issuer's endpoints is then refused.
+    installed = home / ".local" / "share" / "dreamference" / "ragon" / "bin" / "ragon"
+    installed.parent.mkdir(parents=True)
+    installed.symlink_to(Path(RAGON).resolve())
+    return admin
+
+
 @pytest.fixture
 def stack(tmp_path):
     assert GATE, (
@@ -106,18 +123,7 @@ def stack(tmp_path):
     (config / "node-advertise.json").write_text(
         json.dumps({"name": NODE_NAME, "auth": "primary", "primary": None})
     )
-    admin = home / ".local" / "bin" / "ragon-admin"
-    admin.write_text(
-        "#!/bin/sh\n"
-        f"PYTHONPATH={shlex.quote(str(REPO))} exec {shlex.quote(sys.executable)} "
-        "-c 'from dreamference.cli import main; main()' \"$@\"\n"
-    )
-    admin.chmod(0o755)
-    # `ragon-admin` asks the installed `ragon` for the air-gap level, and takes "on" when there is none to ask;
-    # reading an issuer's endpoints is then refused.
-    installed = home / ".local" / "share" / "dreamference" / "ragon" / "bin" / "ragon"
-    installed.parent.mkdir(parents=True)
-    installed.symlink_to(Path(RAGON).resolve())
+    admin = install_commands(home)
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
     node.state.edit(web_origin=base)
