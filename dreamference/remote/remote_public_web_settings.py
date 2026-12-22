@@ -138,7 +138,7 @@ class PublicWebSettings:
             raise PublicRouteError(f"not a usable public name: {name!r}")
         text = (
             f'enabled = {str(enabled).lower()}\nname = "{name}"\nstaging = {str(staging).lower()}\n'
-            f'\n[features]\npublic_web = {str(enabled).lower()}\n'
+            f"\n[features]\npublic_web = {str(enabled).lower()}\n"
         )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=".web-public-")
