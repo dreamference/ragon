@@ -104,12 +104,22 @@ fn oversized_rollout_skips_even_when_the_prefix_would_trigger_a_consult() {
 
 #[test]
 fn packet_over_budget_with_verbatim_user_text_skips_the_consult() {
+    stuck_over_budget("");
+}
+
+#[test]
+fn advisor_time_limit_stuck_packet_over_budget_shows_the_size_reason() {
+    stuck_over_budget("[features]\nadvisor_time_limit = true");
+}
+
+fn stuck_over_budget(setting: &str) {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
     let mut b = session_box(&stub);
+    set_limit(&mut b, setting);
     b.env.cap_chars = 512;
     let mut lines = failing_rollout(3);
     lines[0] = user(&"é".repeat(1_000));
-    assert_eq!(hook(&b, Event::PostToolUse, &lines, false), None);
+    assert_size_notice(hook(&b, Event::PostToolUse, &lines, false));
     let records = calls(&b);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["outcome"], "skipped");
@@ -133,8 +143,18 @@ fn git(dir: &Path, args: &[&str]) {
 
 #[test]
 fn verdict_packet_over_budget_does_not_retry_the_same_diff() {
+    verdict_over_budget("");
+}
+
+#[test]
+fn advisor_time_limit_verdict_packet_over_budget_shows_the_size_reason() {
+    verdict_over_budget("[features]\nadvisor_time_limit = true");
+}
+
+fn verdict_over_budget(setting: &str) {
     let stub = Stub::start(Mode::Normal, vec![]);
     let mut b = session_box(&stub);
+    set_limit(&mut b, setting);
     b.env.cap_chars = 512;
     git(&b.dir, &["init", "--quiet"]);
     let path = b.dir.join("tracked.txt");
@@ -143,7 +163,7 @@ fn verdict_packet_over_budget_does_not_retry_the_same_diff() {
     std::fs::write(&path, "changed\n").unwrap();
     let lines = [user(&"é".repeat(1_000)), patch("tracked.txt"), assistant("Fixed.")];
 
-    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    assert_size_notice(hook(&b, Event::Stop, &lines, false));
     let records = calls(&b);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["kind"], "verdict");
@@ -587,9 +607,17 @@ fn set_limit(b: &mut Box_, setting: &str) {
     b.env.set_time_limit(&setting.parse().unwrap(), Instant::now());
 }
 
-fn assert_notice(output: Option<String>) {
+fn assert_message(output: Option<String>, message: &str) {
     let output: Value = serde_json::from_str(&output.expect("one visible notice")).unwrap();
-    assert_eq!(output, json!({"systemMessage": NO_ANSWER_NOTICE}));
+    assert_eq!(output, json!({"systemMessage": message}));
+}
+
+fn assert_notice(output: Option<String>) {
+    assert_message(output, NO_ANSWER_NOTICE);
+}
+
+fn assert_size_notice(output: Option<String>) {
+    assert_message(output, "advisor packet exceeds the size limit");
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use ragon_advise::stub::{Mode, Stub};
 use ragon_advise::{Env, Level, ask};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ADVICE: &str = r#"{"verdict":"revise","findings":[{"file":"src/a.rs","line":3,"text":"the index is off by one"}],"next_step":"use len() - 1"}"#;
 
@@ -104,9 +104,19 @@ fn a_manual_consult_returns_the_advice_and_records_the_call_without_content() {
 
 #[test]
 fn a_manual_packet_over_budget_records_the_skip_without_contacting_the_node() {
+    manual_over_budget("ask-over-budget", "");
+}
+
+#[test]
+fn advisor_time_limit_manual_packet_over_budget_returns_the_size_reason() {
+    manual_over_budget("ask-over-budget-limit", "[features]\nadvisor_time_limit = true");
+}
+
+fn manual_over_budget(tag: &str, setting: &str) {
     let stub = Stub::start(Mode::Normal, vec![]);
-    let dir = scratch("ask-over-budget");
+    let dir = scratch(tag);
     let mut env = Env::new(&dir.join("advisor"));
+    env.set_time_limit(&setting.parse().unwrap(), Instant::now());
     env.url = Some(stub.url());
     env.cap_chars = 512;
     assert_eq!(ask(&env, &"é".repeat(1_000), &dir), Err("advisor packet exceeds the size limit".to_string()));
