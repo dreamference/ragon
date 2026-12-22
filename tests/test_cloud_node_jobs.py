@@ -1,12 +1,20 @@
 """Cloud tasks as node jobs (remote sessions RS4, spec 7.5, RS-1): the whole flow on stand-ins."""
 
 import asyncio
+import http.server
+import ipaddress
 import json
+import socket
 import stat
+import subprocess
 import sys
+import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
+from remote_conform import binary, environment
+from test_remote_conform_t11 import sign_in
 
 from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_node_job import NodeJob
@@ -833,3 +841,151 @@ def test_a_folder_that_cannot_be_removed_still_reports_the_finished_task(tmp_pat
     outcome = jobs.run(job(), lambda document: sent.append(document) or True)
     assert sent == [outcome.document()]
     assert outcome.document()["status"] == "completed"
+
+
+@pytest.fixture
+def completed_cloud_task(tmp_path):
+    """Serve the primary's task after the simulated secondary runs and reports its node job."""
+    tasks, state = make_tasks(tmp_path)
+    (state / "cloud.json").write_text('{"enabled": true}', encoding="utf-8")
+    env_id = tasks.add_environment("acme", REPO)
+    status, created = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env_id))
+    assert status == 200
+    task_id = created["id"]
+    jobs, _, _ = node(tmp_path)
+
+    async def launch(node_id, document):
+        assert node_id == "node-2"
+
+        def report(payload):
+            return tasks.report(node_id, task_id, document["report_secret"], payload)[0] == 200
+
+        assert jobs.run(document, report).status == "completed"
+        return True
+
+    assert asyncio.run(tasks.dispatch("alice", task_id, lambda _user: _node("node-2"), launch))
+    assert tasks.answer("alice", "GET", f"wham/tasks/{task_id}", {}, b"")[0] == 200
+    seen = []
+
+    class Primary(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path.startswith("/backend-api/"):
+                route = path.removeprefix("/backend-api/")
+                seen.append(route)
+                code, document = tasks.answer("alice", "GET", route, {}, b"")
+            else:
+                code, document = 404, {}
+            payload = json.dumps(document).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, _format, *_args):
+            pass
+
+    loopback = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+    with http.server.ThreadingHTTPServer((loopback, 0), Primary) as primary:
+        thread = threading.Thread(target=primary.serve_forever)
+        thread.start()
+        try:
+            yield task_id, f"http://{loopback}:{primary.server_port}", seen
+        finally:
+            primary.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def cloud_apply_checkout(tmp_path):
+    """Create an independent Git checkout and a disposable signed-in client home."""
+    ragon = binary("ragon")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    client = tmp_path / "client"
+    env = environment(client)
+    sign_in(client)
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(client / "gitconfig"), LC_ALL="C")
+    config = client / "dreamference.toml"
+    env["DREAMFERENCE_CONFIG_PATH"] = str(config)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=checkout, env=env, text=True, timeout=10)
+
+    git("init", "--quiet")
+    (checkout / "f").write_bytes(b"x\n")
+    git("add", "f")
+    git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base")
+    assert git("status", "--porcelain") == ""
+
+    def apply(primary_url, task_id, *args):
+        return subprocess.run(
+            [ragon, *args, task_id],
+            cwd=checkout,
+            env={**env, "DREAMFERENCE_VLLM_HOST": primary_url},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    return checkout, config, git, apply
+
+
+@pytest.mark.installed_binary
+def test_cloud_apply_defaults_to_the_first_attempt(completed_cloud_task, cloud_apply_checkout):
+    task_id, primary_url, seen = completed_cloud_task
+    checkout, config, git, apply = cloud_apply_checkout
+    config.write_text("[features]\nremote_sessions = true\n", encoding="utf-8")
+    result = apply(primary_url, task_id, "cloud", "apply")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert f"wham/tasks/{task_id}" in seen
+    assert (checkout / "f").read_bytes() == b"x\ny\n"
+    assert git("status", "--porcelain") == "M  f\n"
+    diff = git("diff", "--cached", "--no-ext-diff")
+    assert (
+        "\n".join(line for line in diff.splitlines() if not line.startswith("index ")) + "\n"
+        == DIFF
+    )
+
+
+@pytest.mark.installed_binary
+def test_cloud_apply_fails_on_a_conflicting_checkout(completed_cloud_task, cloud_apply_checkout):
+    task_id, primary_url, seen = completed_cloud_task
+    checkout, config, git, apply = cloud_apply_checkout
+    config.write_text("[features]\nremote_sessions = true\n", encoding="utf-8")
+    (checkout / "f").write_bytes(b"local edit\n")
+    before = git("diff", "HEAD")
+    result = apply(primary_url, task_id, "cloud", "apply")
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert (
+        result.stdout.strip()
+        == f"Apply failed for task {task_id} (applied=0, skipped=1, conflicts=0)"
+    )
+    assert f"wham/tasks/{task_id}" in seen
+    assert (checkout / "f").read_bytes() == b"local edit\n"
+    assert git("status", "--porcelain") == " M f\n"
+    assert git("diff", "HEAD") == before
+
+
+@pytest.mark.installed_binary
+@pytest.mark.parametrize("configured", [None, False])
+def test_cloud_apply_off_keeps_standalone_apply(
+    completed_cloud_task, cloud_apply_checkout, configured
+):
+    task_id, primary_url, seen = completed_cloud_task
+    checkout, config, git, apply = cloud_apply_checkout
+    if configured is False:
+        config.write_text("[features]\nremote_sessions = false\n", encoding="utf-8")
+    result = apply(primary_url, task_id, "cloud", "apply")
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "[features] remote_sessions" in result.stderr
+    assert not seen
+    assert (checkout / "f").read_bytes() == b"x\n"
+    assert git("status", "--porcelain") == ""
+    standalone = apply(primary_url, task_id, "apply")
+    assert standalone.returncode == 0, (standalone.stdout, standalone.stderr)
+    assert f"wham/tasks/{task_id}" in seen
+    assert (checkout / "f").read_bytes() == b"x\ny\n"
