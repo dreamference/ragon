@@ -2676,7 +2676,7 @@ mod tests {
         use clap::Arg;
         use clap::ArgAction;
         let mut command = Command::new("ragon")
-            .arg(Arg::new("config").short('c').long("config").action(ArgAction::Append))
+            .arg(Arg::new("config").short('c').long("config").action(ArgAction::Append).global(true))
             .arg(Arg::new("model").short('m').long("model"))
             .arg(Arg::new("cd").short('C').long("cd"))
             .arg(Arg::new("oss").long("oss").action(ArgAction::SetTrue))
