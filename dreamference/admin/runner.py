@@ -116,6 +116,8 @@ PURE_INSTRUCTION_READS: Final[frozenset[str]] = frozenset(
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 ADMIN_FIELD: Final[str] = "admin"
+SERVER_START_ACTION: Final[str] = "server.start"
+MAX_TCP_PORT: Final[int] = 65535
 DASHBOARD: Final[str] = "dashboard.summary"
 METRICS_HISTORY: Final[str] = "metrics.history"
 FLEET_TAG_SET: Final[str] = "fleet.tag.set"
@@ -2795,6 +2797,7 @@ class AdminRunner:
     @classmethod
     def server_logs(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Tails bounded Docker lifecycle events, with no request logs or container attributes."""
+        from dreamference.admin import start_failure
         from dreamference.node.node_advertiser import NodeAdvertiser
 
         port = inputs.get("port") or NodeAdvertiser.model_port()
@@ -2802,7 +2805,7 @@ class AdminRunner:
         events = ("start", "stop", "restart", "oom", SERVER_EXIT)
         now = int(time.time())
         try:
-            result = subprocess.run(
+            output = start_failure.docker_events(
                 [
                     "docker",
                     "events",
@@ -2818,15 +2821,12 @@ class AdminRunner:
                     "--format",
                     '{{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}',
                 ],
-                capture_output=True,
-                text=True,
-                check=True,
                 timeout=5,
             )
-        except (OSError, subprocess.SubprocessError):
-            return {"summary": "Server events unavailable", "fields": {}}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output = None
         tail = []
-        for line in result.stdout.splitlines():
+        for line in (output or "").splitlines():
             name, _, entry = line.partition(" ")
             event, _, exit_code = entry.partition(" ")
             if (
@@ -2835,10 +2835,56 @@ class AdminRunner:
                 and (event != SERVER_EXIT or exit_code.strip() != SUCCESS_EXIT)
             ):
                 tail.append(event)
+        fields = cls._last_start_failure() if start_failure.recovery_enabled() else {}
+        if output is not None:
+            fields["events"] = tail[-min(inputs["lines"], 100) :]
         return {
-            "summary": "Server events",
-            "fields": {"events": tail[-min(inputs["lines"], 100) :]},
+            "summary": "Server events" if output is not None else "Server events unavailable",
+            "fields": fields,
         }
+
+    @classmethod
+    def _last_start_failure(cls) -> dict[str, Any]:
+        """Classify the latest failed start from its own bounded log and recorded inputs.
+
+        A container event cannot be tied to one start attempt, so only the attempt's own log names
+        a cause. A recorded port that is no port gives no failure; an omitted one is the CLI's
+        default. Only the cause, the port, the context, the platform's smallest context and the
+        settings a retry repeats leave here; an attempt those cannot describe gets no settings.
+        """
+        from dreamference.admin import start_failure
+        from dreamference.admin.jobs import STATE_FAILED, AdminJobs
+        from dreamference.config.ports import DEFAULT_MODEL_PORT
+        from dreamference.hardware import gpu_platform
+
+        for record in AdminJobs.records():
+            if record.get("action") != SERVER_START_ACTION:
+                continue
+            if record.get("state") != STATE_FAILED:
+                return {}
+            try:
+                text = AdminJobs.read_log_tail(record["id"], start_failure.TAIL_BYTES)
+            except (OSError, KeyError, ValueError):
+                text = ""
+            inputs = record.get("inputs", {})
+            attempted = inputs.get("port", DEFAULT_MODEL_PORT)
+            cause = start_failure.classify(text)
+            if not cause or type(attempted) is not int or not 1 <= attempted <= MAX_TCP_PORT:
+                return {}
+            context = start_failure.attempted_context(text, inputs.get("maxContext"))
+            settings = start_failure.retry_settings(inputs)
+            return {
+                "failure": cause,
+                "failed_port": attempted,
+                **({"failed_context": context} if context is not None else {}),
+                "min_context": (
+                    gpu_platform.STRIX_MIN_CONTEXT
+                    if gpu_platform.current_platform() == gpu_platform.PLATFORM_STRIX_HALO_LINUX
+                    else start_failure.MIN_CONTEXT
+                ),
+                **({"failed_settings": settings} if settings is not None else {}),
+            }
+        return {}
 
     @classmethod
     def energy_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:

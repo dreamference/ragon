@@ -383,6 +383,10 @@ def strix_paged_plan(
     serves at that ratio; the context is cut to what the pool holds when one full-context session
     does not fit. Nothing here is hardcoded to 128 GB: the carve-out is the measured one.
 
+    A start without the drafter is charged the same: the drafter's share of the fixed budget
+    (STRIX_WEIGHTS_WORKSPACE_GB) was not measured on its own, so none of it is taken off. The plan
+    is then only too careful, never too generous.
+
     Args:
         vram_gb: The measured `mem_info_vram_total`, in GB (10^9).
         recipe_sessions: The recipe's sessions.

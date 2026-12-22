@@ -2154,6 +2154,17 @@ class DreamferenceCLIController:
             ),
         )
         start_server_parser.add_argument(
+            "--max-context",
+            type=int,
+            default=None,
+            help="Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
+        )
+        start_server_parser.add_argument(
+            "--no-draft",
+            action="store_true",
+            help="Start without the speculative drafter (the retry after a memory-short start)",
+        )
+        start_server_parser.add_argument(
             "--quantization", default=None, help="Quantization method (int8, fp8, awq)"
         )
         start_server_parser.add_argument(
@@ -4649,6 +4660,8 @@ class DreamferenceCLIController:
                 ),
                 guided_decoding_backend=args.guided_decoding_backend
                 or config.guided_decoding_backend,
+                max_context=getattr(args, "max_context", None),
+                no_draft=bool(getattr(args, "no_draft", False)),
                 use_tensorizer=getattr(args, "tensorize", None),
                 background=True,
                 docker_image=getattr(args, "docker_image", None),
