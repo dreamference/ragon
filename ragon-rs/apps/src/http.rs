@@ -269,6 +269,48 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn a_content_length_with_extra_junk_is_refused_and_an_exact_one_is_read() {
+        for bad in ["", "abc", "-3", "3.5", "0x3", "3 4", "99999999999999999999999999"] {
+            let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\nabc");
+            assert_eq!(parse_download(raw.as_bytes()).unwrap_err(), "bad content length", "{bad:?}");
+        }
+        let exact = parse_download(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nabc").unwrap();
+        assert_eq!(exact.body, b"abc");
+        let none = parse_download(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        assert_eq!((none.status, none.body.len()), (204, 0));
+    }
+
+    #[test]
+    fn a_reply_at_the_read_cap_or_without_a_head_is_refused() {
+        let big = vec![b'x'; MAX_DOWNLOAD_BYTES];
+        assert!(parse_download(&big).unwrap_err().contains("50 MiB"));
+        assert_eq!(parse_download(b"HTTP/1.1 200 OK\r\nA: b").unwrap_err(), "no end of headers");
+        assert_eq!(parse_download(b"HTTP/1.1\r\n\r\n").unwrap_err(), "no status line");
+    }
+
+    #[test]
+    fn chunk_sizes_take_upper_case_hex_and_extensions_and_refuse_junk() {
+        let body = b"A\r\n0123456789\r\n0;ext=1\r\n\r\n";
+        assert_eq!(dechunk(body).unwrap(), b"0123456789");
+        assert_eq!(dechunk(b"3;x=y\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        for bad in ["\r\nabc\r\n", "-3\r\nabc\r\n", "g\r\nabc\r\n", "3 3\r\nabc\r\n"] {
+            assert_eq!(dechunk(bad.as_bytes()).unwrap_err(), "bad chunk size", "{bad:?}");
+        }
+        assert_eq!(dechunk(b"5\r\nabc").unwrap_err(), "truncated chunk");
+        assert_eq!(dechunk(b"3\r\nabc").unwrap_err(), "bad chunk");
+    }
+
+    #[test]
+    fn a_percent_escape_that_is_cut_or_not_hex_stays_as_written() {
+        assert_eq!(decode("%4A%4a"), "JJ");
+        assert_eq!(decode("100%"), "100%");
+        assert_eq!(decode("a%4"), "a%4");
+        assert_eq!(decode("%zz%4"), "%zz%4");
+        assert_eq!(decode("%é1"), "%é1");
+        assert_eq!(decode(&encode("naïve file.txt")), "naïve file.txt");
+    }
+
+    #[test]
     fn a_download_with_a_bad_length_or_chunk_is_refused_with_its_reason() {
         let reply = |length: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nabc").into_bytes();
         for bad in ["", "3x", "-1", "0x3", " +3"] {
