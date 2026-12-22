@@ -660,3 +660,44 @@ def test_the_desktop_accepts_every_manual_code_the_relay_issues():
         assert digits
 
     run(body, desktop=True)
+
+
+@pytest.mark.parametrize(
+    ("body", "ends", "expected"),
+    [
+        (b'{"ok": true}', True, (200, {"ok": True})),
+        (b"[" * 60_000, True, (200, None)),
+        (b"x" * control_module.MAX_BODY, False, "too large"),
+    ],
+    ids=["small", "too-deep", "endless"],
+)
+def test_a_watch_answer_is_read_to_a_limit_and_never_raises_on_its_json(
+    monkeypatch, body, ends, expected
+):
+    monkeypatch.setattr(control_module, "ACCOUNTS_TIMEOUT_S", 1.0)
+
+    async def main():
+        done = asyncio.Event()
+
+        async def serve(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body)
+            if not ends:
+                await done.wait()  # an answer over the limit is refused before its end
+            writer.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        control = control_module.ModelGateControl(
+            server.sockets[0].getsockname(), None, None, lambda _line: None
+        )
+        try:
+            if isinstance(expected, str):
+                with pytest.raises(OSError, match=expected):
+                    await control.post("/ragon/v1/control/watch", {})
+            else:
+                assert await control.post("/ragon/v1/control/watch", {}) == expected
+        finally:
+            done.set()
+            server.close()
+
+    asyncio.run(main())
