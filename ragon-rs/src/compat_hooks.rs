@@ -219,17 +219,13 @@ pub fn shim_command(exe: &Path, command: &str) -> String {
     shim_command_for(exe, command, cfg!(windows))
 }
 
-/// [`shim_command`] for either shell. A POSIX shell elsewhere: the command as one shell word,
-/// readable in Codex's `/hooks` review. `cmd.exe /C` on Windows (Codex's hook runner), which knows
-/// no single quotes, expands `%VAR%` even inside double quotes and reads `&|<>^()` as operators:
-/// there the command goes as a hex word ([`hex_word`]) that no shell rule touches, and the program
-/// in double quotes ([`crate::compaction::quote_program`]).
+/// Keep the user's command as one word. Windows passes it as hex inside the encoded launcher
+/// script, so neither the outer shell nor PowerShell interprets it.
 pub fn shim_command_for(exe: &Path, command: &str, windows: bool) -> String {
-    let exe = exe.display().to_string();
     if windows {
-        format!("{} compat hook-shim --hex {}", crate::compaction::quote_program(&exe, true), hex_word(command))
+        crate::compaction::windows_hook_command(exe, &format!("compat hook-shim --hex {}", hex_word(command)))
     } else {
-        format!("{} compat hook-shim -- {}", shell_word(&exe), shell_word(command))
+        format!("{} compat hook-shim -- {}", shell_word(&exe.display().to_string()), shell_word(command))
     }
 }
 
@@ -448,11 +444,10 @@ pub fn prepare(
 /// `$CODEX_HOME/desk/undo/<folder-id>/` and exits `0` with empty stdout, leaving Codex's native
 /// approval and sandbox decisions untouched.
 pub fn snapshot_group(exe: &Path, windows: bool) -> Group {
-    let exe = exe.display().to_string();
     let command = if windows {
-        format!("{} desk snapshot", crate::compaction::quote_program(&exe, true))
+        crate::compaction::windows_hook_command(exe, "desk snapshot")
     } else {
-        format!("{} desk snapshot", shell_word(&exe))
+        format!("{} desk snapshot", shell_word(&exe.display().to_string()))
     };
     Group {
         event: "PreToolUse".to_string(),
@@ -467,11 +462,10 @@ pub fn snapshot_group(exe: &Path, windows: bool) -> Group {
 /// groups: a `PostToolUse` on the shell and `view_image` that records the pages a `ragon desk
 /// check` rendered, and a `Stop` that blocks the end of a turn once when none of them was viewed.
 pub fn look_groups(exe: &Path, windows: bool) -> Vec<Group> {
-    let exe = exe.display().to_string();
     let command = if windows {
-        format!("{} desk look-hook", crate::compaction::quote_program(&exe, true))
+        crate::compaction::windows_hook_command(exe, "desk look-hook")
     } else {
-        format!("{} desk look-hook", shell_word(&exe))
+        format!("{} desk look-hook", shell_word(&exe.display().to_string()))
     };
     [("PostToolUse", Some("Bash|view_image")), ("Stop", None)]
         .into_iter()
@@ -665,7 +659,7 @@ pub fn translate_output(stdout: &str, event: &str) -> (String, Vec<String>) {
 /// The shell a user's hook command runs in, as Claude Code runs it: `/bin/sh -c` on Unix. On
 /// Windows Claude Code runs hooks in Git Bash; so does the shim when it finds one
 /// (`CLAUDE_CODE_GIT_BASH_PATH`, as Claude Code reads it, or the `bash.exe` beside `git.exe` on
-/// `PATH`), and otherwise `cmd.exe /C`, Codex's own hook shell, given the command as it is written.
+/// `PATH`), and otherwise `cmd.exe /C`, given the user's command as it is written.
 fn hook_shell(command: &str) -> std::process::Command {
     #[cfg(windows)]
     {
@@ -985,12 +979,18 @@ mod tests {
     }
 
     #[test]
-    fn on_windows_the_desk_commands_quote_the_program_for_cmd() {
-        let exe = Path::new(r"C:\Program Files\Ragon\ragon.exe");
+    fn on_windows_the_desk_commands_invoke_the_launcher() {
+        let exe = Path::new(r"C:\Program Files\Ragon's bin\ragon.exe");
         let groups = look_groups(exe, true);
-        assert_eq!(groups[0].handlers[0].command, r#""C:\Program Files\Ragon\ragon.exe" desk look-hook"#);
         let snap = snapshot_group(exe, true);
-        assert_eq!(snap.handlers[0].command, r#""C:\Program Files\Ragon\ragon.exe" desk snapshot"#);
+        for (command, args) in [
+            (&snap.handlers[0].command, "desk snapshot"),
+            (&groups[0].handlers[0].command, "desk look-hook"),
+            (&groups[1].handlers[0].command, "desk look-hook"),
+        ] {
+            let script = crate::compaction::decode_windows_hook_script(command).unwrap();
+            assert!(script.contains(&format!(r"& 'C:\Program Files\Ragon''s bin\ragon.exe' {args};")));
+        }
         assert_eq!(snap.event, "PreToolUse");
         assert_eq!(snap.matcher.as_deref(), Some("Bash|apply_patch"));
         assert!(snap.trusted);
@@ -1108,25 +1108,54 @@ mod tests {
         use codex_config::HookHandlerConfig;
         use codex_config::MatcherGroup;
         #[derive(serde::Serialize)]
-        struct Identity {
-            event_name: &'static str,
+        struct Identity<'a> {
+            event_name: &'a str,
             #[serde(flatten)]
             group: MatcherGroup,
         }
-        let handler = Handler { command: "/opt/ragon compat hook-shim -- x".into(), timeout: 30, status_message: Some("s".into()) };
-        let group = MatcherGroup {
-            matcher: Some("Edit|Write".to_string()),
-            hooks: vec![HookHandlerConfig::Command {
-                command: handler.command.clone(),
-                command_windows: None,
-                timeout_sec: Some(30),
-                r#async: false,
-                status_message: Some("s".to_string()),
-                additional_context_limit: None,
+
+        let exe = Path::new(r"C:\Ragon's bin\ragon.exe");
+        let mut groups = look_groups(exe, true);
+        groups.push(snapshot_group(exe, true));
+        groups.push(memory_group(&crate::compat_memory::hook_command_for(exe, true)));
+        groups.push(Group {
+            event: "PreToolUse".into(),
+            matcher: None,
+            handlers: vec![Handler {
+                command: crate::compat_permissions::guard_command_for(exe, &[], true),
+                timeout: DEFAULT_TIMEOUT_S,
+                status_message: None,
             }],
-        };
-        let value = toml::Value::try_from(Identity { event_name: "post_tool_use", group }).unwrap();
-        assert_eq!(trust_hash("PostToolUse", Some("Edit|Write"), &handler, None), codex_config::version_for_toml(&value));
+            trusted: true,
+            context_limit: None,
+        });
+        groups.push(Group {
+            event: "PostToolUse".into(),
+            matcher: Some("Edit|Write".into()),
+            handlers: vec![Handler {
+                command: shim_command_for(exe, "echo hook", true),
+                timeout: 30,
+                status_message: Some("s".into()),
+            }],
+            trusted: true,
+            context_limit: None,
+        });
+        for Group { event, matcher, handlers, context_limit, .. } in groups {
+            let handler = &handlers[0];
+            let group = MatcherGroup {
+                matcher: matcher.clone(),
+                hooks: vec![HookHandlerConfig::Command {
+                    command: handler.command.clone(),
+                    command_windows: None,
+                    timeout_sec: Some(u64::try_from(handler.timeout).unwrap()),
+                    r#async: false,
+                    status_message: handler.status_message.clone(),
+                    additional_context_limit: context_limit.map(|limit| usize::try_from(limit).unwrap()),
+                }],
+            };
+            let value = toml::Value::try_from(Identity { event_name: &event_label(&event), group }).unwrap();
+            assert_eq!(trust_hash(&event, matcher.as_deref(), handler, context_limit), codex_config::version_for_toml(&value));
+        }
     }
 
     #[test]
@@ -1178,14 +1207,13 @@ mod tests {
     }
 
     #[test]
-    fn on_windows_the_shim_names_the_command_by_a_hex_word_and_the_program_in_double_quotes() {
-        // cmd.exe would expand %PATH%, cut at & and |, and keep single quotes as text.
+    fn on_windows_the_shim_passes_the_command_as_a_hex_word() {
         let command = r#"echo "%PATH%" & npm run lint | findstr ^x 'y' (z) — é"#;
-        let exe = Path::new(r"C:\Users\Jane Doe (x86)\AppData\Local\Programs\Ragon\bin\ragon.exe");
+        let exe = Path::new(r"C:\Ragon's tools\ragon.exe");
         let line = shim_command_for(exe, command, true);
-        let prefix = r#""C:\Users\Jane Doe (x86)\AppData\Local\Programs\Ragon\bin\ragon.exe" compat hook-shim --hex "#;
-        assert!(line.starts_with(prefix), "{line}");
-        let word = &line[prefix.len()..];
+        let script = crate::compaction::decode_windows_hook_script(&line).unwrap();
+        let (_, args) = script.split_once(r"& 'C:\Ragon''s tools\ragon.exe' compat hook-shim --hex ").unwrap();
+        let (word, _) = args.split_once(';').unwrap();
         assert!(word.bytes().all(|byte| byte.is_ascii_hexdigit()), "{word}");
         assert_eq!(from_hex_word(word).as_deref(), Some(command));
         assert_eq!(from_hex_word("6"), None);
