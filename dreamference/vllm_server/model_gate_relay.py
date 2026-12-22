@@ -257,6 +257,10 @@ class RelayHosts:
             return
         host.connected = connected
         host.last_seen = self.now()
+        if host.paired_only and not connected:
+            for code in list(self.codes.values()):
+                if code.server_id == server_id:
+                    self.forget_code(code)
         if device_kind is not None:
             host.device_kind = device_kind[:MAX_SHORT_TEXT]
 
@@ -402,6 +406,8 @@ class RelayHosts:
 
     def pair(self, host: RelayHost, data: dict[str, Any]) -> dict[str, Any]:
         """Issues a pairing code (and a manual one when asked) for the host."""
+        if host.paired_only and not host.connected:
+            raise RelayError(404, NOT_FOUND)
         manual = data.get("manual_code") is True
         mine = [code for code in self.codes.values() if code.server_id == host.server_id]
         unique = list({id(code): code for code in mine}.values())
