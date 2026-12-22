@@ -114,7 +114,7 @@ function homes(): ScratchEnv {
   }
 
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    PATH: process.env.PATH,
     HOME: home,
     USERPROFILE: home,
     CODEX_HOME: codexHome,
@@ -125,24 +125,13 @@ function homes(): ScratchEnv {
     RAGON_AUTOMATIONS_BIN: path.join(binDir, "ragon-automations"),
     TZ: "UTC",
   };
-  for (const unset of [
-    "DREAMFERENCE_RAGON_AIRGAPPED",
-    "DREAMFERENCE_VLLM_HOST",
-    "RAGON_AUTOMATION_RUNNER",
-    "DREAMFERENCE_CONFIG_PATH",
-    "DREAMFERENCE_RAGON_NODE",
-    "RAGON_AUTOMATIONS_NODE",
-    "RAGON_AUTOMATIONS_API_URL",
-    "RAGON_AUTOMATIONS_COOKIE",
-  ]) {
-    delete env[unset];
-  }
   return { home, codexHome, launcher: path.join(binDir, "ragon"), env };
 }
 
 /** The real launcher's JSON for `ragon automations <args>` in `scratch`'s Codex home. */
 function automationsJson(scratch: ScratchEnv, ...args: string[]): Record<string, any> {
   const out = execFileSync(scratch.launcher, ["automations", ...args, "--json"], {
+    cwd: scratch.home,
     env: scratch.env,
     encoding: "utf8",
     timeout: 30_000,
@@ -185,6 +174,7 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
 
   async function serve(scratch: ScratchEnv, port: number): Promise<void> {
     server = spawn(scratch.launcher, ["web", SERVE, "--port", String(port)], {
+      cwd: scratch.home,
       env: scratch.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
