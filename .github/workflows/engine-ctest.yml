@@ -25,6 +25,6 @@ jobs:
           curl -fsSLo "$RUNNER_TEMP/cuda-keyring.deb" https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-nvtx-13-0 cuda-driver-dev-13-0 nlohmann-json3-dev libicu-dev libpcre2-dev libpng-dev libwebp-dev libjpeg-dev ninja-build
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-nvtx-13-0 cuda-driver-dev-13-0 libnvjpeg-dev-13-0 nlohmann-json3-dev libicu-dev libpcre2-dev libpng-dev libwebp-dev libjpeg-dev ninja-build
       - name: Build and run the pinned host tests
         run: bash scripts/engine_host_ctest.sh ragon-engine "$RUNNER_TEMP/engine-check"
