@@ -653,9 +653,6 @@ pub async fn run_cli_with_browse_supervised(
             (Some("group"), Some("list"), _) => wecom_groups(&dir),
             (Some("group"), Some(action @ ("name" | "unname")), Some(group)) if args.len() == 5 =>
                 wecom_member(&dir, group, &args[4], action == "name"),
-            (Some("group"), Some("list"), _) => wecom_groups(&dir),
-            (Some("group"), Some("allow"), Some(group)) => wecom_edit(&dir, group, true, true),
-            (Some("group"), Some("remove"), Some(group)) => wecom_edit(&dir, group, false, true),
             (Some("group"), Some("allow"), Some(group)) => wecom_edit(&dir, group, true, true),
             (Some("group"), Some("remove"), Some(group)) => wecom_edit(&dir, group, false, true),
             (Some("off"), _, _) => wecom_off(&dir),
@@ -1286,11 +1283,10 @@ fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
             eprintln!("{err}");
             return 1;
         }
-
     }
     let before = config.users.len();
     config.users.retain(|user| user != which);
-    if config.users.len() == before {
+    if !accounts && config.users.len() == before {
         eprintln!("{which} is not paired.");
         return 1;
     }
@@ -2376,6 +2372,26 @@ approval_timeout_s = 81
         assert!(crate::hooks::HooksConfig::load(&node).is_some());
         std::fs::write(MatrixConfig::path(&data), "{}").unwrap();
         assert_eq!(tokio::time::timeout(Duration::from_secs(2), run_cli(&bridge, env)).await.unwrap(), 1);
+    }
+
+    #[test]
+    fn wechat_remove_with_accounts_succeeds_for_a_binding_outside_the_local_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = WechatConfig {
+            bot_token: "fixture-token".into(),
+            ilink_bot_id: "fixture-bot".into(),
+            baseurl: "https://ilinkai.weixin.qq.com".into(),
+            binder: "member".into(),
+            consented: 1,
+            users: Vec::new(),
+        };
+        config.save(dir.path()).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("wechat", "member", crate::bindings::Binding { username: "alice".into(), key: "fixture-key".into(), chat: "wechat:member".into() });
+        bindings.save(dir.path()).unwrap();
+        assert_eq!(wechat_remove(dir.path(), "member", true), 0);
+        assert!(crate::bindings::Bindings::load(dir.path()).get("wechat", "member").is_none());
+        assert_eq!(wechat_remove(dir.path(), "member", true), 1);
     }
 
     #[test]
