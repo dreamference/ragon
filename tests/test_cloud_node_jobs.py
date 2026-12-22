@@ -413,6 +413,68 @@ def test_a_task_runs_as_a_node_job_and_list_status_and_diff_read_it(tmp_path):
     assert [e["id"] for e in by_repo] == [env]
 
 
+@pytest.mark.parametrize("enabled", [True, False], ids=["on", "off"])
+def test_cloud_sibling_attempts_follow_remote_sessions_switch(tmp_path, monkeypatch, enabled):
+    from dreamference.vllm_server import model_gate
+
+    tasks, state = make_tasks(tmp_path)
+    monkeypatch.setattr(model_gate, "GATE_DIR", state)
+    config = Path.home() / ".config/dreamference/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f"[features]\nremote_sessions = {str(enabled).lower()}\n", encoding="utf-8")
+    model_gate.ModelGate.write_feature_settings()
+    env = tasks.add_environment("acme", REPO)
+    _, created = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))
+    task_id = created["id"]
+    saved = tasks.load()
+    task = saved["tasks"][task_id]
+    task.update(
+        status="completed",
+        turns=[{"role": "assistant", "text": "first result"}],
+        sibling_attempts=[
+            {"status": "completed", "turns": [{"role": "assistant", "text": "second result"}]}
+        ],
+    )
+    tasks.save(saved)
+
+    path = f"wham/tasks/{task_id}"
+    base_id, sibling_id = f"{task_id}_a", f"{task_id}_a2"
+    expected_ids = [sibling_id] if enabled else []
+    _, listing = tasks.answer("alice", "GET", "wham/tasks/list", {}, b"")
+    display = listing["items"][0]["task_status_display"]["latest_turn_status_display"]
+    assert display["sibling_turn_ids"] == expected_ids
+    _, detail = tasks.answer("alice", "GET", path, {}, b"")
+    base = detail["current_assistant_turn"]
+    assert base["id"] == base_id
+    assert base["turn_status"] == "completed"
+    assert base["output_items"][0]["content"][0]["text"] == "first result"
+    assert base["sibling_turn_ids"] == expected_ids
+
+    sibling_path = f"{path}/turns/{base_id}/sibling_turns"
+    status, payload = tasks.answer("alice", "GET", sibling_path, {}, b"")
+    assert status == 200
+    assert [row["id"] for row in payload["sibling_turns"]] == expected_ids
+    assert tasks.answer("bob", "GET", sibling_path, {}, b"")[0] == 404
+    if enabled:
+        (sibling,) = payload["sibling_turns"]
+        assert base["attempt_placement"] == 1
+        assert sibling["attempt_placement"] == 2
+        assert sibling["turn_status"] == "completed"
+        assert sibling["output_items"][0]["content"][0]["text"] == "second result"
+        reverse = f"api/codex/tasks/{task_id}/turns/{sibling_id}/sibling_turns"
+        assert tasks.answer("alice", "GET", reverse, {}, b"") == (
+            200,
+            {"sibling_turns": [dict(base, sibling_turn_ids=[])]},
+        )
+        assert (
+            tasks.answer("alice", "GET", f"{path}/turns/unknown/sibling_turns", {}, b"")[0] == 404
+        )
+    else:
+        config.unlink()
+        model_gate.ModelGate.write_feature_settings()
+        assert tasks.answer("alice", "GET", sibling_path, {}, b"") == (200, {"sibling_turns": []})
+
+
 def test_tasks_are_private_to_their_owner(tmp_path):
     tasks, _ = make_tasks(tmp_path)
     env = tasks.add_environment("acme", REPO)
