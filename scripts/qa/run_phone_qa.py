@@ -27,7 +27,10 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections.abc import Callable
 import datetime
+import hashlib
+import ipaddress
 import json
 import re
 import secrets
@@ -36,12 +39,37 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
-from typing import Any, Callable, Final
+from typing import Any, Final
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 DRIVER_SCRIPT: Final[Path] = Path(__file__).with_name("phone_browser_drive.mjs")
 DEFAULT_REPORTS: Final[Path] = Path.home() / ".local" / "state" / "dreamference" / "qa" / "phone"
+DEFAULT_OVERLAY_REPORTS: Final[Path] = DEFAULT_REPORTS / "overlay"
+DEFAULT_OVERLAY_AUTH_STAMP: Final[Path] = (
+    Path.home() / ".config" / "dreamference" / "qa" / "phone-overlay-staging-authorised"
+)
 INBOX_BIN: Final[Path] = Path.home() / ".local" / "bin" / "coord-inbox"
+
+OVERLAY_SCHEDULE_ENABLED_BY_DEFAULT: Final[bool] = False
+OVERLAY_SCHEDULE_AUTHORISED_MARKER: Final[str] = "authorised-staging-overlay-qa"
+OVERLAY_SERVICE_NAME: Final[str] = "ragon-phone-overlay-qa.service"
+OVERLAY_TIMER_NAME: Final[str] = "ragon-phone-overlay-qa.timer"
+NETBIRD_PACKAGE: Final[str] = "io.netbird.client"
+OVERLAY_RUNNER_PEER_RE: Final[re.Pattern[str]] = re.compile(r"^sdk_gphone[A-Za-z0-9._-]*$")
+STAGING_ISSUER_RE: Final[re.Pattern[str]] = re.compile(
+    r"(staging|fake le|pretend pear)",
+    re.IGNORECASE,
+)
+HEX64_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
+VERSION_RE: Final[re.Pattern[str]] = re.compile(r"^\d+\.\d+")
+OVERLAY_CGNAT: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
+IPHONE_UNCONFIRMED_DETAIL: Final[str] = (
+    "iOS profile CA full-trust flow requires a physical iPhone and stays unconfirmed"
+)
 
 ASK_PROMPT: Final[str] = "Reply with one word only: PHONEOK"
 ASK_EXPECT: Final[str] = "PHONEOK"
@@ -75,7 +103,7 @@ MASKS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"([?&]code=)[0-9A-Za-z]{8,64}\b"), r"\1********"),
     (
         re.compile(
-            r'(?i)("?(?:access_token|refresh_token|id_token|password|pairLink|ownerLoginUrl)"?\s*[:=]\s*"?)[^"\s,}]+'
+            r'(?i)("?(?:access_token|refresh_token|id_token|password|pairLink|ownerLoginUrl|setup_key|setupKey)"?\s*[:=]\s*"?)[^"\s,}]+'
         ),
         r"\1***",
     ),
@@ -546,6 +574,407 @@ def render_units(
     )
 
 
+def x509_der_sha256(pem_text: str) -> str:
+    """Return the canonical lowercase SHA-256 hex digest of the first PEM X.509 certificate's DER."""
+    match = re.search(
+        r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
+        pem_text,
+        re.DOTALL,
+    )
+    if not match:
+        return ""
+    cert = x509.load_pem_x509_certificate(match.group(0).encode("utf-8"))
+    der = cert.public_bytes(serialization.Encoding.DER)
+    return hashlib.sha256(der).hexdigest().lower()
+
+
+def is_overlay_dns_host(host: str) -> bool:
+    """Return True when `host` is a non-LAN, non-literal overlay DNS hostname."""
+    clean = host.strip().lower()
+    if not clean or "." not in clean or clean == "localhost" or clean.endswith(".local"):
+        return False
+    try:
+        ipaddress.ip_address(clean)
+    except ValueError:
+        return True
+    return False
+
+
+def is_overlay_schedule_authorised(auth_stamp: Path) -> bool:
+    """Return True only when an explicit staging-run authorisation stamp exists at `auth_stamp`."""
+    if not auth_stamp.is_file():
+        return OVERLAY_SCHEDULE_ENABLED_BY_DEFAULT
+    text = auth_stamp.read_text(encoding="utf-8").strip()
+    return text.startswith(OVERLAY_SCHEDULE_AUTHORISED_MARKER)
+
+
+def authorise_overlay_schedule(auth_stamp: Path, note: str = "staging-authorised") -> None:
+    """Write the explicit staging-run authorisation stamp with restricted permissions."""
+    auth_stamp.parent.mkdir(parents=True, exist_ok=True)
+    auth_stamp.parent.chmod(0o700)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    auth_stamp.write_text(
+        f"{OVERLAY_SCHEDULE_AUTHORISED_MARKER} {stamp} {note}\n",
+        encoding="utf-8",
+    )
+    auth_stamp.chmod(0o600)
+
+
+def build_scheduled_overlay_argv(
+    script_path: Path,
+    args: argparse.Namespace,
+    auth_stamp: Path,
+    report_dir: Path,
+) -> list[str]:
+    """Construct the exact scheduled `overlay --scheduled` command line for systemd `ExecStart=`."""
+    cmd = [
+        sys.executable,
+        str(script_path),
+        "overlay",
+        "--scheduled",
+        "--auth-stamp",
+        str(auth_stamp),
+        "--desktop",
+        args.desktop,
+        "--report-dir",
+        str(report_dir),
+    ]
+    if args.notify:
+        cmd.append("--notify")
+    nodes = args.node or (["spark=spark-node"] if not args.overlay_fixture else [])
+    for node in nodes:
+        cmd += ["--node", node]
+    for ledger in args.ledger:
+        cmd += ["--ledger", ledger]
+    optional_pairs: tuple[tuple[str, str], ...] = (
+        ("--staging-root-ca", str(args.staging_root_ca) if args.staging_root_ca else ""),
+        ("--netbird-apk", str(args.netbird_apk) if args.netbird_apk else ""),
+        ("--netbird-apk-sha256", args.netbird_apk_sha256),
+        ("--ragon-bin", args.ragon_bin),
+        ("--ragon-admin-bin", args.ragon_admin_bin),
+        ("--remote-dir", str(args.remote_dir) if args.remote_dir else ""),
+        ("--android-sdk-root", str(args.android_sdk_root) if args.android_sdk_root else ""),
+        ("--tls-connect-host", args.tls_connect_host),
+        ("--overlay-fixture", str(args.overlay_fixture) if args.overlay_fixture else ""),
+    )
+    for flag, value in optional_pairs:
+        if value:
+            cmd += [flag, value]
+    if args.overlay_web_port != 3100:
+        cmd += ["--overlay-web-port", str(args.overlay_web_port)]
+    if args.cdp_port != 9222:
+        cmd += ["--cdp-port", str(args.cdp_port)]
+    return cmd
+
+
+def render_overlay_units(
+    script_path: Path,
+    args: argparse.Namespace,
+    auth_stamp: Path,
+    report_dir: Path,
+    *,
+    authorised: bool = OVERLAY_SCHEDULE_ENABLED_BY_DEFAULT,
+) -> str:
+    """Render `ragon-phone-overlay-qa.service` and `.timer` (disabled until staging is authorised)."""
+    cmd = build_scheduled_overlay_argv(script_path, args, auth_stamp, report_dir)
+    exec_line = " ".join(shlex.quote(part) for part in cmd)
+    state_header = (
+        "# Scheduling authorised for staging Android overlay check.\n"
+        if authorised
+        else "# Scheduling disabled until the staging run is authorised.\n"
+    )
+    timer_tail = (
+        "\n[Install]\nWantedBy=timers.target\n"
+        if authorised
+        else "\n# Disabled by default: timer install target omitted until staging is authorised.\n"
+    )
+    return (
+        f"# ~/.config/systemd/user/{OVERLAY_SERVICE_NAME}\n"
+        f"{state_header}"
+        "[Unit]\n"
+        "Description=Scheduled Android emulator NetBird overlay proof against staging certificate\n"
+        "After=network-online.target\n"
+        f"ConditionPathExists={auth_stamp}\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "Slice=ragon-batch.slice\n"
+        "Nice=10\n"
+        "TimeoutStartSec=45min\n"
+        f"ExecStart={exec_line}\n\n"
+        f"# ~/.config/systemd/user/{OVERLAY_TIMER_NAME}\n"
+        "[Unit]\n"
+        "Description=Scheduled Android emulator NetBird overlay proof timer\n"
+        f"ConditionPathExists={auth_stamp}\n\n"
+        "[Timer]\n"
+        "OnCalendar=*-*-* 08:15:00 UTC\n"
+        "Persistent=false\n"
+        f"{timer_tail}"
+    )
+
+
+def split_rendered_overlay_units(rendered: str) -> tuple[str, str]:
+    """Split rendered `ragon-phone-overlay-qa` text into `(service_text, timer_text)`."""
+    marker = f"# ~/.config/systemd/user/{OVERLAY_TIMER_NAME}\n"
+    if marker not in rendered:
+        raise ValueError("rendered overlay units missing timer section")
+    service_part, timer_body = rendered.split(marker, 1)
+    return service_part.rstrip() + "\n", marker + timer_body.lstrip("\n")
+
+
+def configure_overlay_schedule(
+    unit_dir: Path,
+    rendered: str,
+    *,
+    authorised: bool,
+    enable: bool,
+) -> int:
+    """Write overlay unit files into `unit_dir`; refuse enabling while unauthorised."""
+    wants_link = unit_dir / "timers.target.wants" / OVERLAY_TIMER_NAME
+    if enable and not authorised:
+        if wants_link.is_symlink() or wants_link.exists():
+            wants_link.unlink()
+        sys.stderr.write(
+            "PHONE-OVERLAY-QA SCHEDULE REFUSED: staging run is not authorised; "
+            "scheduling stays disabled.\n"
+        )
+        return 2
+
+    service_text, timer_text = split_rendered_overlay_units(rendered)
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    (unit_dir / OVERLAY_SERVICE_NAME).write_text(service_text, encoding="utf-8")
+    (unit_dir / OVERLAY_TIMER_NAME).write_text(timer_text, encoding="utf-8")
+
+    if enable and authorised:
+        wants_dir = unit_dir / "timers.target.wants"
+        wants_dir.mkdir(parents=True, exist_ok=True)
+        if wants_link.is_symlink() or wants_link.exists():
+            wants_link.unlink()
+        wants_link.symlink_to(Path("..") / OVERLAY_TIMER_NAME)
+    elif wants_link.is_symlink() or wants_link.exists():
+        wants_link.unlink()
+    return 0
+
+
+def _is_true_bool(val: Any) -> bool:
+    return isinstance(val, bool) and val is True
+
+
+def _is_false_bool(val: Any) -> bool:
+    return isinstance(val, bool) and val is False
+
+
+def _is_exact_int(val: Any, target: int) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val == target
+
+
+def _validate_app_pillar(
+    evidence: dict[str, Any],
+    expected_apk_sha256: str,
+) -> list[str]:
+    errors: list[str] = []
+    app = evidence.get("appInstallation")
+    if not isinstance(app, dict):
+        return ["appInstallation: missing evidence block"]
+    if not _is_true_bool(app.get("ok")):
+        errors.append("appInstallation: driver reported failure")
+    if app.get("packageName") != NETBIRD_PACKAGE:
+        errors.append(f"appInstallation: expected package {NETBIRD_PACKAGE}")
+    apk_path = str(app.get("apkDevicePath") or "")
+    if not (
+        (apk_path.startswith("/data/app/") or apk_path.startswith("/system/app/"))
+        and apk_path.endswith(".apk")
+    ):
+        errors.append("appInstallation: missing device APK path under /data/app or /system/app")
+    version = str(app.get("versionName") or "")
+    if not VERSION_RE.match(version):
+        errors.append("appInstallation: missing installed NetBird versionName")
+    apk_sha = str(app.get("apkSha256") or "").lower()
+    if not HEX64_RE.match(apk_sha):
+        errors.append("appInstallation: missing 64-hex apkSha256")
+    elif expected_apk_sha256 and apk_sha != expected_apk_sha256.lower():
+        errors.append("appInstallation: apkSha256 does not match pinned NetBird APK digest")
+    return errors
+
+
+def _validate_overlay_pillar(
+    evidence: dict[str, Any],
+    expected_overlay_host: str,
+) -> list[str]:
+    errors: list[str] = []
+    ov = evidence.get("overlayPath")
+    if not isinstance(ov, dict):
+        return ["overlayPath: missing evidence block"]
+    if not _is_true_bool(ov.get("ok")):
+        errors.append("overlayPath: driver reported failure")
+    vpn_if = str(ov.get("vpnInterface") or "")
+    if not vpn_if.startswith("tun"):
+        errors.append("overlayPath: missing active tun* VPN interface")
+    route_dev = str(ov.get("routeDevice") or "")
+    if not route_dev or route_dev != vpn_if:
+        errors.append("overlayPath: route to node does not traverse the active tun* interface")
+    if not _is_true_bool(ov.get("clientOverlayCgnat")):
+        errors.append("overlayPath: emulator VPN interface lacks a 100.64.0.0/10 CGNAT address")
+    if not _is_true_bool(ov.get("nodeOverlayCgnat")):
+        errors.append("overlayPath: overlay host did not resolve to a 100.64.0.0/10 CGNAT address")
+    host = str(ov.get("overlayHost") or "").strip().lower()
+    if not is_overlay_dns_host(host):
+        errors.append("overlayPath: overlayHost is missing or not an overlay DNS hostname")
+    elif expected_overlay_host and host != expected_overlay_host.strip().lower():
+        errors.append("overlayPath: overlayHost does not match node overlay_name")
+    if not _is_true_bool(ov.get("nodePeerSeen")):
+        errors.append("overlayPath: node control plane did not observe the enrolled Android peer")
+    if not _is_true_bool(ov.get("peerRevoked")):
+        errors.append("overlayPath: ephemeral Android peer was not confirmed revoked on teardown")
+    return errors
+
+
+def _validate_staging_cert_pillar(
+    evidence: dict[str, Any],
+    expected_staging_root_sha256: str,
+    forbidden_node_ca_sha256: str,
+) -> list[str]:
+    errors: list[str] = []
+    cert = evidence.get("stagingCertTrust")
+    if not isinstance(cert, dict):
+        return ["stagingCertTrust: missing evidence block"]
+    if not _is_true_bool(cert.get("ok")):
+        errors.append("stagingCertTrust: driver reported failure")
+    if not _is_false_bool(cert.get("chromeIgnoreCertErrors")):
+        errors.append("stagingCertTrust: Chrome ran with certificate-error bypass or unverified flags")
+    store_path = str(cert.get("systemStoreCertPath") or "")
+    valid_store = (
+        store_path.startswith("/system/etc/security/cacerts/")
+        or store_path.startswith("/apex/com.android.conscrypt/cacerts/")
+    ) and store_path.endswith(".0")
+    if not valid_store:
+        errors.append("stagingCertTrust: staging root CA not found in Android system trust store")
+    root_sha = str(cert.get("stagingRootSha256") or "").lower()
+    if not HEX64_RE.match(root_sha):
+        errors.append("stagingCertTrust: missing 64-hex stagingRootSha256")
+    else:
+        if expected_staging_root_sha256 and root_sha != expected_staging_root_sha256.lower():
+            errors.append("stagingCertTrust: stagingRootSha256 does not match expected staging root")
+        if forbidden_node_ca_sha256 and root_sha == forbidden_node_ca_sha256.lower():
+            errors.append("stagingCertTrust: staging root matches forbidden private node CA")
+    if not _is_true_bool(cert.get("privateNodeCaAbsent")):
+        errors.append("stagingCertTrust: private node CA or user CA store was not clean")
+    if not _is_exact_int(cert.get("userCaCount"), 0):
+        errors.append("stagingCertTrust: Android user CA store must be empty")
+    if not _is_true_bool(cert.get("managementTlsVerified")) or not STAGING_ISSUER_RE.search(
+        str(cert.get("managementIssuer") or "")
+    ):
+        errors.append("stagingCertTrust: management TLS handshake did not verify a staging issuer")
+    if not _is_true_bool(cert.get("relayTlsVerified")) or not STAGING_ISSUER_RE.search(
+        str(cert.get("relayIssuer") or "")
+    ):
+        errors.append("stagingCertTrust: relay TLS handshake did not verify a staging issuer")
+    if not _is_exact_int(cert.get("tlsHandshakeErrors"), 0):
+        errors.append("stagingCertTrust: TLS handshake or unknown-authority errors were observed")
+    return errors
+
+
+def _validate_page_load_pillar(
+    evidence: dict[str, Any],
+    expected_overlay_host: str,
+) -> list[str]:
+    errors: list[str] = []
+    page = evidence.get("pageLoad")
+    if not isinstance(page, dict):
+        return ["pageLoad: missing evidence block"]
+    if not _is_true_bool(page.get("ok")):
+        errors.append("pageLoad: driver reported failure")
+    if not _is_exact_int(page.get("httpStatus"), 200):
+        errors.append("pageLoad: overlay node page did not return HTTP 200")
+    if not _is_exact_int(page.get("unpairedLockStatus"), 401):
+        errors.append("pageLoad: overlay unpaired lock screen did not verify HTTP 401 first")
+    raw_url = str(page.get("url") or "")
+    parsed = urllib.parse.urlsplit(raw_url)
+    url_host = (parsed.hostname or "").lower()
+    final_host = str(page.get("finalHost") or "").strip().lower()
+    final_scheme = str(page.get("finalScheme") or "")
+    ov = evidence.get("overlayPath")
+    overlay_host = (
+        str(ov.get("overlayHost") or "").strip().lower() if isinstance(ov, dict) else ""
+    )
+    target_host = expected_overlay_host.strip().lower() or overlay_host
+    if parsed.scheme != "https" or final_scheme != "https:":
+        errors.append("pageLoad: node page was not loaded over https://")
+    if not is_overlay_dns_host(url_host) or not is_overlay_dns_host(final_host):
+        errors.append("pageLoad: URL or finalHost is not an overlay DNS hostname")
+    elif not target_host or url_host != target_host or final_host != target_host:
+        errors.append("pageLoad: final page host did not match the node overlay hostname")
+    if page.get("referrerPolicy") != "no-referrer":
+        errors.append("pageLoad: missing Referrer-Policy: no-referrer on node page")
+    if not _is_true_bool(page.get("pairedUnlocked")):
+        errors.append("pageLoad: node page remained locked/unpaired")
+    if page.get("pairMethod") != "real-form-submit(/pair.js)":
+        errors.append("pageLoad: pairing did not use real /pair form submission")
+    if not str(page.get("domMarker") or "").strip():
+        errors.append("pageLoad: missing rendered Ragon web UI DOM marker")
+    return errors
+
+
+def validate_overlay_evidence(
+    evidence: Any,
+    *,
+    expected_overlay_host: str = "",
+    expected_staging_root_sha256: str = "",
+    expected_apk_sha256: str = "",
+    forbidden_node_ca_sha256: str = "",
+) -> dict[str, Any]:
+    """Validate all four independent Android overlay proof pillars from observed fields."""
+    ev_dict = evidence if isinstance(evidence, dict) else {}
+    app_errors = _validate_app_pillar(ev_dict, expected_apk_sha256)
+    overlay_errors = _validate_overlay_pillar(ev_dict, expected_overlay_host)
+    cert_errors = _validate_staging_cert_pillar(
+        ev_dict,
+        expected_staging_root_sha256,
+        forbidden_node_ca_sha256,
+    )
+    page_errors = _validate_page_load_pillar(ev_dict, expected_overlay_host)
+    all_errors = app_errors + overlay_errors + cert_errors + page_errors
+    return {
+        "ok": not all_errors,
+        "pillars": {
+            "appInstallation": {"ok": not app_errors, "errors": app_errors},
+            "overlayPath": {"ok": not overlay_errors, "errors": overlay_errors},
+            "stagingCertTrust": {"ok": not cert_errors, "errors": cert_errors},
+            "pageLoad": {"ok": not page_errors, "errors": page_errors},
+        },
+        "errors": all_errors,
+    }
+
+
+def format_overlay_result_line(
+    results: list[dict[str, Any]],
+    iphone_record: dict[str, Any],
+) -> str:
+    """Build the single-line summary recording Android proof pillars and iPhone separately."""
+    iphone_unconfirmed = (
+        iphone_record.get("status") == "unconfirmed"
+        and _is_false_bool(iphone_record.get("confirmed"))
+    )
+    parts: list[str] = []
+    all_ok = bool(results) and iphone_unconfirmed
+    for item in results:
+        val = item.get("validation") or {}
+        pillars = val.get("pillars") or {}
+        item_ok = _is_true_bool(item.get("ok")) and _is_true_bool(val.get("ok"))
+        all_ok = all_ok and item_ok
+        p_app = "pass" if (pillars.get("appInstallation") or {}).get("ok") else "FAIL"
+        p_ov = "pass" if (pillars.get("overlayPath") or {}).get("ok") else "FAIL"
+        p_cert = "pass" if (pillars.get("stagingCertTrust") or {}).get("ok") else "FAIL"
+        p_page = "pass" if (pillars.get("pageLoad") or {}).get("ok") else "FAIL"
+        parts.append(
+            f"{item['node']}/android:app={p_app},overlay={p_ov},"
+            f"staging-cert={p_cert},page={p_page}"
+        )
+    iphone_label = "unconfirmed" if iphone_unconfirmed else "INVALID(claimed-confirmed-without-device)"
+    verdict = "PASS" if all_ok else "FAIL"
+    body = "; ".join(parts) if parts else "no-nodes:FAIL"
+    return f"PHONE-OVERLAY-QA {verdict}: {body}; iphone={iphone_label}"
+
+
 # A Windows node (`--windows-node LABEL`) has no bash and no python of its own: the scratch
 # `ragon web serve --lan` is staged by PowerShell (WIN_SERVE_PS mirrors NODE_HELPER_PY's stage()),
 # inside ONE long-lived ssh session that also forwards the driving host's accounts service to the
@@ -662,9 +1091,9 @@ def ssh_run(
     stdin_text: str | None = None,
     timeout: int = 120,
 ) -> subprocess.CompletedProcess[str]:
-    """Run `remote_cmd` inside `bash -lc` on `host` (or locally if `host == 'local'`)."""
+    """Run `remote_cmd` inside `bash -lc` on `host` (or locally with preserved env if `host == 'local'`)."""
     argv = (
-        ["bash", "-lc", remote_cmd]
+        ["bash", "-c", remote_cmd]
         if host == "local"
         else [
             "ssh",
@@ -779,9 +1208,11 @@ def run_browser_engine(
 
     remote_drive_cmd = (
         'export PATH="$HOME/.nvm/versions/node/v22.23.3/bin:$PATH"; '
-        'export ANDROID_SDK_ROOT="$HOME/android-sdk"; '
+        'export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/android-sdk}"; '
         "export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64; "
-        "if command -v systemd-run >/dev/null 2>&1; then "
+        'if [ "${RAGON_PHONE_QA_NO_SCOPE:-0}" != "1" ] '
+        "&& command -v systemd-run >/dev/null 2>&1 "
+        "&& systemctl --user show-environment >/dev/null 2>&1; then "
         "  exec systemd-run --user --scope --quiet -p MemoryMax=8G -p CPUQuota=400% "
         "    nice -n 15 ionice -c 3 node ~/.cache/ragon-phone-emu/phone_browser_drive.mjs; "
         "else "
@@ -789,7 +1220,7 @@ def run_browser_engine(
         "fi"
     )
     argv = (
-        ["bash", "-lc", remote_drive_cmd]
+        ["bash", "-c", remote_drive_cmd]
         if desktop == "local"
         else [
             "ssh",
@@ -1100,15 +1531,685 @@ def parse_node_spec(spec: str) -> tuple[str, str]:
     return clean, clean
 
 
+OVERLAY_NODE_HELPER_PY: Final[str] = r"""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RUNNER_RE = re.compile(r"^sdk_gphone[A-Za-z0-9._-]*$")
+
+
+def find_exec(override, default_name):
+    if override:
+        p = pathlib.Path(override).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        raise RuntimeError(f"override {default_name} not executable: {override}")
+    for candidate in (
+        pathlib.Path.home() / ".local" / "bin" / default_name,
+        pathlib.Path("/usr/local/lib/ragon/bin") / default_name,
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    found = shutil.which(default_name)
+    if found:
+        return found
+    raise RuntimeError(f"{default_name} not found on node")
+
+
+def list_peers(admin_bin):
+    proc = subprocess.run([admin_bin, "remote", "peers"], capture_output=True, text=True, check=True)
+    peers = []
+    for raw in proc.stdout.splitlines():
+        if "claims this node's name" in raw or raw.strip().startswith("No peers"):
+            continue
+        parts = raw.strip().split()
+        if parts:
+            name = parts[0]
+            label = parts[1] if len(parts) > 1 else parts[0]
+            peers.append((name, label))
+    return peers
+
+
+def revoke_runner_peers(admin_bin):
+    revoked = []
+    for name, label in list_peers(admin_bin):
+        if RUNNER_RE.match(name):
+            subprocess.run(
+                [admin_bin, "remote", "revoke", label],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            revoked.append(label)
+    remaining = [name for name, _ in list_peers(admin_bin) if RUNNER_RE.match(name)]
+    return revoked, remaining
+
+
+def preflight(remote_dir_arg, ragon_override, admin_override):
+    ragon_bin = find_exec(ragon_override, "ragon")
+    admin_bin = find_exec(admin_override, "ragon-admin")
+    remote_dir = (
+        pathlib.Path(remote_dir_arg).expanduser()
+        if remote_dir_arg
+        else pathlib.Path.home() / ".config" / "dreamference" / "remote"
+    )
+    remote_json_path = remote_dir / "remote.json"
+    if not remote_json_path.is_file():
+        raise RuntimeError(f"remote.json not found in {remote_dir}")
+    remote_cfg = json.loads(remote_json_path.read_text(encoding="utf-8"))
+    if not remote_cfg.get("node_peer"):
+        raise RuntimeError("node is not an enrolled remote-access peer (node_peer is false)")
+    overlay_name = str(remote_cfg.get("overlay_name") or "").strip()
+    if not overlay_name:
+        raise RuntimeError("remote.json is missing overlay_name")
+
+    _, stale = revoke_runner_peers(admin_bin)
+    if stale:
+        raise RuntimeError("stale Android emulator peer could not be revoked before run")
+    before_names = sorted({name for name, _ in list_peers(admin_bin)})
+
+    fd, bundle_tmp = tempfile.mkstemp(prefix="phone-overlay-bundle-", suffix=".json")
+    os.close(fd)
+    os.chmod(bundle_tmp, 0o600)
+    try:
+        os.unlink(bundle_tmp)
+        subprocess.run(
+            [admin_bin, "remote", "code", "--bundle-file", bundle_tmp, "--ttl", "30m"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        bundle = json.loads(pathlib.Path(bundle_tmp).read_text(encoding="utf-8"))
+    finally:
+        if os.path.exists(bundle_tmp):
+            os.unlink(bundle_tmp)
+
+    relay_url = str(bundle.get("relay") or remote_cfg.get("relay_url") or "").strip()
+    if not relay_url:
+        relay_host = str(remote_cfg.get("relay_name") or remote_cfg.get("dns_name") or "").strip()
+        if relay_host:
+            relay_port = int(remote_cfg.get("relay_port") or 33080)
+            relay_url = f"rels://{relay_host}:{relay_port}"
+
+    pair_proc = subprocess.run(
+        [ragon_bin, "web", "pair"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    match = re.search(r"Pairing code:\s*(\d{4})\s*(\d{4})", pair_proc.stdout)
+    if not match:
+        raise RuntimeError("could not parse 8-digit pairing code from ragon web pair")
+    pair_code = match.group(1) + match.group(2)
+
+    node_ca_pem = str(bundle.get("ca") or "")
+    node_ca_path = remote_dir / "ca" / "ca.crt"
+    if node_ca_path.is_file():
+        node_ca_pem = node_ca_path.read_text(encoding="utf-8")
+    staging_ca_pem = ""
+    staging_ca_path = remote_dir / "acme-staging" / "root.pem"
+    if staging_ca_path.is_file():
+        staging_ca_pem = staging_ca_path.read_text(encoding="utf-8")
+
+    print(
+        json.dumps(
+            {
+                "overlay_name": str(bundle.get("overlay_name") or overlay_name).strip(),
+                "management_url": str(bundle["management_url"]).strip(),
+                "setup_key": str(bundle["setup_key"]).strip(),
+                "relay_url": relay_url,
+                "node_overlay_ip": str(remote_cfg.get("node_overlay_ip") or "").strip(),
+                "pair_code": pair_code,
+                "peers_before": before_names,
+                "node_ca_pem": node_ca_pem,
+                "staging_ca_pem": staging_ca_pem,
+            }
+        )
+    )
+
+
+def finish(ragon_override, admin_override, before_json):
+    ragon_bin = find_exec(ragon_override, "ragon")
+    admin_bin = find_exec(admin_override, "ragon-admin")
+    before_set = set(json.loads(before_json))
+    current = list_peers(admin_bin)
+    runner_peers = [(n, lbl) for n, lbl in current if RUNNER_RE.match(n)]
+    node_peer_seen = len(runner_peers) > 0
+    revoked_labels = []
+    for _, lbl in runner_peers:
+        proc = subprocess.run(
+            [admin_bin, "remote", "revoke", lbl],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            revoked_labels.append(lbl)
+    after = list_peers(admin_bin)
+    remaining_runners = [n for n, _ in after if RUNNER_RE.match(n)]
+    unexpected = sorted({n for n, _ in after if not RUNNER_RE.match(n)} - before_set)
+    peer_revoked = bool(node_peer_seen and not remaining_runners and not unexpected)
+
+    dev_proc = subprocess.run(
+        [ragon_bin, "web", "devices"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    web_revoked = 0
+    if dev_proc.returncode == 0:
+        for line in dev_proc.stdout.splitlines():
+            parts = line.strip().split()
+            if parts and re.fullmatch(r"[0-9a-f]{8,64}", parts[0]):
+                rproc = subprocess.run(
+                    [ragon_bin, "web", "revoke", parts[0]],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if rproc.returncode == 0:
+                    web_revoked += 1
+    print(
+        json.dumps(
+            {
+                "nodePeerSeen": node_peer_seen,
+                "peerRevoked": peer_revoked,
+                "revokedPeers": len(revoked_labels),
+                "unexpectedPeers": unexpected,
+                "webDevicesRevoked": web_revoked,
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1]
+    if mode == "preflight":
+        preflight(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif mode == "finish":
+        finish(sys.argv[2], sys.argv[3], sys.argv[4])
+"""
+
+
+def check_one_node_overlay(
+    desktop: str,
+    node_label: str,
+    node_host: str,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    """Run the Android emulator NetBird overlay proof against one staging node."""
+    started = time.monotonic()
+    remote_dir_str = str(args.remote_dir) if args.remote_dir else ""
+    pre_cmd = (
+        f"python3 -c {shlex.quote(OVERLAY_NODE_HELPER_PY)} preflight "
+        f"{shlex.quote(remote_dir_str)} {shlex.quote(args.ragon_bin)} "
+        f"{shlex.quote(args.ragon_admin_bin)}"
+    )
+    pre_proc = ssh_run(node_host, pre_cmd, timeout=60)
+    if pre_proc.returncode != 0:
+        err_msg = mask(pre_proc.stdout + pre_proc.stderr).strip()[-400:]
+        val = validate_overlay_evidence({})
+        return {
+            "node": node_label,
+            "engine": "android",
+            "ok": False,
+            "seconds": round(time.monotonic() - started, 2),
+            "error": f"overlay node preflight failed: {err_msg}",
+            "evidence": {},
+            "validation": val,
+        }
+    node_info = json.loads(pre_proc.stdout.strip().splitlines()[-1])
+    staging_root_pem = (
+        args.staging_root_ca.read_text(encoding="utf-8")
+        if args.staging_root_ca and args.staging_root_ca.is_file()
+        else str(node_info.get("staging_ca_pem") or "")
+    )
+    expected_staging_sha = x509_der_sha256(staging_root_pem) if staging_root_pem else ""
+    forbidden_node_sha = (
+        x509_der_sha256(str(node_info.get("node_ca_pem") or ""))
+        if node_info.get("node_ca_pem")
+        else ""
+    )
+    expected_apk_sha = args.netbird_apk_sha256.strip().lower()
+    if not expected_apk_sha and args.netbird_apk and args.netbird_apk.is_file():
+        expected_apk_sha = hashlib.sha256(args.netbird_apk.read_bytes()).hexdigest().lower()
+
+    overlay_host = str(node_info["overlay_name"]).strip()
+    overlay_web_url = f"https://{overlay_host}:{args.overlay_web_port}"
+
+    stage_driver = ssh_run(
+        desktop,
+        "mkdir -p ~/.cache/ragon-phone-emu && cat > ~/.cache/ragon-phone-emu/phone_browser_drive.mjs",
+        stdin_text=DRIVER_SCRIPT.read_text(encoding="utf-8"),
+        timeout=30,
+    )
+    if stage_driver.returncode != 0:
+        raise RuntimeError(f"failed staging browser driver on {desktop}: {stage_driver.stderr}")
+
+    sdk_export = (
+        f"export ANDROID_SDK_ROOT={shlex.quote(str(args.android_sdk_root))}; "
+        if args.android_sdk_root
+        else 'export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/android-sdk}"; '
+    )
+    remote_drive_cmd = (
+        'export PATH="$HOME/.nvm/versions/node/v22.23.3/bin:$PATH"; '
+        + sdk_export
+        + "export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64; "
+        + 'if [ "${RAGON_PHONE_QA_NO_SCOPE:-0}" != "1" ] '
+        + "&& command -v systemd-run >/dev/null 2>&1 "
+        + "&& systemctl --user show-environment >/dev/null 2>&1; then "
+        + "  exec systemd-run --user --scope --quiet -p MemoryMax=8G -p CPUQuota=400% "
+        + "    nice -n 15 ionice -c 3 node ~/.cache/ragon-phone-emu/phone_browser_drive.mjs; "
+        + "else "
+        + "  exec nice -n 15 node ~/.cache/ragon-phone-emu/phone_browser_drive.mjs; "
+        + "fi"
+    )
+    argv = (
+        ["bash", "-c", remote_drive_cmd]
+        if desktop == "local"
+        else [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            desktop,
+            f"bash -lc {shlex.quote(remote_drive_cmd)}",
+        ]
+    )
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    peers_before_json = json.dumps(node_info.get("peers_before") or [])
+    finish_cmd = (
+        f"python3 -c {shlex.quote(OVERLAY_NODE_HELPER_PY)} finish "
+        f"{shlex.quote(args.ragon_bin)} {shlex.quote(args.ragon_admin_bin)} "
+        f"{shlex.quote(peers_before_json)}"
+    )
+    cleaned_up_peers = False
+    try:
+        req = {
+            "cmd": "overlay_flow",
+            "cdpPort": args.cdp_port,
+            "overlayHost": overlay_host,
+            "overlayWebUrl": overlay_web_url,
+            "nodeOverlayIp": node_info.get("node_overlay_ip", ""),
+            "managementUrl": node_info["management_url"],
+            "relayUrl": node_info.get("relay_url", ""),
+            "setupKey": node_info["setup_key"],
+            "pairCode": node_info["pair_code"],
+            "deviceName": f"qa-overlay-{node_label}-android",
+            "stagingRootCaPem": staging_root_pem,
+            "expectedStagingRootSha256": expected_staging_sha,
+            "forbiddenNodeCaSha256": forbidden_node_sha,
+            "netbirdApkPath": str(args.netbird_apk) if args.netbird_apk else "",
+            "expectedApkSha256": expected_apk_sha,
+            "tlsConnectHost": args.tls_connect_host,
+        }
+        proc.stdin.write(json.dumps(req) + "\n")
+        proc.stdin.flush()
+
+        first_raw = ""
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                err = proc.stderr.read()
+                raise RuntimeError(
+                    f"overlay driver exited early ({node_label}): {mask(err)[-500:]}"
+                )
+            line_s = line.strip()
+            if line_s.startswith("{"):
+                first_raw = line_s
+                break
+        first_msg = json.loads(first_raw)
+        if first_msg.get("phase") != "overlay_ready_for_cleanup":
+            err = proc.stderr.read()
+            raise RuntimeError(
+                f"{node_label}/android overlay driver failed: "
+                f"{mask(json.dumps(first_msg) + ' ' + err)[-600:]}"
+            )
+
+        fin_proc = ssh_run(node_host, finish_cmd, timeout=60)
+        cleaned_up_peers = True
+        peer_info: dict[str, Any] = {}
+        if fin_proc.returncode == 0 and fin_proc.stdout.strip():
+            peer_info = json.loads(fin_proc.stdout.strip().splitlines()[-1])
+
+        proc.stdin.write(json.dumps({"cmd": "finish_overlay"}) + "\n")
+        proc.stdin.flush()
+
+        second_raw = ""
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                err = proc.stderr.read()
+                raise RuntimeError(
+                    f"overlay driver EOF on finish ({node_label}): {mask(err)[-500:]}"
+                )
+            line_s = line.strip()
+            if line_s.startswith("{"):
+                second_raw = line_s
+                break
+        done_msg = json.loads(second_raw)
+        proc.wait(timeout=30)
+
+        evidence = done_msg.get("evidence")
+        if not isinstance(evidence, dict):
+            evidence = {}
+        ov_block = evidence.get("overlayPath")
+        if isinstance(ov_block, dict):
+            node_seen = bool(peer_info.get("nodePeerSeen"))
+            peer_rev = bool(peer_info.get("peerRevoked"))
+            ov_block["nodePeerSeen"] = node_seen
+            ov_block["peerRevoked"] = peer_rev
+            ov_block["ok"] = bool(ov_block.get("ok") and node_seen and peer_rev)
+
+        validation = validate_overlay_evidence(
+            evidence,
+            expected_overlay_host=overlay_host,
+            expected_staging_root_sha256=expected_staging_sha,
+            expected_apk_sha256=expected_apk_sha,
+            forbidden_node_ca_sha256=forbidden_node_sha,
+        )
+        return {
+            "node": node_label,
+            "engine": "android",
+            "ok": validation["ok"],
+            "seconds": round(time.monotonic() - started, 2),
+            "browserVersion": done_msg.get("browserVersion", ""),
+            "evidence": evidence,
+            "validation": validation,
+        }
+    finally:
+        if not cleaned_up_peers:
+            ssh_run(node_host, finish_cmd, timeout=30)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def evaluate_overlay_fixture_file(fixture_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Evaluate an offline overlay evidence fixture bundle without touching any machine."""
+    raw = json.loads(fixture_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("overlay fixture root must be a JSON object")
+    expected_staging_sha = str(raw.get("expectedStagingRootSha256") or "")
+    expected_apk_sha = str(raw.get("expectedApkSha256") or "")
+    forbidden_node_sha = str(raw.get("forbiddenNodeCaSha256") or "")
+    raw_nodes = raw.get("nodes")
+    results: list[dict[str, Any]] = []
+    if isinstance(raw_nodes, list):
+        for entry in raw_nodes:
+            if not isinstance(entry, dict):
+                continue
+            node_name = str(entry.get("node") or "fixture-node")
+            expected_host = str(entry.get("expectedOverlayHost") or "")
+            evidence = entry.get("evidence")
+            val = validate_overlay_evidence(
+                evidence,
+                expected_overlay_host=expected_host,
+                expected_staging_root_sha256=expected_staging_sha,
+                expected_apk_sha256=expected_apk_sha,
+                forbidden_node_ca_sha256=forbidden_node_sha,
+            )
+            results.append(
+                {
+                    "node": node_name,
+                    "engine": "android",
+                    "ok": val["ok"],
+                    "seconds": float(entry.get("seconds") or 0.0),
+                    "browserVersion": str(entry.get("browserVersion") or "fixture"),
+                    "evidence": evidence if isinstance(evidence, dict) else {},
+                    "validation": val,
+                }
+            )
+    raw_iphone = raw.get("iphone")
+    iphone_record = (
+        dict(raw_iphone)
+        if isinstance(raw_iphone, dict)
+        else {
+            "status": "unconfirmed",
+            "confirmed": False,
+            "detail": IPHONE_UNCONFIRMED_DETAIL,
+        }
+    )
+    return results, iphone_record
+
+
+def write_overlay_reports(
+    report_dir: Path,
+    results: list[dict[str, Any]],
+    iphone_record: dict[str, Any],
+    *,
+    scheduled: bool,
+    ledgers: list[str],
+    notify: bool,
+) -> int:
+    """Persist Android overlay proof JSON/Markdown reports separately from unconfirmed iPhone."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    iso_stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    day_stamp = now.strftime("%Y-%m-%d")
+    summary = format_overlay_result_line(results, iphone_record)
+    iphone_ok = (
+        iphone_record.get("status") == "unconfirmed"
+        and _is_false_bool(iphone_record.get("confirmed"))
+    )
+    android_ok = bool(results) and all(_is_true_bool(item.get("ok")) for item in results)
+    all_ok = android_ok and iphone_ok
+
+    report_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "timestamp": iso_stamp,
+        "scheduled": scheduled,
+        "summary": summary,
+        "ok": all_ok,
+        "platforms": {
+            "android": {
+                "status": "pass" if android_ok else "fail",
+                "confirmed": android_ok,
+                "results": results,
+            },
+            "iphone": iphone_record,
+        },
+    }
+    json_text = json.dumps(payload, indent=2) + "\n"
+    (report_dir / f"overlay-{day_stamp}.json").write_text(json_text, encoding="utf-8")
+    (report_dir / "overlay-latest.json").write_text(json_text, encoding="utf-8")
+
+    md_lines = [
+        f"# Phone Remote-Access Overlay Proof Report ({iso_stamp})",
+        "",
+        f"`{summary}`",
+        "",
+        "## Platform Status",
+        f"- **Android (emulator + NetBird app + staging public certificates):** "
+        f"{'PASS' if android_ok else 'FAIL'}",
+        f"- **iPhone:** `{iphone_record.get('status', 'unknown')}` "
+        f"(confirmed=`{iphone_record.get('confirmed')}` — {iphone_record.get('detail', '')})",
+        "",
+        "| Node | App installation | Overlay path | Staging cert trust | Page load | Browser |",
+        "|---|---|---|---|---|---|",
+    ]
+    for item in results:
+        pillars = ((item.get("validation") or {}).get("pillars")) or {}
+        cols = [
+            "PASS" if (pillars.get(k) or {}).get("ok") else "FAIL"
+            for k in ("appInstallation", "overlayPath", "stagingCertTrust", "pageLoad")
+        ]
+        md_lines.append(
+            f"| {item['node']} | {cols[0]} | {cols[1]} | {cols[2]} | {cols[3]} | "
+            f"{item.get('browserVersion', '-')} |"
+        )
+    md_text = "\n".join(md_lines) + "\n"
+    (report_dir / f"overlay-{day_stamp}.md").write_text(md_text, encoding="utf-8")
+    (report_dir / "overlay-latest.md").write_text(md_text, encoding="utf-8")
+
+    for ledger in ledgers:
+        append_ledger_line(Path(ledger), iso_stamp, summary)
+
+    if not all_ok and notify and shutil.which(str(INBOX_BIN)):
+        subprocess.run(
+            [str(INBOX_BIN), "add", "--action", f"phone-overlay-qa FAILED: {summary}"],
+            check=False,
+        )
+
+    print(summary)
+    return 0 if all_ok else 1
+
+
+def run_overlay_subcommand(args: argparse.Namespace) -> int:
+    """Execute `overlay`, `overlay-units`, or `overlay-schedule`."""
+    auth_stamp: Path = args.auth_stamp or DEFAULT_OVERLAY_AUTH_STAMP
+    overlay_report_dir: Path = (
+        DEFAULT_OVERLAY_REPORTS if args.report_dir == DEFAULT_REPORTS else args.report_dir
+    )
+    script_path = Path(__file__).resolve()
+
+    if args.subcommand == "overlay-units":
+        authorised = bool(args.authorise_staging or is_overlay_schedule_authorised(auth_stamp))
+        sys.stdout.write(
+            render_overlay_units(
+                script_path,
+                args,
+                auth_stamp,
+                overlay_report_dir,
+                authorised=authorised,
+            )
+        )
+        return 0
+
+    if args.subcommand == "overlay-schedule":
+        if args.authorise_staging:
+            authorise_overlay_schedule(auth_stamp)
+        authorised = is_overlay_schedule_authorised(auth_stamp)
+        unit_dir: Path = args.unit_dir or (Path.home() / ".config" / "systemd" / "user")
+        rendered = render_overlay_units(
+            script_path,
+            args,
+            auth_stamp,
+            overlay_report_dir,
+            authorised=authorised,
+        )
+        return configure_overlay_schedule(
+            unit_dir,
+            rendered,
+            authorised=authorised,
+            enable=bool(args.enable_schedule),
+        )
+
+    # subcommand == "overlay"
+    if args.engines and any(
+        e.strip() != "android" for e in args.engines.split(",") if e.strip()
+    ) and args.engines != "android,webkit":
+        sys.stderr.write(
+            "Overlay proof runs on Android only; iPhone remains unconfirmed on physical hardware.\n"
+        )
+        return 2
+
+    if args.scheduled and not is_overlay_schedule_authorised(auth_stamp):
+        msg = (
+            "PHONE-OVERLAY-QA DISABLED: scheduling stays disabled until the staging run "
+            "is authorised."
+        )
+        sys.stderr.write(msg + "\n")
+        print(msg)
+        return 3
+
+    iphone_default: dict[str, Any] = {
+        "status": "unconfirmed",
+        "confirmed": False,
+        "detail": IPHONE_UNCONFIRMED_DETAIL,
+    }
+
+    if args.overlay_fixture:
+        if not args.overlay_fixture.is_file():
+            sys.stderr.write(f"Overlay fixture not found: {args.overlay_fixture}\n")
+            return 2
+        results, iphone_rec = evaluate_overlay_fixture_file(args.overlay_fixture)
+        return write_overlay_reports(
+            overlay_report_dir,
+            results,
+            iphone_rec,
+            scheduled=bool(args.scheduled),
+            ledgers=args.ledger,
+            notify=bool(args.notify),
+        )
+
+    nodes = [parse_node_spec(item) for item in args.node]
+    if not nodes:
+        sys.stderr.write("At least one --node label=host is required for overlay.\n")
+        return 2
+
+    if args.dry_run:
+        dry_items = [
+            {
+                "node": label,
+                "ok": True,
+                "validation": {
+                    "ok": True,
+                    "pillars": {
+                        "appInstallation": {"ok": True, "errors": []},
+                        "overlayPath": {"ok": True, "errors": []},
+                        "stagingCertTrust": {"ok": True, "errors": []},
+                        "pageLoad": {"ok": True, "errors": []},
+                    },
+                },
+            }
+            for label, _ in nodes
+        ]
+        print("DRY-RUN " + format_overlay_result_line(dry_items, iphone_default))
+        return 0
+
+    all_results: list[dict[str, Any]] = []
+    for label, host in nodes:
+        try:
+            all_results.append(check_one_node_overlay(args.desktop, label, host, args))
+        except Exception as exc:
+            all_results.append(
+                {
+                    "node": label,
+                    "engine": "android",
+                    "ok": False,
+                    "error": mask(str(exc)),
+                    "evidence": {},
+                    "validation": validate_overlay_evidence({}),
+                }
+            )
+    return write_overlay_reports(
+        overlay_report_dir,
+        all_results,
+        iphone_default,
+        scheduled=bool(args.scheduled),
+        ledgers=args.ledger,
+        notify=bool(args.notify),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "subcommand",
         nargs="?",
-        choices=("run", "units"),
+        choices=("run", "units", "overlay", "overlay-units", "overlay-schedule"),
         default="run",
-        help="'run' executes the checks (default); 'units' prints systemd user units",
+        help=(
+            "'run' executes LAN checks (default); 'units' prints LAN systemd units; "
+            "'overlay' executes the Android NetBird overlay staging proof; "
+            "'overlay-units' / 'overlay-schedule' render or configure its schedule "
+            "(disabled by default until the staging run is authorised)"
+        ),
     )
     parser.add_argument("--desktop", default="desktop", help="SSH alias of the QA desktop")
     parser.add_argument(
@@ -1193,6 +2294,90 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print planned checks and code-change status without touching any machine",
     )
+    parser.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="Mark an automated timer run; refuses execution unless staging schedule is authorised",
+    )
+    parser.add_argument(
+        "--auth-stamp",
+        type=Path,
+        default=None,
+        help="Path to the explicit staging authorisation stamp file for scheduled overlay runs",
+    )
+    parser.add_argument(
+        "--authorise-staging",
+        action="store_true",
+        help="Explicitly authorise the scheduled staging Android overlay check",
+    )
+    parser.add_argument(
+        "--unit-dir",
+        type=Path,
+        default=None,
+        help="Target systemd user unit directory for overlay-schedule",
+    )
+    parser.add_argument(
+        "--enable-schedule",
+        action="store_true",
+        help="Link ragon-phone-overlay-qa.timer into timers.target.wants (requires authorisation)",
+    )
+    parser.add_argument(
+        "--staging-root-ca",
+        type=Path,
+        default=None,
+        help="PEM file of the expected staging public root CA trusted on the Android emulator",
+    )
+    parser.add_argument(
+        "--netbird-apk",
+        type=Path,
+        default=None,
+        help="Optional NetBird Android APK to install/verify on the emulator",
+    )
+    parser.add_argument(
+        "--netbird-apk-sha256",
+        default="",
+        help="Pinned SHA-256 hex digest of the NetBird Android APK",
+    )
+    parser.add_argument(
+        "--overlay-web-port",
+        type=int,
+        default=3100,
+        help="HTTPS web port served by the node on its overlay name (default: 3100)",
+    )
+    parser.add_argument(
+        "--ragon-admin-bin",
+        default="",
+        help="Optional path to ragon-admin on the target node",
+    )
+    parser.add_argument(
+        "--remote-dir",
+        type=Path,
+        default=None,
+        help="Optional remote-access config directory on the target node",
+    )
+    parser.add_argument(
+        "--android-sdk-root",
+        type=Path,
+        default=None,
+        help="Optional ANDROID_SDK_ROOT override on the desktop host",
+    )
+    parser.add_argument(
+        "--cdp-port",
+        type=int,
+        default=9222,
+        help="TCP port forwarded to Android Chrome DevTools (default: 9222)",
+    )
+    parser.add_argument(
+        "--tls-connect-host",
+        default="",
+        help="Optional TCP connect host override for local TLS verification while keeping SNI/SAN checks",
+    )
+    parser.add_argument(
+        "--overlay-fixture",
+        type=Path,
+        default=None,
+        help="Offline JSON fixture bundle to validate through the overlay command without SSH/emulator",
+    )
     return parser
 
 
@@ -1206,6 +2391,9 @@ def main(argv: list[str] | None = None) -> int:
         stamp_file.write_text(args.mark_real_phone.strip() + "\n", encoding="utf-8")
         print(f"Recorded real-phone check commit: {args.mark_real_phone.strip()}")
         return 0
+
+    if args.subcommand in ("overlay", "overlay-units", "overlay-schedule"):
+        return run_overlay_subcommand(args)
 
     if args.subcommand == "units":
         sys.stdout.write(
