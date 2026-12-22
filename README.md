@@ -1,4 +1,4 @@
-Ragon is a coding agent that runs entirely on your own hardware (an NVIDIA DGX Spark, an AMD Ryzen AI Max PC or an Apple silicon Mac), with no cloud.
+An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 
 <div align="center">
 

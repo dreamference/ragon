@@ -23,12 +23,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import statistics
 import sys
 import time
 import urllib.request
 import uuid
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Final
 
@@ -233,6 +236,223 @@ def refuse_unpublishable(runs: int, kinds: dict[str, dict[str, Any]]) -> None:
         raise ValueError(f"{words} words written: a published speed row needs {PROSE_MIN_WORDS}")
 
 
+# The three bars of the Windows comparison (tracker #84): first word on a long prompt (lower is
+# better), steady writing speed (higher), total throughput over concurrent sessions (higher).
+BAR_TTFT: Final[str] = "ttft_long_s"
+BAR_STEADY: Final[str] = "steady_tok_s"
+BAR_CONCURRENT: Final[str] = "concurrent_tok_s"
+SESSIONS_KEY: Final[str] = "sessions"
+DECODE_ROWS: Final[str] = "decode"
+# Required recorded row and whether a higher measurement is better for each bar.
+BARS: Final[dict[str, tuple[str, bool]]] = {
+    BAR_TTFT: ("32768", False),
+    BAR_STEADY: ("all", True),
+    BAR_CONCURRENT: ("4", True),
+}
+# The record fields both arms must agree on.
+SAME_FIELDS: Final[tuple[str, ...]] = ("machine_id", "prompts_sha256")
+
+
+def _median(values: list[float]) -> float:
+    return statistics.median(values)
+
+
+def bars_from_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Fold bench rows (one JSON object per request, as bench.py writes them) into the three bars.
+
+    Same selection and aggregation as the recorded `analyze.py`. Long-prompt first word: median
+    `ttft` of the `cold-<n>-*` rows per prompt length n. Steady writing: on the `code-*` rows of the
+    `decode` row set (not the smoke or one-off sets, not session rows), tokens after the first over
+    decode seconds pooled within each repeat, then the median over repeats. Concurrent: per session
+    count, completion tokens over the wall time of the group, median over repeats.
+    """
+    ttft: dict[str, float] = {}
+    for n in sorted({r["id"].split("-")[1] for r in rows if r["id"].startswith("cold-")}, key=int):
+        ttft[n] = _median([r["ttft"] for r in rows if r["id"].startswith(f"cold-{n}-")])
+    code = [
+        r
+        for r in rows
+        if r["id"].startswith("code-") and SESSIONS_KEY not in r and r.get("rows") == DECODE_ROWS
+    ]
+    steady: dict[str, float] = {}
+    if code:
+        per_rep = []
+        for rep in sorted({r.get("rep") for r in code}, key=lambda v: (v is None, v)):
+            g = [r for r in code if r.get("rep") == rep]
+            per_rep.append(
+                sum(r["usage"]["completion_tokens"] - 1 for r in g) / sum(r["decode_s"] for r in g)
+            )
+        steady["all"] = _median(per_rep)
+    concurrent: dict[str, float] = {}
+    group = [r for r in rows if r.get(SESSIONS_KEY)]
+    for n in sorted({r[SESSIONS_KEY] for r in group}):
+        totals = []
+        for rep in sorted({r["rep"] for r in group if r[SESSIONS_KEY] == n}):
+            g = [r for r in group if r[SESSIONS_KEY] == n and r["rep"] == rep]
+            wall = max(r["t_send"] + r["t_total"] for r in g) - min(r["t_send"] for r in g)
+            totals.append(sum(r["usage"]["completion_tokens"] for r in g) / wall)
+        concurrent[str(n)] = _median(totals)
+    return {BAR_TTFT: ttft, BAR_STEADY: steady, BAR_CONCURRENT: concurrent}
+
+
+def _text(arm: dict[str, Any], key: str) -> str:
+    value = arm.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} missing: both arms must record it")
+    return value
+
+
+def _refuse_unproven(ours: dict[str, Any], other: dict[str, Any]) -> None:
+    """Refuse a pair without the same named quality check, passed, on both arms."""
+    checks = []
+    for arm in (ours, other):
+        quality = arm.get("quality")
+        if not isinstance(quality, dict) or quality.get("passed") is not True:
+            raise ValueError(f"quality proof missing or failed for {arm.get('engine', '?')}")
+        checks.append(_text(quality, "check"))
+    if checks[0] != checks[1]:
+        raise ValueError("quality check differs: both arms must pass the same check")
+
+
+def _reason(ours: dict[str, Any], other: dict[str, Any]) -> str:
+    """The recorded reason for different weights or precision: nonblank text, or "" when absent.
+
+    Raises:
+        ValueError: When a record carries a reason that is not text (`true`, a number, an object).
+    """
+    found = ""
+    for arm in (ours, other):
+        value = arm.get("precision_reason")
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError("precision_reason must be text, not " + type(value).__name__)
+        found = found or value.strip()
+    return found
+
+
+def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
+    """Refuse a comparison whose two arms are not like for like.
+
+    Each record carries `machine_id`, `prompts_sha256`, `model` (the model identity, always the
+    same), `weights` (the weight file's sha256 or name), `precision`, an optional
+    `precision_reason`, `quality` ({"passed": true, "check": "<name>"}, the same check on both
+    arms) and `bars`. Different weight files or precision of the same model need a recorded reason
+    (the other engine cannot load the same file); a different model is never allowed.
+
+    Raises:
+        ValueError: Naming the first mismatch or missing proof.
+    """
+    for name in (*SAME_FIELDS, "model"):
+        a, b = _text(ours, name), _text(other, name)
+        if a != b:
+            raise ValueError(f"{name} differs: {a!r} v {b!r}")
+    reason = _reason(ours, other)
+    if _text(ours, "weights") != _text(other, "weights") and not reason:
+        raise ValueError(
+            f"weights differ: {ours['weights']!r} v {other['weights']!r} with no recorded reason"
+        )
+    _refuse_unproven(ours, other)
+    if _text(ours, "precision") != _text(other, "precision") and not reason:
+        raise ValueError(
+            f"precision differs ({ours['precision']} v {other['precision']}) "
+            "with no recorded reason"
+        )
+
+
+MAX_EXPONENT: Final[int] = 5000
+
+
+def _exact(value: object, label: str) -> Fraction:
+    """A recorded bar value as an exact fraction, refusing non-numbers and non-positive values.
+
+    JSON numbers are read as `Decimal` (see `_load_record`) so nothing is rounded before the
+    comparison; an exponent beyond `MAX_EXPONENT` is refused instead of expanded.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise ValueError(f"{label} is not a number")
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError(f"{label} is not a positive finite number")
+        if abs(value.adjusted()) > MAX_EXPONENT:
+            raise ValueError(f"{label} is out of range")
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{label} is not a positive finite number")
+    elif value.bit_length() > MAX_EXPONENT * 4:
+        raise ValueError(f"{label} is out of range")
+    exact = Fraction(value)
+    if exact <= 0:
+        raise ValueError(f"{label} is not a positive finite number")
+    return exact
+
+
+def _shown(value: Fraction) -> float | str:
+    """A float for display when it is finite and not collapsed to zero, else exact text."""
+    try:
+        shown = float(value)
+    except OverflowError:
+        shown = math.inf
+    if math.isfinite(shown) and shown != 0:
+        return shown
+    return f"{Decimal(value.numerator) / Decimal(value.denominator):.6E}"
+
+
+def _bar_map(arm: dict[str, Any], bar: str) -> dict[str, Fraction]:
+    bars = arm.get("bars")
+    rows = bars.get(bar) if isinstance(bars, dict) else None
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError(f"{bar}: missing or empty in {arm.get('engine', '?')}")
+    return {key: _exact(value, f"{bar}[{key}]") for key, value in rows.items()}
+
+
+def compare_bars(ours: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
+    """The three bars of `ours` against `other`, after refusing an unmatched pair.
+
+    Per row the `ratio` is above 1 when ours is better: other/ours for the first word (lower is
+    better), ours/other for speeds. A bar is met when no row of it is below 1, decided on the
+    exact ratio before it is rounded for display. Both arms must cover the same rows, including
+    the 32768-token cold prompt, pooled steady writing and the four-session group.
+
+    Raises:
+        ValueError: From `refuse_unmatched`, on a missing, malformed or non-finite bar, or when
+            the arms lack a required row or cover different rows.
+    """
+    for arm in (ours, other):
+        if not isinstance(arm, dict):
+            raise ValueError("a record is not a JSON object")
+    refuse_unmatched(ours, other)
+    bars: dict[str, Any] = {}
+    for bar, (required_row, higher_better) in BARS.items():
+        mine, theirs = _bar_map(ours, bar), _bar_map(other, bar)
+        if set(mine) != set(theirs):
+            raise ValueError(
+                f"{bar}: rows differ ({sorted(mine)} v {sorted(theirs)}): unmeasured, not compared"
+            )
+        if required_row not in mine:
+            raise ValueError(f"{bar}: required row {required_row} missing on both arms: unmeasured")
+        rows = {}
+        for key in sorted(mine):
+            a, b = mine[key], theirs[key]
+            exact = a / b if higher_better else b / a
+            ratio = _shown(exact)
+            rows[key] = {
+                "ours": _shown(a),
+                "other": _shown(b),
+                "ratio": round(ratio, 4) if isinstance(ratio, float) else ratio,
+                "met": exact >= 1,
+            }
+        bars[bar] = {"rows": rows, "met": all(r["met"] for r in rows.values())}
+    return {
+        "machine_id": ours["machine_id"],
+        "prompts_sha256": ours["prompts_sha256"],
+        "model": ours["model"],
+        "bars": bars,
+        "all_met": all(b["met"] for b in bars.values()),
+        "precision_reason": _reason(ours, other),
+    }
+
+
 def result_json(
     model: str,
     host: str,
@@ -299,16 +519,53 @@ def result_json(
     }
 
 
+def _no_constant(name: str) -> object:
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _load_record(path: str) -> object:
+    """Read a recorded JSON file with exact numbers (decimals kept as `Decimal`, no NaN)."""
+    return json.loads(
+        Path(path).read_text(encoding="utf-8"), parse_float=Decimal, parse_constant=_no_constant
+    )
+
+
+def _recorded_mode(args: argparse.Namespace) -> int:
+    """The offline mode --compare: exit 0 all bars met, 1 a bar lost, 2 refused."""
+    try:
+        paths = args.compare
+        records = [_load_record(p) for p in paths]
+        outcome = compare_bars(*records)
+    except (
+        ValueError,
+        OSError,
+        RecursionError,
+        ArithmeticError,
+    ) as err:  # JSONDecodeError is a ValueError
+        print(f"refused: {err}", file=sys.stderr)  # noqa: T201
+        return 2
+    print(json.dumps(outcome, indent=2, allow_nan=False))  # noqa: T201
+    return 0 if outcome["all_met"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the three prompts and the prefill probe, report to stdout, exit 1 on any wrong answer."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--host", default="http://localhost:8000")
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("OURS", "OTHER"),
+        help="compare two recorded bar records (no server needed) and print the result",
+    )
     parser.add_argument("--out", default=None, help="write the full result as JSON here")
     parser.add_argument(
         "--no-prefill", action="store_true", help="skip the 13K-token prefill probe"
     )
     args = parser.parse_args(argv)
+    if args.compare:
+        return _recorded_mode(args)
     if args.out and args.runs < PUBLISH_MIN_RUNS:
         parser.error(f"--out writes a publishable row: --runs must be at least {PUBLISH_MIN_RUNS}")
     model, context = served_model(args.host)

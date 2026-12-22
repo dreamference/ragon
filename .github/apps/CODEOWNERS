@@ -41,6 +41,7 @@
 /tests/test_update_rollback_spec.py @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
 /specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
+/specs/DREAMFERENCE_PLATFORMS_PAGE.md            @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_UI.md            @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_REST_API.md             @dreamference/docs
@@ -473,6 +474,9 @@
 
 # Nodes & Remote Access
 /dreamference/advisor/                          @dreamference/nodes
+/dreamference/advisor/windows_pair_*.py          @dreamference/nodes
+/dreamference/advisor/packed_advisor_source.py    @dreamference/nodes
+/dreamference/cli/advisor_windows_weights.py      @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
@@ -877,6 +881,7 @@
 /tests/test_advisor_state_types.py            @dreamference/nodes
 /tests/test_node_model_sync_native_probe.py   @dreamference/nodes
 /tests/test_model_gate_share_scope.py @dreamference/models @dreamference/nodes
+/tests/test_advisor_windows_pair*.py             @dreamference/nodes
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
 /tests/test_gmail_service_body.py              @dreamference/web
 /tests/test_audit_config_gaps_0911.py        @dreamference/quality
