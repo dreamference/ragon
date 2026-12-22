@@ -98,7 +98,10 @@ fn private_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
 }
 
 fn valid_chat(chat: &str) -> bool {
-    chat.split_once(':').is_some_and(|(messenger, id)| MESSENGERS.contains(&messenger) && valid_id(id))
+    chat.split_once(':').is_some_and(|(messenger, id)| match messenger {
+        "wecom" => crate::wecom::group_of(chat).is_some_and(crate::wecom::valid_id),
+        _ => MESSENGERS.contains(&messenger) && valid_id(id),
+    })
 }
 
 fn valid_name(name: &str) -> bool {
@@ -297,6 +300,18 @@ impl Groups {
         }
     }
 
+    pub(crate) fn wecom_count(&self) -> usize {
+        self.allowed.keys().filter(|chat| crate::wecom::group_of(chat).is_some()).count()
+    }
+
+    /// Removes every WeCom group through the same audit path as a manual removal.
+    pub(crate) fn remove_wecom(dir: &Path) -> io::Result<()> {
+        for chat in Self::try_load(dir)?.allowed.keys().filter(|chat| crate::wecom::group_of(chat).is_some()) {
+            Self::apply(dir, &Change::Disallow { chat })?;
+        }
+        Ok(())
+    }
+
     /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
     pub fn mark_told(&mut self, chat: &str) -> bool {
         valid_chat(chat) && !self.is_allowed(chat) && self.told.insert(chat.to_string())
@@ -345,7 +360,7 @@ impl Groups {
 }
 
 /// The messengers a group belongs to (the prefix of a chat key).
-pub const MESSENGERS: [&str; 4] = ["telegram", "discord", "matrix", "signal"];
+pub const MESSENGERS: [&str; 5] = ["telegram", "discord", "matrix", "signal", "wecom"];
 
 /// The usage of the group commands.
 pub const GROUP_USAGE: &str = "Usage: ragon chat <messenger> group allow <group> [name] | disallow <group> | list | members add <group> <user> | members remove <group> <user> | members list <group>";
@@ -362,6 +377,10 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
     }
     let key = |group: &str| -> Option<String> {
         let id = group.strip_prefix(&format!("{messenger}:")).unwrap_or(group);
+        if messenger == "wecom" {
+            let id = id.strip_prefix('~').unwrap_or(id);
+            return crate::wecom::valid_id(id).then(|| crate::wecom::group_key(id));
+        }
         valid_id(id).then(|| format!("{messenger}:{id}"))
     };
     let failed = |err: std::io::Error| (1, format!("The groups were not changed: {err}"));
@@ -376,7 +395,7 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
             Some(chat) => change(&Change::Allow { chat: &chat, name: &name.join(" ") }, &format!("Allowed {chat}."), "That group is allowed already."),
             None => (2, "A group id has no spaces or control characters and is at most 128 long.".to_string()),
         },
-        ["disallow", group] => match key(group) {
+        ["disallow" | "remove", group] => match key(group) {
             Some(chat) => change(&Change::Disallow { chat: &chat }, &format!("Stopped answering in {chat}."), "That group is not allowed."),
             None => usage(),
         },

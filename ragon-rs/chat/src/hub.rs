@@ -909,22 +909,35 @@ impl Hub {
         // A group is only spoken to through `Inbound::Group`: any other message naming an allowed
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
-            Inbound::WecomText { chat, .. } | Inbound::WecomAnswer { chat, .. } | Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
-            Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
+            Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
+            Inbound::WecomText { .. } | Inbound::WecomAnswer { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
         };
         if let Some(chat) = named
-            && Groups::load(&self.config.dir).is_allowed(chat)
+            && (crate::wecom::group_of(chat).is_some() || Groups::load(&self.config.dir).is_allowed(chat))
         {
             return;
         }
         match message {
             Inbound::WecomText { chat, request, text } => {
+                let sender = request.member.clone();
                 self.send(Outbound::WecomCallback { chat: chat.clone(), request });
-                self.on_text(chat, text).await;
+                if crate::wecom::group_of(&chat).is_some() {
+                    if crate::wecom::group_member(&self.config.dir, &chat, &sender) {
+                        if text == "/stop" {
+                            if !self.airgapped { self.stop(&chat).await; }
+                        } else {
+                            self.group_message(&chat, &sender, true, &text).await;
+                        }
+                    }
+                } else {
+                    self.on_text(chat, text).await;
+                }
             }
             Inbound::WecomAnswer { chat, request, approval, choice } => {
+                let group_authorized = crate::wecom::group_of(&chat).is_none()
+                    || (!self.airgapped && crate::wecom::group_member(&self.config.dir, &chat, &request.member));
                 self.send(Outbound::WecomCallback { chat: chat.clone(), request });
-                self.answer(&chat, &approval, choice);
+                if group_authorized { self.answer(&chat, &approval, choice); }
             }
             Inbound::Text { chat, text } => self.on_text(chat, text).await,
             Inbound::Media { chat, text, attachments, dropped } => {
