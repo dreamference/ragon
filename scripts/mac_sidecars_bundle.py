@@ -56,6 +56,7 @@ def dereference_links(root: Path) -> int:
     """Replaces every symbolic link under root by a copy of what it points at (a link to a
     folder becomes a folder, a dangling link is removed); returns how many were replaced."""
     count = 0
+    boundary = root.resolve()
     for _ in range(8):  # a copied folder can hold more links
         links = [p for p in root.rglob("*") if p.is_symlink()]
         if not links:
@@ -64,6 +65,8 @@ def dereference_links(root: Path) -> int:
             if not link.is_symlink():
                 continue
             target = link.resolve()
+            if not target.is_relative_to(boundary):
+                raise SystemExit(f"{link}: the link leaves {root} ({target}); refusing to bundle it")
             link.unlink()
             count += 1
             if not target.exists():
