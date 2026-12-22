@@ -120,11 +120,18 @@ class AdminChatActions:
 
     @classmethod
     def chat_dir(cls) -> Path:
-        """Resolves `<codex_home>/chat` (or supervised `<node_dir>/bridge-telegram`)."""
-        node_dir = cls._supervised_node_dir()
-        if node_dir is not None:
-            return node_dir / BRIDGE_TELEGRAM_DIR
+        """Resolve the existing shared chat directory."""
+        node_dir = (os.environ.get("RAGON_NODE_DIR") or "").strip()
+        if node_dir:
+            bridge_dir = Path(node_dir) / BRIDGE_TELEGRAM_DIR
+            if bridge_dir.is_dir():
+                return bridge_dir
         return cls._codex_home() / "chat"
+
+    @classmethod
+    def _telegram_dir(cls) -> Path:
+        node_dir = cls._supervised_node_dir()
+        return node_dir / BRIDGE_TELEGRAM_DIR if node_dir is not None else cls.chat_dir()
 
     @classmethod
     def _secret_roots(cls) -> list[Path]:
@@ -337,7 +344,7 @@ class AdminChatActions:
     @classmethod
     def telegram_user_ids(cls) -> list[str]:
         """Paired Telegram user IDs as strings for `pick:chat.telegram.users`."""
-        loaded = cls._load_telegram(cls.chat_dir())
+        loaded = cls._load_telegram(cls._telegram_dir())
         if loaded is None:
             return []
         return [str(uid) for uid in loaded["users"]]
@@ -409,7 +416,7 @@ class AdminChatActions:
         del inputs
         cdir = cls.chat_dir()
         unit_active = cls._unit_is_active()
-        tg = cls._load_telegram(cdir)
+        tg = cls._load_telegram(cls._telegram_dir())
         mx = cls._load_matrix(cdir)
         dc = cls._load_discord(cdir)
         items = [
@@ -524,7 +531,7 @@ class AdminChatActions:
             me = cls._telegram_get_me(token)
         except ValueError as err:
             return cls._refused(str(err))
-        cdir = cls.chat_dir()
+        cdir = cls._telegram_dir()
         existing = cls._read_json(cdir / "telegram.json").get("users")
         users = (
             [u for u in existing if isinstance(u, int) and not isinstance(u, bool)]
@@ -548,7 +555,7 @@ class AdminChatActions:
     def chat_telegram_off(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.off`: deletes the Telegram bot token, pairings and pending codes."""
         del inputs
-        cdir = cls.chat_dir()
+        cdir = cls._telegram_dir()
         removed = False
         try:
             if cls._drop_kind(cdir, "telegram"):
@@ -579,7 +586,7 @@ class AdminChatActions:
     def chat_telegram_users(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.users`: lists paired Telegram user IDs."""
         del inputs
-        loaded = cls._load_telegram(cls.chat_dir())
+        loaded = cls._load_telegram(cls._telegram_dir())
         if loaded is None:
             return {
                 "ok": True,
@@ -596,7 +603,7 @@ class AdminChatActions:
     @classmethod
     def chat_telegram_remove(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.remove`: unpairs one Telegram user ID."""
-        cdir = cls.chat_dir()
+        cdir = cls._telegram_dir()
         loaded = cls._load_telegram(cdir)
         if loaded is None:
             return cls._refused("Telegram is off.", code="unavailable")

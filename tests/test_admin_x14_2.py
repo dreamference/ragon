@@ -656,8 +656,31 @@ def test_windows_programdata_node_resolves_without_ragon_node_dir_when_codex_hom
     (node_root / "node" / "sidecars-state.json").write_text(
         json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
     )
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "other-user-profile"))
     summary = AdminRunner.run(
         {"action": "dashboard.summary", "inputs": {}}, platform="win32", airgapped=False
     )
     assert summary["fields"]["bridges"]["telegram"] is True
     assert any("bridge-telegram" in line for line in EgressAudit.declared_exceptions())
+
+
+def test_fresh_supervisor_does_not_move_existing_discord_or_account_bindings(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dreamference.accounts.accounts_rekey import AccountsRekey
+    from dreamference.accounts.accounts_store import AccountsStore
+
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir()
+    (cdir / "discord.json").write_text(
+        json.dumps({"token": "synthetic-token", "application_id": "", "users": {}}),
+        encoding="utf-8",
+    )
+    (cdir / "bindings.json").write_text('{"bindings":{}}', encoding="utf-8")
+    monkeypatch.setenv("RAGON_NODE_DIR", str(tmp_path / "fresh-node"))
+    assert AccountsRekey(AccountsStore(tmp_path / "accounts")).chat_folder() == cdir
+    assert next(
+        item for item in _run("chat.status", {})["fields"]["items"] if item["id"] == "discord"
+    )["configured"]
+    assert _run("chat.discord.off", {})["ok"]
+    assert not (cdir / "discord.json").exists()

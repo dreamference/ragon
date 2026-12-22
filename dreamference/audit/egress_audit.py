@@ -853,10 +853,7 @@ class EgressAudit:
         raw = os.environ.get("RAGON_NODE_DIR", "").strip()
         if raw:
             return Path(raw)
-        if (
-            sys.platform.startswith(WINDOWS_PLATFORM_PREFIX)
-            and not (os.environ.get("CODEX_HOME") or "").strip()
-        ):
+        if sys.platform.startswith(WINDOWS_PLATFORM_PREFIX):
             program_data = os.environ.get("PROGRAMDATA") or DEFAULT_WINDOWS_PROGRAM_DATA
             candidate = Path(program_data) / "Ragon"
             if (candidate / "node-id").exists() or (candidate / "node").is_dir():
