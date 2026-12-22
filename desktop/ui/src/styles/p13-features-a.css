@@ -96,7 +96,9 @@ html.pet-page body { margin: 0; }
 .mcp-add { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); }
 .mcp-add .buttons { display: flex; gap: 8px; margin-top: 4px; }
 .mcp-add textarea { resize: vertical; min-height: 48px; }
-.import-history { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--muted); }
+.import-panel h3 { margin: 20px 0 8px; font-size: 14px; font-weight: 500; }
+.import-history { list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--muted); }
+.import-history li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
 
 /* The pull-request tab (Phase 3 item 9). */
 .prs-tab { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 38%) 1fr; border-top: 1px solid var(--line); }

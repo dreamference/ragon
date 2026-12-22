@@ -302,9 +302,9 @@ export function Composer(props: ComposerProps) {
                 <span className="queued-text">{queuedText(item)}</span>
               )}
               <button className="icon" aria-label={desktopText("editQueued")} title={desktopText("editQueuedHint")} onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setEditingQueued(editingQueued?.id === item.id ? null : { id: item.id, text: item.input.filter((input) => input.type === "text").map((input) => (input.type === "text" ? input.text : "")).join("\n") })}><Icon name="pencil" size={13} /></button>
-              <button className="icon" aria-label={desktopText("moveUp")} title={desktopText("earlierInQueue")} disabled={index === 0} onClick={() => props.onMoveQueued(item, -1)}><Icon name="arrowUp" size={13} /></button>
-              <button className="icon" aria-label={desktopText("moveDown")} title={desktopText("laterInQueue")} disabled={index === props.queue.length - 1} onClick={() => props.onMoveQueued(item, 1)}><Icon name="arrowDown" size={13} /></button>
+                onClick={() => setEditingQueued(editingQueued?.id === item.id ? null : { id: item.id, text: item.input.filter((input) => input.type === "text").map((input) => (input.type === "text" ? input.text : "")).join("\n") })}><Icon name="pencil" size={14} /></button>
+              <button className="icon" aria-label={desktopText("moveUp")} title={desktopText("earlierInQueue")} disabled={index === 0} onClick={() => props.onMoveQueued(item, -1)}><Icon name="arrowUp" size={14} /></button>
+              <button className="icon" aria-label={desktopText("moveDown")} title={desktopText("laterInQueue")} disabled={index === props.queue.length - 1} onClick={() => props.onMoveQueued(item, 1)}><Icon name="arrowDown" size={14} /></button>
               <button className="link-button" onClick={() => props.onSteerQueued(item)} title={desktopText("steerNowHint")}>{desktopText("steerNow")}</button>
               <button className="icon" aria-label={desktopText("removeQueued")} onClick={() => props.onDropQueued(item)}><Icon name="x" size={14} /></button>
             </div>
@@ -426,7 +426,7 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
     <span className="picker-anchor">
       <button className="chip model-chip" aria-label={`Model and effort: ${label}`} title={`Model and effort (${shortcutLabel("modelPicker")})`} aria-haspopup="menu" aria-expanded={props.picker !== "closed"}
         onClick={() => props.setPicker(props.picker === "closed" ? "open" : "closed")}>
-        <span className="chip-label">{name}{inUse ? <> <span className="model-effort">{inUse}</span></> : null}</span><Icon name="chevronDown" size={12} />
+        <span className="chip-label"><span className="model-name">{name}</span>{inUse ? <> <span className="model-effort">{inUse}</span></> : null}</span><Icon name="chevronDown" size={12} />
       </button>
       {props.picker !== "closed" ? (
         <div className="picker model-menu" role="menu" aria-label="Model and effort" onKeyDown={(event) => event.key === "Escape" && props.setPicker("closed")}>

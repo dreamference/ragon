@@ -53,7 +53,7 @@ export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id
   const onRail = props.spaces.filter((space) => props.pinned.includes(space.id));
   const button = (label: string, icon: IconName, run: () => void, extra?: { active?: boolean; badge?: number }) => (
     <button key={label} className={`rail-button${extra?.active ? " active" : ""}`} aria-label={label} title={label} onClick={run}>
-      <Icon name={icon} size={18} strokeWidth={1.75} />
+      <Icon name={icon} size={18} />
       {extra?.badge ? <span className="rail-badge" aria-label={`${extra.badge} new`}>{extra.badge}</span> : null}
     </button>
   );
@@ -63,7 +63,7 @@ export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id
       {button(text("scheduled"), "clock", props.onScheduled, { badge: props.scheduledBadge })}
       {button(text("customize"), "plug", props.onCustomize)}
       <span className="menu-anchor rail-more" ref={ref}>
-        <button className="rail-button" aria-label={shared("admin.dashboard.dashboardText.more")} title={shared("admin.dashboard.dashboardText.more")} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore(!more)}><Icon name="more" size={18} strokeWidth={1.75} /></button>
+        <button className="rail-button" aria-label={shared("admin.dashboard.dashboardText.more")} title={shared("admin.dashboard.dashboardText.more")} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore(!more)}><Icon name="more" size={18} /></button>
         {more ? (
           <span className="menu rail-menu" role="menu" aria-label={shared("admin.dashboard.dashboardText.more")}>
             {props.spaces.map((space) => {
@@ -72,7 +72,7 @@ export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id
                 <span key={space.id} className="menu-row" role="presentation">
                   <button role="menuitem" onClick={() => { setMore(false); space.open(); }}><Icon name={space.icon} size={14} />{space.label}{space.badge ? <span className="count">{space.badge}</span> : null}</button>
                   <button className="icon pin-space" aria-label={text(pinned ? "unpin" : "pin")} aria-pressed={pinned} title={pinned ? `Unpin ${space.label} from the rail` : `Pin ${space.label} to the rail`}
-                    onClick={() => props.onPin(space.id)}><Icon name="pin" size={13} /></button>
+                    onClick={() => props.onPin(space.id)}><Icon name="pin" size={14} /></button>
                 </span>
               );
             })}
@@ -152,13 +152,13 @@ export function ModeSwitch(props: { view: "ask" | "work"; onPick: (view: "ask" |
   const mode = shared("admin.signin.mode");
   const entry = (view: "ask" | "work", label: string) => (
     <button role="menuitemradio" aria-checked={props.view === view} onClick={() => { setOpen(false); props.onPick(view); }}>
-      <span className="check">{props.view === view ? <Icon name="check" size={13} /> : null}</span>{label}<span className="menu-key">{props.keys[view]}</span>
+      <span className="check">{props.view === view ? <Icon name="check" size={14} /> : null}</span>{label}<span className="menu-key">{props.keys[view]}</span>
     </button>
   );
   return (
     <span className="menu-anchor mode-switch" ref={ref}>
       <button className="mode-button" aria-label={mode} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {props.view === "ask" ? ask : work}<Icon name="chevronDown" size={13} />
+        {props.view === "ask" ? ask : work}<Icon name="chevronDown" size={14} />
       </button>
       {open ? <span className="menu" role="menu" aria-label={mode}>{entry("ask", ask)}{entry("work", work)}</span> : null}
     </span>
@@ -169,7 +169,7 @@ export function ModeSwitch(props: { view: "ask" | "work"; onPick: (view: "ask" |
 export function TipButton(props: { label: string; keys: string; pressed?: boolean; icon: IconName; onClick: () => void; className?: string }) {
   return (
     <button className={`icon tip-button ${props.className ?? ""}`} aria-label={props.label} aria-pressed={props.pressed} onClick={props.onClick}>
-      <Icon name={props.icon} size={16} strokeWidth={1.75} />
+      <Icon name={props.icon} size={16} />
       <span role="tooltip" className="tip">{props.label}{props.keys ? <kbd>{props.keys}</kbd> : null}</span>
     </button>
   );
@@ -201,7 +201,7 @@ export function ActivitySidebar(props: {
             <span className="menu" role="menu" aria-label="Activity options">
               {ACTIVITY_SECTIONS.map((section) => (
                 <button key={section.id} role="menuitemcheckbox" aria-checked={shown(section.id)} onClick={() => props.onToggleSection(section.id)}>
-                  <span className="check">{shown(section.id) ? <Icon name="check" size={13} /> : null}</span>{section.label}
+                  <span className="check">{shown(section.id) ? <Icon name="check" size={14} /> : null}</span>{section.label}
                 </button>
               ))}
               <button role="menuitem" onClick={() => { setMenu(false); props.onMarkAllRead(); }}>Mark all as read</button>
