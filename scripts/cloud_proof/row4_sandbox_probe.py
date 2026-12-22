@@ -40,7 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from dreamference.remote import cloud_task_platform as plat
-from dreamference.remote.cloud_task_space import Space
+from dreamference.remote.cloud_task_isolation import Isolation
 
 DENIED = 3
 FAIL = "FAIL"
@@ -102,10 +102,14 @@ class Probe:
         self.args = args
         self.lines: list[str] = []
         self.root = Path(tempfile.mkdtemp(prefix="row4-probe-"))
-        work, home = self.root / "work", self.root / "home"
-        work.mkdir()
-        home.mkdir()
-        self.space = Space("task_row4probe", self.root, work, home, "ragon-task-row4probe")
+        # The probe uses its platform's sandbox directly and needs no network namespace.
+        space = Isolation(str(self.root), lambda _name: True, lambda _name: None).create(
+            "task_row4probe"
+        )
+        if space is None:
+            shutil.rmtree(self.root, ignore_errors=True)
+            raise RuntimeError("Could not create the probe's task directories.")
+        self.space = space
         self.home = Path.home()
         self.tag = secrets.token_hex(4)
 
