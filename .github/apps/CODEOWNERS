@@ -367,6 +367,8 @@
 
 # Desktop
 /desktop/                                       @dreamference/desktop
+/desktop/electron/src/ssh-project.ts            @dreamference/desktop
+/desktop/ui/src/SshProjectDialog.tsx              @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop
