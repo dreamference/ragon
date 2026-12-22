@@ -147,7 +147,11 @@
     var s = saved();
     if (!s || !s.refresh_token) return Promise.resolve(null);
     return post(BASE + "/refresh", { refresh_token: s.refresh_token }).then(function (r) {
-      if (!r.ok) { localStorage.removeItem(KEY); return null; }
+      if (!r.ok) {
+        // Only a refusal of the session ends it. The server keeps it through an outage: ask again later.
+        if (r.status === 400 || r.status === 401) localStorage.removeItem(KEY);
+        return null;
+      }
       return store(r.body).then(function (res) {
         if (!res.ok) {
           say(res.body.error_description || (res.body.error && res.body.error.message) || UI.wrongAccount, true);

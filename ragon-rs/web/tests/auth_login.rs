@@ -47,14 +47,23 @@ struct Rotation {
     now: AtomicU64,
     /// The current token's number, None once the session ended, and when the one before was spent.
     chain: Mutex<(Option<u64>, u64)>,
+    /// The status and the user id `users/me` answers for this session's tokens.
+    profile: Mutex<(u16, u64)>,
+    /// The refresh tokens the service was sent, in order.
+    sent: Mutex<Vec<String>>,
 }
 
 impl Rotation {
     fn new() -> Arc<Rotation> {
-        Arc::new(Rotation { now: AtomicU64::new(1000), chain: Mutex::new((Some(1), 0)) })
+        Arc::new(Rotation { now: AtomicU64::new(1000), chain: Mutex::new((Some(1), 0)), profile: Mutex::new((200, 7)), sent: Mutex::default() })
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.sent.lock().unwrap().clone()
     }
 
     fn redeem(&self, body: &str) -> (u16, Value) {
+        self.sent.lock().unwrap().extend(body.split('&').find_map(|f| f.strip_prefix("refresh_token=")).map(str::to_string));
         let token = body.split('&').find_map(|f| f.strip_prefix("refresh_token=rt")).and_then(|n| n.parse::<u64>().ok());
         let now = self.now.load(Ordering::Relaxed);
         let mut chain = self.chain.lock().unwrap();
@@ -106,7 +115,8 @@ async fn accounts_with(rotation: Option<Arc<Rotation>>) -> String {
                 let text = String::from_utf8_lossy(&raw).into_owned();
                 let first = text.lines().next().unwrap_or_default().to_string();
                 let body = text.split("\r\n\r\n").nth(1).unwrap_or_default();
-                let bearer_ok = ["at1", "at2", "at3", "at4"].iter().any(|at| text.contains(&format!("Authorization: Bearer {at}")));
+                let bearer_ok = (1..=9).any(|n| text.contains(&format!("Authorization: Bearer at{n}")));
+                let profile = rotation.as_ref().map_or((200, 7), |rotation| *rotation.profile.lock().unwrap());
                 let (status, answer) = if let Some(rotation) = rotation.filter(|_| body.contains("grant_type=refresh_token")) {
                     rotation.redeem(body)
                 } else if first.starts_with("POST /oauth/token") {
@@ -124,6 +134,8 @@ async fn accounts_with(rotation: Option<Arc<Rotation>>) -> String {
                     } else {
                         (400, json!({ "error": "invalid_grant", "error_description": "Wrong name or password." }))
                     }
+                } else if first.starts_with("GET /ragon/v1/users/me") && bearer_ok && profile != (200, 7) {
+                    (profile.0, json!({ "username": "bea", "user_id": profile.1, "role": "user", "binding_verified": false }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && bearer_ok {
                     // A session JWT, as accounts_oauth.py answers it: never a binding's key.
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "must_change": false, "has_password": true, "binding_verified": false }))
@@ -851,8 +863,10 @@ async fn handed_over_and_refreshed(tag: &str, times: u64) -> (Arc<Server>, Arc<R
 }
 
 /// The accounts service owns the reuse rule, so every browser refresh route sends it the token the
-/// browser presented, never the newer one the app-server's refreshes left in the session. Within
-/// the 30 seconds the spent token passes.
+/// browser presented, never the newer one the app-server's refreshes left in the session (only a
+/// browser whose last answer was withheld gets on with that one:
+/// `an_outage_of_the_account_check_withholds_the_token_and_signs_nobody_out`). Within the 30 seconds
+/// the spent token passes.
 #[tokio::test]
 async fn a_browsers_spent_token_passes_within_the_grace() {
     for (tag, uri, request) in refresh_routes("rt1") {
@@ -892,6 +906,89 @@ async fn a_token_the_browser_does_not_hold_is_refused_on_every_route() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
         assert!(body.contains("invalid_grant") && !body.contains("access_token"), "{uri}: {body}");
         assert_eq!(server.login.refresh_answer(json!(9)).await["result"]["accessToken"], "at3", "{uri}");
+    }
+}
+
+/// Once the browser advanced to rt2, the rt1 it held before is not the session's any more: it goes to
+/// the service as it is and, after the grace, is refused there.
+#[tokio::test]
+async fn a_token_the_browser_held_before_is_refused_on_every_route() {
+    for (tag, uri, request) in refresh_routes("rt1") {
+        let (server, rotation, _dir) = handed_over_and_refreshed(&format!("before-{tag}"), 0).await;
+        let (status, body) = call(&server, post_json(uri, None, request.clone())).await;
+        assert!(status == StatusCode::OK && body.contains("rt2"), "{uri}: {body}");
+        rotation.now.fetch_add(31, Ordering::Relaxed);
+        let (status, body) = call(&server, post_json(uri, None, request)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(body.contains("invalid_grant") && !body.contains("access_token"), "{uri}: {body}");
+        assert_eq!(rotation.sent(), ["rt1", "rt1"], "{uri}: a newer token went out for the browser's");
+    }
+}
+
+/// While the account of a new token cannot be asked, no route tells the browser that token, and the
+/// session keeps it. The browser asks again with the token it has and gets on as soon as the check
+/// works: at once, later than the service's 30 seconds, and after the app-server renewed in between.
+#[tokio::test]
+async fn an_outage_of_the_account_check_withholds_the_token_and_signs_nobody_out() {
+    for (seconds, app_server_renews) in [(0, false), (31, false), (31, true)] {
+        for (tag, uri, request) in refresh_routes("rt1") {
+            let said = format!("{uri} after {seconds} s, renewed between: {app_server_renews}");
+            let (server, rotation, _dir) = handed_over_and_refreshed(&format!("outage-{seconds}-{app_server_renews}-{tag}"), 0).await;
+            *rotation.profile.lock().unwrap() = (503, 7);
+            for _ in 0..2 {
+                let (status, body) = call(&server, post_json(uri, None, request.clone())).await;
+                assert_eq!(status, StatusCode::BAD_GATEWAY, "{said}: {body}");
+                assert!(body.contains("accounts_unavailable"), "{said}: {body}");
+                assert!(!["access_token", "refresh_token", "at2", "at3", "rt2", "rt3"].iter().any(|t| body.contains(t)), "{said}: {body}");
+                assert!(server.login.has_session(), "{said}");
+                rotation.now.fetch_add(seconds, Ordering::Relaxed);
+            }
+            *rotation.profile.lock().unwrap() = (200, 7);
+            if app_server_renews {
+                assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at4", "{said}");
+                rotation.now.fetch_add(seconds, Ordering::Relaxed);
+            }
+            let (status, body) = call(&server, post_json(uri, None, request.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{said}: {body}");
+            let new = if app_server_renews { 5 } else { 4 };
+            let set: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!((set["access_token"].as_str(), set["refresh_token"].as_str()), (Some(format!("at{new}").as_str()), Some(format!("rt{new}").as_str())), "{said}");
+            // The browser has its token now: the session and the browser go on, and the spent one
+            // goes out as itself again.
+            assert_eq!(server.login.refresh_answer(json!(2)).await["result"]["accessToken"], format!("at{}", new + 1), "{said}");
+            rotation.now.fetch_add(31, Ordering::Relaxed);
+            let (status, body) = call(&server, post_json(uri, None, request)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{said}: {body}");
+            assert_eq!(rotation.sent().last().map(String::as_str), Some("rt1"), "{said}");
+        }
+    }
+}
+
+/// A new token of another account reaches no browser, and the session ends.
+#[tokio::test]
+async fn a_token_of_another_account_is_not_told_to_the_browser() {
+    for (tag, uri, request) in refresh_routes("rt1") {
+        let (server, rotation, _dir) = handed_over_and_refreshed(&format!("another-{tag}"), 0).await;
+        *rotation.profile.lock().unwrap() = (200, 8);
+        let (status, body) = call(&server, post_json(uri, None, request)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(body.contains("invalid_grant"), "{uri}: {body}");
+        assert!(!["access_token", "refresh_token", "at2", "rt2"].iter().any(|t| body.contains(t)), "{uri}: {body}");
+        assert!(!server.login.has_session(), "{uri}");
+    }
+}
+
+/// The service ended the session: its refusal of the token still held reaches the browser as it came
+/// and ends the session here, without waiting for the app-server's next refresh.
+#[tokio::test]
+async fn a_refusal_of_the_browsers_current_token_ends_the_session_with_the_services_words() {
+    for (tag, uri, request) in refresh_routes("rt1") {
+        let (server, rotation, _dir) = handed_over_and_refreshed(&format!("ended-{tag}"), 0).await;
+        rotation.chain.lock().unwrap().0 = None;
+        let (status, body) = call(&server, post_json(uri, None, request)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(body.contains("invalid_grant") && body.contains("The refresh token is not valid."), "{uri}: {body}");
+        assert!(!server.login.has_session(), "{uri}");
     }
 }
 

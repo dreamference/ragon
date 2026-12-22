@@ -26,12 +26,15 @@ pytestmark = [
 ]
 
 
-def run_page(reloads: int, advanced: int, js: str | None = None) -> dict:
+def run_page(
+    reloads: int, advanced: int, js: str | None = None, refresh_status: int | None = None
+) -> dict:
     payload = {
         "js": js or LOGIN.read_text(),
         "reloads": reloads,
         "advancedByAppServer": advanced,
         "appSession": True,
+        "refreshStatus": refresh_status,
     }
     done = subprocess.run(
         [NODE, str(HARNESS)],
@@ -59,6 +62,18 @@ def test_a_second_reload_presents_the_latest_successor_and_stays_signed_in():
     refreshes = [c["refresh"] for c in out["sent"] if c["path"].endswith("/refresh")]
     assert refreshes == ["rt1", "rt4"]  # the second load presents what the first stored
     assert out["stored"]["refresh_token"] == "rt5"
+
+
+@pytest.mark.parametrize("status", [429, 502, 503])
+def test_a_refresh_that_fails_for_now_keeps_the_session_and_asks_again(status):
+    out = run_page(reloads=2, advanced=0, refresh_status=status)
+    assert out["stored"]["refresh_token"] == "rt1"
+    assert [c["refresh"] for c in out["sent"] if c["path"].endswith("/refresh")] == ["rt1", "rt1"]
+
+
+@pytest.mark.parametrize("status", [400, 401])
+def test_a_refused_refresh_drops_the_session(status):
+    assert run_page(reloads=1, advanced=0, refresh_status=status)["stored"] is None
 
 
 def test_storing_the_old_session_instead_of_the_returned_one_is_caught():

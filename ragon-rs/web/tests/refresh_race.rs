@@ -33,7 +33,8 @@ async fn accounts() -> (Arc<Login>, mpsc::UnboundedReceiver<Grant>) {
 }
 
 /// `users/me` names user 8 for a Bearer starting with `other`, cannot say for one starting with
-/// `unasked`, and names user 7 for any other.
+/// `unasked`, and names user 7 for any other. For one starting with `held` the test answers it, like
+/// a grant: the request's body is then empty.
 async fn stand_in() -> (String, mpsc::UnboundedReceiver<Grant>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -53,13 +54,13 @@ async fn stand_in() -> (String, mpsc::UnboundedReceiver<Grant>) {
                     raw.extend_from_slice(&buf[..n]);
                     let text = String::from_utf8_lossy(&raw).into_owned();
                     if let Some(end) = text.find("\r\n\r\n") {
-                        let length = text.lines().find_map(|l| l.strip_prefix("Content-Length: ")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                        let length = text.to_ascii_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ").map(str::to_string)).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
                         if raw.len() >= end + 4 + length {
                             break text;
                         }
                     }
                 };
-                if text.starts_with("POST /oauth/token") {
+                if text.starts_with("POST /oauth/token") || text.contains("Authorization: Bearer held") {
                     let (answer, answered) = oneshot::channel();
                     let body = text.split("\r\n\r\n").nth(1).unwrap_or_default().to_string();
                     let _ = grants.send((body, answer));
@@ -382,22 +383,46 @@ async fn web(tag: &str) -> (Arc<Server>, mpsc::UnboundedReceiver<Grant>, Scratch
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let config = Config { accounts_addr, ..Config::for_test(&dir, dir.join("home"), 3100) };
-    (Server::new(config).unwrap(), grants, Scratch(dir))
+    let server = Server::new(config).unwrap();
+    // The home names its account, as in auth_login.rs, for the two admin routes.
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id": "7", "username": "ann"}"#).unwrap();
+    (server, grants, Scratch(dir))
 }
+
+/// The browser's three refresh routes, and whether the body names the grant.
+const ROUTES: [(&str, bool); 3] = [("/api/auth/refresh", false), ("/api/admin/v1/access/refresh", false), ("/api/admin/v1/account/token", true)];
 
 /// Starts a browser's refresh at `/api/auth/refresh` and waits until its grant reaches the stand-in.
 async fn browser(server: &Arc<Server>, grants: &mut mpsc::UnboundedReceiver<Grant>, token: &str) -> (JoinHandle<StatusCode>, Grant) {
+    browser_at(server, grants, ROUTES[0], token).await
+}
+
+/// `browser` at one of the `ROUTES`. An answer that is no success must carry no token (an admin route's
+/// error has a random hexadecimal `requestId`, so an access token is looked for as a whole value).
+async fn browser_at(server: &Arc<Server>, grants: &mut mpsc::UnboundedReceiver<Grant>, (uri, names_grant): (&str, bool), token: &str) -> (JoinHandle<StatusCode>, Grant) {
+    let mut body = json!({ "refresh_token": token });
+    if names_grant {
+        body["grant_type"] = json!("refresh_token");
+    }
     let request = Request::builder()
         .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0))))
         .method("POST")
-        .uri("/api/auth/refresh")
+        .uri(uri)
         .header(header::HOST, "127.0.0.1:3100")
         .header(header::ORIGIN, "http://127.0.0.1:3100")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "refresh_token": token }).to_string()))
+        .body(Body::from(body.to_string()))
         .unwrap();
     let router = server::router(server.clone());
-    let task = tokio::spawn(async move { router.oneshot(request).await.unwrap().status() });
+    let task = tokio::spawn(async move {
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(status == StatusCode::OK || !["access_token", "refresh_token", "\"a2\"", "-a2", "r2"].iter().any(|t| body.contains(t)), "{status}: {body}");
+        status
+    });
     (task, grants.recv().await.unwrap())
 }
 
@@ -417,7 +442,7 @@ async fn a_browsers_refresh_that_cannot_be_checked_leaves_the_checked_pair() {
     sign_in(&server.login, "a1", "r1");
     let (task, (_, answer)) = browser(&server, &mut grants, "r1").await;
     answer.send(tokens("unasked-a2", "r2")).unwrap();
-    assert_eq!(task.await.unwrap(), StatusCode::OK);
+    assert_eq!(task.await.unwrap(), StatusCode::BAD_GATEWAY);
     assert_eq!(held(&server.login, &mut grants).await, Some(("a1".into(), "r2".into())));
 }
 
@@ -427,7 +452,7 @@ async fn a_browsers_refresh_for_another_account_ends_the_session() {
     sign_in(&server.login, "a1", "rt-of-another");
     let (task, (_, answer)) = browser(&server, &mut grants, "rt-of-another").await;
     answer.send(tokens("other-a2", "other-r2")).unwrap();
-    task.await.unwrap();
+    assert_eq!(task.await.unwrap(), StatusCode::BAD_REQUEST);
     assert!(!server.login.has_session());
 }
 
@@ -498,4 +523,119 @@ async fn a_successor_issued_anew_replaces_the_one_the_service_dropped() {
     page_answer.send(tokens("a2-anew", "r2-anew")).unwrap();
     assert_eq!(page.await.unwrap(), StatusCode::OK);
     assert_eq!(held(&server.login, &mut grants).await, Some(("a2-anew".into(), "r2-anew".into())));
+}
+
+/// The same two successors while both are being checked: whichever check ends first, and whoever
+/// asked for it, the session goes on with the one issued later.
+#[tokio::test]
+async fn two_successors_of_one_step_keep_the_order_they_were_issued_in() {
+    let sound = || (200, json!({ "username": "ann", "user_id": 7, "role": "admin" }));
+    for browser_is_later in [true, false] {
+        for later_ends_first in [true, false] {
+            for later_is_checked in [true, false] {
+                let said = format!("browser later: {browser_is_later}, later ends first: {later_ends_first}, later checked: {later_is_checked}");
+                let (server, mut grants, _dir) = web(&format!("issued-{browser_is_later}-{later_ends_first}-{later_is_checked}")).await;
+                sign_in(&server.login, "a1", "r1");
+                let (page, (_, page_answer)) = browser(&server, &mut grants, "r1").await;
+                let (app, (_, app_answer)) = start(&server.login, &mut grants).await;
+                let (earlier, later) = if browser_is_later { (app_answer, page_answer) } else { (page_answer, app_answer) };
+                earlier.send(tokens("held-first", "r2-first")).unwrap();
+                let (_, earlier_check) = grants.recv().await.unwrap();
+                later.send(tokens("held-later", "r2-later")).unwrap();
+                let (_, later_check) = grants.recv().await.unwrap();
+                let later_said = if later_is_checked { sound() } else { (503, json!({})) };
+                // Each check is settled, and its refresh answered, before the other one is.
+                let (mut page, mut app) = (Some(page), Some(app));
+                let mut page_status = None;
+                let mut checks = vec![(false, earlier_check, sound()), (true, later_check, later_said)];
+                if later_ends_first {
+                    checks.reverse();
+                }
+                for (is_later, check, verdict) in checks {
+                    check.send(verdict).unwrap();
+                    if is_later == browser_is_later {
+                        page_status = Some(page.take().unwrap().await.unwrap());
+                    } else {
+                        app.take().unwrap().await.unwrap();
+                    }
+                }
+                let access = if later_is_checked { "held-later" } else { "held-first" };
+                assert_eq!(held(&server.login, &mut grants).await, Some((access.into(), "r2-later".into())), "{said}");
+                // The browser is not told an unchecked set, nor an offer the session knows to be
+                // replaced. It knows that once the later one's check has ended.
+                let told = if browser_is_later { later_is_checked } else { !later_ends_first };
+                assert_eq!(page_status, Some(if told { StatusCode::OK } else { StatusCode::BAD_GATEWAY }), "{said}");
+            }
+        }
+    }
+}
+
+/// The browser is told by its own answer's check, also when the app-server renewed the session
+/// while the browser's refresh was on its way.
+#[tokio::test]
+async fn a_session_renewed_meanwhile_does_not_vouch_for_the_browsers_answer() {
+    for (n, route) in ROUTES.into_iter().enumerate() {
+        for (access, refresh, status) in [("unasked-a2", "r2", StatusCode::BAD_GATEWAY), ("other-a2", "other-r2", StatusCode::BAD_REQUEST)] {
+            let (server, mut grants, _dir) = web(&format!("vouch-{n}-{access}")).await;
+            sign_in(&server.login, "a1", "r1");
+            let (page, (_, page_answer)) = browser_at(&server, &mut grants, route, "r1").await;
+            let (app, (_, app_answer)) = start(&server.login, &mut grants).await;
+            app_answer.send(tokens("a2", "r2")).unwrap();
+            app.await.unwrap();
+            page_answer.send(tokens(access, refresh)).unwrap();
+            assert_eq!(page.await.unwrap(), status, "{route:?} {access}");
+            assert_eq!(held(&server.login, &mut grants).await, Some(("a2".into(), "r2".into())), "{route:?} {access}");
+        }
+    }
+}
+
+/// A browser's refusal ends the session only for the token the session would present next, of the
+/// same sign-in.
+#[tokio::test]
+async fn a_browsers_refusal_of_the_token_still_held_ends_the_session_on_every_route() {
+    for (n, route) in ROUTES.into_iter().enumerate() {
+        let (server, mut grants, _dir) = web(&format!("refused-{n}")).await;
+        sign_in(&server.login, "a1", "r1");
+        let (page, (_, answer)) = browser_at(&server, &mut grants, route, "r1").await;
+        answer.send(refused()).unwrap();
+        assert_eq!(page.await.unwrap(), StatusCode::BAD_REQUEST, "{route:?}");
+        assert!(!server.login.has_session(), "{route:?}");
+
+        sign_in(&server.login, "a1", "r1");
+        let (page, (_, answer)) = browser_at(&server, &mut grants, route, "r1").await;
+        sign_in(&server.login, "a1", "r1");
+        answer.send(refused()).unwrap();
+        assert_eq!(page.await.unwrap(), StatusCode::BAD_REQUEST, "{route:?}");
+        assert!(server.login.has_session(), "{route:?}: a newer sign-in ended");
+
+        let (page, (_, answer)) = browser_at(&server, &mut grants, route, "r1").await;
+        let (app, (_, app_answer)) = start(&server.login, &mut grants).await;
+        app_answer.send(tokens("a2", "r2")).unwrap();
+        app.await.unwrap();
+        answer.send(refused()).unwrap();
+        assert_eq!(page.await.unwrap(), StatusCode::BAD_REQUEST, "{route:?}");
+        assert_eq!(held(&server.login, &mut grants).await, Some(("a2".into(), "r2".into())), "{route:?}: the spent token ended the session");
+    }
+}
+
+/// A failure that says nothing about the token reaches the browser and ends nothing.
+#[tokio::test]
+async fn a_browsers_temporary_failure_ends_nothing_on_any_route() {
+    for (n, route) in ROUTES.into_iter().enumerate() {
+        let (server, mut grants, _dir) = web(&format!("failed-{n}")).await;
+        sign_in(&server.login, "a1", "r1");
+        for failure in [Some((503, json!({}))), Some((429, json!({ "error": "slow_down" }))), Some((400, json!("a proxy's own page"))), None] {
+            let said = format!("{route:?} {failure:?}");
+            let (page, (body, answer)) = browser_at(&server, &mut grants, route, "r1").await;
+            assert!(body.contains("refresh_token=r1"), "{said}: {body}");
+            let status = failure.as_ref().map_or(502, |(status, _)| *status);
+            match failure {
+                Some(failure) => answer.send(failure).unwrap(),
+                None => drop(answer), // the connection breaks off
+            }
+            assert_eq!(page.await.unwrap().as_u16(), status, "{said}");
+            assert!(server.login.has_session(), "{said}");
+        }
+        assert_eq!(held(&server.login, &mut grants).await, Some(("a1".into(), "r1".into())), "{route:?}");
+    }
 }

@@ -100,13 +100,16 @@ pub struct LiveBridgeBinding {
 struct Refresh {
     token: String,
     step: u64,
+    /// When the accounts service's answer brought it, as a count of the answers this server got.
+    /// Two different successors of one step are more than 30 seconds apart at the service.
+    issued: u64,
 }
 
 impl Refresh {
-    /// Whether this one was issued after `other`. At the same step a different token is the newer
-    /// one: the accounts service replaces an offer nobody redeemed (`refresh_rotation.py`).
+    /// Whether this one was issued after `other`. At the same step the later answer has the newer
+    /// token: the accounts service replaces an offer nobody redeemed (`refresh_rotation.py`).
     fn follows(&self, other: &Refresh) -> bool {
-        self.step > other.step || (self.step == other.step && self.token != other.token)
+        self.step > other.step || (self.step == other.step && self.token != other.token && self.issued > other.issued)
     }
 }
 
@@ -125,6 +128,9 @@ struct Handoff {
     /// The refresh token the browser holds: the last one it gave or was answered with. The
     /// app-server's own refreshes rotate past it.
     browser: Refresh,
+    /// The service took the browser's token, and its answer was withheld from the browser. The
+    /// browser still holds that spent token: its next refresh goes out with the session's.
+    owed: bool,
     identity: Identity,
 }
 
@@ -132,6 +138,11 @@ impl Handoff {
     /// The refresh token to present next.
     fn next(&self) -> &Refresh {
         self.pending.as_ref().unwrap_or(&self.refresh)
+    }
+
+    /// Whether the service has replaced the offer `successor` with a later one the session holds.
+    fn replaced(&self, successor: &Refresh) -> bool {
+        [Some(&self.refresh), self.pending.as_ref()].into_iter().flatten().any(|held| held.step == successor.step && held.follows(successor))
     }
 }
 
@@ -141,6 +152,13 @@ impl Handoff {
 pub struct Renewal {
     started: Handoff,
     presented: Refresh,
+}
+
+impl Renewal {
+    /// The refresh token to send to the accounts service.
+    pub fn token(&self) -> &str {
+        &self.presented.token
+    }
 }
 
 /// What became of a refresh.
@@ -160,6 +178,8 @@ pub struct Login {
     addr: String,
     handoff: Mutex<Option<Handoff>>,
     generations: AtomicU64,
+    /// Counts the answers that brought a token set (`Refresh::issued`).
+    issues: AtomicU64,
     verified: Mutex<HashMap<String, (Instant, Identity)>>,
     upstreams: Mutex<HashMap<u64, UnboundedSender<UpstreamMessage>>>,
     /// Ids of the `account/login/start` requests sent, whose answers the page never sees.
@@ -242,7 +262,7 @@ async fn exchange(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]
 
 impl Login {
     pub fn new(addr: &str) -> Login {
-        Login { addr: addr.to_string(), handoff: Mutex::new(None), generations: AtomicU64::new(0), verified: Mutex::new(HashMap::new()), upstreams: Mutex::new(HashMap::new()), sent: Mutex::new(Default::default()) }
+        Login { addr: addr.to_string(), handoff: Mutex::new(None), generations: AtomicU64::new(0), issues: AtomicU64::new(0), verified: Mutex::new(HashMap::new()), upstreams: Mutex::new(HashMap::new()), sent: Mutex::new(Default::default()) }
     }
 
     /// The service's answer to a grant at `/oauth/token`, passed on unchanged.
@@ -366,9 +386,9 @@ impl Login {
     /// Returns how many connections were told.
     pub fn set_session(&self, access_token: &str, refresh_token: &str, identity: Identity) -> usize {
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
-        let refresh = Refresh { token: refresh_token.to_string(), step: 0 };
+        let refresh = Refresh { token: refresh_token.to_string(), step: 0, issued: 0 };
         *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, identity: identity.clone() });
+            Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, owed: false, identity: identity.clone() });
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
             if tx.send(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
@@ -379,29 +399,61 @@ impl Login {
     }
 
     /// To be called before a browser's refresh goes out with `presented`: Some when that is the token
-    /// the session's browser holds. A browser's refresh always goes to the accounts service with the
-    /// token the browser presented, never the session's newer one, so the service's reuse rule holds
-    /// for it: a spent token is good for 30 seconds only.
+    /// the session's browser holds, and then `Renewal::token` is what to send. That is the token the
+    /// browser presented, never the session's newer one, so the service's reuse rule holds for it: a
+    /// spent token is good for 30 seconds only. The one exception is a browser whose last answer was
+    /// withheld here (`Handoff::owed`): it could not learn the successor, so the session's token goes
+    /// out for it until one answer reaches it.
     pub fn browser_presents(&self, presented: &str) -> Option<Renewal> {
         let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let held = held.as_ref().filter(|held| held.browser.token == presented)?;
-        Some(Renewal { started: held.clone(), presented: held.browser.clone() })
+        let sent = if held.owed { held.next() } else { &held.browser };
+        Some(Renewal { started: held.clone(), presented: sent.clone() })
     }
 
-    /// Takes the token set a browser's refresh was answered with into the session that refresh
-    /// started from, checked like the app-server's own. It runs to its end also when the browser
-    /// hangs up: the token it presented is spent.
-    pub async fn browser_answered(self: &Arc<Self>, renewal: Option<Renewal>, answer: &Value) {
-        let text = |name: &str| answer.get(name).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string);
-        let (Some(renewal), Some(access), Some(refresh)) = (renewal, text("access_token"), text("refresh_token")) else { return };
-        if let Some(held) = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
-            && held.generation == renewal.started.generation
-            && held.browser.token == renewal.presented.token
-        {
-            held.browser = Refresh { token: refresh.clone(), step: renewal.presented.step + 1 };
+    /// Takes the service's answer to a browser's refresh into the session that refresh started from,
+    /// like the app-server's own, and returns what the browser is told. A refusal or a failure is
+    /// passed on as it came. A token set is passed on only when this answer's own check named the
+    /// session's account; otherwise the browser gets an error without any token, and an unchecked
+    /// successor stays in the session. It runs to its end also when the browser hangs up: the token
+    /// it presented is spent. A refresh the session does not track (None) is passed on unchanged.
+    pub async fn browser_answered(self: &Arc<Self>, renewal: Option<Renewal>, status: u16, answer: Value) -> (u16, Value) {
+        let Some(renewal) = renewal else { return (status, answer) };
+        if !(200..300).contains(&status) {
+            self.not_renewed(&renewal, refuses(status, &answer));
+            return (status, answer);
         }
+        let withheld = || (502, unavailable("The new token could not be checked: try again."));
+        let text = |name: &str| answer.get(name).and_then(Value::as_str).filter(|t| !t.is_empty());
+        let Some(access) = text("access_token").map(str::to_string) else { return withheld() };
+        let successor = self.successor(&renewal, text("refresh_token"));
         let login = self.clone();
-        let _ = tokio::spawn(async move { login.adopt(&renewal, &access, &refresh).await }).await;
+        match tokio::spawn(async move { login.adopt_browsers(&renewal, &access, successor).await }).await {
+            Ok(Some(true)) => (status, answer),
+            Ok(Some(false)) => (400, json!({ "error": "invalid_grant", "error_description": "The session ended: sign in again." })),
+            Ok(None) | Err(_) => withheld(),
+        }
+    }
+
+    /// `adopt` for a browser's refresh, which also moves the browser's token when the browser is told
+    /// the new set. Whether the set is the session's account's; None when that is not known, or when
+    /// the service has replaced this offer meanwhile and using it would end the session.
+    async fn adopt_browsers(&self, renewal: &Renewal, access: &str, successor: Refresh) -> Option<bool> {
+        let account = self.verify(access).await.map(|identity| identity.user_id);
+        let ours = account.as_ref().map(|account| *account == renewal.started.identity.user_id);
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        settle(&mut slot, renewal, access, successor.clone(), account);
+        let now = slot.as_mut().filter(|now| now.generation == renewal.started.generation);
+        let ours = ours.filter(|ours| !ours || !now.as_ref().is_some_and(|now| now.replaced(&successor)));
+        if let Some(now) = now {
+            if ours == Some(true) && successor.follows(&now.browser) {
+                now.browser = successor;
+                now.owed = false;
+            } else if ours.is_none() && now.browser.token == renewal.started.browser.token {
+                now.owed = true;
+            }
+        }
+        ours
     }
 
     /// Forgets the session at logout.
@@ -443,8 +495,8 @@ impl Login {
         let (renewed, unchanged) = match self.token(&fields).await {
             Ok((200, set)) => match set.get("access_token").and_then(Value::as_str) {
                 Some(access) => {
-                    let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&renewal.presented.token);
-                    (self.adopt(&renewal, access, refresh).await, "The new token could not be checked: try again.".to_string())
+                    let successor = self.successor(&renewal, set.get("refresh_token").and_then(Value::as_str));
+                    (self.adopt(&renewal, access, successor).await, "The new token could not be checked: try again.".to_string())
                 }
                 None => (self.not_renewed(&renewal, false), "The authentication server sent no token.".to_string()),
             },
@@ -466,42 +518,22 @@ impl Login {
         }
     }
 
+    /// The refresh token an answer brought, to be called when the answer arrives: the order of these
+    /// calls is the order in which the service issued them. Without a new one the presented one stays.
+    fn successor(&self, renewal: &Renewal, refresh: Option<&str>) -> Refresh {
+        Refresh {
+            token: refresh.unwrap_or(&renewal.presented.token).to_string(),
+            step: renewal.presented.step + 1,
+            issued: self.issues.fetch_add(1, Ordering::Relaxed) + 1,
+        }
+    }
+
     /// Takes a new token set into the session its refresh started from. The refresh token came from
     /// the page and was never checked (checking it spends it), so the account the new set answers
     /// for is checked here, and no token of an unchecked set is handed out.
-    async fn adopt(&self, renewal: &Renewal, access: &str, refresh: &str) -> Renewed {
+    async fn adopt(&self, renewal: &Renewal, access: &str, successor: Refresh) -> Renewed {
         let account = self.verify(access).await.map(|identity| identity.user_id);
-        let successor = Refresh { token: refresh.to_string(), step: renewal.presented.step + 1 };
-        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(now) = slot.as_mut().filter(|now| now.generation == renewal.started.generation) else {
-            return Renewed::Gone;
-        };
-        let renewed = now.access_token != renewal.started.access_token;
-        match account {
-            Some(account) if account != now.identity.user_id => {
-                if !renewed {
-                    *slot = None;
-                    return Renewed::Ended;
-                }
-            }
-            Some(_) => {
-                if successor.follows(&now.refresh) {
-                    // A pending token further on than this one stays the next to present.
-                    now.pending = now.pending.take().filter(|pending| pending.step > successor.step);
-                    now.access_token = access.to_string();
-                    now.refresh = successor;
-                }
-            }
-            None => {
-                if successor.follows(now.next()) {
-                    now.pending = Some(successor);
-                }
-                if !renewed {
-                    return Renewed::Unchecked;
-                }
-            }
-        }
-        Renewed::Token(now.access_token.clone())
+        settle(&mut self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner), renewal, access, successor, account)
     }
 
     /// A refresh that brought no token set. A refusal ends the session when the refused token is
@@ -520,6 +552,44 @@ impl Login {
         }
         Renewed::Unchecked
     }
+}
+
+/// Takes a token set whose account was asked (None: it could not be) into the session in `slot`.
+fn settle(slot: &mut Option<Handoff>, renewal: &Renewal, access: &str, successor: Refresh, account: Option<String>) -> Renewed {
+    let Some(now) = slot.as_mut().filter(|now| now.generation == renewal.started.generation) else {
+        return Renewed::Gone;
+    };
+    let renewed = now.access_token != renewal.started.access_token;
+    match account {
+        Some(account) if account != now.identity.user_id => {
+            if !renewed {
+                *slot = None;
+                return Renewed::Ended;
+            }
+        }
+        Some(_) => {
+            if successor.follows(&now.refresh) {
+                // A pending token issued after this one stays the next to present.
+                now.pending = now.pending.take().filter(|pending| pending.follows(&successor));
+                now.access_token = access.to_string();
+                now.refresh = successor;
+            }
+        }
+        None => {
+            if successor.follows(now.next()) {
+                now.pending = Some(successor);
+            }
+            if !renewed {
+                return Renewed::Unchecked;
+            }
+        }
+    }
+    Renewed::Token(now.access_token.clone())
+}
+
+/// The relay's refusal shape (account.rs), so the page says it in the reader's language.
+pub fn unavailable(reason: &str) -> Value {
+    json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } })
 }
 
 /// Whether the accounts service refused the refresh token itself (`invalid_request`: there was none

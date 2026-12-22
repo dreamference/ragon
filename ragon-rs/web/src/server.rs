@@ -1951,23 +1951,19 @@ async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes)
     let Some(refresh) = field(&body, "refresh_token") else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "refresh_token is required." }));
     };
-    let fields = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", crate::web_login::CLIENT_ID)];
     let renewal = server.login.browser_presents(refresh);
-    let answer = server.login.token(&fields).await;
-    if let Ok((200, body)) = &answer {
-        server.login.browser_answered(renewal, body).await;
+    let sent = renewal.as_ref().map_or(refresh, crate::web_login::Renewal::token);
+    let fields = [("grant_type", "refresh_token"), ("refresh_token", sent), ("client_id", crate::web_login::CLIENT_ID)];
+    match server.login.token(&fields).await {
+        Ok((status, body)) => forwarded(Ok(server.login.browser_answered(renewal, status, body).await)),
+        Err(reason) => forwarded(Err(reason)),
     }
-    forwarded(answer)
 }
 
 fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
     match answer {
         Ok((status, body)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
-        // The relay's refusal shape (account.rs), so the page says it in the reader's language.
-        Err(reason) => json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } }),
-        ),
+        Err(reason) => json_response(StatusCode::BAD_GATEWAY, crate::web_login::unavailable(&reason)),
     }
 }
 
