@@ -64,6 +64,17 @@ test("a project's page in Ask: instructions, knowledge made searchable, its ques
     // The question is listed on the project's page.
     await page.locator(".server-project h2", { hasText: "Adapters" }).click();
     await expect(page.locator(".project-page .project-questions")).toContainText("What must happen before publishing?");
+
+    // A file removed in Edit project, opened from the page: once the dialog closes, the page lists what is left and says nothing of a search over nothing.
+    await project.getByRole("button", { name: "Edit project…" }).click();
+    const edit = page.getByRole("dialog", { name: "Edit project" });
+    await edit.getByRole("button", { name: "Remove checklist.md" }).click();
+    await expect(edit.getByRole("group", { name: "Knowledge files" })).toHaveCount(0);
+    await edit.getByRole("button", { name: "Cancel" }).click();
+    await expect(edit).toHaveCount(0);
+    await expect(project).toContainText("No files yet.");
+    await expect(project.locator(".project-files, .knowledge-reach")).toHaveCount(0);
+    await expect.poll(() => runs(home).filter((args) => args[0] === "docs").map((args) => args.slice(1).join(" "))).toContain("remove project-proj-1");
   } finally {
     await closeApp(app);
     fs.rmSync(home, { recursive: true, force: true });

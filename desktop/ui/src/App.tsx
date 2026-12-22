@@ -383,6 +383,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // or question starts in, and the open project menu.
   const [serverProjects, setServerProjects] = useState<Project[]>([]);
   const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
+  /** Knowledge files removed in the project dialog, counted: the project's page reads its files again. */
+  const [knowledgeChanges, setKnowledgeChanges] = useState(0);
   const [newProject, setNewProject] = useState<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   /** The thread being exported (exportthread.ts) and the home folder its paths are redacted against. */
@@ -3691,7 +3693,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               versions={versionsAt(prefs.messageVersions, selected.thread.id, index)} onVersion={(threadId) => void openThread(threadId)} />
           )) : view === "ask" ? (
             startingProject ? (
-              <ProjectPage key={startingProject.id} project={startingProject} title={askTitle} notice={notice}
+              <ProjectPage key={startingProject.id} project={startingProject} title={askTitle} notice={notice} knowledgeChanges={knowledgeChanges}
                 questions={askThreads(Object.values(state.threads).map((entry) => entry.thread), askRoot).filter((thread) => thread.projectId === startingProject.id)}
                 onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => setNewProject(null)} />
             ) : <div className="empty ask-empty">
@@ -4004,6 +4006,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
       {projectDialog ? (
         <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
+          onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
           onSaved={(saved) => {
             setProjectDialog(null);
             void loadProjects();

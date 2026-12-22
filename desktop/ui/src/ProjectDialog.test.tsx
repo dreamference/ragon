@@ -201,14 +201,29 @@ describe("ProjectDialog", () => {
     const file = (name: string) => ({ name, path: `/data/${name}`, size: 12 });
     knowledge.list.mockResolvedValueOnce([file("style.md"), file("terms.md")]);
     knowledge.remove.mockResolvedValueOnce([file("terms.md")]);
-    renderDialog({ project: SAMPLE });
+    const onKnowledgeChange = vi.fn();
+    renderDialog({ project: SAMPLE, onKnowledgeChange });
     await act(async () => undefined);
+    expect(onKnowledgeChange).not.toHaveBeenCalled();
     const names = () => Array.from(host.querySelectorAll('[aria-label="Knowledge files"] li'), (each) => each.textContent);
     expect(knowledge.list).toHaveBeenCalledWith("p1");
     expect(names()).toEqual(["style.md", "terms.md"]);
     await act(async () => button("Remove style.md").click());
     expect(knowledge.remove).toHaveBeenCalledWith("p1", "style.md");
     expect(names()).toEqual(["terms.md"]);
+    expect(onKnowledgeChange).toHaveBeenCalledOnce();
+  });
+
+  it("says a failed removal and reports no change", async () => {
+    const failure = new Error("denied");
+    knowledge.list.mockResolvedValueOnce([{ name: "style.md", path: "/data/style.md", size: 12 }]);
+    knowledge.remove.mockRejectedValueOnce(failure);
+    const onKnowledgeChange = vi.fn();
+    const props = renderDialog({ project: SAMPLE, onKnowledgeChange });
+    await act(async () => undefined);
+    await act(async () => button("Remove style.md").click());
+    expect(props.notice).toHaveBeenCalledWith(failure);
+    expect(onKnowledgeChange).not.toHaveBeenCalled();
   });
 
   it("asks for no knowledge files where the page has none to offer", async () => {

@@ -48,9 +48,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function render(p: Project = project(), questions: Thread[] = []): Promise<void> {
+async function render(p: Project = project(), questions: Thread[] = [], knowledgeChanges = 0): Promise<void> {
   await act(async () => {
-    root.render(<ProjectPage project={p} questions={questions} title={(t) => `Question ${t.id}`} {...callbacks} />);
+    root.render(<ProjectPage project={p} questions={questions} title={(t) => `Question ${t.id}`} knowledgeChanges={knowledgeChanges} {...callbacks} />);
   });
 }
 const button = (label: string): HTMLButtonElement => {
@@ -114,6 +114,22 @@ describe("ProjectPage", () => {
     const before = vi.mocked(bridge.docs.status).mock.calls.length;
     await act(async () => { vi.advanceTimersByTime(1500); });
     expect(vi.mocked(bridge.docs.status).mock.calls.length).toBe(before + 1);
+  });
+
+  it("reads its files and the index status again after a change made in the dialog", async () => {
+    const collection = (indexed: number, pending: number) =>
+      ({ collections: [{ name: "project-p1", ...counts(indexed, pending) }], runtime_missing: null }) as unknown as Awaited<ReturnType<typeof bridge.docs.status>>;
+    vi.mocked(bridge.knowledge.list).mockResolvedValue([file("a.txt", 5), file("b.txt", 5)]);
+    vi.mocked(bridge.docs.status).mockResolvedValue(collection(2, 0));
+    await render();
+    vi.mocked(bridge.knowledge.list).mockResolvedValue([file("b.txt", 5)]);
+    vi.mocked(bridge.docs.status).mockResolvedValue(collection(1, 1));
+    await render(project(), [], 1);
+    expect(Array.from(host.querySelectorAll(".project-files li"), (li) => li.textContent)).toEqual(["b.txt5 B"]);
+    expect(host.querySelector(".knowledge-reach")?.textContent).toContain("Being indexed");
+    vi.mocked(bridge.docs.status).mockResolvedValue(collection(1, 0));
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    expect(host.querySelector(".knowledge-reach")?.textContent).toContain("searches these files");
   });
 
   it("reports a failed add through notice", async () => {
