@@ -108,6 +108,7 @@ def test_native_session_reads_claude_files_at_the_configured_scope(
     )
 
     args = ["--compat", "off"] if mode == "explicit-off" else []
+    address, port = server.server_address
     result = subprocess.run(
         [str(binary), *args, "exec", "--sandbox", "read-only", "Reply pong."],
         cwd=project,
@@ -115,7 +116,7 @@ def test_native_session_reads_claude_files_at_the_configured_scope(
             "PATH": os.defpath,
             "HOME": str(home),
             "CODEX_HOME": str(codex_home),
-            "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{server.server_address[1]}",
+            "DREAMFERENCE_VLLM_HOST": f"http://{address}:{port}",
             "DREAMFERENCE_RAGON_AIRGAPPED": "off",
             "DREAMFERENCE_RAGON_CODE_TOOLS": "false",
             "DREAMFERENCE_RAGON_DOCS": "false",
