@@ -860,6 +860,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           RAGON_TEST_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')" \
+          RAGON_ADMIN_PYTHON="$(command -v python)" RAGON_ADMIN_REPO="$GITHUB_WORKSPACE" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
