@@ -13,7 +13,9 @@ from dreamference.accounts.accounts_enterprise_http import EnterpriseHttp
 
 
 def answer(*addresses):
-    return lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (x, 443)) for x in addresses]
+    return lambda *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (x, 443)) for x in addresses
+    ]
 
 
 def call(url="https://idp.test/", http=None):
@@ -122,7 +124,12 @@ def test_the_connection_gets_the_default_port_and_a_timeout_capped_at_five_secon
     with pytest.raises(EnterpriseError):
         http_("GET", "https://idp.test/x", {}, None, "", time.monotonic() + 600)
     host, port, addresses, _context, timeout = boom.args
-    assert (host, port, addresses, timeout) == ("idp.test", 443, ["10.0.0.5"], module.CALL_TIMEOUT_S)
+    assert (host, port, addresses, timeout) == (
+        "idp.test",
+        443,
+        ["10.0.0.5"],
+        module.CALL_TIMEOUT_S,
+    )
 
 
 def test_tls_context_verifies_and_rejects_a_garbage_ca():
