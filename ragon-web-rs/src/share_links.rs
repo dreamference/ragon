@@ -240,7 +240,17 @@ pub fn walk(
     start: &str,
     classify: impl Fn(&str) -> Option<Target>,
 ) -> Result<Walked, String> {
-    walk_with(agent, start, &[("Accept-Language", "en")], classify)
+    walk_allowed(agent, start, |_| Ok(()), classify)
+}
+
+/// [`walk`], each address put to `allow` before it is requested.
+pub fn walk_allowed(
+    agent: &ureq::Agent,
+    start: &str,
+    allow: impl Fn(&str) -> Result<(), String>,
+    classify: impl Fn(&str) -> Option<Target>,
+) -> Result<Walked, String> {
+    walk_with(agent, start, &[("Accept-Language", "en")], allow, classify)
 }
 
 /// [`walk`], sending `headers` with every request. A `Location` that is not an http or https URL
@@ -249,10 +259,12 @@ pub fn walk_with(
     agent: &ureq::Agent,
     start: &str,
     headers: &[(&str, &str)],
+    allow: impl Fn(&str) -> Result<(), String>,
     classify: impl Fn(&str) -> Option<Target>,
 ) -> Result<Walked, String> {
     let mut current = start.to_string();
     for _ in 0..=MAX_HOPS {
+        allow(&current)?;
         let request = headers
             .iter()
             .fold(agent.get(&current), |request, (name, value)| {

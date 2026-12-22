@@ -21,6 +21,7 @@ pub mod cache;
 pub mod fetch;
 pub mod html_text;
 pub mod node_locator;
+pub mod public_only;
 pub mod rank;
 pub mod read;
 pub mod search;
@@ -95,11 +96,30 @@ pub fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
 /// [`agent`], following at most `redirects` redirects; with 0 a redirect is returned as the
 /// response it is, which is how `share_links` reads each `Location` before requesting it.
 pub fn agent_with_redirects(proxy: Option<ureq::Proxy>, redirects: u32) -> ureq::Agent {
-    agent_within(proxy, redirects, REQUEST_DEADLINE)
+    agent_within(proxy, redirects, REQUEST_DEADLINE).build()
 }
 
-/// [`agent_with_redirects`] with each request ended after `deadline`.
-fn agent_within(proxy: Option<ureq::Proxy>, redirects: u32, deadline: Duration) -> ureq::Agent {
+/// An agent that follows no redirect itself and connects to public addresses only.
+///
+/// Through a proxy the caller checks each address (`PublicOnly::check_proxied`): the only one this
+/// machine then connects to is the proxy's, which may well be on the local network.
+pub fn public_agent(proxy: Option<ureq::Proxy>, guard: &public_only::PublicOnly) -> ureq::Agent {
+    let direct = proxy.is_none();
+    let builder = agent_within(proxy, 0, REQUEST_DEADLINE);
+    if direct {
+        builder.resolver(guard.clone())
+    } else {
+        builder
+    }
+    .build()
+}
+
+/// The builder of [`agent_with_redirects`], each request ended after `deadline`.
+fn agent_within(
+    proxy: Option<ureq::Proxy>,
+    redirects: u32,
+    deadline: Duration,
+) -> ureq::AgentBuilder {
     let builder = ureq::AgentBuilder::new()
         .user_agent(USER_AGENT)
         .timeout_connect(REQUEST_TIMEOUT)
@@ -110,7 +130,6 @@ fn agent_within(proxy: Option<ureq::Proxy>, redirects: u32, deadline: Duration) 
         Some(proxy) => builder.proxy(proxy),
         None => builder,
     }
-    .build()
 }
 
 /// The proxy for `url` from the environment, as `requests` chooses it: `<scheme>_proxy`, then
@@ -335,7 +354,11 @@ mod tests {
         use std::io::Read;
         let url = dripping_server(b"HTTP/1.1 200 OK\r\nContent-Length: 5000000\r\n\r\n", b'a');
         let started = std::time::Instant::now();
-        let response = agent_within(None, 10, SHORT).get(&url).call().unwrap();
+        let response = agent_within(None, 10, SHORT)
+            .build()
+            .get(&url)
+            .call()
+            .unwrap();
         let mut body = Vec::new();
         let read = response
             .into_reader()
@@ -357,7 +380,13 @@ mod tests {
     fn headers_sent_a_byte_at_a_time_end_at_the_deadline() {
         let url = dripping_server(b"HTTP/1.1 200 OK\r\nX-Slow: ", b'a');
         let started = std::time::Instant::now();
-        assert!(agent_within(None, 10, SHORT).get(&url).call().is_err());
+        assert!(
+            agent_within(None, 10, SHORT)
+                .build()
+                .get(&url)
+                .call()
+                .is_err()
+        );
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "{:?}",
