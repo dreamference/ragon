@@ -647,7 +647,7 @@
 /ragon-rs/log/tests/telemetry_vectors.rs          @dreamference/agent
 /tests/test_telemetry_vectors.py                @dreamference/quality
 /ragon-rs/vectors/logging/                      @dreamference/security @dreamference/agent
-/ragon-rs/vectors/logging/telemetry-v1.json       @dreamference/docs @dreamference/agent
+/ragon-rs/vectors/logging/telemetry-v1.json       @dreamference/docs @dreamference/security @dreamference/agent
 /ragon-rs/airgapped/                             @dreamference/security
 /ragon-web-rs/src/airgapped.rs                   @dreamference/security
 /ragon-rs/src/remote_node_peer.rs                @dreamference/nodes @dreamference/security
