@@ -687,24 +687,20 @@ test("item 14: an MCP server's question shows in its thread, a form answered and
   }
 });
 
+// A project with two folders is one made before Ragon gave each project a folder of its own (owner ruling
+// 2026-12-20: "a project only ever gets its OWN folder"); it keeps its folders, and no dialog changes them.
 test("item 13: a project with two folders, instructions and a knowledge file; a thread in it, a thread moved in, its chats archived and back, removed and restored", async () => {
-  const { page, home, close } = await open();
+  const { page, home, close } = await open((at) => {
+    const { fetcher, website } = projectFolders(at);
+    fs.writeFileSync(path.join(at, "projects.json"), JSON.stringify([{
+      id: "proj-1", name: "Launch", roots: [{ path: fetcher }, { path: website }], metadata: { "ragon.instructions": "Write for nurses, not doctors." },
+      position: 0, createdAt: 0, updatedAt: 0, recencyAt: null,
+    }]));
+  });
   const { fetcher, website } = projectFolders(home);
   try {
     await mode(page, "Work");
-    await page.getByRole("button", { name: "New project" }).click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await dialog.getByRole("textbox", { name: "Project name" }).fill("Launch");
-    for (const folder of [fetcher, website]) {
-      await dialog.getByRole("textbox", { name: "Folder to add" }).fill(folder);
-      await dialog.getByRole("textbox", { name: "Folder to add" }).press("Enter");
-    }
-    await dialog.getByRole("textbox", { name: "Project instructions" }).fill("Write for nurses, not doctors.");
-    await dialog.getByRole("button", { name: "Create project" }).click();
-    await expect.poll(() => received(home).find((m) => m.method === "project/create")?.params).toMatchObject({
-      name: "Launch", roots: [{ path: fetcher }, { path: website }], metadata: { "ragon.instructions": "Write for nurses, not doctors." },
-    });
-    await expect(page.locator(".server-project h2", { hasText: "Launch" })).toBeVisible();
+    await page.locator(".server-project h2", { hasText: "Launch" }).click();
     await expect(page.locator(".work-empty", { hasText: "Launch" })).toBeVisible();
     // A knowledge file, as Add files… would have copied it.
     const knowledge = path.join(home, ".ragon", "projects", "proj-1", "knowledge");
@@ -727,16 +723,27 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
     await expect.poll(() => received(home).some((m) => m.method === "turn/start" && JSON.stringify(m.params?.input).includes("Shorter, please."))).toBe(true);
     expect(JSON.stringify(received(home).find((m) => m.method === "turn/start" && JSON.stringify(m.params?.input).includes("Shorter, please."))?.params?.input)).not.toContain("project_context");
 
-    // Edit project: the website folder made primary.
+    // Edit project: its knowledge file is listed; Save sends the name and instructions and leaves both folders as they were.
     const header = page.locator(".server-project h2", { hasText: "Launch" });
     await header.hover();
     await header.getByRole("button", { name: "Project Launch" }).click();
     await page.getByRole("menuitem", { name: "Edit project…" }).click();
     const edit = page.getByRole("dialog", { name: "Edit project" });
     await expect(edit).toContainText("style.md");
-    await edit.locator("li", { hasText: website }).getByRole("button", { name: "Make primary" }).click();
     await edit.getByRole("button", { name: "Save" }).click();
-    await expect.poll(() => received(home).filter((m) => m.method === "project/update").pop()?.params).toMatchObject({ projectId: "proj-1", roots: [{ path: website }, { path: fetcher }] });
+    await expect.poll(() => received(home).filter((m) => m.method === "project/update").pop()?.params).toEqual({
+      projectId: "proj-1", name: "Launch", metadata: { "ragon.instructions": "Write for nurses, not doctors." },
+    });
+    await expect(edit).toHaveCount(0);
+    expect(await header.getAttribute("title")).toBe(["Launch", fetcher, website].join("\n"));
+    // The knowledge file removed there is gone from the project's folder.
+    await header.hover();
+    await header.getByRole("button", { name: "Project Launch" }).click();
+    await page.getByRole("menuitem", { name: "Edit project…" }).click();
+    await edit.getByRole("button", { name: "Remove style.md" }).click();
+    await expect(edit).not.toContainText("style.md");
+    expect(fs.existsSync(path.join(knowledge, "style.md"))).toBe(false);
+    await edit.getByRole("button", { name: "Cancel" }).click();
 
     // An older thread moved in from its row's menu.
     const row = page.locator(".thread-row", { hasText: "flaky retry" }).first();
