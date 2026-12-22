@@ -144,7 +144,7 @@ HTTP_OK_FLOOR: Final[int] = 200
 HTTP_BAD_REQUEST: Final[int] = 400
 # The longest a node's or a client's cloud body may take to arrive.
 CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
-# The longest a refused node call is drained, so that the caller can still read its 401.
+# The longest a refused node call is drained, so that the caller can still read the refusal.
 NODE_DRAIN_S: Final[float] = 2.0
 REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
 REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
@@ -1092,12 +1092,16 @@ class ModelGateService:
         if not self.needs_https(path, headers):
             self.count_plain(peer_address)
             return False
-        self.log(f"refused plain {method} {path.split('?', 1)[0]} from {peer_address}")
-        await self.drain(
-            reader,
-            self.framing(headers),
-            EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower(),
-        )
+        route = path.split("?", 1)[0]
+        self.log(f"refused plain {method} {route} from {peer_address}")
+        # A cloud node call may announce 16 MB: it is answered first, and its body never waited for.
+        cloud_call = route in (gate_cloud.REPORT_PATH, gate_cloud.JOB_PATH)
+        if not cloud_call:
+            await self.drain(
+                reader,
+                self.framing(headers),
+                EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower(),
+            )
         await self.respond(
             writer,
             FORBIDDEN,
@@ -1112,6 +1116,8 @@ class ModelGateService:
             },
             head_only=method == METHOD_HEAD,
         )
+        if cloud_call:
+            await self.discard_refused_call(reader)
         return True
 
     def node_info(self) -> dict[str, Any]:
@@ -2523,6 +2529,14 @@ class ModelGateService:
         except (TimeoutError, ConnectionError):
             return
 
+    @classmethod
+    async def discard_refused_call(cls, reader: asyncio.StreamReader) -> None:
+        """After a cloud node call was refused: drops at most 512 KB of it, for at most 2 s."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(
+                cls.drain_refused_body(reader, gate_cloud.JOB_BODY_LIMIT), NODE_DRAIN_S
+            )
+
     async def read_capped_body(
         self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]], limit: int
     ) -> bytes | None:
@@ -2622,10 +2636,7 @@ class ModelGateService:
                 gate_auth.INVALID_BODY,
                 [("WWW-Authenticate", gate_auth.BEARER_REALM)],
             )
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    self.drain_refused_body(reader, gate_cloud.JOB_BODY_LIMIT), NODE_DRAIN_S
-                )
+            await self.discard_refused_call(reader)
             return True
         caller, body = call
         if reporting:

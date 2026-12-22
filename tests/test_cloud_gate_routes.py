@@ -730,6 +730,38 @@ def test_a_node_call_is_refused_before_its_body_is_read(tmp_path, monkeypatch, t
     assert reads == []
 
 
+@pytest.mark.parametrize("sent", [b"", b"x" * 200_000], ids=["head_only", "sends_some"])
+@pytest.mark.parametrize("path", [mgc.REPORT_PATH, mgc.JOB_PATH])
+@pytest.mark.parametrize("to", ["P", "S"])
+def test_plain_http_from_another_machine_is_refused_before_the_body(
+    tmp_path, monkeypatch, to, path, sent
+):
+    """The dispatcher's own HTTPS rule answers first there, and it must not wait for the body."""
+    drained = []
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            gate = c.nodes[to]["gate"]
+            monkeypatch.setattr(gate, "is_loopback", lambda peer: False)
+            real = gate.drain
+
+            def watched(*args):
+                drained.append(args)
+                return real(*args)
+
+            monkeypatch.setattr(gate, "drain", watched)
+            monkeypatch.setattr(gate, "read_capped_body", None)
+            caller = "S" if to == "P" else "P"
+            how = {"caller": caller, "now": time.time(), "plain": True, "sent": sent}
+            return await head_then_wait(c, to, path, how)
+
+    answer = run(go())  # `head_then_wait` gives the whole exchange 5 s; the old drain took 30 s
+    assert status(answer) == 403
+    assert json.loads(body(answer))["error"]["code"] == "https_required"
+    assert drained == []
+
+
 def test_a_signed_node_call_with_another_body_is_refused_and_a_replayed_head_is_not_read(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
