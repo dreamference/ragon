@@ -36,6 +36,15 @@ windows-sys = { version = "0.52", features = [
     "Win32_Networking_WinSock",
 ] }
 
+# Compile the Windows route reader against test doubles on non-Windows builders too.
+[target.'cfg(not(windows))'.dev-dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
 # The real-channel test (tests/tls.rs): a TLS server whose certificate a generated CA signed.
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }

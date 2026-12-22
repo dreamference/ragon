@@ -164,12 +164,14 @@ struct WindowsAdapter {
 fn windows_lan_kind(adapter: &WindowsAdapter) -> bool {
     const ETHERNET: u32 = 6;
     const WIFI: u32 = 71;
-    // Virtual machine switches, and Windows' own bridge and network team.
-    const SWITCHES: [&str; 4] = [
+    // The Multiplexor can forward through members we cannot classify here.
+    if adapter.description.starts_with("Microsoft Network Adapter Multiplexor Driver") {
+        return false;
+    }
+    const SWITCHES: [&str; 3] = [
         "Hyper-V Virtual Ethernet Adapter",
         "VMware Virtual Ethernet Adapter",
         "VirtualBox Host-Only Ethernet Adapter",
-        "Microsoft Network Adapter Multiplexor Driver",
     ];
     matches!(adapter.if_type, ETHERNET | WIFI)
         && adapter.tunnel_type == 0
@@ -266,17 +268,30 @@ mod system {
     }
 }
 
-#[cfg(windows)]
-mod system {
+// Keep the Windows ABI and decoding in the same path for production and offline tests.
+#[cfg(any(test, windows))]
+mod windows_route_reader {
     use super::*;
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterfaceEx, GetBestRoute2, GetIfEntry2, MIB_IF_ROW2, MIB_IPFORWARD_ROW2};
-    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_INET};
+    use windows_sys::Win32::NetworkManagement::{IpHelper::MIB_IPFORWARD_ROW2, Ndis::NET_LUID_LH};
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_INET};
 
-    pub(super) fn interfaces() -> Option<Vec<Interface>> {
-        if_addrs::get_if_addrs().ok()
-    }
+    type BestInterface = unsafe extern "system" fn(*const SOCKADDR, *mut u32) -> u32;
+    type BestRoute = unsafe extern "system" fn(
+        *const NET_LUID_LH,
+        u32,
+        *const SOCKADDR_INET,
+        *const SOCKADDR_INET,
+        u32,
+        *mut MIB_IPFORWARD_ROW2,
+        *mut SOCKADDR_INET,
+    ) -> u32;
 
-    pub(super) fn route(ip: IpAddr, interfaces: &[Interface]) -> Option<Route> {
+    pub(super) fn route(
+        ip: IpAddr,
+        interfaces: &[Interface],
+        best_interface: BestInterface,
+        best_route: BestRoute,
+    ) -> Option<Route> {
         // SAFETY: every field of these C structs is an integer, so all zero bytes are a valid value.
         let (mut to, mut row, mut source): (SOCKADDR_INET, MIB_IPFORWARD_ROW2, SOCKADDR_INET) = unsafe { std::mem::zeroed() };
         match ip {
@@ -291,13 +306,13 @@ mod system {
         }
         let mut selected = 0;
         // SAFETY: the address is a fully initialized sockaddr of its family; selected is writable.
-        if unsafe { GetBestInterfaceEx((&to as *const SOCKADDR_INET).cast(), &mut selected) } != 0 {
+        if unsafe { best_interface((&to as *const SOCKADDR_INET).cast(), &mut selected) } != 0 {
             return None;
         }
         windows_route(interfaces, selected, |index| {
             // SAFETY: index comes from IP Helper, the input sockaddr is initialized and both
             // outputs are writable for the duration of the call.
-            let status = unsafe { GetBestRoute2(std::ptr::null(), index, std::ptr::null(), &to, 0, &mut row, &mut source) };
+            let status = unsafe { best_route(std::ptr::null(), index, std::ptr::null(), &to, 0, &mut row, &mut source) };
             if status != 0 {
                 return None;
             }
@@ -344,6 +359,66 @@ mod system {
         assert_eq!(has_gateway(&hop), Some(true));
     }
 
+    #[cfg(test)]
+    #[test]
+    fn windows_passes_the_system_selected_index_to_get_best_route() {
+        unsafe extern "system" fn best_interface(destination: *const SOCKADDR, index: *mut u32) -> u32 {
+            // SAFETY: the reader passes a valid sockaddr and writable index.
+            let index_value = match unsafe { (*destination).sa_family } {
+                AF_INET => 12,
+                AF_INET6 => 23,
+                _ => return 87,
+            };
+            unsafe { *index = index_value };
+            0
+        }
+
+        unsafe extern "system" fn best_route(
+            luid: *const NET_LUID_LH,
+            index: u32,
+            _: *const SOCKADDR_INET,
+            destination: *const SOCKADDR_INET,
+            _: u32,
+            row: *mut MIB_IPFORWARD_ROW2,
+            _: *mut SOCKADDR_INET,
+        ) -> u32 {
+            // SAFETY: the reader passes a valid sockaddr and writable route row.
+            let expected = match unsafe { (*destination).si_family } {
+                AF_INET => 12,
+                AF_INET6 => 23,
+                _ => return 87,
+            };
+            if !luid.is_null() || index != expected {
+                return 87;
+            }
+            unsafe { (*row).InterfaceIndex = index };
+            0
+        }
+
+        for (index, address) in [(12, "192.168.1.3"), (23, "fd00:1::3")] {
+            let mut interface = super::tests::interface("lan", address, 24);
+            interface.index = Some(index);
+            let route = route(address.parse().unwrap(), &[interface], best_interface, best_route)
+                .unwrap_or_else(|| panic!("IP Helper rejected the lookup for {address}"));
+            assert_eq!(route.device, "lan");
+            assert!(!route.gateway);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use super::*;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterfaceEx, GetBestRoute2, GetIfEntry2, MIB_IF_ROW2};
+
+    pub(super) fn interfaces() -> Option<Vec<Interface>> {
+        if_addrs::get_if_addrs().ok()
+    }
+
+    pub(super) fn route(ip: IpAddr, interfaces: &[Interface]) -> Option<Route> {
+        windows_route_reader::route(ip, interfaces, GetBestInterfaceEx, GetBestRoute2)
+    }
+
     pub(super) fn is_lan_kind(interface: &Interface) -> bool {
         let Some(index) = interface.index else {
             return false;
@@ -387,7 +462,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn interface(name: &str, ip: &str, prefixlen: u8) -> Interface {
+    pub(super) fn interface(name: &str, ip: &str, prefixlen: u8) -> Interface {
         let addr = match ip.parse().unwrap() {
             IpAddr::V4(ip) => {
                 let netmask = u32::MAX.checked_shl(32 - u32::from(prefixlen)).unwrap_or(0);
@@ -643,8 +718,21 @@ mod tests {
 
         assert!(windows_lan_kind(&adapter(6, true, "Realtek PCIe 2.5GbE Family Controller")));
         assert!(windows_lan_kind(&adapter(71, true, "Intel(R) Wi-Fi 7 BE200 320MHz")));
-        for description in ["Hyper-V Virtual Ethernet Adapter #2", "VMware Virtual Ethernet Adapter for VMnet8", "Microsoft Network Adapter Multiplexor Driver"] {
+        for description in ["Hyper-V Virtual Ethernet Adapter #2", "VMware Virtual Ethernet Adapter for VMnet8", "VirtualBox Host-Only Ethernet Adapter"] {
             assert!(windows_lan_kind(&adapter(6, false, description)), "{description}");
+        }
+    }
+
+    #[test]
+    fn windows_refuses_a_multiplexor_without_known_members() {
+        for hardware in [false, true] {
+            let adapter = WindowsAdapter {
+                if_type: 6,
+                tunnel_type: 0,
+                hardware,
+                description: "Microsoft Network Adapter Multiplexor Driver #2".into(),
+            };
+            assert!(!windows_lan_kind(&adapter), "multiplexor hardware flag: {hardware}");
         }
     }
 
