@@ -932,6 +932,70 @@ fn fetch_uses_the_environment_proxy_except_for_no_proxy_hosts() {
     assert_eq!(proxy.requests().len(), 1);
 }
 
+#[test]
+fn a_public_only_fetch_never_reaches_this_machine() {
+    let server = Server::start(|_| response("200 OK", "text/plain", b"inside", ""));
+    let port = server.base.rsplit_once(':').unwrap().1;
+    let urls = [
+        server.base.clone(),
+        format!("http://localhost:{port}/"),
+        format!("http://2130706433:{port}/"),
+        format!("http://[::ffff:127.0.0.1]:{port}/"),
+    ];
+    for url in &urls {
+        let output = fetch(&["--public-only", "--json", url], &[]);
+        assert_eq!(output.status.code(), Some(1), "{url}");
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer["not_public"], true, "{url}: {answer}");
+        assert!(answer["error"].is_string());
+    }
+    assert!(server.requests().is_empty());
+    // The user's own fetch still may, and a failure of another kind is not called a refusal.
+    assert_eq!(stdout(&fetch(&[&server.base], &[])), "inside\n");
+    let other = fetch(&["--public-only", "--json", "http://nowhere.invalid/"], &[]);
+    let answer: serde_json::Value = serde_json::from_slice(&other.stdout).unwrap();
+    assert!(answer["error"].is_string() && answer["not_public"].is_null());
+}
+
+#[test]
+fn a_public_only_fetch_follows_no_redirect_to_a_private_address() {
+    // The proxy stands for the public internet: it is asked for each address that is requested.
+    let proxy = Server::start(|line| {
+        if line.contains("/start") {
+            response("302 Found", "text/plain", b"", "Location: /next\r\n")
+        } else if line.contains("/next") {
+            let inside = "Location: http://169.254.169.254/latest\r\n";
+            response("302 Found", "text/plain", b"", inside)
+        } else {
+            response("200 OK", "text/plain", b"a page", "")
+        }
+    });
+    let env = [("http_proxy", proxy.base.as_str())];
+    let output = fetch(
+        &["--public-only", "--json", "http://example.invalid/start"],
+        &env,
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["not_public"], true, "{answer}");
+    assert_eq!(
+        proxy.requests(),
+        [
+            "GET http://example.invalid/start HTTP/1.1",
+            "GET http://example.invalid/next HTTP/1.1"
+        ]
+    );
+    let output = fetch(&["--public-only", "http://example.invalid/page"], &env);
+    assert_eq!(stdout(&output), "a page\n");
+    // Without the flag the proxy is asked for what the redirect names.
+    fetch(&["http://example.invalid/start"], &env);
+    assert!(
+        proxy
+            .requests()
+            .iter()
+            .any(|line| line.contains("169.254.169.254"))
+    );
+}
+
 /// A page server and a SearXNG whose results point at it.
 fn read_fixture() -> (Server, Server) {
     let pages = Server::start(|line| {
