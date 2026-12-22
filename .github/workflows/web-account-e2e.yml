@@ -1,0 +1,61 @@
+# The Account page of `ragon web`, driven in a real browser against the real accounts service
+# (tests/test_accounts_page_sessions_bindings_browser.py: sessions revoke).
+#
+# It runs the `ragon` this release built: release-build.yml's `ragon` job uploads it as the
+# `ragon-binaries` artifact. Called from a release build (the artifact is in the same run) or run by
+# hand against an earlier run (`run_id`). RAGON_E2E_REQUIRE=1 turns a missing binary, node or
+# browser into a failure, so the check cannot go green by skipping.
+name: Web account e2e
+
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: "Workflow run whose ragon-binaries artifact is tested (empty: this run)"
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow run whose ragon-binaries artifact is tested"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  account-page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-binaries
+          path: dist
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install the tests' tools
+        run: |
+          pip install -e ".[dev]" pytest
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm install --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Unpack ragon
+        run: |
+          gunzip -c "dist/ragon-$(uname -m)-unknown-linux-gnu.gz" > "$RUNNER_TEMP/ragon"
+          chmod 755 "$RUNNER_TEMP/ragon"
+      - name: Account page in a browser
+        env:
+          RAGON_E2E_RAGON: ${{ runner.temp }}/ragon
+          RAGON_E2E_PLAYWRIGHT_DIR: ${{ runner.temp }}/pw
+          RAGON_E2E_REQUIRE: "1"
+        run: python -m pytest tests/test_accounts_page_sessions_bindings_browser.py -q

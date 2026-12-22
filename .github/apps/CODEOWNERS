@@ -855,6 +855,9 @@
 /tests/account_page_harness.js               @dreamference/web
 /tests/test_account_page_seam.py              @dreamference/web
 /tests/test_remote_public_web_settings.py        @dreamference/quality
+/tests/test_accounts_page_sessions_bindings_browser.py @dreamference/web
+/tests/account_sessions_bindings_driver.js @dreamference/web
+/.github/workflows/web-account-e2e.yml @dreamference/release @dreamference/web
 /tests/test_misc_gaps_0911_pass5.py             @dreamference/quality
 /tests/login_refresh_harness.js              @dreamference/web
 /tests/test_login_refresh_browser.py          @dreamference/web
