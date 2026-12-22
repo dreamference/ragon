@@ -57,7 +57,7 @@ A watch is read-only: the administrator sees the account's threads and progress 
 
 ## Using the phone page
 
-Open the primary's [web page](../apps/web.md#a-phone-or-another-computer) in your phone's browser
+Open the primary's [web page](../apps/web.md#open-it-from-a-phone-or-another-computer) in your phone's browser
 and sign in. Use the primary's address on the local network or on your
 [private overlay](remote.md). You can open a session and respond to its approval prompts from
 the phone. For work that keeps running after you close the browser, use

@@ -339,7 +339,9 @@ async fn a_server_channel_reaches_the_agent_for_named_members_only() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut events = Events::new(api, dir.clone(), tx, None).with_groups(Some(BOT.into()), APP);
     let (link, requests) = agent();
-    let mut hub = Hub::new(HubConfig::new(dir.clone()), link, Box::new(|| false));
+    let mut config = HubConfig::new(dir.clone());
+    config.messenger_groups = true;
+    let mut hub = Hub::new(config, link, Box::new(|| false));
     let (out, mut shown) = mpsc::unbounded_channel();
     hub.add_adapter("discord", out);
     let chat = format!("discord:{CHANNEL}");
