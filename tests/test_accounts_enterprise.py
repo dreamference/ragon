@@ -14,6 +14,7 @@ import socket
 import sqlite3
 import threading
 import time
+from types import SimpleNamespace
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -901,7 +902,11 @@ def test_the_commands_configure_test_and_switch_on(tmp_path, monkeypatch, capsys
         assert status == 200, started
         node.finish(started)
 
-    monkeypatch.setattr("dreamference.accounts.accounts_enterprise_admin.time.sleep", browser)
+    # Only the command's own `time`: a subprocess the server starts sleeps on the real module.
+    monkeypatch.setattr(
+        "dreamference.accounts.accounts_enterprise_admin.time",
+        SimpleNamespace(sleep=browser, monotonic=time.monotonic),
+    )
     node.state.clock = time.time
     node.clock.now = node.state.clock()
     assert run("test") == 0
