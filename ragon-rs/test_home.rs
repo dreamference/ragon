@@ -33,6 +33,8 @@ pub(super) fn in_child(name: &str) -> bool {
         "DYLD_FALLBACK_LIBRARY_PATH",
         "LANG",
         "LC_ALL",
+        "RAGON_TEST_PYTHON",
+        "RAGON_SOURCE_CHECKOUT",
         // A box proof's input (an ignored test run by hand): the FAT32 folder of
         // auth_commands' a_secret_file_is_refused_on_a_volume_without_permissions.
         "RAGON_TEST_NO_ACL_DIR",
