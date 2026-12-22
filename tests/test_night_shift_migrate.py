@@ -1164,3 +1164,12 @@ def test_a_held_lock_missing_from_one_read_of_proc_locks_still_counts(
     reads[:] = [other] * PROC_LOCKS_READS
     assert not NightShiftMigrate.lock_held(lock)
     assert not reads
+
+
+def test_a_run_log_line_that_is_not_an_object_is_skipped(tmp_path):
+    log = tmp_path / "t.jsonl"
+    log.write_text(
+        '["thread.started"]\n"thread.started"\n{"type": "thread.started", "thread_id": "abc"}\n',
+        encoding="utf-8",
+    )
+    assert NightShiftAutomations._thread_id_from_jsonl(log) == "abc"
