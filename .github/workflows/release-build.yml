@@ -601,13 +601,15 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
-      # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
-      # binary test is a failure here.
+      # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137), and a turn on a
+      # paired host with remote sessions on, then off (tracker #868). pexpect drives the terminal. The
+      # skip of a binary test is a failure here.
       - name: Test remote control against the built ragon
         env:
           RAGON_REQUIRE_RELAY_FORWARD: "1"
+          RAGON_REQUIRE_PAIRED_SESSION: "1"
         run: |
-          pip install -e ".[dev]" pytest
+          pip install -e ".[dev]" pytest pexpect
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
           python -m pytest tests/test_remote_control_t15.py -q -rs
