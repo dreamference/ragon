@@ -778,6 +778,32 @@ jobs:
           # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
           # against the same ragon: under the release gate a missing binary fails instead of skipping.
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
+
+      # The shipped web pages in a real Chromium against the real router and accounts service
+      # (ragon-rs/web/tests/browser_real.rs). Gated by RAGON_BROWSER_TESTS, which is set here and
+      # nowhere else; the other jobs skip these tests.
+      - name: Test the web pages in a real browser (shipped TypeScript builders)
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 typescript@5
+          pip install pytest
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_BROWSER_TESTS=1 RAGON_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_PYTHON="$(command -v python)" \
+          RAGON_REPO_ROOT="$GITHUB_WORKSPACE" \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_real -- --test-threads=1
+      # Settings in a real browser against the ragon this job just built (tests/test_settings_page_browser.py).
+      # RAGON_E2E_REQUIRE=1 makes a missing gate a failure, so this cannot go green unrun.
+      - name: Test Settings in a real browser
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
+        run: |
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          RAGON_E2E_RAGON="$bin/ragon" RAGON_E2E_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_E2E_REQUIRE=1 \
+            python -m pytest tests/test_settings_page_browser.py -q -p no:cacheprovider
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
