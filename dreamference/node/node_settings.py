@@ -241,6 +241,17 @@ class NodeSettings:
         return NightShiftSettings.read_table(path, section="node").get("auth_enforce") is True
 
     @classmethod
+    def claude_api(cls) -> bool:
+        """Whether the node answers Claude's Messages API (`[features] claude_api`, false).
+
+        Read from the user-level `config.toml` when the model gate starts.
+        """
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        return NightShiftSettings.read_table(path, section="features").get("claude_api") is True
+
+    @classmethod
     def accounts_enabled(cls) -> bool:
         """Whether the node advertises accounts (`DREAMFERENCE_ACCOUNTS_ENABLED`, `[accounts] enabled`).
 

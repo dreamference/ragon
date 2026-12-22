@@ -25,6 +25,7 @@ from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
+from dreamference.vllm_server.model_gate_pdf import LIBRARY_NAME
 from dreamference.vllm_server.model_gate_service import (
     NODE_FILE,
     PAUSE_FILE,
@@ -70,6 +71,14 @@ CONTROL_SOURCES: Final[tuple[Path, ...]] = tuple(
 PAUSE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_pause.py")
 # Cloud tasks as node jobs (§7.5 of the remote-sessions spec), copied too.
 CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
+
+# Claude's Messages API (`[features] claude_api`) and the PDF reader it starts, copied too.
+CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
+    Path(__file__).with_name(name)
+    for name in ("model_gate_claude.py", "model_gate_claude_route.py", "model_gate_pdf.py")
+)
+# PDFium as `ragon-admin docs setup` installs it, under each system's name for it.
+PDFIUM_NAMES: Final[tuple[str, ...]] = ("libpdfium.so", "libpdfium.dylib", "pdfium.dll")
 
 ENGINE_BIND_ADDRESS: Final[str] = "127.0.0.1"
 PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
@@ -275,8 +284,10 @@ class ModelGate:
             *CONTROL_SOURCES,
             PAUSE_SOURCE,
             CLOUD_SOURCE,
+            *CLAUDE_SOURCES,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
+        cls.copy_pdf_library()
         cls.stage_tls()
         cls.write_node_info()
         cls.write_auth_settings()
@@ -624,8 +635,8 @@ class ModelGate:
 
         Returns:
             dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name` and `issuer`, and
-            `secondary` (a primary is pinned), which the gate's credential check reads and
-            `/ragon/v1/info` does not serve.
+            `secondary` (a primary is pinned), which the gate's credential check reads, and
+            `claude_api` (the switch of the Claude routes); `/ragon/v1/info` serves neither.
         """
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
@@ -644,6 +655,7 @@ class ModelGate:
             "issuer": AccountsService.issuer(name) if primary else None,
             "accounts": NodeSettings.accounts_enabled(),
             "secondary": NodeSettings.pinned_primary() is not None,
+            **({"claude_api": True} if NodeSettings.claude_api() else {}),
         }
 
     @classmethod
@@ -653,6 +665,22 @@ class ModelGate:
         staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         staging.write_text(json.dumps(cls.node_info()) + "\n")
         staging.replace(target)
+
+    @classmethod
+    def copy_pdf_library(cls) -> None:
+        """Copies the local file index's PDFium beside the gate, which reads a client's PDF with it.
+
+        Without the index (`ragon-admin docs setup`) an earlier copy goes: PDFs are not read then.
+        """
+        from dreamference.node.node_settings import NodeSettings
+        from dreamference.runner.docs_index_setup import DOCS_LIB_DIR
+
+        target = GATE_DIR / LIBRARY_NAME
+        found = [path for name in PDFIUM_NAMES if (path := Path(DOCS_LIB_DIR) / name).is_file()]
+        # The old file is unlinked, not written over: a running reader may have it mapped.
+        target.unlink(missing_ok=True)
+        if found and NodeSettings.claude_api():
+            shutil.copyfile(found[0], target)
 
     @classmethod
     def write_auth_settings(cls) -> None:
