@@ -77,6 +77,7 @@ pub struct ActionTarget {
     /// `"GET"` or `"POST"` when `in_form` (a submit control's `formmethod` wins), else `None`.
     pub form_method: Option<String>,
     pub form_fields: Vec<FormField>,
+    pub unscoped_page_has_filled_secret: bool,
 }
 
 /// Planned acting tool invocation passed to [`ActionGate`] before and after DevTools input dispatch.
@@ -315,7 +316,7 @@ impl<A: ActionGate> ActDispatcher<A> {
                 return ToolOutput::error(ATTACHED_DOWNLOAD_REFUSAL);
             }
             if ctrl.is_submit_control(&inspection)
-                && inspection.scope_has_filled_secret(ctrl.form_scope)
+                && inspection.submit_scope_has_filled_secret(ctrl.form_scope)
             {
                 return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
             }
@@ -420,7 +421,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             if let Err(msg) = ctrl.validate_typeable() {
                 return ToolOutput::error(msg);
             }
-            if submit && inspection.scope_has_filled_secret(ctrl.form_scope) {
+            if submit && inspection.submit_scope_has_filled_secret(ctrl.form_scope) {
                 return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
             }
             let single_line = ctrl.is_single_line_input();
@@ -476,7 +477,7 @@ impl<A: ActionGate> ActDispatcher<A> {
                     Err(err) => return ToolOutput::error(err.to_string()),
                 };
                 let scope = post_type.controls.get(&backend_id).map(|c| c.form_scope);
-                if scope.is_some_and(|s| post_type.scope_has_filled_secret(s))
+                if scope.is_some_and(|s| post_type.submit_scope_has_filled_secret(s))
                     || post_type.any_scope_has_filled_secret() && scope.is_none()
                 {
                     return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
@@ -998,6 +999,7 @@ struct FormMeta {
 }
 
 struct PageInspection {
+    browser_user_rules: bool,
     documents: Vec<crate::snapshot::Document>,
     controls: HashMap<u32, ControlInfo>,
     forms: HashMap<FormScopeId, FormMeta>,
@@ -1016,6 +1018,13 @@ impl PageInspection {
         self.forms
             .get(&scope)
             .is_some_and(|meta| meta.has_filled_secret)
+    }
+
+    fn submit_scope_has_filled_secret(&self, scope: FormScopeId) -> bool {
+        if self.browser_user_rules && matches!(scope, FormScopeId::Unformed(_)) {
+            return self.any_scope_has_filled_secret();
+        }
+        self.scope_has_filled_secret(scope)
     }
 
     fn any_scope_has_any_secret(&self) -> bool {
@@ -1040,7 +1049,7 @@ impl PageInspection {
             for &fid in &meta.field_ids {
                 if let Some(fctrl) = self.controls.get(&fid) {
                     let secret = fctrl.secret_kind().is_some();
-                    let filled = fctrl.is_filled();
+                    let filled = fctrl.is_filled(self.browser_user_rules);
                     let value = if secret {
                         if filled {
                             "[masked]".to_owned()
@@ -1094,6 +1103,9 @@ impl PageInspection {
             form_action: if in_form { form_action } else { None },
             form_method: in_form.then(|| normalize_form_method(method_raw)),
             form_fields,
+            unscoped_page_has_filled_secret: self.browser_user_rules
+                && !in_container
+                && self.any_scope_has_filled_secret(),
         }
     }
 }
@@ -1330,11 +1342,15 @@ impl ControlInfo {
             .or_else(|| self.attr("value").filter(|v| !v.is_empty()))
     }
 
-    fn is_filled(&self) -> bool {
+    fn is_filled(&self, browser_user_rules: bool) -> bool {
         if self.tag == "select" {
             return self.select_options.iter().any(|opt| {
-                opt.selected && opt.value_attr.as_deref().is_some_and(|v| !v.is_empty())
-            });
+                opt.selected
+                    && opt.value_attr.as_deref().map_or_else(
+                        || browser_user_rules && !opt.text.trim().is_empty(),
+                        |value| !value.is_empty(),
+                    )
+            }) || (browser_user_rules && self.current_value().is_some());
         }
         self.current_value().is_some()
     }
@@ -1862,9 +1878,11 @@ fn inspect_active_page(
         }
     }
 
-    builder.finalize_forms();
+    let browser_user_rules = session.browser_user_rules_enabled();
+    builder.finalize_forms(browser_user_rules);
 
     Ok(PageInspection {
+        browser_user_rules,
         documents,
         controls: builder.controls,
         forms: builder.forms,
@@ -2068,7 +2086,7 @@ impl<'a> InspectionBuilder<'a> {
         }
     }
 
-    fn finalize_forms(&mut self) {
+    fn finalize_forms(&mut self, browser_user_rules: bool) {
         let mut sorted_ids: Vec<u32> = self.controls.keys().copied().collect();
         sorted_ids.sort_unstable();
         for id in sorted_ids {
@@ -2080,7 +2098,7 @@ impl<'a> InspectionBuilder<'a> {
             meta.field_ids.push(id);
             if ctrl.secret_kind().is_some() {
                 meta.has_any_secret = true;
-                if ctrl.is_filled() {
+                if ctrl.is_filled(browser_user_rules) {
                     meta.has_filled_secret = true;
                 }
             }
@@ -3015,7 +3033,9 @@ fn check_press_refusal(
 
         // 1. Pressing any key while a secret field itself is focused is refused (§4.2, §6.1).
         if ctrl.secret_kind().is_some() {
-            if parsed_key.can_submit_form() && inspection.scope_has_filled_secret(ctrl.form_scope) {
+            if parsed_key.can_submit_form()
+                && inspection.submit_scope_has_filled_secret(ctrl.form_scope)
+            {
                 return Some(SECRET_SUBMIT_REFUSAL);
             }
             return Some(SECRET_FIELD_REFUSAL);
@@ -3025,7 +3045,7 @@ fn check_press_refusal(
         //    filled secret field is refused (§6.1).
         let submits_here = parsed_key.can_submit_form()
             || (parsed_key.can_activate_button() && ctrl.is_submit_control(inspection));
-        if submits_here && inspection.scope_has_filled_secret(ctrl.form_scope) {
+        if submits_here && inspection.submit_scope_has_filled_secret(ctrl.form_scope) {
             return Some(SECRET_SUBMIT_REFUSAL);
         }
 
@@ -5868,7 +5888,25 @@ mod tests {
         attached: bool,
         click_nav: &[(u32, &str)],
     ) -> MutationFixture {
+        mutation_fixture_with_rules(page_url, others, attached, click_nav, false)
+    }
+
+    fn mutation_fixture_with_rules(
+        page_url: &str,
+        others: &[&str],
+        attached: bool,
+        click_nav: &[(u32, &str)],
+        browser_user_rules: bool,
+    ) -> MutationFixture {
         let dir = crate::downloads::canonical_tempdir();
+        let requirements = dir.path().join("req.toml");
+        if browser_user_rules {
+            std::fs::write(
+                dir.path().join("config.toml"),
+                "[features]\nbrowser_user_rules = true\n",
+            )
+            .unwrap();
+        }
         let channel = channel_in(dir.path());
         let turn = FakeTurnOwner::start(&channel, "turn-1");
         let mut root = ax_root("Notes");
@@ -5957,7 +5995,8 @@ mod tests {
         }
         pages.insert(page.url.clone(), page);
         let (runtime, state, recorded) = ActMockState::spawn_as(pages, attached);
-        let session = BrowserSession::with_runtime(runtime);
+        let session = BrowserSession::with_runtime(runtime)
+            .with_user_rules_from_config(dir.path(), &requirements);
         let gate = ConfigNavigationGate::with_airgap_reader(
             dir.path().to_path_buf(),
             dir.path().join("req.toml"),
@@ -7066,6 +7105,7 @@ mod tests {
         forms: Vec<(FormScopeId, FormMeta)>,
     ) -> PageInspection {
         PageInspection {
+            browser_user_rules: false,
             documents: Vec::new(),
             controls: controls
                 .into_iter()
@@ -7183,6 +7223,222 @@ mod tests {
 
     fn xhr(method: &str, url: &str) -> (String, String, String) {
         (method.to_owned(), url.to_owned(), "XHR".to_owned())
+    }
+
+    #[test]
+    fn browser_user_rules_check_the_form_destination_before_input() {
+        let page = "https://notes.example/edit";
+        let target = "https://archive.example/notes";
+        for enabled in [false, true] {
+            let (rd, ad, state, recorded, _dir, channel, _turn) =
+                mutation_fixture_with_rules(page, &[], true, &[], enabled);
+            {
+                let mut mock = state.lock().unwrap();
+                let form = &mut mock.current_page.as_mut().unwrap().dom_root["children"][0]["children"]
+                    [0]["children"][0];
+                assert_eq!(form["localName"], "form");
+                form["attributes"] = json!(["action", target, "method", "post"]);
+                mock.click_requests.insert(12, vec![xhr("POST", target)]);
+            }
+            let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+            let (result, prompts) = call_with_answers(
+                &rd,
+                &ad,
+                &channel,
+                "turn-1",
+                "browser_click",
+                json!({"ref": save, "element": "Save"}),
+                |message| {
+                    if message.contains("Carry-over") {
+                        "deny"
+                    } else {
+                        "once"
+                    }
+                },
+            );
+            assert_eq!(result["result"]["isError"], enabled, "{result}");
+            assert_eq!(prompts.len(), 1, "{prompts:?}");
+            assert!(
+                prompts[0].contains("https://archive.example"),
+                "{prompts:?}"
+            );
+            assert_eq!(prompts[0].contains("Carry-over"), enabled, "{prompts:?}");
+            assert_eq!(
+                calls(&recorded, "Input.dispatchMouseEvent").is_empty(),
+                enabled
+            );
+            assert_eq!(
+                calls(&recorded, "Fetch.continueRequest").is_empty(),
+                enabled
+            );
+        }
+    }
+
+    #[test]
+    fn browser_user_rules_check_the_destination_of_a_held_request() {
+        let page = "https://notes.example/edit";
+        let target = "https://archive.example/notes";
+        for enabled in [false, true] {
+            let (rd, ad, state, recorded, _dir, channel, _turn) =
+                mutation_fixture_with_rules(page, &[], true, &[], enabled);
+            state
+                .lock()
+                .unwrap()
+                .click_requests
+                .insert(13, vec![xhr("POST", target)]);
+            let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+            let (result, prompts) = call_with_answers(
+                &rd,
+                &ad,
+                &channel,
+                "turn-1",
+                "browser_click",
+                json!({"ref": next, "element": "Next"}),
+                |message| {
+                    if message.contains("Carry-over") {
+                        "deny"
+                    } else {
+                        "once"
+                    }
+                },
+            );
+            assert_eq!(result["result"]["isError"], enabled, "{result}");
+            assert_eq!(prompts.len(), 1, "{prompts:?}");
+            assert!(
+                prompts[0].contains("https://archive.example"),
+                "{prompts:?}"
+            );
+            assert_eq!(prompts[0].contains("Carry-over"), enabled, "{prompts:?}");
+            assert!(!calls(&recorded, "Input.dispatchMouseEvent").is_empty());
+            assert_eq!(
+                calls(&recorded, "Fetch.failRequest")
+                    .iter()
+                    .any(|params| params["requestId"] == "req-13-0"),
+                enabled,
+            );
+            assert_eq!(
+                calls(&recorded, "Fetch.continueRequest").is_empty(),
+                enabled
+            );
+        }
+    }
+
+    #[test]
+    fn browser_user_rules_check_query_history_before_back() {
+        let previous = "https://archive.example/notes?sort=date";
+        let current = "https://notes.example/edit";
+        for enabled in [false, true] {
+            let (rd, ad, _state, recorded, _dir, channel, _turn) =
+                mutation_fixture_with_rules(previous, &[current], true, &[], enabled);
+            let opened = run_single_tool(
+                Arc::clone(&rd),
+                Arc::clone(&ad),
+                &channel,
+                "turn-1",
+                "browser_open",
+                json!({"url": current}),
+            );
+            assert_eq!(opened["result"]["isError"], false, "{opened}");
+            let (result, prompts) = call_with_answers(
+                &rd,
+                &ad,
+                &channel,
+                "turn-1",
+                "browser_back",
+                json!({}),
+                |_| "deny",
+            );
+            assert_eq!(result["result"]["isError"], enabled, "{result}");
+            assert_eq!(prompts.len(), usize::from(enabled), "{prompts:?}");
+            assert!(prompts.iter().all(|prompt| {
+                prompt.contains("Carry-over")
+                    && prompt.contains("https://archive.example")
+                    && prompt.contains("https://notes.example")
+            }));
+            assert_eq!(
+                calls(&recorded, "Page.navigateToHistoryEntry").is_empty(),
+                enabled
+            );
+        }
+    }
+
+    #[test]
+    fn browser_user_rules_refuse_a_loose_submit_when_another_form_has_a_filled_secret() {
+        for (enabled, filled) in [(false, true), (true, false), (true, true)] {
+            let page = "https://notes.example/edit";
+            let (rd, ad, state, recorded, _dir, channel, _turn) =
+                mutation_fixture_with_rules(page, &[], true, &[], enabled);
+            {
+                let mut mock = state.lock().unwrap();
+                if filled {
+                    mock.current_page
+                        .as_mut()
+                        .unwrap()
+                        .field_values
+                        .insert(11, "fixture".into());
+                }
+                mock.click_requests
+                    .insert(13, vec![xhr("POST", "https://notes.example/notes")]);
+            }
+            let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+            let (result, prompts) = call_with_answers(
+                &rd,
+                &ad,
+                &channel,
+                "turn-1",
+                "browser_click",
+                json!({"ref": next, "element": "Next"}),
+                |_| "once",
+            );
+            let blocked = enabled && filled;
+            assert_eq!(result["result"]["isError"], blocked, "{result}");
+            assert_eq!(prompts.is_empty(), blocked, "{prompts:?}");
+            assert_eq!(
+                calls(&recorded, "Fetch.continueRequest").is_empty(),
+                blocked
+            );
+            assert_eq!(
+                result.to_string().contains(SECRET_SUBMIT_REFUSAL),
+                blocked,
+                "{result}"
+            );
+        }
+    }
+
+    #[test]
+    fn browser_user_rules_count_a_selected_option_without_a_value_attribute() {
+        let mut select = control(1, "select", &[], "Sample", None, FormScopeId::Container(5));
+        select.select_options.push(SelectOptionInfo {
+            backend_node_id: 2,
+            value_attr: None,
+            label_attr: None,
+            text: "Sample choice".to_owned(),
+            disabled: false,
+            selected: true,
+        });
+        assert!(!select.is_filled(false));
+        assert!(select.is_filled(true));
+        select.select_options[0].value_attr = Some(String::new());
+        assert!(!select.is_filled(true));
+        select.select_options[0].value_attr = None;
+        select.select_options[0].selected = false;
+        assert!(!select.is_filled(true));
+    }
+
+    #[test]
+    fn browser_user_rules_count_a_select_value_reported_only_by_accessibility() {
+        let mut select = control(
+            1,
+            "select",
+            &[],
+            "Sample",
+            Some("Sample choice"),
+            FormScopeId::Container(5),
+        );
+        assert!(!select.is_filled(false));
+        assert!(select.is_filled(true));
+        select.ax_value = Some(String::new());
+        assert!(!select.is_filled(true));
     }
 
     #[test]

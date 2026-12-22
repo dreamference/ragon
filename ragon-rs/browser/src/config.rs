@@ -42,6 +42,7 @@ struct RequirementsDocument {
 struct Features {
     browser_use: Option<bool>,
     browser_idle_close: Option<bool>,
+    browser_user_rules: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -165,6 +166,15 @@ impl BrowserConfig {
         self.enabled()
             && self.managed.features.browser_idle_close != Some(false)
             && self.user.features.browser_idle_close == Some(true)
+    }
+
+    /// Enable the additional rules for the user's browser when explicitly configured.
+    pub(crate) fn browser_user_rules_enabled(&self) -> bool {
+        self.managed
+            .features
+            .browser_user_rules
+            .or(self.user.features.browser_user_rules)
+            .unwrap_or(false)
     }
 
     pub fn allow_history_access(&self) -> bool {
