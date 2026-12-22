@@ -210,6 +210,21 @@ def test_rollout_lookup_rejects_a_redirected_sessions_directory(tmp_path):
         AccountsThreadMove._rollout_rel(home, THEIR_SIGNAL, "")
 
 
+def test_prepare_root_refuses_redirected_sessions_before_chmod(tmp_path):
+    """Validate the destination sessions directory before setting permissions."""
+    root = tmp_path / "root"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (root / "sessions").symlink_to(other, target_is_directory=True)
+    with (
+        patch.object(Path, "chmod", side_effect=AssertionError("chmod started")),
+        pytest.raises(AccountsError, match="rollout path"),
+    ):
+        AccountsThreadMove.prepare_root(tmp_path / "home", root, "7")
+    assert not (root / "web").exists()
+
+
 def test_move_refuses_redirected_destination_before_backup(tmp_path):
     """Check the account's destination before any backup or move writes."""
     home = _home(tmp_path)
