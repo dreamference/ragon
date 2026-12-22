@@ -984,3 +984,4 @@
 /tests/test_codex_daemon_lifecycle.py        @dreamference/quality
 /tests/test_ragon_removed_commands.py             @dreamference/quality
 /tests/test_install_ps1_binary_checksum.py        @dreamference/quality
+/ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
