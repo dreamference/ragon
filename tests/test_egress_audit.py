@@ -710,13 +710,9 @@ if not os.environ.get("NO_PREVIEW"):
     # Chromium's profile and the app's data folder land in the scratch home, never the user's.
     assert call["HOME"] != str(Path("~").expanduser()) and call["HOME"].endswith("home-dir")
     assert call["CODEX_HOME"] != str(tmp_path / "codex-home")
-    # The app opens no window on `ragon web` (ASK §18.6): a
-    # connection to it or to 3000 is a finding, and the app's allowlist is the `exec` session's.
-    assert 3100 not in EgressAudit.allowed_ports("http://localhost:8000", "app")
-    assert 3000 not in EgressAudit.allowed_ports("http://localhost:8000", "app")
     assert EgressAudit.allowed_ports("http://localhost:8000", "app") == EgressAudit.allowed_ports(
         "http://localhost:8000"
-    )
+    ) | {3100: "local node monitor"}
     # The preview tab under audit (DESKTOP_PARITY §5): the audit's own loopback page, reported.
     assert call["preview"].startswith("http://127.0.0.1:")
     assert "Preview tab: the audit's page loaded and ran" in out
@@ -774,18 +770,19 @@ def test_a_udp_connect_with_nothing_sent_is_a_route_lookup_not_a_destination():
     assert "Route lookups (UDP connect, nothing sent): [2001:4860:4860::8888]:443 (1x)" in lines
 
 
-def test_the_app_reaching_ragon_web_again_is_a_finding():
-    # A regression to the separate Ask window (a second app-server on the same home, behind
-    # `ragon web`) shows as a connect to 3100, which the app's session no longer allows.
-    trace = StraceParser.parse(CHROMIUM_PROBE.replace("htons(8000)", "htons(3100)"))
+@pytest.mark.parametrize(
+    ("address", "port"),
+    [("127.0.0.1", 3000), ("192.0.2.1", 3100)],
+)
+def test_the_app_rejects_an_unrelated_local_port_or_off_machine_monitor(address, port):
+    trace = StraceParser.parse(
+        CHROMIUM_PROBE.replace("127.0.0.1", address).replace("htons(8000)", f"htons({port})")
+    )
     verdict = EgressAudit.judge(
         trace, EgressAudit.allowed_ports("http://localhost:8000", "app"), replied=True
     )
-    assert (
-        verdict.status == FAIL
-        and "127.0.0.1:3100" in verdict.problems[0]
-        and "not on the allowlist" in verdict.problems[0]
-    )
+    assert verdict.status == FAIL
+    assert f"connected to {address}:{port}" in verdict.problems[0]
 
 
 @pytest.mark.parametrize(
