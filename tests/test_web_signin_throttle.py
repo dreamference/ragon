@@ -127,11 +127,11 @@ def test_ten_wrong_tries_lock_that_account_from_that_address_for_fifteen_minutes
     assert locked[0] != 200, "a right password is still refused while locked"
     assert 0 < wait_of(locked) <= LOCK_S
     assert wait_of(locked) > LOCK_S - 60
+    assert "result=rate-limited" in lines[-1], "the denied sign-in is in the audit log"
     clock.now += LOCK_S - 1
     assert sign_in(oauth, PASSWORD, source)[0] != 200
     clock.now += 1
     assert sign_in(oauth, PASSWORD, source)[0] == 200, "the lock ends after 15 minutes"
-    assert "result=rate-limited" in lines[-2], "the denied sign-in is in the audit log"
 
 
 def test_guessing_from_one_address_does_not_lock_the_owner_out_from_another(oauth, clock):
