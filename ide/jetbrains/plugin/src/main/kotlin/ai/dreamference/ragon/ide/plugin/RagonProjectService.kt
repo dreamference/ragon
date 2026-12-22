@@ -2,7 +2,6 @@ package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.AppServerSession
 import ai.dreamference.ragon.ide.Json
-import ai.dreamference.ragon.ide.isRefusal
 import ai.dreamference.ragon.ide.refusal
 import ai.dreamference.ragon.ide.AnswerResult
 import ai.dreamference.ragon.ide.ApprovalCoordinator
@@ -13,6 +12,9 @@ import ai.dreamference.ragon.ide.ApprovalKind
 import ai.dreamference.ragon.ide.PendingApproval
 import ai.dreamference.ragon.ide.UndoResult
 import ai.dreamference.ragon.ide.ClientInfo
+import ai.dreamference.ragon.ide.ComposerContext
+import ai.dreamference.ragon.ide.Conversation
+import ai.dreamference.ragon.ide.IdeContext
 import ai.dreamference.ragon.ide.ProjectController
 import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.RagonFinder
@@ -24,8 +26,6 @@ import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One `ragon app-server` child per project window, started on the first time the tool window opens
@@ -52,10 +52,8 @@ class RagonProjectService(private val project: Project) : Disposable {
         val session: AppServerSession,
         val generation: Int,
         val approvals: ApprovalCoordinator,
-    ) {
-        val submitting = AtomicBoolean()
-        var threadId: String? = null
-    }
+        val conversation: Conversation,
+    )
 
     @Volatile private var active: Ix4c? = null
 
@@ -108,7 +106,7 @@ class RagonProjectService(private val project: Project) : Disposable {
             IdeBuffers,
             { listOfNotNull(projectDir()?.path) },
         )
-        return Ix4c(session, generation, coordinator)
+        return Ix4c(session, generation, coordinator, Conversation(session, generation, projectDir()?.path))
     }
 
     fun answerApproval(coordinator: ApprovalCoordinator, approval: PendingApproval, decision: String): String? {
@@ -137,39 +135,17 @@ class RagonProjectService(private val project: Project) : Disposable {
 
     fun undoLastTurn(): UndoResult? = approvals?.undoTurn(IdeUndoApplier(project))
 
-    /** Starts a thread on the first send and reuses it only for this initialized bridge child. */
-    fun submit(text: String): Map<String, Any?>? {
-        if (text.isBlank()) return null
+    /** The composer's editor-context switch, on by default (spec §4.1). */
+    val composer = ComposerContext()
+
+    /** The editor context the next message carries, or null when the switch or the feature is off. Called on the UI thread. */
+    fun editorContext(): IdeContext? =
+        if (approvals == null) null else composer.capture { ContextCollector.collect(project) }
+
+    /** Sends one message to this initialized bridge child, starting its thread on the first send. Called off the UI thread. */
+    fun submit(text: String, context: IdeContext?): Map<String, Any?>? {
         val ix4c = currentIx4c() ?: return refusal("the Ragon session is not ready for a turn")
-        if (!ix4c.submitting.compareAndSet(false, true)) return refusal("a message is already being submitted")
-        try {
-            val thread = ix4c.threadId ?: run {
-                val params = projectDir()?.let { mapOf("cwd" to it.path) }.orEmpty()
-                val reply = ix4c.session.request("thread/start", params, ix4c.generation).get()
-                if (isRefusal(reply)) return reply
-                val result = Json.asObject(reply["result"])
-                val id = Json.asObject(result?.get("thread"))?.get("id") as? String
-                if (id.isNullOrBlank()) return refusal("the bridge did not start a conversation")
-                ix4c.threadId = id
-                id
-            }
-            val input = mapOf("type" to "text", "text" to text, "text_elements" to emptyList<Any?>())
-            val reply = ix4c.session.request(
-                "turn/start", mapOf("threadId" to thread, "input" to listOf(input)), ix4c.generation,
-            ).get()
-            return when {
-                isRefusal(reply) -> reply
-                reply["result"] == null || reply["error"] != null -> refusal("the bridge refused the turn")
-                else -> null
-            }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return refusal("message submission was interrupted")
-        } catch (_: ExecutionException) {
-            return refusal("the bridge did not answer the message")
-        } finally {
-            ix4c.submitting.set(false)
-        }
+        return ix4c.conversation.submit(text, context)
     }
 
     val state: RagonState get() = controller.state
