@@ -9,6 +9,9 @@ fn args(words: &[&str]) -> Vec<String> {
 
 fn ca_pem(root: &Path) -> Vec<u8> {
     let dirs = RemoteDirs::unix(root);
+    // The installer's private folders (on Windows the code refuses to make them itself).
+    std::fs::create_dir_all(&dirs.state).unwrap();
+    std::fs::create_dir_all(&dirs.server).unwrap();
     ca::ensure(&dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     std::fs::read(ca::ca_certificate(&dirs)).unwrap()
 }
