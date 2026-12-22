@@ -11,6 +11,7 @@ import asyncio
 import base64
 import itertools
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -237,6 +238,40 @@ def test_large_messages_are_chunked_both_ways():
         assert await recv(link) == json.loads(answer)
         acks = [await side.sent() for _ in parts]
         assert [a.get("segment_id") for a in acks] == list(range(len(parts)))
+
+    run(body)
+
+
+def test_chunk_decoder_recursion_failure_closes_only_its_stream(monkeypatch):
+    async def body(w):
+        side = await w.link()
+        link = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        stream = link.stream
+        raw = b'{"id":1}'
+        decoder = Mock(wraps=json)
+        decoder.loads.side_effect = RecursionError
+        with monkeypatch.context() as patch:
+            patch.setattr(mgl, "json", decoder)
+            await w.hub.from_host(
+                w.host.server_id,
+                side,
+                {
+                    "type": "server_message_chunk",
+                    "segment_id": 0,
+                    "segment_count": 1,
+                    "message_size_bytes": len(raw),
+                    "message_chunk_base64": base64.b64encode(raw).decode(),
+                    "client_id": stream.client_id,
+                    "stream_id": stream.stream_id,
+                    "seq_id": 1,
+                },
+            )
+        decoder.loads.assert_called_once_with(raw)
+        assert await recv(link) is None
+        assert [(await side.sent())["type"] for _ in range(2)] == ["ack", "client_closed"]
+        assert w.hosts.linked_host("u-ann") is w.host
+        await side.close()
+        await side.task
 
     run(body)
 
