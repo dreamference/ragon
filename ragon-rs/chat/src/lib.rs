@@ -24,11 +24,14 @@ pub mod lines;
 pub mod matrix;
 mod matrix_node;
 mod matrix_sidecar;
+pub mod relay;
+pub mod relay_client;
 pub mod render;
 pub mod repo_notice;
 pub mod sidecar;
 pub mod store;
 pub mod telegram;
+pub mod wecom;
 pub mod wechat_ilink;
 pub mod wechat_media;
 
