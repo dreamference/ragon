@@ -96,11 +96,14 @@ def fetch(
     open_url = urllib.request.build_opener(NoRedirect()).open if direct else urllib.request.urlopen
 
     def get(path: str) -> Any:
-        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https"):
             raise ValueError(f"not a node address: {url}")
         request = urllib.request.Request(
             f"{url.rstrip('/')}{base}{path}", headers={"authorization": f"Bearer {token}"}
         )
+        if base == "/api/admin":
+            request.add_header("Origin", f"{parts.scheme}://{parts.netloc}")
         with open_url(request, timeout=30) as response:
             return json.load(response)
 

@@ -286,7 +286,7 @@ class Run:
         return evidence.fetch(urllib.parse.urljoin(url, "/"), self.token, "/api/admin", direct=True)
 
     def require_mode(self, url: str | None = None) -> None:
-        """Ends the run unless the node in view states, itself, the mode the run judges."""
+        """Require the page origin to serve the seeded primary in the judged mode."""
         # The route the page itself learns the mode from; the official node list does not state it.
         origin = urllib.parse.urljoin(url or self.options.url, "/")
         get = self.mode_reader(origin) if url else self.page_get
@@ -301,6 +301,15 @@ class Run:
                 f"but this run judges {self.options.mode}: start the node in that mode "
                 f"({conformance.ACTING_ENV}=1 is acting, unset is advisor) or pass its --mode"
             )
+
+        primary = self.values["$node_primary"]
+        listed = nodes.get("nodes")
+        # A member can name the same fleet primary, but its page lists only itself.
+        if nodes.get("primary") != primary or not (
+            isinstance(listed, list)
+            and any(isinstance(node, dict) and node.get("id") == primary for node in listed)
+        ):
+            raise ModeMismatchError(f"the node at {origin} is not the seeded primary {primary}")
 
     def attempt(self, command: dict[str, Any]) -> dict[str, Any]:
         """Drive one command and put what the node shows beside what the page showed."""
