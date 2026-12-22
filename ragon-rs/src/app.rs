@@ -204,16 +204,26 @@ pub fn window(args: &[String]) -> Result<Window, String> {
 /// Handles `ragon app [args...]` and returns the process exit code.
 pub async fn open(args: &[String]) -> i32 {
     let home = codex_utils_home_dir::find_codex_home().ok();
-    let config = home.as_ref().and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok());
-    let install_enabled = installer_enabled(config.as_deref(), std::env::consts::OS, std::env::consts::ARCH);
+    let config = home
+        .as_ref()
+        .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok());
+    let install_enabled = installer_enabled(
+        config.as_deref(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         println!("Open Ragon's desktop window (ragon-app).\n");
         println!("Usage: ragon app [--ask]                Ask: questions with no project");
-        println!("       ragon app --work [<folder>]      the coding agent (Work), on a project folder");
+        println!(
+            "       ragon app --work [<folder>]      the coding agent (Work), on a project folder"
+        );
         println!("       ragon app --thread <id>          a thread in Work");
         if install_enabled {
             println!("       ragon app [<folder>] [--download-url <url>]  install if missing");
-            println!("       Use a release installer URL beside its signed SHA256SUMS and SHA256SUMS.sig.");
+            println!(
+                "       Use a release installer URL beside its signed SHA256SUMS and SHA256SUMS.sig."
+            );
         }
         return 0;
     }
@@ -225,9 +235,19 @@ pub async fn open(args: &[String]) -> i32 {
         }
     };
 
-    let existing = find_executable().or_else(|| if install_enabled { find_macos_app() } else { None });
+    let existing = find_executable().or_else(|| {
+        if install_enabled {
+            find_macos_app()
+        } else {
+            None
+        }
+    });
     let download = install_enabled.then(|| {
-        install_desktop(download_url.as_deref(), config.as_deref(), home.as_ref().map(|home| home.as_path()))
+        install_desktop(
+            download_url.as_deref(),
+            config.as_deref(),
+            home.as_ref().map(|home| home.as_path()),
+        )
     });
     let executable = match app_executable(existing, download).await {
         Ok(Some(executable)) => executable,
@@ -303,7 +323,8 @@ const PRIMARY_INSTALLERS: &str = "/ragon/v1/desktop/";
 fn installer_enabled(config: Option<&str>, os: &str, arch: &str) -> bool {
     matches!(os, "macos" | "windows")
         && matches!(arch, "aarch64" | "x86_64")
-        && config.and_then(|config| config.parse::<toml::Value>().ok())
+        && config
+            .and_then(|config| config.parse::<toml::Value>().ok())
             .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
             == Some(true)
 }
@@ -317,8 +338,12 @@ fn app_request(args: &[String], install_enabled: bool) -> Result<(Window, Option
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let url = if arg == "--download-url" {
-            Some(rest.next().filter(|url| !url.is_empty() && !url.starts_with('-'))
-                .ok_or("--download-url needs an installer URL")?.as_str())
+            Some(
+                rest.next()
+                    .filter(|url| !url.is_empty() && !url.starts_with('-'))
+                    .ok_or("--download-url needs an installer URL")?
+                    .as_str(),
+            )
         } else {
             arg.strip_prefix("--download-url=")
         };
@@ -339,12 +364,21 @@ fn app_request(args: &[String], install_enabled: bool) -> Result<(Window, Option
 fn installer_url(raw: &str) -> anyhow::Result<reqwest::Url> {
     let url = reqwest::Url::parse(raw).context("invalid installer URL")?;
     let loopback = url.host_str().is_some_and(|host| {
-        host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
     });
     if (url.scheme() != "https" && !(url.scheme() == "http" && loopback))
-        || url.host().is_none() || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
     {
-        bail!("an installer URL needs HTTPS without credentials or a fragment (HTTP is allowed on loopback)");
+        bail!(
+            "an installer URL needs HTTPS without credentials or a fragment (HTTP is allowed on loopback)"
+        );
     }
     Ok(url)
 }
@@ -353,10 +387,20 @@ fn primary_installers(gate: &str) -> anyhow::Result<reqwest::Url> {
     Ok(installer_url(gate)?.join(PRIMARY_INSTALLERS)?)
 }
 
-async fn installer_response(client: &reqwest::Client, url: reqwest::Url) -> anyhow::Result<reqwest::Response> {
-    let response = client.get(url).send().await.map_err(reqwest::Error::without_url)?;
+async fn installer_response(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+) -> anyhow::Result<reqwest::Response> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?;
     if !response.status().is_success() {
-        bail!("the installer distribution returned HTTP {}", response.status().as_u16());
+        bail!(
+            "the installer distribution returned HTTP {}",
+            response.status().as_u16()
+        );
     }
     Ok(response)
 }
@@ -377,8 +421,15 @@ async fn installer_file(
     let metadata = async |name| {
         let mut response = installer_response(client, distro.join(name)?).await?;
         let mut content = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(reqwest::Error::without_url)? {
-            anyhow::ensure!(content.len() + chunk.len() <= 1024 * 1024, "installer metadata exceeds 1 MiB");
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
+            anyhow::ensure!(
+                content.len() + chunk.len() <= 1024 * 1024,
+                "installer metadata exceeds 1 MiB"
+            );
             content.extend_from_slice(&chunk);
         }
         Ok::<_, anyhow::Error>(content)
@@ -394,26 +445,40 @@ async fn installer_file(
         let mut names: Vec<_> = checksums.keys().map(String::as_str).collect();
         names.sort_unstable();
         update::desktop_app_asset(names, os, arch)
-    }.context("no installer for this desktop platform")?;
+    }
+    .context("no installer for this desktop platform")?;
     anyhow::ensure!(
-        name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
         "invalid installer filename"
     );
-    let digest = checksums.get(&name).context("installer is missing from the signed checksums")?;
+    let digest = checksums
+        .get(&name)
+        .context("installer is missing from the signed checksums")?;
     let url = if direct { distro } else { distro.join(&name)? };
     let mut response = installer_response(client, url).await?;
     let path = work.join(name);
     let mut out = std::io::BufWriter::new(std::fs::File::create(&path)?);
     let mut hash = Sha256::new();
     let mut size = 0;
-    while let Some(chunk) = response.chunk().await.map_err(reqwest::Error::without_url)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)?
+    {
         size += chunk.len() as u64;
-        anyhow::ensure!(size <= 1024 * 1024 * 1024, "desktop installer exceeds 1 GiB");
+        anyhow::ensure!(
+            size <= 1024 * 1024 * 1024,
+            "desktop installer exceeds 1 GiB"
+        );
         hash.update(&chunk);
         out.write_all(&chunk)?;
     }
     out.flush()?;
-    anyhow::ensure!(format!("{:x}", hash.finalize()) == *digest, "desktop installer checksum mismatch");
+    anyhow::ensure!(
+        format!("{:x}", hash.finalize()) == *digest,
+        "desktop installer checksum mismatch"
+    );
     Ok(path)
 }
 
@@ -425,21 +490,32 @@ fn find_macos_app() -> Option<PathBuf> {
         return None;
     }
     let user = home_dir().map(|dir| dir.join("Applications"));
-    user.into_iter().chain([PathBuf::from("/Applications")])
+    user.into_iter()
+        .chain([PathBuf::from("/Applications")])
         .map(|dir| dir.join(MAC_APP).join(MAC_EXECUTABLE))
         .find(|app| is_executable(app))
 }
 
-async fn install_desktop(override_url: Option<&str>, config: Option<&str>, home: Option<&Path>) -> anyhow::Result<PathBuf> {
-    anyhow::ensure!(crate::airgapped::resolve(None).level != crate::airgapped::Level::On, "downloads are disabled while /airgapped is on");
+async fn install_desktop(
+    override_url: Option<&str>,
+    config: Option<&str>,
+    home: Option<&Path>,
+) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(
+        crate::airgapped::resolve(None).level != crate::airgapped::Level::On,
+        "downloads are disabled while /airgapped is on"
+    );
     let direct = override_url.is_some();
     let url = if let Some(url) = override_url {
         installer_url(url)?
     } else {
-        let configured = config.and_then(|text| text.parse::<toml::Value>().ok())
+        let configured = config
+            .and_then(|text| text.parse::<toml::Value>().ok())
             .and_then(|doc| doc.get("chatgpt_base_url")?.as_str().map(str::to_string))
             .filter(|url| url != crate::OFFLINE_CHATGPT_BASE_URL);
-        let gate = crate::auth::signin_rpc::issuer().or(configured).or_else(crate::configured_vllm_host)
+        let gate = crate::auth::signin_rpc::issuer()
+            .or(configured)
+            .or_else(crate::configured_vllm_host)
             .context("no primary is configured; connect to a primary or use --download-url")?;
         primary_installers(&crate::reachable_gate(&gate))?
     };
@@ -451,24 +527,46 @@ async fn install_desktop(override_url: Option<&str>, config: Option<&str>, home:
     }
 
     let route = crate::destination::require_direct(url.as_str(), home)?;
-    let mut builder = route.apply(reqwest::Client::builder())
-        .no_proxy().redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(300));
-    if !direct && url.scheme() == "https"
+    let mut builder = route
+        .apply(reqwest::Client::builder())
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300));
+    if !direct
+        && url.scheme() == "https"
         && let Some((_, pem)) = crate::remote_join::pinned_primary(home)
     {
-        builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(pem)?)?);
+        builder =
+            builder.add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(pem)?)?);
     }
     let work = tempfile::tempdir()?;
     let installer = installer_file(
-        &builder.build()?, url, direct, std::env::consts::OS, std::env::consts::ARCH,
-        &crate::release_signature::trusted_keys()?, work.path(),
-    ).await?;
+        &builder.build()?,
+        url,
+        direct,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        &crate::release_signature::trusted_keys()?,
+        work.path(),
+    )
+    .await?;
     println!("📦 Installing the Ragon desktop app");
     if cfg!(target_os = "macos") {
-        let app = home_dir().context("the user home directory is unavailable")?.join("Applications").join(MAC_APP);
-        std::fs::create_dir_all(app.parent().context("the app's Applications directory is unavailable")?)?;
-        crate::update::install_app_from_dmg(&installer, work.path(), &app, &crate::update::run_tool)?;
+        let app = home_dir()
+            .context("the user home directory is unavailable")?
+            .join("Applications")
+            .join(MAC_APP);
+        std::fs::create_dir_all(
+            app.parent()
+                .context("the app's Applications directory is unavailable")?,
+        )?;
+        crate::update::install_app_from_dmg(
+            &installer,
+            work.path(),
+            &app,
+            &crate::update::run_tool,
+        )?;
         Ok(app.join(MAC_EXECUTABLE))
     } else {
         crate::update::install_app_from_setup(&installer)?;
@@ -726,7 +824,11 @@ mod tests {
         assert!(installer_enabled(on, "windows", "x86_64"));
         assert!(!installer_enabled(on, "linux", "x86_64"));
         assert!(!installer_enabled(None, "macos", "aarch64"));
-        assert!(!installer_enabled(Some("[features]\nremote_sessions = 'true'"), "macos", "aarch64"));
+        assert!(!installer_enabled(
+            Some("[features]\nremote_sessions = 'true'"),
+            "macos",
+            "aarch64"
+        ));
         assert_eq!(
             app_request(&cli, installer_enabled(off, "macos", "aarch64")),
             Err("unknown option --download-url".into())
@@ -747,14 +849,33 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let result = app_executable(Some(script), Some(async { anyhow::bail!("unexpected download") }))
-            .await.unwrap().unwrap();
-        let argv = vec![project.to_str().unwrap().into(), "--download-url=https://release.example/install".into()];
-        let (Window::Work(forwarded), _) = app_request(&argv, true).unwrap() else { panic!("expected Work") };
+        let result = app_executable(
+            Some(script),
+            Some(async { anyhow::bail!("unexpected download") }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let argv = vec![
+            project.to_str().unwrap().into(),
+            "--download-url=https://release.example/install".into(),
+        ];
+        let (Window::Work(forwarded), _) = app_request(&argv, true).unwrap() else {
+            panic!("expected Work")
+        };
         let log = work.path().join("app.log");
-        assert!(launch(&result, &forwarded, Some(&log)).unwrap().wait().unwrap().success());
+        assert!(
+            launch(&result, &forwarded, Some(&log))
+                .unwrap()
+                .wait()
+                .unwrap()
+                .success()
+        );
         let project = project.canonicalize().unwrap();
-        assert_eq!(std::fs::read_to_string(log).unwrap(), format!("--work\n--cwd\n{}\n", project.display()));
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap(),
+            format!("--work\n--cwd\n{}\n", project.display())
+        );
     }
 
     #[tokio::test]
@@ -775,11 +896,17 @@ mod tests {
         let primary = format!("http://{}", server.local_addr().unwrap());
         let paths = [
             ("/ragon/v1/desktop/SHA256SUMS".to_string(), sums.clone()),
-            ("/ragon/v1/desktop/SHA256SUMS.sig".to_string(), signed.clone()),
+            (
+                "/ragon/v1/desktop/SHA256SUMS.sig".to_string(),
+                signed.clone(),
+            ),
             (format!("/ragon/v1/desktop/{mac}"), payload.to_string()),
             ("/override/SHA256SUMS".into(), sums),
             ("/override/SHA256SUMS.sig".into(), signed),
-            (format!("/override/{windows}?fixture=1"), payload.to_string()),
+            (
+                format!("/override/{windows}?fixture=1"),
+                payload.to_string(),
+            ),
         ];
         let server = std::thread::spawn(move || {
             for (path, body) in paths {
@@ -792,18 +919,50 @@ mod tests {
                     line.clear();
                     reader.read_line(&mut line).unwrap();
                 }
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
             }
         });
-        let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
         let work = tempfile::tempdir().unwrap();
         let default = primary_installers(&format!("{primary}/backend-api/")).unwrap();
-        let path = app_executable(None, Some(installer_file(&http, default, false, "macos", "aarch64", &keys, work.path())))
-            .await.unwrap().unwrap();
+        let path = app_executable(
+            None,
+            Some(installer_file(
+                &http,
+                default,
+                false,
+                "macos",
+                "aarch64",
+                &keys,
+                work.path(),
+            )),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(path, work.path().join(mac));
         assert_eq!(std::fs::read_to_string(path).unwrap(), payload);
         let explicit = installer_url(&format!("{primary}/override/{windows}?fixture=1")).unwrap();
-        let path = installer_file(&http, explicit, true, "windows", "x86_64", &keys, work.path()).await.unwrap();
+        let path = installer_file(
+            &http,
+            explicit,
+            true,
+            "windows",
+            "x86_64",
+            &keys,
+            work.path(),
+        )
+        .await
+        .unwrap();
         assert_eq!(path, work.path().join(windows));
         assert_eq!(std::fs::read_to_string(path).unwrap(), payload);
         server.join().unwrap();
