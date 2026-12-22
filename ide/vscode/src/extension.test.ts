@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
 import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, workspace } from "../test/mocks/vscode";
 import { BEFORE_SCHEME, diffPathKey, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND } from "./diff";
@@ -1190,6 +1191,11 @@ describe("native IDE diffs and undo", () => {
   });
 });
 
+function openContainerTab() {
+  registered.commands.get(OPEN_TAB_COMMAND)!();
+  return registered.panels.at(-1)!;
+}
+
 describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
   let home = "";
   beforeEach(() => {
@@ -1213,18 +1219,22 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
     return { harness, view };
   };
 
-  test("on: a container without ragon offers the install command and starts nothing, until ragon appears", async () => {
+  test.each([false, true])("a missing container binary is inert until installed (tab=%s)", async (tab) => {
     let installed: string | null = null;
     const { harness, view } = open(true, "dev-container", () => installed);
     await vi.waitFor(() => expect(registered.clipboard).toEqual([INSTALL_COMMAND]));
     expect(registered.messages).toEqual([{ message: STRINGS.containerNoRagon, actions: [STRINGS.copyInstallCommand] }]);
-    expect(view.webview.html).toContain("preload.js");
+    const surface = tab ? openContainerTab() : view;
+    expect(surface.webview.html).not.toContain("preload.js");
+    expect(surface.webview.options.enableScripts).toBe(false);
+    surface.webview.receive({ ragonRequest: 1, message: { type: "work/start" } });
     expect(harness.children).toHaveLength(0);
     expect(harness.runs).toHaveLength(0);
 
     installed = "/usr/bin/ragon";
-    (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
-    const { bridge } = connectPreload(view.webview);
+    if (!tab) (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+    const ready = tab ? openContainerTab() : view;
+    const { bridge } = connectPreload(ready.webview);
     await bridge.sendMessageFromView({ type: "work/start" });
     expect(harness.children).toHaveLength(1);
   });
@@ -1242,4 +1252,78 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
     open(true, "attached-container", () => "/usr/bin/ragon");
     expect(registered.messages).toEqual([]);
   });
+});
+
+test.skipIf(process.platform === "win32").each([false, true])("container request and applied diff cross the session transport (tab=%s)", async tab => {
+  const fs = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = fs.mkdtempSync(join(tmpdir(), "container-session-"));
+  const file = join(dir, "note.txt");
+  const patch = "@@ -1 +1 @@\n-before\n+after\n";
+  try {
+    fs.writeFileSync(file, "before\n", { flag: "wx" });
+    const decoy = join(dir, "decoy");
+    fs.mkdirSync(join(decoy, "ragon"), { recursive: true });
+    const binary = join(dir, "ragon");
+    fs.writeFileSync(binary, [
+      `#!${process.execPath}`,
+      'const fs = require("node:fs");',
+      'let ready = false;',
+      'const send = frame => console.log(JSON.stringify(frame));',
+      'require("node:readline").createInterface({input: process.stdin}).on("line", line => {',
+      '  const f = JSON.parse(line);',
+      '  if (f.method === "initialize") { send({id:f.id,result:{userAgent:"fixture"}}); return; }',
+      '  if (f.method === "initialized") { ready = true; return; }',
+      '  if (!ready) return;',
+      '  if (f.method === "thread/start") { send({id:f.id,result:{thread:{id:"fixture-thread"}}}); return; }',
+      '  if (f.method !== "turn/start" || f.params.threadId !== "fixture-thread" || f.params.input[0].text !== "update note") return;',
+      '  if (fs.readFileSync("note.txt","utf8") !== "before\\n") process.exit(1);',
+      '  fs.writeFileSync("note.txt", "after\\n");',
+      '  send({id:f.id,result:{turn:{id:"t"}}});',
+      `  send({method:"item/completed",params:{item:{type:"fileChange",changes:[{path:"note.txt",kind:{type:"update"},diff:${JSON.stringify(patch)}}]}}});`,
+      '});',
+    ].join("\n"), { flag: "wx", mode: 0o700 });
+    fs.writeFileSync(join(dir, "config.toml"), "[features]\nide_dev_containers = true\n");
+    const { appServer } = await import("./node");
+    const spawnServer = vi.fn(appServer);
+    activate(context, { env: { PATH: [decoy, dir].join(":"), HOME: dir, CODEX_HOME: dir }, platform: "linux", spawnServer, restart: null,
+      remoteName: () => "dev-container", executableSetting: () => undefined, workspaceFolder: () => dir, airgappedOn: async () => false });
+    const surface = tab ? openContainerTab() : new FakeWebviewView();
+    if (!tab) (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(surface);
+    const webview = surface.webview;
+    const listeners: Array<(event: { data: unknown }) => void> = [];
+    const window = {
+      addEventListener(_type: string, handler: typeof listeners[number]) { listeners.push(handler); },
+      electronBridge: undefined as unknown as { sendMessageFromView(message: unknown): Promise<void> },
+    };
+    runInNewContext(readFileSync(new URL("../media/preload.js", import.meta.url), "utf8"), {
+      window, acquireVsCodeApi: () => ({ postMessage: (frame: unknown) => webview.receive(frame) }),
+    });
+    const bridge = window.electronBridge;
+    const rpc = new RpcClient({ send: message => bridge.sendMessageFromView({ type: "work/send", message }) });
+    const completed = vi.fn();
+    rpc.onNotification = completed;
+    const post = webview.postMessage.bind(webview);
+    webview.postMessage = async (frame: unknown) => {
+      for (const listener of listeners) listener({ data: frame });
+      const event = frame as { channel?: string; payload?: unknown };
+      if (event.channel === "work://message") rpc.receive(event.payload);
+      return post(frame);
+    };
+    await bridge.sendMessageFromView({ type: "work/start" });
+    expect(spawnServer.mock.calls[0][0].path).toBe(binary);
+    await rpc.request("initialize", { clientInfo: { name: "ragon_vscode", version: "1", title: null }, capabilities: null });
+    await rpc.initialized();
+    const { thread } = await rpc.request("thread/start", {});
+    await rpc.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "update note", text_elements: [] }] });
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledWith({ method: "item/completed", params: {
+      item: { type: "fileChange", changes: [{ path: "note.txt", kind: { type: "update" }, diff: patch }] },
+    } }));
+    expect(fs.readFileSync(file, "utf8")).toBe("after\n");
+    surface.dispose();
+  } finally {
+    deactivate();
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
 });

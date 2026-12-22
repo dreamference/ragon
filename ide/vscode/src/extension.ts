@@ -83,13 +83,13 @@ function statDirectory(dir: string): DirectoryIdentity | null {
 }
 
 /** Points a webview at the extension's `media/` folder and fills it with the bundle's page. */
-function fill(webview: vscode.Webview, extensionUri: vscode.Uri): void {
+function fill(webview: vscode.Webview, extensionUri: vscode.Uri, enableScripts = true): void {
   const media = vscode.Uri.joinPath(extensionUri, MEDIA_DIR);
-  webview.options = { enableScripts: true, localResourceRoots: [media] };
+  webview.options = { enableScripts, localResourceRoots: [media] };
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, SCRIPT_FILE)).toString();
   const style = webview.asWebviewUri(vscode.Uri.joinPath(media, STYLE_FILE)).toString();
   const preload = webview.asWebviewUri(vscode.Uri.joinPath(media, PRELOAD_FILE)).toString();
-  webview.html = webviewHtml(webview.cspSource, script, style, preload);
+  webview.html = webviewHtml(webview.cspSource, script, style, enableScripts ? preload : undefined);
 }
 
 /** Attaches one panel or editor-tab window: its `AppServer`, `PolicyFilter`, `AccountGate`, and `watchAuth`. */
@@ -416,7 +416,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       viewSession?.dispose();
       if (missingInContainer()) {
         viewSession = null;
-        fill(view.webview, context.extensionUri);
+        fill(view.webview, context.extensionUri, false);
         return;
       }
       viewSession = attachSurface(view, context.extensionUri, options, documents, () => {
@@ -434,7 +434,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       retainContextWhenHidden: true,
     });
     if (missingInContainer()) {
-      fill(panel.webview, context.extensionUri);
+      fill(panel.webview, context.extensionUri, false);
       return;
     }
     const tabSession = attachSurface(panel, context.extensionUri, options, documents, () => {

@@ -136,7 +136,7 @@ export class EditorPrompts implements PromptSource {
 }
 
 /** What the child wrote, after the filter: a frame for the panel, or a line that is not the protocol. */
-export type FromServer = { deliver: JsonObject } | { protocolError: string };
+export type FromServer = { deliver: JsonObject } | { protocolError: string } | { stateLimit: true };
 
 /** What the panel sent, after the filter: a frame for the child, or the refusal the panel gets instead. */
 export type FromPanel = { send: JsonObject } | { refuse: Refusal };
@@ -190,7 +190,7 @@ export class PolicyFilter {
       (place && !this.places.has(place.thread) && this.places.size >= MAX_PLACES) ||
       (method !== undefined && hasId && this.pending.size >= MAX_PENDING)
     ) {
-      return { protocolError: STATE_LIMIT };
+      return { stateLimit: true };
     }
     if (place) this.places.set(place.thread, place.cwd);
     if (method !== undefined && hasId) this.pending.add(JSON.stringify(value.id));
