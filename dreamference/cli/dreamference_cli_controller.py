@@ -205,6 +205,7 @@ _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_ADVISOR: Final[str] = "advisor"
+_WINDOWS: Final = "win32"
 _ADVISOR_SETUP: Final[str] = "setup"
 _ADVISOR_REMOVE: Final[str] = "remove"
 _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
@@ -3093,6 +3094,10 @@ class DreamferenceCLIController:
         advisor_setup_parser.add_argument(
             "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
         )
+        if sys.platform == _WINDOWS:
+            advisor_setup_parser.add_argument("--service-executable", help=argparse.SUPPRESS)
+            for verb in ("start", "stop", "restart"):
+                advisor_subparsers.add_parser(verb)
         advisor_subparsers.add_parser("status", help="Show the Advisor's state")
         advisor_remove_parser = advisor_subparsers.add_parser(
             "remove", help="Remove the Advisor; the model stays on disk"
@@ -5817,11 +5822,19 @@ class DreamferenceCLIController:
             if words[0] == _ADVISOR_SETUP:
                 words += ["--half", str(args.half), "--peer", args.peer]
                 words += ["--keep-desktop"] if args.keep_desktop else []
+                executable = getattr(args, "service_executable", None)
+                if executable is not None:
+                    words += ["--service-executable", executable]
             elif words[0] == _ADVISOR_REMOVE and args.purge:
                 words.append("--purge")
             elif words[0] == _ADVISOR_TEXT_ONLY:
                 words.append(args.state)
-            sys.exit(AdvisorCommand.run([w for w in words if w]))
+            advisor_args = [w for w in words if w]
+            if sys.platform == _WINDOWS:
+                sys.exit(
+                    AdvisorCommand.run(advisor_args, env=AdvisorCommand.default_env(args.config))
+                )
+            sys.exit(AdvisorCommand.run(advisor_args))
 
         elif args.command == _ARG_GOOGLE:
             cls._run_google(args.google_command)
