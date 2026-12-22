@@ -199,9 +199,10 @@ fn client_browser(
                 let profile_home = ragon_airgapped::home_dir().ok_or_else(|| std::io::Error::other("client home unavailable"))?;
                 crate::attach::attach(&crate::attach::AttachOptions::for_home(&profile_home))
                     .map(|browser| browser.runtime).map_err(std::io::Error::other)
-            });
+            })
+            .with_user_rules_from_config(&home, &requirements);
             let dispatcher = BrowserDispatcher::with_session_and_gate(home.clone(), session, gate);
-            Arc::new(crate::mcp::dispatch_session(home.clone(), requirements.clone(), dispatcher))
+            Arc::new(crate::mcp::dispatch_session(home.clone(), requirements.clone(), Arc::new(dispatcher)))
         },
         session: Mutex::new(None),
     }

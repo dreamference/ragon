@@ -29,6 +29,11 @@ export interface ServerEvents {
   busyChanged(busy: boolean): void;
 }
 
+export interface AppServerOptions {
+  /** Require `ragon` to resolve inside `resourcesPath` (unless `RAGON_BIN` is set), never `PATH` or user install dirs. */
+  bundledOnly?: boolean;
+}
+
 /**
  * Something beside the windows that follows the server (the sync host, sync-host.ts): it sees every
  * protocol message after this process has taken note of it, and answers true only for an answer to
@@ -54,13 +59,17 @@ export class AppServer {
   /** How the last server process ended (its status, -1 for a signal); null while none has. The audit's session reads it. */
   lastExit: number | null = null;
 
-  constructor(private readonly resourcesPath: string | null, private readonly events: ServerEvents) {}
+  constructor(
+    private readonly resourcesPath: string | null,
+    private readonly events: ServerEvents,
+    private readonly options: AppServerOptions = {},
+  ) {}
 
   /** Starts `ragon app-server` if it is not running. */
   start(): Started {
     const home = codexHome();
     if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home) };
-    const ragon = findRagon(this.resourcesPath);
+    const ragon = findRagon(this.resourcesPath, process.env, process.platform, { bundledOnly: this.options.bundledOnly });
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
     if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;

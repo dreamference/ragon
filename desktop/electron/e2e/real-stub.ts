@@ -13,7 +13,8 @@ export interface Stub {
   close(): Promise<void>;
 }
 
-export type StubResponder = (request: Record<string, unknown>, index: number) => Record<string, unknown>;
+/** What the model answers a request with: a message's text, or a whole output item (a tool call). */
+export type StubResponder = (request: Record<string, unknown>, index: number) => string | Record<string, unknown>;
 
 export interface ShellCallOption {
   command: string;
@@ -79,7 +80,7 @@ const sse = (events: { type: string }[]): string => events.map((event) => `event
 
 export async function startStub(answer: string | StubResponder): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
-  const responder: StubResponder = typeof answer === "function" ? answer : () => messageItem(answer);
+  const responder: StubResponder = typeof answer === "function" ? answer : () => answer;
   let callCount = 0;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -98,7 +99,8 @@ export async function startStub(answer: string | StubResponder): Promise<Stub> {
         }
         const index = requests.length;
         requests.push(request);
-        const rawItem = responder(request, index);
+        const reply = responder(request, index);
+        const rawItem = typeof reply === "string" ? messageItem(reply) : reply;
         const item =
           rawItem.type === "function_call"
             ? { ...rawItem, id: `fc-${++callCount}`, call_id: `call-${callCount}` }

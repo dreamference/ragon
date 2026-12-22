@@ -93,4 +93,39 @@ describe("the app-server's process", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("refuses PATH and local install fallbacks when bundledOnly is enabled and resources/ragon is missing", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-bundled-only-"));
+    const resources = path.join(dir, "resources");
+    const pathBin = path.join(dir, "bin");
+    const home = path.join(dir, "home");
+    const localBin = path.join(home, ".local", "bin");
+    const exeName = process.platform === "win32" ? "ragon.exe" : "ragon";
+    fs.mkdirSync(resources, { recursive: true });
+    fs.mkdirSync(pathBin, { recursive: true });
+    fs.mkdirSync(localBin, { recursive: true });
+    fs.writeFileSync(path.join(pathBin, exeName), "#!/bin/sh\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(localBin, exeName), "#!/bin/sh\n", { mode: 0o755 });
+    const prevPath = process.env.PATH;
+    const prevHome = process.env.HOME;
+    const prevInstall = process.env.RAGON_INSTALL_DIR;
+    delete process.env.RAGON_BIN;
+    process.env.PATH = pathBin;
+    process.env.HOME = home;
+    process.env.RAGON_INSTALL_DIR = localBin;
+    process.env.CODEX_HOME = path.join(home, ".ragon");
+    const server = new AppServer(resources, { deliver: () => {}, busyChanged: () => {} }, { bundledOnly: true });
+    try {
+      expect(() => server.start()).toThrow(/ragon is not installed/);
+    } finally {
+      server.stop();
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevInstall === undefined) delete process.env.RAGON_INSTALL_DIR;
+      else process.env.RAGON_INSTALL_DIR = prevInstall;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

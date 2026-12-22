@@ -133,6 +133,8 @@
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
+/ragon-rs/automations-runner/src/browser_report.rs @dreamference/agent
+/contracts/ragon-rs-automations/v1/browser-denial-result.json @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
@@ -278,6 +280,7 @@
 /ragon-rs/web/static/device-session.js           @dreamference/web
 /ragon-rs/names/                                 @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
+/ragon-rs/browser/src/guard.rs                   @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
 /ragon-rs/browser/src/terminal_history.rs        @dreamference/agent
@@ -413,6 +416,8 @@
 /desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop
 /desktop/ui/src/admin/navigation.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/navigation.ts             @dreamference/desktop
+/desktop/electron/e2e/night-shift-real.e2e.ts    @dreamference/desktop
+/desktop/electron/e2e/night-shift-run-fixture.py @dreamference/desktop
 /desktop/electron/e2e/real-command-review.e2e.ts @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
@@ -442,6 +447,7 @@
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
 /ragon-rs/signal/windows/stage_runtime.py        @dreamference/messengers
+/ragon-rs/chat/tests/fixtures/                   @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
 /ragon-rs/signal/src/cli/arguments.rs            @dreamference/messengers
 /ragon-rs/signal/src/native_link.rs              @dreamference/messengers
@@ -459,6 +465,9 @@
 /tests/test_telegram_bridge_sidecar_state.py    @dreamference/messengers
 /tests/test_telegram_bridge_sidecar_edges.py    @dreamference/messengers
 /scripts/messenger_live/                        @dreamference/messengers
+/scripts/messenger_live/matrix_homeserver.sh    @dreamference/messengers
+/.github/workflows/matrix-homeserver.yml        @dreamference/messengers
+/tests/integration/matrix_homeserver_smoke.py   @dreamference/messengers
 
 # Night Shift
 /dreamference/night_shift/                      @dreamference/night-shift
@@ -799,6 +808,8 @@
 /ide/                                            @dreamference/desktop
 /ide/vscode/src/diff-patch.ts                    @dreamference/desktop
 /ide/vscode/src/diff.ts                          @dreamference/desktop
+/scripts/jetbrains_offline_install.py            @dreamference/desktop
+/tests/test_jetbrains_offline_install.py          @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
 /tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security
@@ -1027,3 +1038,4 @@
 /desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
 /desktop/electron/src/real-stub.test.ts         @dreamference/desktop
 /tests/test_ts_coverage.py                  @dreamference/quality
+/ragon-rs/chat/tests/matrix_contract.rs            @dreamference/messengers

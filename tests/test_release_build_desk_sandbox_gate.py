@@ -53,3 +53,14 @@ def test_sandbox_shell_is_compiled_on_macos_and_windows_and_asserts_the_desk_pyt
     assert "where python3" in source
     assert "assert_eq!(in_desk, [wanted.clone(), wanted.clone()]" in source
     assert 'cfg!(target_os = "macos")' in source and '&["bash", "-lc"]' in source
+
+
+def test_the_release_build_gives_the_night_shift_spec_its_launcher_and_ragon_admin() -> None:
+    """Without both variables night-shift-real.e2e.ts skips and the release's skip guard fails."""
+    text = WORKFLOW.read_text()
+    start = text.index("- name: ragon-admin for the Night Shift spec")
+    steps = text[start : text.index("playwright skipped specs that must run", start)]
+    assert 'python -m venv "$RUNNER_TEMP/night-admin"' in steps
+    assert 'export RAGON_E2E_NIGHT_LAUNCHER="$PWD/resources/ragon"' in steps
+    assert 'export RAGON_E2E_NIGHT_ADMIN="$RUNNER_TEMP/night-admin/bin/ragon-admin"' in steps
+    assert steps.index("RAGON_E2E_NIGHT_ADMIN=") < steps.index("npm run e2e")

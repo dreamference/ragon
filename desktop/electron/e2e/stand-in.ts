@@ -102,7 +102,7 @@ export function idleThreads(home: string, askRoot: string) {
 const FILES = ["fetcher/client.py", "fetcher/__init__.py", "fetcher/backoff.py", "tests/test_fetch.py", "README.md", "pyproject.toml"];
 
 /** Writes the stand-in `ragon` into `home` and returns its path. */
-export function writeStandIn(home: string, askRoot: string): string {
+export function writeStandIn(home: string, askRoot: string, nightLauncher?: string): string {
   const ragon = path.join(home, binName("ragon"));
   const { fetcher } = projectFolders(home);
   writeBin(ragon, `#!/usr/bin/env node
@@ -141,6 +141,13 @@ if (process.argv[2] === "node") {
   const node = (name, id, model) => ({ name, id, choice: name, inUse: used === name, model, contextTokens: model ? 262144 : null, state: model ? "ready" : "stopped", version: "0.9.1", coding: true });
   console.log(JSON.stringify({ thisMachine: "client", nodes: [node("spark-1", "11111111-aaaa", "RadixArk/Qwen3.8-27B-NVFP4"), node("spark-2", "22222222-bbbb", null)], rememberedAway: null, hint: null }));
   process.exit(0);
+}
+// The product Night Shift test forwards queue and apply to the real launcher.
+const nightLauncher = ${JSON.stringify(nightLauncher ?? null)};
+if (nightLauncher && process.argv[2] === "night" && ["add", "apply"].includes(process.argv[3])) {
+  const result = require("node:child_process").spawnSync(nightLauncher, process.argv.slice(2), { stdio: "inherit" });
+  if (result.error) throw result.error;
+  process.exit(result.status ?? 1);
 }
 // ragon-admin night every add|list|drop (RAGON_ADMIN is this script too): templates kept in a file.
 if (process.argv[2] === "night" && process.argv[3] === "every") {

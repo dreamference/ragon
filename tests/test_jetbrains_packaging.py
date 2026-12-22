@@ -40,6 +40,7 @@ def make_zip(  # noqa: PLR0913 - a test helper with one keyword per knob
     extra=None,
     drop_classes=False,
     ident=None,
+    top="ragon",
 ) -> Path:
     xml = PLUGIN_XML.format(
         version=version, since=since, until=f' until-build="{until}"' if until else ""
@@ -54,8 +55,8 @@ def make_zip(  # noqa: PLR0913 - a test helper with one keyword per knob
         if not drop_classes:
             j.writestr("ai/dreamference/ragon/ide/Policy.class", b"\xca\xfe")
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("ragon/lib/plugin.jar", jar.getvalue())
-        z.writestr("ragon/lib/core.jar", b"PK\x05\x06" + b"\0" * 18)
+        z.writestr(f"{top}/lib/plugin.jar", jar.getvalue())
+        z.writestr(f"{top}/lib/core.jar", b"PK\x05\x06" + b"\0" * 18)
         for name, data in (extra or {}).items():
             z.writestr(name, data)
     return path

@@ -24,7 +24,13 @@ import { advise, advisorStatus } from "./advisor";
 import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
 import { auditPreview, type WorkTarget } from "./args";
-import { auditVerdict } from "./audit";
+import {
+  AUDIT_INSTALL_OBSERVERS_SCRIPT,
+  AUDIT_READ_SNAPSHOT_SCRIPT,
+  auditConsoleProblem,
+  auditVerdict,
+  mergeAuditSnapshot,
+} from "./audit";
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
@@ -203,13 +209,17 @@ export async function main(options: MainOptions): Promise<void> {
     }
     for (const target of windows()) send(target, message);
   };
-  const server = new AppServer(resourcesPath(), {
-    deliver,
-    busyChanged: (busy) => {
-      // Settings › General and Notifications (prefs.json): prevent sleep, and when a finished turn notifies.
-      keepAwake(busy && prefs.read().preventSleep !== false);
+  const server = new AppServer(
+    resourcesPath(),
+    {
+      deliver,
+      busyChanged: (busy) => {
+        // Settings › General and Notifications (prefs.json): prevent sleep, and when a finished turn notifies.
+        keepAwake(busy && prefs.read().preventSleep !== false);
+      },
     },
-  });
+    { bundledOnly: options.audit !== null && app.isPackaged },
+  );
   // The app as a sync host (sync-host.ts, specs/DREAMFERENCE_RAGON_SYNC.md §18): while this device is
   // paired and its agent has found the hub, another device follows the turns of this app-server and
   // sends, approves, stops and starts through it, under the same policy. What it did is said on the
@@ -244,6 +254,16 @@ export async function main(options: MainOptions): Promise<void> {
       follow(win, (state) => session.update(key, state));
     }
     if (options.audit !== null) {
+      // Capture uncaught renderer errors from initial navigation through audit exit, and check live
+      // .composer DOM presence when the audit timer fires instead of latching on initial paint.
+      win.webContents.on("console-message", (...args: unknown[]) => {
+        const problem = auditConsoleProblem(args[0], ...args.slice(1));
+        if (problem) auditPageProblems.push(problem);
+      });
+      win.webContents.on("dom-ready", () => {
+        void win.webContents.executeJavaScript(AUDIT_INSTALL_OBSERVERS_SCRIPT)
+          .catch(() => { auditPageProblems.push("the window's composer could not be inspected"); });
+      });
       win.webContents.on("render-process-gone", (_event, details) => auditPageProblems.push(`the renderer is gone: ${details.reason}`));
       win.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
         if (isMainFrame) auditPageProblems.push(`the page ${url} failed to load: ${description} (${code})`);
@@ -1370,11 +1390,18 @@ export async function main(options: MainOptions): Promise<void> {
     server.stop();
     app.quit();
   });
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
     remoteAwake.setPreference(false);
     syncHost?.stop();
     closeLocalWebSession();
     server.stop();
+    // The timer exits directly after evaluating the verdict. An ordinary quit skips that check.
+    if (options.audit !== null) {
+      event.preventDefault();
+      console.error("ragon-app: audit: quit before the startup verdict");
+      tasks.stopAll();
+      app.exit(1);
+    }
   });
   // Incognito questions open when the app quits, or left by one that crashed, are deleted
   // (DESKTOP_PARITY_CLAUDE §4.3); never in the audit's session, which touches no question.
@@ -1445,11 +1472,34 @@ export async function main(options: MainOptions): Promise<void> {
         .catch((error) => console.error(`ragon-app: the audit's preview: ${error instanceof Error ? error.message : String(error)}`));
     }
     setTimeout(() => {
-      // Quits 0 only when the window mounted and shook hands with the server (audit.ts).
-      const verdict = auditVerdict({ serverStarted, handshakeDone: server.ready, pageProblems: auditPageProblems, serverExit: server.running ? null : server.lastExit });
-      for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
-      server.stop();
-      app.exit(verdict.code);
+      void (async () => {
+        const target = recent(["full"]) ?? windows()[0] ?? null;
+        let snapshot: unknown = null;
+        if (target && !target.webContents.isDestroyed()) {
+          try {
+            snapshot = await Promise.race([
+              target.webContents.executeJavaScript(AUDIT_READ_SNAPSHOT_SCRIPT),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
+            ]);
+          } catch {
+            snapshot = null;
+          }
+        }
+        const inspected = mergeAuditSnapshot(auditPageProblems, snapshot);
+        // Quits 0 only when the window still has .composer mounted, recorded no uncaught page errors,
+        // and shook hands with the bundled server (audit.ts).
+        const verdict = auditVerdict({
+          serverStarted,
+          composerMounted: inspected.composerMounted,
+          handshakeDone: server.ready,
+          pageProblems: inspected.pageProblems,
+          serverExit: server.running ? null : server.lastExit,
+        });
+        for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
+        server.stop();
+        if (verdict.code === 0) console.log("ragon-app: startup audit passed");
+        app.exit(verdict.code);
+      })();
     }, options.audit * 1000);
   }
 }
