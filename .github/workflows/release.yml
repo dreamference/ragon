@@ -880,7 +880,8 @@ jobs:
           print(f"WinGet submission: {request['html_url']}")
           PY
 
-  # Marketplace versions are permanent. Publish only after a stable GitHub release is live.
+  # Marketplace versions are permanent. Publish only after a stable GitHub release is live. Without
+  # the JETBRAINS_MARKETPLACE_TOKEN secret it says so and uploads nothing.
   jetbrains-marketplace:
     needs: [release]
     if: ${{ !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
@@ -888,3 +889,8 @@ jobs:
     with:
       version: ${{ inputs.version }}
       upload: true
+    secrets:
+      JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+      JETBRAINS_CERTIFICATE_CHAIN: ${{ secrets.JETBRAINS_CERTIFICATE_CHAIN }}
+      JETBRAINS_PRIVATE_KEY: ${{ secrets.JETBRAINS_PRIVATE_KEY }}
+      JETBRAINS_PRIVATE_KEY_PASSWORD: ${{ secrets.JETBRAINS_PRIVATE_KEY_PASSWORD }}
