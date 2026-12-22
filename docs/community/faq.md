@@ -17,7 +17,7 @@ Any Linux, macOS or Windows 11 computer can connect to your node as a
 
 On a DGX Spark: the system it ships with, Docker with the NVIDIA Container Toolkit, Python 3 and Git.
 On plain Ubuntu, `ragon-admin host check` tells you what is missing. Other platforms are listed under
-[Installation](../get-started/installation.md#prerequisites).
+[Installation](../get-started/installation.md).
 
 ### Which model does it run?
 
