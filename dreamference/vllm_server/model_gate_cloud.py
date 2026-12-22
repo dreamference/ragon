@@ -466,7 +466,7 @@ class CloudTasks:
             attempts = self.attempt_count(document)
         except ValueError as error:
             return self.bad(str(error))
-        return self.admit(user, state, environment, branch, prompt, attempts, starting_diff)
+        return self.admit(user, state, environment, branch, (prompt, starting_diff), attempts)
 
     def attempt_count(self, document: dict[str, Any]) -> int:
         """Read the pinned client's metadata, defaulting to the legacy single job."""
@@ -484,11 +484,14 @@ class CloudTasks:
         state: dict[str, Any],
         environment: dict[str, Any],
         branch: str,
-        prompt: str,
+        text: tuple[str, str | None],
         attempts: int,
-        starting_diff: str | None,
     ) -> tuple[int, dict[str, Any]]:
-        """Admit all requested jobs in one store write, subject to the existing job caps."""
+        """Admit all requested jobs in one store write, subject to the existing job caps.
+
+        `text` is the prompt and the starting patch, when there is one.
+        """
+        prompt, starting_diff = text
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
         active = sum(t["status"] in (PENDING, RUNNING) for t in mine)
         if active + attempts > ACTIVE_PER_USER or not self.make_room(state, mine, attempts):
