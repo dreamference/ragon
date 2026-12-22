@@ -112,8 +112,9 @@ class AccountsThreadMove:
         Returns:
             list[str]: What was created; empty when the root was ready.
         """
+        sessions = cls._checked_rollout_path(root, "sessions")
         made: list[str] = []
-        for folder in (root, root / "web", root / "sessions", root / "ask"):
+        for folder in (root, root / "web", sessions, root / "ask"):
             if not folder.is_dir():
                 folder.mkdir(mode=PRIVATE_DIR, parents=True)
                 made.append(str(folder))
