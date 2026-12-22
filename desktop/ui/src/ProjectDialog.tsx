@@ -50,6 +50,8 @@ export function ProjectDialog(props: {
   names?: string[];
   onSaved: (project: Project) => void;
   onClose: () => void;
+  /** A knowledge file was removed: that is done at once, not with Save, so the page behind the dialog reads its files again. */
+  onKnowledgeChange?: () => void;
   notice: (error: unknown) => void;
 }) {
   const { client, project, notice } = props;
@@ -65,6 +67,10 @@ export function ProjectDialog(props: {
   const chooser = useRef<HTMLInputElement>(null);
 
   const projectId = project?.id ?? null;
+  const removeFile = (id: string, file: string) => bridge.knowledge.remove(id, file).then((left) => {
+    setKnowledge(left);
+    props.onKnowledgeChange?.();
+  }).catch(notice);
   useEffect(() => {
     if (!projectId || !bridge.knowledge.available()) return;
     let live = true;
@@ -218,7 +224,7 @@ export function ProjectDialog(props: {
                   <Icon name="file" size={14} />
                   <span className="project-context-name" title={file.name}>{file.name}</span>
                   <button className="icon" aria-label={t.remove(file.name)} title={t.remove(file.name)}
-                    onClick={() => void bridge.knowledge.remove(project.id, file.name).then(setKnowledge).catch(notice)}><Icon name="x" size={12} /></button>
+                    onClick={() => void removeFile(project.id, file.name)}><Icon name="x" size={12} /></button>
                 </li>
               ))}
             </ul>
