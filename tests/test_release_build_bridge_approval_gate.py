@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +82,7 @@ def _run_step(tmp_path: Path, telegram: str, signal: str, status: int = 0) -> in
     ).returncode
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="shell stand-ins for cargo and python")
 def test_the_step_needs_exactly_one_passed_test_from_each_crate(tmp_path: Path) -> None:
     one = "test result: ok. 1 passed; 0 failed; 0 ignored"
     none = "test result: ok. 0 passed; 0 failed; 0 ignored"
