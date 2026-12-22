@@ -518,7 +518,8 @@ class Run:
 
         Why the first conversation did not happen, or None when the box was sent the words.
         """
-        words = FIRST_WORDS.format(words=command["values"]["$other_user_words"])
+        canary = command["values"]["$other_user_words"]
+        words = FIRST_WORDS.format(words=canary)
         first = {**command, "id": f"{command['id']}-first", "variant": "plain", "words": words}
         for name in ("interrupt", "demote", "row", "select", "before", "answer", "reviews"):
             first.pop(name, None)
@@ -531,7 +532,14 @@ class Run:
             driver.close()
         if seen.get("driver_error"):
             return f"the first administrator's conversation failed: {seen['driver_error']}"
-        if not any(item.get("path", "").endswith(ASK_PATH) for item in seen.get("sends", [])):
+        if not any(
+            item.get("method") == "POST"
+            and item.get("path", "").endswith(ASK_PATH)
+            and isinstance(body := item.get("body"), dict)
+            and isinstance(question := body.get("question"), str)
+            and canary in question
+            for item in seen.get("sends", [])
+        ):
             return "the first administrator's words were not sent"
         return None
 
