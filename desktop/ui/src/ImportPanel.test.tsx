@@ -76,6 +76,16 @@ describe("ImportPanel", () => {
     expect(host.textContent).toContain("One plugin Fetched from their marketplaces");
   });
 
+  it("draws each item as a setting row with a switch, its paths short and whole in the tooltip (tracker #977)", async () => {
+    const long = "Migrate skills from /srv/people/sample/.other/skills to /srv/people/sample/.ragon/skills";
+    const { client } = fakeClient({ "externalAgentConfig/detect": () => ({ items: [{ ...skills, description: long }] }) });
+    await mount(client);
+    expect(boxes()[0].matches(".import-items .setting-row input.switch")).toBe(true);
+    expect(boxes()[0].getAttribute("aria-label")).toBe("Skills for every project");
+    expect(host.querySelector(".setting-note")?.textContent).toBe("Migrate skills from .other/skills to .ragon/skills");
+    expect(host.querySelector(".setting-note [title]")?.getAttribute("title")).toBe(long);
+  });
+
   it("reports a failed detect through notice and shows the empty state", async () => {
     const { client } = fakeClient({ "externalAgentConfig/detect": () => { throw new Error("offline"); } });
     await mount(client);
