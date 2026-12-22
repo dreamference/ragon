@@ -252,15 +252,6 @@ mod tests {
             out
         }
 
-        fn attr_ints(name: &str, ints: &[i64]) -> Vec<u8> {
-            let mut out = field_str(1, name);
-            for &v in ints {
-                out.extend(field_varint(8, v as u64));
-            }
-            out.extend(field_varint(20, 7)); // AttributeType::INTS
-            out
-        }
-
         fn attr_int(name: &str, v: i64) -> Vec<u8> {
             let mut out = field_str(1, name);
             out.extend(field_varint(3, v as u64));
@@ -366,13 +357,15 @@ mod tests {
             let w1 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0];
             let w2 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
             let nodes = [
-                node("ReduceMean", &["pixel_values"], &["rgb_mean"], &[attr_ints("axes", &[2, 3]), attr_int("keepdims", 0)]),
+                // Opset 18: ReduceMean takes `axes` as its second input, not as an attribute.
+                node("ReduceMean", &["pixel_values", "mean_axes"], &["rgb_mean"], &[attr_int("keepdims", 0)]),
                 node("Add", &["rgb_mean", "bias_one"], &["rgb_pos"], &[]),
                 node("MatMul", &["rgb_pos", "w1"], &["v1_pre"], &[]),
                 node("Relu", &["v1_pre"], &["v1"], &[]),
                 node("MatMul", &["v1", "w2"], &["image_embeds"], &[]),
             ];
             let inits = [
+                tensor_i64("mean_axes", &[2], &[2, 3]),
                 tensor_f32("bias_one", &[1, 3], &[1.0, 1.0, 1.0]),
                 tensor_f32("w1", &[3, 3], &w1),
                 tensor_f32("w2", &[3, 4], &w2),
