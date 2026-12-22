@@ -24,9 +24,7 @@ def test_it_refuses_off_a_mac(tmp_path, capsys):
 
 
 def test_the_ports_are_the_daemons():
-    from dreamference.chat import mac_sidecars, searxng_macos
-
-    from dreamference.chat import image_search_service
+    from dreamference.chat import image_search_service, mac_sidecars, searxng_macos
 
     assert health.PORTS["searxng"][0][0] == searxng_macos.PORT
     served = [port for port, _ in health.PORTS["images"]]
