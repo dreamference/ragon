@@ -579,7 +579,11 @@ jobs:
           python -m pip install pytest
           export RAGON_DAEMON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest -q tests/test_codex_daemon_lifecycle.py
-
+      - name: Experimental export matches the patched Rust protocol
+        run: |
+          sudo apt-get install -y --no-install-recommends zstd
+          cache="$(python -c 'from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR; print(BUILD_CACHE_DIR)')"
+          scripts/ci/desktop_protocol_freshness.sh "$cache"
       # The Work window's protocol types (desktop/ui/src/protocol) against the ragon this build
       # compiled: `ragon app-server generate-ts --experimental` into a scratch folder, then `diff -ru`
       # (tracker #22; runs in `ragon` too so `build_desktop: false` cannot skip what `ragon web` embeds).
