@@ -552,4 +552,24 @@ mod tests {
         assert_eq!(MutationPolicy::DENY.new_sites(), NewSiteSetting::Ask);
         assert_eq!(MutationPolicy::ASK.new_sites(), NewSiteSetting::Read);
     }
+
+    #[test]
+    fn combining_takes_the_strictest_per_category_whichever_copy_denies() {
+        let user = MutationPolicy::parse("send='deny'");
+        let managed = MutationPolicy::parse("delete='deny'\ndownload='deny'");
+        for merged in [user.combine(managed), managed.combine(user)] {
+            assert_eq!(merged.for_category(Category::Send), CategoryPolicy::Deny);
+            assert_eq!(merged.for_category(Category::Delete), CategoryPolicy::Deny);
+            assert_eq!(merged.download(), CategoryPolicy::Deny);
+            assert_eq!(merged.for_category(Category::Purchase), CategoryPolicy::Ask);
+            assert_eq!(merged.for_category(Category::Submit), CategoryPolicy::Ask);
+        }
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("managed").join("requirements.toml");
+        fs::create_dir_all(home.path().join("browser")).unwrap();
+        fs::write(home.path().join("browser/policy.toml"), "send='deny'").unwrap();
+        let only_user = MutationPolicy::load(home.path(), &requirements);
+        assert_eq!(only_user.for_category(Category::Send), CategoryPolicy::Deny);
+        assert_eq!(only_user.for_category(Category::Delete), CategoryPolicy::Ask);
+    }
 }

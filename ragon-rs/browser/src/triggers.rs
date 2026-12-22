@@ -752,4 +752,116 @@ mod tests {
         assert_eq!(Category::Grant.policy_key(), "submit");
         assert!(Category::Submit.repeatable() && !Category::Purchase.repeatable());
     }
+
+    #[test]
+    fn action_helpers_name_the_tool_collect_fields_and_resolve_the_endpoint() {
+        let page = "https://a.example/account/edit";
+        let field = |n: &str, secret| FormField {
+            name: n.to_owned(),
+            value: "v".to_owned(),
+            secret,
+        };
+        let mut form = target("button", "Save", Some("/save"));
+        form.form_fields = vec![field("user", false), field("pw", true)];
+        let typed = PlannedAction::Type {
+            reference: "e2".to_owned(),
+            text: "x".to_owned(),
+            submit: false,
+            target: form.clone(),
+        };
+        assert_eq!(tool_name(&click(form.clone())), "browser_click");
+        assert_eq!(tool_name(&typed), "browser_type");
+        assert_eq!(tool_name(&press("Enter", form.clone())), "browser_press");
+        let select = PlannedAction::Select {
+            reference: "e3".to_owned(),
+            values: vec![],
+            target: form.clone(),
+        };
+        let fill = PlannedAction::FillForm { fields: vec![] };
+        assert_eq!(tool_name(&select), "browser_select");
+        assert_eq!(tool_name(&fill), "browser_fill_form");
+        for action in [click(form.clone()), typed.clone(), select.clone(), press("Enter", form.clone())] {
+            let fields = action_fields(&action);
+            assert_eq!(fields.len(), 2);
+            assert!(fields[1].secret && !fields[0].secret);
+        }
+        let bare = PlannedAction::Press {
+            key: "Enter".to_owned(),
+            focused: None,
+        };
+        for action in [fill.clone(), bare.clone()] {
+            assert!(action_fields(&action).is_empty());
+        }
+        let want = ("POST".to_owned(), "https://a.example/save".to_owned());
+        assert_eq!(action_endpoint(&click(form.clone()), page), want);
+        assert_eq!(action_endpoint(&typed, page), want);
+        for action in [select, fill, bare] {
+            assert_eq!(action_endpoint(&action, page), ("GET".to_owned(), page.to_owned()));
+        }
+        let mut upper = form.clone();
+        upper.form_method = Some("POST".to_owned());
+        assert_eq!(action_endpoint(&click(upper), page).0, "POST");
+        let mut put = form.clone();
+        put.form_method = Some("put".to_owned());
+        assert_eq!(action_endpoint(&click(put), page).0, "GET");
+        let mut none = form;
+        none.form_method = None;
+        assert_eq!(action_endpoint(&click(none), page).0, "GET");
+        let loose = target("button", "Go", None);
+        assert_eq!(
+            action_endpoint(&click(loose), page),
+            ("GET".to_owned(), page.to_owned())
+        );
+    }
+
+    #[test]
+    fn request_classification_edges_for_odd_urls_methods_and_clients() {
+        assert_eq!(grant_app("https://idp.example/authorize?client_id="), None);
+        assert_eq!(grant_app("https://idp.example/authorize"), None);
+        assert_eq!(grant_app("not a url"), None);
+        assert!(is_grant_endpoint("https://idp.example/x?response_type=code"));
+        assert!(!is_grant_endpoint("not a url"));
+        assert!(!is_mutating("get", "https://a.example/page"));
+        assert!(!is_mutating("Head", "https://a.example/page"));
+        assert!(is_mutating("get", "https://a.example/oauth/authorize"));
+        assert!(is_mutating("patch", "https://a.example/page"));
+        assert_eq!(classify_request("get", "https://a.example/page"), None);
+        assert_eq!(
+            classify_request("GET", "https://a.example/oauth/authorize"),
+            Some(Category::Grant)
+        );
+        assert_eq!(classify_request("POST", "not a url"), Some(Category::Submit));
+        assert_eq!(
+            classify_request("delete", "https://a.example/things/1"),
+            Some(Category::Delete)
+        );
+        assert_eq!(
+            classify_request("PUT", "https://a.example/cart/checkout"),
+            Some(Category::Purchase)
+        );
+        assert_eq!(
+            classify_request("POST", "https://a.example/files/remove"),
+            Some(Category::Delete)
+        );
+    }
+
+    #[test]
+    fn only_submit_and_send_are_repeatable_and_every_category_has_a_policy_key() {
+        use Category::*;
+        for c in [Submit, Send] {
+            assert!(c.repeatable());
+        }
+        for c in [Purchase, Delete, Grant] {
+            assert!(!c.repeatable());
+        }
+        for (c, key) in [
+            (Submit, "submit"),
+            (Grant, "submit"),
+            (Send, "send"),
+            (Delete, "delete"),
+            (Purchase, "purchase"),
+        ] {
+            assert_eq!(c.policy_key(), key);
+        }
+    }
 }

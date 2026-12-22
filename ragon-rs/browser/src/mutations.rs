@@ -453,4 +453,19 @@ mod tests {
             "https://a.example/authorize"
         ));
     }
+
+    #[test]
+    fn ticket_addresses_compare_without_fragment_and_fall_back_for_unparseable_urls() {
+        assert_eq!(
+            comparable_target("https://a.example/p?x=1#frag"),
+            "https://a.example/p?x=1"
+        );
+        assert_eq!(comparable_target("not a url#f"), "not a url#f");
+        let odd = Ticket::new("https://a.example", Category::Send, "post", "not a url");
+        assert!(odd.covers("https://a.example", Category::Send, "POST", "not a url"));
+        assert!(!odd.covers("https://a.example", Category::Send, "POST", "other"));
+        assert!(odd.covers("https://a.example", Category::Submit, "post", "not a url"));
+        assert!(!odd.covers("https://a.example", Category::Purchase, "post", "not a url"));
+        assert!(!odd.covers("https://b.example", Category::Send, "POST", "not a url"));
+    }
 }
