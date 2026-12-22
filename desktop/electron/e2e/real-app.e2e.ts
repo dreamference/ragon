@@ -194,6 +194,22 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     fs.symlinkSync(outsideDir, link, process.platform === "win32" ? "junction" : "dir");
     await expect(saveThroughBridge(page, path.join(link, "data.txt"), "protected")).rejects.toThrow(/inside this task/);
     expect(fs.readFileSync(path.join(outsideDir, "data.txt"), "utf8")).toBe("protected");
+
+    // The open project's folder is a separate grant from the task's current folder.
+    await page.getByRole("button", { name: "Mode", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: /^Work/ }).click();
+    await page.getByRole("button", { name: "New project" }).first().click();
+    const project = page.getByRole("dialog", { name: "New project" });
+    await project.getByRole("textbox", { name: "Name", exact: true }).fill("File edit project");
+    await project.getByRole("button", { name: "Create project" }).click();
+    const header = page.locator(".server-project h2", { hasText: "File edit project" });
+    await expect(header).toBeVisible();
+    const root = ((await header.getAttribute("title")) ?? "").split("\n")[1] ?? "";
+    expect(path.isAbsolute(root)).toBe(true);
+    const projectFile = path.join(root, "project.txt");
+    fs.writeFileSync(projectFile, "existing");
+    await expect(saveThroughBridge(page, projectFile, "existing")).resolves.toEqual({ saved: true });
+    expect(fs.readFileSync(projectFile, "utf8")).toBe("replacement");
   });
 
   test("an Ask turn: the page reaches the real app-server, which asks the model and the answer comes back", async () => {
