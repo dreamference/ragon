@@ -2431,6 +2431,20 @@
      "help": "Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests",
      "helpKey": "server.start.noGate"
     },
+    "maxContext": {
+     "kind": "int:256..4194304",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
+     "helpKey": "server.start.maxContext"
+    },
+    "noDraft": {
+     "kind": "bool",
+     "optional": false,
+     "pageOnly": false,
+     "help": "Start without the speculative drafter (the retry after a memory-short start)",
+     "helpKey": "server.start.noDraft"
+    },
     "draftModel": {
      "kind": "model",
      "optional": true,
@@ -15573,6 +15587,16 @@
      "name": "--no-gate",
      "dest": "no_gate",
      "help": "Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests"
+    },
+    {
+     "name": "--max-context",
+     "dest": "max_context",
+     "help": "Context length in tokens for this start, below the recipe's (the retry after a memory-short start)"
+    },
+    {
+     "name": "--no-draft",
+     "dest": "no_draft",
+     "help": "Start without the speculative drafter (the retry after a memory-short start)"
     },
     {
      "name": "--quantization",

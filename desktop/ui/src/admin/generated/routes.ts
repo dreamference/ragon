@@ -25,7 +25,7 @@ export const ADMIN_ROUTES = {
   "status": {"method": "GET", "path": "/nodes/{nodeId}/server", "binding": "catalogue", "scope": "read"},
   "endpoints": {"method": "GET", "path": "/nodes/{nodeId}/endpoints", "binding": "catalogue", "scope": "read"},
   "server.options": {"method": "GET", "path": "/nodes/{nodeId}/server/options", "binding": "catalogue", "scope": "read"},
-  "server.start": {"method": "POST", "path": "/nodes/{nodeId}/server:start", "binding": "catalogue", "answers": "operation", "bools": ["noGate", "tensorize", "noDiffusion", "enableAutoToolChoice"]},
+  "server.start": {"method": "POST", "path": "/nodes/{nodeId}/server:start", "binding": "catalogue", "answers": "operation", "bools": ["noGate", "noDraft", "tensorize", "noDiffusion", "enableAutoToolChoice"]},
   "server.stop": {"method": "POST", "path": "/nodes/{nodeId}/server:stop", "binding": "catalogue", "scope": "operate", "answers": "operation"},
   "server.remove": {"method": "POST", "path": "/nodes/{nodeId}/server:remove", "binding": "catalogue", "scope": "admin", "destructive": true, "answers": "operation"},
   "server.logs": {"method": "GET", "path": "/nodes/{nodeId}/server/logs", "binding": "catalogue", "scope": "read"},

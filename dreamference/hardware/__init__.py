@@ -100,10 +100,15 @@ def download_model_with_drafter(
 
 
 def download_recipe_companions(
-    model_key: str, hf_token: str | None = None, engine: str | None = None
+    model_key: str,
+    hf_token: str | None = None,
+    engine: str | None = None,
+    recipe: dict[str, Any] | None = None,
 ) -> bool:
     """Fetches the recipe's drafter and engine assets for the served engine (ModelDownloader.download_companions)."""
-    return ModelDownloader.download_companions(model_key, hf_token=hf_token, engine=engine)
+    return ModelDownloader.download_companions(
+        model_key, hf_token=hf_token, engine=engine, recipe=recipe
+    )
 
 
 def download_all_models(

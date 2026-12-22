@@ -10,7 +10,7 @@ import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../t
 const refreshMs = 15_000;
 const tailLines = 30;
 
-interface ServerLogs { events: string[] | undefined; failure: StartFailure | undefined; failedContext: unknown }
+interface ServerLogs { events: string[] | undefined; failure: StartFailure | undefined; failedContext: unknown; failedPort: unknown }
 
 function count(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -48,12 +48,12 @@ export function serverLogsOf(reply: unknown): ServerLogs {
   const events = Array.isArray(fields?.events)
     ? fields.events.slice(-tailLines).filter(event => eventLabel(event) !== undefined) : undefined;
   if (!events && !failure) throw new Error(en.serverUnavailable);
-  return { events, failure, failedContext: fields?.failed_context };
+  return { events, failure, failedContext: fields?.failed_context, failedPort: fields?.failed_port };
 }
 
-/** The failure a retry may be offered for: none after a failed read, which keeps the old log lines on screen. */
-export function currentFailure(logs: CheckedValue<ServerLogs>): Pick<ServerLogs, "failure" | "failedContext"> {
-  return logs.phase === "failed" || !logs.value ? { failure: undefined, failedContext: undefined } : logs.value;
+/** The failure a retry may be offered for: only one a completed check reported. A failed or retrying read keeps the old log lines on screen. */
+export function currentFailure(logs: CheckedValue<ServerLogs>): Pick<ServerLogs, "failure" | "failedContext" | "failedPort"> {
+  return logs.phase === "complete" && logs.value ? logs.value : { failure: undefined, failedContext: undefined, failedPort: undefined };
 }
 
 export function ServerPage({ node, session, transport, openJob }: {
@@ -83,7 +83,7 @@ export function ServerPage({ node, session, transport, openJob }: {
 
   const status = summary.value;
   const events = logs.value?.events;
-  const { failure, failedContext } = currentFailure(logs);
+  const { failure, failedContext, failedPort } = currentFailure(logs);
   const holders = Array.isArray(status?.holders) ? status.holders.slice(0, 128).filter(
     name => typeof name === "string" && /^[A-Za-z0-9._-]{1,32}$/.test(name),
   ) : undefined;
@@ -138,7 +138,7 @@ export function ServerPage({ node, session, transport, openJob }: {
       <button disabled>{en.startServer}</button>
       <button disabled>{en.restartServer}</button>
     </>}
-    <StartRecovery {...{ failure, failedContext, status, start, node, session, openJob }} transport={lifecycle} />
+    <StartRecovery {...{ failure, failedContext, failedPort, start, node, session, openJob }} transport={lifecycle} />
     {stop ? <ActionForm key={`stop-${port}`} action={stop} {...{ node, session, openJob }} transport={lifecycle} /> : <button disabled>{en.stop}</button>}
     {(!start || !stop) && <p>{en.serverControlsUnavailable}</p>}
   </>;

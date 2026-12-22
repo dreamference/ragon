@@ -827,6 +827,11 @@ class VLLMServerManager:
         engine_port = ModelGate.engine_port(port) if gate else port
 
         recipe = get_model_launch_overrides(model, engine)
+        if max_model_len and RagonServeLaunchBuilder.is_ragon(recipe):
+            # An explicit cap is cut by the platform like the recipe's own, as start_server's
+            # memory check does; applied afterwards it would undo the cut that check sized.
+            recipe = {**recipe, "max_model_len": max_model_len}
+            max_model_len = None
         # The platform cuts the registry's recipe, as start_server's check did; cutting the already
         # reduced one again keeps the recipe's pool per session and drops 3 sessions to 1.
         if RagonServeLaunchBuilder.is_ragon(recipe):
@@ -835,7 +840,7 @@ class VLLMServerManager:
             recipe = self.with_ragon_sessions(recipe, ragon_sessions)
         if no_draft:
             # A retry after a failed start: the recipe's drafter is left out, not just unnamed.
-            recipe = {k: v for k, v in recipe.items() if k != SPECULATIVE_CONFIG_KEY}
+            recipe = ModelMatrixRegistry.without_drafter(recipe)
             draft_model = None
 
         def resolved(value: _T | None, key: str, fallback: _T) -> _T:
@@ -2199,7 +2204,7 @@ class VLLMServerManager:
             if max_context:
                 overrides["max_model_len"] = max_context
             if no_draft:
-                overrides.pop("speculative_config", None)
+                overrides = ModelMatrixRegistry.without_drafter(overrides)
         # Same fallback the launch builder uses, and it has to stay that way. This read used to
         # default to 0.9 against build_launch_command's 0.50, so every model without a recipe — most
         # of the registry — was gated against a 109 GB arena it would never be given, aborted on a
@@ -2399,13 +2404,24 @@ class VLLMServerManager:
         )
         if draft_model:
             download_model(draft_model, hf_token=hf_token, auto_tensorize=tensorize)
-        if recipe_draft_model or ModelMatrixRegistry.get_engine_assets(model, engine):
+        assets = (
+            (
+                ModelMatrixRegistry.assets_of(overrides)
+                if no_draft
+                else ModelMatrixRegistry.get_engine_assets(model, engine)
+            )
+            if not recipe_draft_model
+            else []
+        )
+        if recipe_draft_model or assets:
             # The recipe's drafter and its engine's assets, at their pins. Not tensorized, unlike a
             # caller-named drafter: the format buys nothing on a 1-2 GiB checkpoint, and these are
             # named by HF repo ID rather than by the registry alias the tensorizer cache keys on.
             from dreamference.hardware import download_recipe_companions
 
-            download_recipe_companions(model, hf_token=hf_token, engine=engine)
+            download_recipe_companions(
+                model, hf_token=hf_token, engine=engine, recipe=overrides if no_draft else None
+            )
 
         if engine_plans:
             type(self).plan_refusal = []

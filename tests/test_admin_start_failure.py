@@ -122,13 +122,31 @@ def test_a_bare_busy_device_message_is_not_a_gpu_cause():
     assert start_failure.classify("cuda: open /dev/nvidia0: device or resource busy") == "gpu"
 
 
-def test_an_oom_event_names_memory_when_the_log_names_no_cause(failed_start, monkeypatch):
-    failed_start("exit 1")
+@pytest.mark.parametrize(
+    ("job_port", "offset", "cause"),
+    [
+        (9123, 30, "memory"),
+        (9123, -30, None),  # an older oom, before this attempt started
+        (9123, 90, None),  # after it ended
+        (9124, 30, None),  # the attempt ran on another port's container
+    ],
+)
+def test_an_oom_event_counts_only_within_the_attempt(
+    failed_start, monkeypatch, job_port, offset, cause
+):
+    record = failed_start("exit 1", inputs={"port": job_port})
+    record.update(started="2023-11-14T22:13:20Z", ended="2023-11-14T22:14:20Z")
+    AdminJobs.write(record)
     monkeypatch.setattr(
         "dreamference.admin.start_failure.docker_events",
-        lambda argv, **kw: "dreamference-vllm-9123 oom\n",
+        lambda argv, **kw: f"{1700000000 + offset} dreamference-vllm-9123 oom \n",
     )
-    assert _logs()["failure"] == "memory"
+    assert _logs().get("failure") == cause
+
+
+def test_server_logs_name_the_failed_attempts_port(failed_start):
+    failed_start("port is already allocated", inputs={"port": 9555})
+    assert _logs()["failed_port"] == 9555
 
 
 @pytest.mark.parametrize(
@@ -144,6 +162,11 @@ def test_server_logs_name_gpu_and_memory_end_to_end(failed_start, text, cause):
 
 
 def _stubbed_start(monkeypatch, **start):
+    downloads: dict = {}
+    monkeypatch.setattr(
+        "dreamference.hardware.download_recipe_companions",
+        lambda model, **kw: downloads.update(kw) or True,
+    )
 
     from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
@@ -151,7 +174,7 @@ def _stubbed_start(monkeypatch, **start):
 
     mgr = VLLMServerManager()
     _stub_start(monkeypatch, mgr, {})
-    seen: dict = {}
+    seen: dict = {"downloads": downloads}
 
     def plan(image, model, recipe):
         seen["plan_recipe"] = recipe
@@ -172,6 +195,8 @@ def test_start_server_sizes_and_launches_the_smaller_context_without_the_drafter
     assert seen["plan_recipe"]["max_model_len"] == 8192
     assert "speculative_config" not in seen["plan_recipe"]
     assert seen["launch"]["max_model_len"] == 8192 and seen["launch"]["no_draft"] is True
+    # Nothing the drafter reads is left to fetch, so the downloader is not asked at all.
+    assert seen["downloads"] == {}
 
 
 def test_start_server_without_the_retry_inputs_changes_nothing(monkeypatch):
@@ -187,7 +212,7 @@ def test_failed_context_survives_an_unavailable_events_probe(failed_start, monke
 
     failed_start("out of memory", inputs={"maxContext": 8192})
     monkeypatch.setattr(start_failure, "docker_events", offline)
-    assert _logs() == {"failure": "memory", "failed_context": 8192}
+    assert _logs() == {"failure": "memory", "failed_port": 8000, "failed_context": 8192}
 
 
 def test_read_only_the_log_tail_at_the_descriptor(failed_start, monkeypatch):
@@ -228,3 +253,43 @@ def test_event_probe_discards_oversized_output():
     command = [sys.executable, "-c", f"print('a' * {start_failure.TAIL_BYTES})"]
     with pytest.raises(ValueError, match="exceeded"):
         start_failure.docker_events(command, timeout=5)
+
+
+def test_a_platform_clamp_launches_the_context_the_check_sized(monkeypatch):
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    def clamp(cls, recipe):
+        context = min(int(recipe.get("max_model_len") or 262144), 4096)
+        return {**recipe, "max_model_len": context}
+
+    monkeypatch.setattr(VLLMServerManager, "with_platform_plan", classmethod(clamp))
+    args = _server_args(max_model_len=8192)
+    assert args[args.index("--max-context") + 1] == "4096"
+
+
+def test_the_retry_without_a_drafter_leaves_its_sparse_head_out():
+    assert "--sparse-head-dir" in _server_args()
+    assert "--sparse-head-dir" not in _server_args(no_draft=True)
+
+
+def test_the_retry_without_a_drafter_downloads_none(monkeypatch):
+    from dreamference.hardware.model_downloader import ModelDownloader
+
+    fetched: list[str] = []
+    monkeypatch.setattr(
+        ModelDownloader,
+        "download_model",
+        classmethod(lambda cls, repo, **kw: fetched.append(repo) or True),
+    )
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_MODEL_ALIAS,
+        ModelMatrixRegistry,
+    )
+
+    recipe = ModelMatrixRegistry.without_drafter(
+        ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "ragon")
+    )
+    assert ModelDownloader.download_companions(DEFAULT_MODEL_ALIAS, engine="ragon", recipe=recipe)
+    assert fetched == []
+    ModelDownloader.download_companions(DEFAULT_MODEL_ALIAS, engine="ragon")
+    assert fetched
