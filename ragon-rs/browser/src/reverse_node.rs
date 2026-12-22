@@ -205,8 +205,12 @@ fn parse_reply(reply: &Value, call_id: &str) -> ToolOutput {
     };
     // Everything the client sends is page-derived until proven otherwise, errors included: mark it
     // all as data, and an error carries no image.
-    let image = if is_error { None } else { image };
-    ToolOutput { text: format!("{UNTRUSTED_PREFIX}{text}"), image_png: image, is_error }
+    let text = format!("{UNTRUSTED_PREFIX}{text}");
+    match (is_error, image) {
+        (true, _) => ToolOutput::error(text),
+        (false, Some(image)) => ToolOutput::image_png(image, text),
+        (false, None) => ToolOutput::ok(text),
+    }
 }
 
 #[cfg(test)]

@@ -26,6 +26,10 @@ pub struct ToolOutput {
     pub text: String,
     pub image_png: Option<String>,
     pub is_error: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) place: Option<CallPlace>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) snapshot_counts: Option<(usize, usize)>,
 }
 
 impl ToolOutput {
@@ -34,6 +38,10 @@ impl ToolOutput {
             text: text.into(),
             image_png: None,
             is_error: false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            place: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            snapshot_counts: None,
         }
     }
 
@@ -42,6 +50,10 @@ impl ToolOutput {
             text: text.into(),
             image_png: Some(data.into()),
             is_error: false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            place: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            snapshot_counts: None,
         }
     }
 
@@ -50,7 +62,17 @@ impl ToolOutput {
             text: text.into(),
             image_png: None,
             is_error: true,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            place: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            snapshot_counts: None,
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn at(mut self, browser: Option<&'static str>, url: Option<&str>) -> Self {
+        self.place = Some((browser, url.map(str::to_owned)));
+        self
     }
 
     pub fn denied(outcome: Outcome) -> Self {
@@ -240,7 +262,7 @@ pub(crate) fn with_session_lines<G: crate::read_tools::NavigationGate>(
 
 /// The browser in use and the active page's address, for the terminal line.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-type CallPlace = (Option<&'static str>, Option<String>);
+pub(crate) type CallPlace = (Option<&'static str>, Option<String>);
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn call_place<G: crate::read_tools::NavigationGate>(
@@ -259,8 +281,8 @@ fn call_place<G: crate::read_tools::NavigationGate>(
 }
 
 /// [`with_session_lines`] with the one-line summary of the call at the top and the browser
-/// choice right below it (`BU25`, §10.3 and §5.1). `before` is where the call started: a call
-/// that closed the browser is still named after it.
+/// choice right below it (`BU25`, §10.3 and §5.1). For refusals before an operation can
+/// capture a place, use the place where the call started.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn with_terminal_lines<G: crate::read_tools::NavigationGate>(
     dispatcher: &crate::read_tools::BrowserDispatcher<G>,
@@ -274,15 +296,15 @@ pub(crate) fn with_terminal_lines<G: crate::read_tools::NavigationGate>(
         .lock()
         .ok()
         .and_then(|mut session| session.take_choice_notice());
-    let after = call_place(dispatcher);
+    let place = output.place.clone().unwrap_or(before);
     let output = with_session_lines(dispatcher, output);
     crate::summary::with_summary_lines(
         output,
-        after.0.or(before.0),
+        place.0,
         notice.as_deref(),
         tool,
         arguments,
-        after.1.or(before.1).as_deref(),
+        place.1.as_deref(),
     )
 }
 
@@ -344,10 +366,9 @@ pub(crate) fn dispatch_session<W: Write>(
         dispatcher.prepare_call(call);
         // Read at each call, as `browser_use` is; an unreadable config leaves the lines off.
         let summaries = BrowserConfig::load(&home, &requirements).is_ok_and(|config| config.summaries_enabled());
-        dispatcher.limit_saved_shots(summaries);
         let before = summaries.then(|| call_place(&dispatcher));
         let output = dispatcher
-            .dispatch_read_tool(name, arguments, call)
+            .dispatch_read_tool_with_summaries(name, arguments, call, summaries)
             .or_else(|| act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call))
             .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")));
         // Switched on during the call: its browser is gone, so its own error would mislead.
