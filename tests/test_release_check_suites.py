@@ -288,6 +288,14 @@ def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_f
     assert "skipped" in (rcs.verdict(suite, [], _counts(tmp_path, 4, 4, 0), 0) or "")
 
 
+def test_the_cloud_attempts_suite_requires_the_candidate_and_fails_on_skips(tmp_path: Path) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "cloud-attempts")
+    assert suite.targets == ("tests/test_cloud_attempt_picker_tui.py",)
+    assert rcs.unarmed(suite, {}) == ["RAGON_E2E_RAGON"]
+    assert suite.sets["RAGON_E2E_REQUIRE"] == "1"
+    assert "skipped" in (rcs.verdict(suite, [], _counts(tmp_path, 2, 2, 0), 0) or "")
+
+
 def _workflow_steps() -> list[dict]:
     data = yaml.safe_load((ROOT / ".github" / "workflows" / "release-check-suites.yml").read_text())
     return data["jobs"]["suites"]["steps"]
