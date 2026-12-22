@@ -7,6 +7,9 @@
   "account/companyStart": {
    "ide": "none"
   },
+  "account/replacePassword": {
+   "ide": "none"
+  },
   "account/signIn": {
    "ide": "real"
   },

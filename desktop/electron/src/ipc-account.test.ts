@@ -62,6 +62,16 @@ describe("the account router", () => {
     expect(signIn).not.toHaveBeenCalled();
   });
 
+  it("routes a replacement only after vetting its fields", async () => {
+    const { signIn, ipc } = setup();
+    const message = { type: "account/replacePassword", username: "ada", password: "fixture-temporary" };
+    await expect(accountMessage(message, ipc)).rejects.toThrow();
+    expect(signIn).not.toHaveBeenCalled();
+
+    await accountMessage({ ...message, newPassword: "fixture-new" }, ipc);
+    expect(signIn).toHaveBeenCalledExactlyOnceWith(ipc.server, "signIn", "ada", "fixture-temporary", "fixture-new");
+  });
+
   it("says so when ragon is not installed, and refuses a message it does not route", async () => {
     const { ipc } = setup();
     await expect(accountMessage({ type: "account/state" }, ipc)).rejects.toThrow("ragon is not installed");
