@@ -52,6 +52,8 @@ pub fn enable(home: &Path) {
     // The served names as `ragon-admin web public enable` records them (`remote_public_web_store.py`).
     let store = home.join(public_wiring::STORE);
     std::fs::create_dir_all(&store).unwrap();
+    // Owner only, as the command keeps it: it refuses a store others can write.
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
     private(&store.join("names.json"), json!({ "project": NAME, "own": null }).to_string().as_bytes());
     assert_eq!(public_wiring::page_names(home), [NAME]);
 }
