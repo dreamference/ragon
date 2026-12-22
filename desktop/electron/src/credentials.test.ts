@@ -66,7 +66,7 @@ describe.skipIf(process.env.RAGON_TEST_BUNDLES !== "1")("credentials stay out of
   it("scans the main process, preload and renderer inside app.asar", () => {
     expect(fs.existsSync(APP_ASAR), `${path.relative(ROOT, APP_ASAR)} is missing: run npm run package first`).toBe(true);
     // ASAR lists entries with a leading separator in the host's path format.
-    const files = listPackage(APP_ASAR).map((file) => file.slice(1).split(path.sep).join("/"));
+    const files = listPackage(APP_ASAR, { isPack: false }).map((file) => file.slice(1).split(path.sep).join("/"));
     expect(files).toContain(PRELOAD_BUNDLE);
     expect(files).toContain(MAIN_BUNDLE);
     expect(files).toContain(`${RENDERER_PREFIX}index.html`);
