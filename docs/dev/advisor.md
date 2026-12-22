@@ -21,7 +21,7 @@ service: advice after a failure, from the summary, the patch and the test output
 - Two paired nodes of the first supported kind (a network pair of Spark-class boxes). Later kinds are not
   covered here.
 - The two boxes are paired through the existing node pairing and keys. The link between them is always encrypted.
-- Disk for each box's half of the model: TODO(P-load report): size per box.
+- Disk: about 204 GB free on each box. Weight files are downloaded whole, and every weight file of the pinned release holds tensors of both halves, so each box downloads and keeps all of them. Setup prints the exact size, counts only the files that are still missing, and refuses before the download when the disk has no room for them.
 - Memory: the Advisor may use nearly all of each box's memory while it is loaded. TODO(P-load report): memory per box.
 - A link that setup measures. Wi-Fi is allowed, and setup refuses a link that is too slow. TODO(P-speed report): minimum link figures.
 - The model comes from Hugging Face (a public 4-bit checkpoint), is verified by hash, and is converted on the box.
@@ -30,22 +30,22 @@ service: advice after a failure, from the summary, the patch and the test output
 
 Setup is both a `ragon-admin` command and a page in Admin.
 
-- `ragon-admin advisor setup --half {0,1} --peer NAME [--keep-desktop]`: this box's half of the model and the other box's name. Without `--keep-desktop` the box goes text-only.
+- `ragon-admin advisor setup --half {0,1} --peer NAME [--keep-desktop]`: which half of the model this box runs, and the other box's name. Without `--keep-desktop` the box goes text-only.
 - `ragon-admin advisor status`: the pair's state (exit 3 when it is not set up).
 - `ragon-admin advisor text-only {on,off}`: switch the desktop off or back on.
 - `ragon-admin advisor remove [--purge]`: remove the Advisor; the model stays on disk unless `--purge` is given.
 
 Setup needs the Advisor's engine program, `ragon-glm53-pair`, on the PATH. Releases do not include it yet. Without it, setup says that the Advisor is not available on this box and changes nothing, and status says the same.
 
-Setup reports success only once the half it started listens on its own port. It does not wait for the other box: `status` tells whether the pair answers. If a step fails, or setup is interrupted, the boot target, the pairing files and an earlier setup are put back, and the downloaded model is kept. `remove`, unpairing and a new setup stop an answer that is being computed and return after its memory is free; an engine that does not stop is reported as an error.
+Setup reports success only once the half it started listens on its own port. It does not wait for the other box: `status` tells whether the pair answers. If a step fails, or setup is interrupted, the boot target, the pairing files and an earlier setup are put back, and the downloaded model is kept. The engine's process waits until its number is recorded, so a setup that dies at any moment leaves nothing running that `remove` cannot stop. If `remove --purge` deletes the model while a setup is still downloading it, that setup fails and starts nothing. `remove`, unpairing and a new setup stop an answer that is being computed and return after its memory is free; an engine that does not stop is reported as an error.
 
-With the program installed, half 1 listens for the link and half 0 answers `/v1/models` and `/v1/chat/completions` on this machine only (127.0.0.1:8730). `ragon-admin advisor status` says "answering" only while the started process itself serves and, on half 0, while the other box's half accepts the link. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys.
+With the program installed, half 1 listens for the link and half 0 answers `/v1/models` and `/v1/chat/completions` on this machine only (127.0.0.1:8730). `ragon-admin advisor status` says "answering" only while the started process itself serves and the other box's half has just replied: half 0 asks half 1 over the stage link itself (mutual TLS with the pairing's keys; an open port alone does not count), and half 1 asks half 0 for its answer over the pair's ssh. The question does not disturb an answer that is being computed. It does not compare the two boxes' engine builds; boxes with different builds refuse each other at the first question. A status without the model on disk is never healthy. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys.
 
 The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
 
 1. Pair the two boxes, if they are not paired.
-2. Start setup from either interface. It measures the link, downloads only this box's half of the model,
-   verifies the hash and converts it. TODO(P-load report): conversion time (once); TODO(P-load report): load time.
+2. Start setup from either interface. It measures the link, checks the free disk, downloads the model's weight files whole,
+   verifies their hashes and converts this box's half. TODO(P-load report): conversion time (once); TODO(P-load report): load time.
 3. Setup switches each box to text-only (no desktop) to free memory. Users are told before it happens, and the
    change is reversible.
 4. The pair stays loaded. While it is loaded the two boxes serve the Advisor only; a command switches them back.
