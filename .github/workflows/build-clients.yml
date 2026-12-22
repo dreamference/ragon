@@ -287,8 +287,9 @@ jobs:
           (cd "$work/supervisor" && CARGO_TARGET_DIR="$work/target" cargo test --release) || code=$?
           rm -rf "$work"
           exit "$code"
+      # The runner needs its own Aqua session for the product's user LaunchAgent.
       - name: Native user LaunchAgent lifecycle
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && runner.environment == 'github-hosted' }}
         timeout-minutes: 10
         run: |
           work="$(mktemp -d)"
