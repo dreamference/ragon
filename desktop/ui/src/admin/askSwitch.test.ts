@@ -243,6 +243,11 @@ describe("no send goes around the choke point", () => {
     // The builders of the browser's v1 requests are called only behind webAdminMessage, connectAdmin's raw send.
     expect(Object.keys(uses(/\b(?:sendOnV1|restRequest|buildRequest|v1Fetch)\(/g)).sort())
       .toEqual(["./production.ts", "./restRequest.ts", "./v1Send.ts"]);
+    expect(uses(/(["'`])(?:askReview|askCancel)\1/g)).toEqual({ "./production.ts": 4, "./generated/routes.ts": 2,
+      "./askActions/askActions.ts": 1 }); // the name of a type
+    // The page's own requests: all of production.ts's belong to webAdminMessage or the bundle download.
+    expect(Object.fromEntries(Object.entries(uses(/\bfetch\(/g)).filter(([path]) => path.startsWith("./"))))
+      .toEqual({ "./production.ts": 9, "./transport.ts": 2, "./pages/accounts/accounts.ts": 1 });
     // A message named by a variable: only the answer port's, whose two operations are its type.
     expect(uses(/admin\/v1\/\$\{/g)).toEqual({ "./production.ts": 1 });
   });
