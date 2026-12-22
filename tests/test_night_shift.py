@@ -1,14 +1,15 @@
 """Night Shift's runner (specs/DREAMFERENCE_RAGON_NIGHT_SHIFT.md §5, §8).
 
-A scripted stand-in for `ragon` plays the agent: it changes files, stalls, stalls and then acts
-after a nudge, hangs, or fails. Nothing here starts a systemd scope or unit, talks to the model
-server or opens the user's queue: every test has its own queue directory and repository.
+A scripted agent drives the unit tests. The release-binary test explicitly opts in to running
+the real launcher against CI's loopback model double. Every test owns its queue and repository.
 """
 
 import json
 import os
 import re
+import runpy
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -17,6 +18,7 @@ import textwrap
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
+from threading import Thread
 from typing import ClassVar
 
 import pytest
@@ -271,6 +273,152 @@ def test_a_change_is_committed_on_its_branch_and_the_checkout_is_untouched(setup
     assert "Do not commit, push" in first[-1] and first[-1].endswith("Add hello.txt")
     assert "run `test -f hello.txt`" in first[-1]
     assert record["session"]
+
+
+@pytest.fixture
+def night_release_binary():
+    """Require the explicit release-build opt-in before opening the test socket."""
+    binary = os.environ.get("RAGON_BIN")
+    if not binary:
+        pytest.skip("set RAGON_BIN to the release-built launcher")
+    binary = str(Path(binary).resolve())
+    assert shutil.which(binary), "RAGON_BIN must name an executable"
+    assert shutil.which("bwrap"), "the release-binary test needs bubblewrap"
+    return binary
+
+
+@pytest.fixture
+def night_release_model(tmp_path, night_release_binary):
+    """Serve the CI stub on a kernel-assigned port with one sandboxed shell edit."""
+    stub = Path(__file__).resolve().parents[1] / ".github/scripts/stub_model_server.py"
+    requests = tmp_path / "model-requests.jsonl"
+    make_server = runpy.run_path(str(stub))["make_server"]
+    with make_server(
+        0,
+        command="readlink /proc/self/ns/mnt > sandbox-namespace.txt",
+        record=requests,
+        metrics=True,
+    ) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def night_release_repo(tmp_path, monkeypatch):
+    """Prepare a fresh repository and home for the real Night Shift queue."""
+    admin = shutil.which("ragon-admin")
+    assert admin, "install the checkout's Python package before running the release-binary test"
+
+    # Let the real CLI recognize this disposable home as a node with the Python runner installed.
+    admin_link = Path.home() / ".local/bin/ragon-admin"
+    admin_link.parent.mkdir(parents=True, exist_ok=True)
+    admin_link.symlink_to(admin)
+    codex_home = tmp_path / ".ragon"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert git(repo, "init", "-q").returncode == 0
+    assert git(repo, "config", "user.email", "night@test").returncode == 0
+    assert git(repo, "config", "user.name", "Night Test").returncode == 0
+    assert git(repo, "commit", "--allow-empty", "-qm", "base").returncode == 0
+    base = git(repo, "rev-parse", "HEAD").stdout.strip()
+    # Supply the build host's admission inputs without permitting systemd changes. The scheduler,
+    # HTTP model/metrics probes, worktree, launcher, sandboxed test and Git commit are real.
+    monkeypatch.setattr(NightShiftHost, "host_safety_ok", lambda: True)
+    monkeypatch.setattr(NightShiftHost, "mem_available_bytes", lambda: 40 * 1024**3)
+    monkeypatch.setattr(NightShiftHost, "heavy_jobs", list)
+    monkeypatch.setattr(NightShiftTaskRun, "USE_SCOPE", False)
+    return repo, base, codex_home / "night"
+
+
+@pytest.mark.installed_binary
+@pytest.mark.skipif(sys.platform != "linux", reason="Night Shift uses bubblewrap on Linux")
+def test_one_night_runs_the_release_agent_in_bubblewrap(
+    night_release_binary, night_release_model, night_release_repo, monkeypatch, record_property
+):
+    binary = night_release_binary
+    model_host, requests = night_release_model
+    repo, base, night = night_release_repo
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", model_host)
+    task = "Record the sandbox mount namespace in sandbox-namespace.txt"
+    command = [binary, "night", "add", "--test", "test -s sandbox-namespace.txt", task]
+    added = subprocess.run(
+        command, cwd=repo, capture_output=True, text=True, timeout=20, check=False
+    )
+    assert added.returncode == 0, (added.stdout, added.stderr)
+    (task_file,) = (night / "tasks").glob("*.json")
+    queued = json.loads(task_file.read_text(encoding="utf-8"))
+    assert queued["status"] == "queued"
+    assert queued["base"] == base
+
+    settings = NightShiftSettings(
+        {
+            "best_of": 1,
+            "index": False,
+            "nodes": "none",
+            "refine": False,
+            "compaction_audit": False,
+            "max_parallel": 1,
+            "nudges": 0,
+        }
+    )
+    assert (
+        NightShiftRunner.run(
+            minutes=1,
+            idle_minutes=0,
+            night_dir=night,
+            ragon_bin=binary,
+            vllm_host=model_host,
+            settings=settings,
+            ignore_sessions=True,
+        )
+        == 0
+    )
+
+    finished = json.loads(task_file.read_text(encoding="utf-8"))
+    logs = "\n".join(
+        log.read_text(encoding="utf-8", errors="replace")[-4000:]
+        for log in (night / "logs").glob("*")
+    )
+    assert finished["status"] == "done", (finished, logs)
+    assert finished["session"]
+    branch = queued["branch"]
+    assert finished["result"]["branch"] == branch
+    assert finished["result"]["test_result"] == "passed"
+    assert git(repo, "rev-parse", f"{branch}^").stdout.strip() == base
+    commit = git(repo, "rev-parse", branch).stdout.strip()
+    assert commit and commit != base
+    assert git(repo, "diff", "--name-only", base, branch).stdout.splitlines() == [
+        "sandbox-namespace.txt"
+    ]
+    namespace = git(repo, "show", f"{branch}:sandbox-namespace.txt").stdout.strip()
+    assert re.fullmatch(r"mnt:\[\d+\]", namespace)
+    assert namespace != str(Path("/proc/self/ns/mnt").readlink())
+    assert git(repo, "rev-parse", "HEAD").stdout.strip() == base
+    assert git(repo, "status", "--porcelain").stdout == ""
+    bodies = [json.loads(line) for line in requests.read_text(encoding="utf-8").splitlines()]
+    assert any(
+        item.get("type") == "function_call_output" and namespace in str(item.get("output", ""))
+        for body in bodies
+        for item in body.get("input", [])
+    )
+    (report,) = (night / "reports").glob("*.md")
+    assert f"### {queued['id']} — done" in report.read_text(encoding="utf-8")
+    assert f"Branch: `{branch}`" in report.read_text(encoding="utf-8")
+    record_property("night_commit", commit)
+    record_property("agent_mount_namespace", namespace)
+    record_property("runner_mount_namespace", str(Path("/proc/self/ns/mnt").readlink()))
 
 
 def test_night_shift_task_run_commit_interrupted_keeps_the_worktree_for_the_next_night(
