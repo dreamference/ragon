@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -218,3 +219,43 @@ def test_the_setup_keeps_the_runner_unprivileged() -> None:
     assert 'chown root:wheel "$RUNNER_DIR/.env"' in text
     assert "self-hosted,macOS,ARM64,mac-mini" in text
     assert "shasum -a 256 -c" in text
+
+
+def path_dependencies(crate: str) -> set[str]:
+    """List the sibling crates a ragon-rs crate needs on disk to resolve.
+
+    Args:
+        crate: The crate's folder name under ragon-rs.
+
+    Returns:
+        set[str]: The folder names of its path dependencies, followed through each of them.
+    """
+    found, todo = set(), [crate]
+    while todo:
+        manifest = ROOT / "ragon-rs" / todo.pop() / "Cargo.toml"
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        kinds = ("dependencies", "dev-dependencies", "build-dependencies")
+        tables = [
+            t.get(kind, {}) for t in (data, *data.get("target", {}).values()) for kind in kinds
+        ]
+        specs = [spec for table in tables for spec in table.values() if isinstance(spec, dict)]
+        paths = {(manifest.parent / s["path"]).resolve().name for s in specs if "path" in s}
+        todo.extend(paths - found)
+        found |= paths
+    return found
+
+
+def test_the_mac_job_runner_step_copies_every_crate_the_supervisor_needs():
+    """The step builds a copy outside the checkout, where a missing sibling crate stops cargo."""
+    steps = [s for job in workflow("build-clients.yml")["jobs"].values() for s in job["steps"]]
+    (step,) = [s for s in steps if s.get("name") == "Node job runner and its Seatbelt profile"]
+    copies = [
+        line.split() for line in step["run"].splitlines() if line.strip().startswith("cp -R ")
+    ]
+    copied = {
+        arg.removeprefix("ragon-rs/")
+        for line in copies
+        for arg in line
+        if arg.startswith("ragon-rs/")
+    }
+    assert copied == {"supervisor"} | path_dependencies("supervisor")
