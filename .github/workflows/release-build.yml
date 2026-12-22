@@ -653,6 +653,14 @@ jobs:
           python -m pip install pyte pexpect
           python -m pytest tests/test_adapter_binary.py -q -rs | tee adapters.log
           ! grep -E "[0-9]+ skipped" adapters.log
+      # What the sandbox of the built `ragon` refuses (a write outside the workspace, a read of a denied
+      # path). A missing binary is a failure here, not a skip.
+      - name: Test the sandbox of the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          python -m pytest tests/test_sandbox_binary.py -q -rs
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
