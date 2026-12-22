@@ -159,7 +159,9 @@ async fn one_address_gets_no_token() {
     let (other, at_other) = server(false).await;
     let address = format!("ws://{other}/");
     start(gate, &["resume", "--last", "--remote", &address]).await.unwrap();
-    assert_eq!((at_other.lock().unwrap().len(), with_token(&at_other)), (1, 0));
+    let heads = at_other.lock().unwrap();
+    assert_eq!(heads.len(), 1);
+    assert!(!heads[0].contains(TOKEN));
 }
 
 #[test]
