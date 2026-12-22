@@ -18,6 +18,7 @@ from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE, PROF
 from dreamference.vllm_server.model_gate_relay import RelayAccount
 from dreamference.vllm_server.model_gate_router import WsLink
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 ENVIRONMENT = "fixture-executor"
 REGISTER = f"/cloud/environment/{ENVIRONMENT}/register"
@@ -33,11 +34,13 @@ def public_key(name):
 
 
 @asynccontextmanager
-async def primary(state, monkeypatch, enabled):
+async def primary(state, monkeypatch, enabled, tls_dir=None):
     (state / "placement.json").write_text(json.dumps({"node_id": "primary", "role": "primary"}))
     if enabled is not None:
         (state / FEATURE_FILE).write_text(json.dumps({"remote_sessions": enabled}))
-    gate = ModelGateService(("localhost", 0), ("localhost", 1), str(state))
+    gate = ModelGateService(
+        ("localhost", 0), ("localhost", 1), str(state), tls_dir=str(tls_dir) if tls_dir else None
+    )
 
     async def identify(bearer):
         if bearer in (EXECUTOR, HARNESS):
@@ -47,7 +50,9 @@ async def primary(state, monkeypatch, enabled):
         return None
 
     monkeypatch.setattr(gate.control.hosts, "identify", identify)
-    listener = await asyncio.start_server(gate.handle, "localhost", 0, family=socket.AF_INET)
+    listener = await asyncio.start_server(
+        gate.handle, "localhost", 0, family=socket.AF_INET, ssl=gate.tls_context
+    )
     async with listener:
         yield listener.sockets[0].getsockname()[1], gate
 
@@ -290,6 +295,8 @@ def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypat
     (workspace / "AGENTS.md").write_text(marker)
     (decoy / "AGENTS.md").write_text("client-only instructions")
     harness_config = harness_home / "config.toml"
+    # The primary as another machine sees it: TLS under a private CA the client pins.
+    tls_dir = ModelGateTls.ensure(tmp_path / "tls", ["localhost"])
 
     async def scenario():
         serve, requests = stub_responses()
@@ -302,11 +309,14 @@ def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypat
         )
         common = {
             "PATH": os.environ["PATH"],
-            "RAGON_UPSTREAM_TESTS": "1",
+            "CODEX_CA_CERTIFICATE": str(tls_dir / CA_CERT),
             "XDG_CACHE_HOME": str(tmp_path / "cache"),
         }
-        async with provider, primary(tmp_path, monkeypatch, True) as (port, gate):
-            base = f"http://localhost:{port}"
+        # Only the harness, a model command with its own provider here, skips the launcher's model
+        # preflight. The executor runs as installed: no model server, no bypass.
+        harness_env = {**common, "RAGON_UPSTREAM_TESTS": "1"}
+        async with provider, primary(tmp_path, monkeypatch, True, tls_dir) as (port, gate):
+            base = f"https://localhost:{port}"
             executor = await asyncio.create_subprocess_exec(
                 binary,
                 "exec-server",
@@ -329,7 +339,7 @@ def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypat
             try:
                 first_registration, link = await wait_for_executor(gate)
                 for attempt in range(2):
-                    stdout = await run_harness(binary, workspace, decoy, harness_home, common, base)
+                    stdout = await run_harness(binary, workspace, decoy, harness_home, harness_env, base)
                     assert b"fixture reply" in stdout
                     assert len(requests) == attempt + 1
                     assert marker in json.dumps(requests[attempt])
