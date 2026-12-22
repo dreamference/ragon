@@ -35,6 +35,10 @@ Setup is both a `ragon-admin` command and a page in Admin.
 - `ragon-admin advisor text-only {on,off}`: switch the desktop off or back on.
 - `ragon-admin advisor remove [--purge]`: remove the Advisor; the model stays on disk unless `--purge` is given.
 
+Setup needs the Advisor's engine program, `ragon-glm53-pair`, on the PATH. Releases do not include it yet. Without it, setup says that the Advisor is not available on this box and changes nothing, and status says the same.
+
+With the program installed, half 1 listens for the link and half 0 answers `/v1/models` and `/v1/chat/completions` on this machine only (127.0.0.1:8730). `ragon-admin advisor status` says "answering" only while the started process itself serves and, on half 0, while the other box's half accepts the link. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys.
+
 The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
 
 1. Pair the two boxes, if they are not paired.
