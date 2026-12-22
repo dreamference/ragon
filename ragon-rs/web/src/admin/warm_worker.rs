@@ -54,6 +54,20 @@ fn is_text_file_busy(err: &std::io::Error) -> bool {
     cfg!(unix) && err.raw_os_error() == Some(26)
 }
 
+/// Runs `spawn`, again while it reports ETXTBSY (see `spawn_retrying_busy`).
+pub(crate) async fn retry_text_file_busy(mut spawn: impl FnMut() -> std::io::Result<Child>) -> std::io::Result<Child> {
+    let mut attempts = 0u32;
+    loop {
+        match spawn() {
+            Err(err) if is_text_file_busy(&err) && attempts < SPAWN_BUSY_RETRIES => {
+                attempts += 1;
+                tokio::time::sleep(SPAWN_BUSY_BACKOFF).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 pub fn is_warm_read(catalogue: &AdminCatalogue, request: &RunRequest) -> bool {
     if request.job
         || request.step_up
@@ -322,16 +336,7 @@ impl WarmReadWorker {
     /// The condition clears by itself within microseconds to milliseconds; every other error is
     /// final and returned at once.
     async fn spawn_retrying_busy(home: &Path, executable: &Path) -> std::io::Result<Child> {
-        let mut attempts = 0u32;
-        loop {
-            match Self::build_command(home, executable).spawn() {
-                Err(err) if is_text_file_busy(&err) && attempts < SPAWN_BUSY_RETRIES => {
-                    attempts += 1;
-                    tokio::time::sleep(SPAWN_BUSY_BACKOFF).await;
-                }
-                other => return other,
-            }
-        }
+        retry_text_file_busy(|| Self::build_command(home, executable).spawn()).await
     }
 
     async fn spawn_ready(&self, ever_ready: bool) -> Result<WorkerProc, SpawnFailure> {

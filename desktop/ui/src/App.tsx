@@ -3111,10 +3111,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // Hooks stay above the start-up page's early return: one after it ends the page with React error 310 once the server is ready.
   /** The other nodes this client could use (Home's location menu shows them only when there are some). */
   const [otherNodes, setOtherNodes] = useState<StartNode[]>([]);
-  useEffect(() => {
+  /** Asked for when the location menu opens: nothing browses the network at start-up (electron nodes.ts). */
+  const findNodes = () => {
     if (HOST !== "electron") return;
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
-  }, []);
+  };
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
@@ -3762,7 +3763,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {canCompose && !selected ? (
           <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
-            onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes}
+            onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes} onLocation={findNodes}
             onNode={(choice) => void bridge.nodes.use(choice).then(() => bridge.relaunchApp()).catch(notice)}
             projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
             project={startingProject ? { id: startingProject.id, name: startingProject.name, hasFolder: primaryFolder(startingProject) !== null } : null}

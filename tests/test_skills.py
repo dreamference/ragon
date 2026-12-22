@@ -26,7 +26,7 @@ def test_the_launcher_dispatches_skill_before_it_looks_for_a_model():
     ).group(1)
     assert '"skill"' in without_model
     assert launcher.index('user_args[index] == "skill"') < launcher.index(
-        "if !needs_model(&user_args, subcommand)"
+        "if !needs_model(command, &user_args, subcommand)"
     )
 
 

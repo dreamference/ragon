@@ -137,6 +137,14 @@ REQUIREMENT_FILES = {
 }
 
 
+def test_the_windows_launcher_tests_get_the_accounts_packages_from_a_hashed_file():
+    text = (ROOT / ".github" / "workflows" / "windows.yml").read_text()
+    assert (
+        "pip install --require-hashes '--only-binary=:all:' --no-deps "
+        "-r .github/ci-requirements/launcher-tests.txt" in text
+    )
+
+
 @pytest.mark.parametrize(("workflow", "requirements"), REQUIREMENT_FILES.items())
 def test_d13_the_job_installs_from_a_hashed_requirements_file_only(workflow, requirements):
     text = (ROOT / ".github" / "workflows" / workflow).read_text()
@@ -154,7 +162,7 @@ def test_d13_the_job_installs_from_a_hashed_requirements_file_only(workflow, req
     assert not re.search(r"pip install \"?(rich|requests|toml|pyyaml|huggingface_hub|ruff)", text)
 
 
-@pytest.mark.parametrize("requirements", REQUIREMENT_FILES.values())
+@pytest.mark.parametrize("requirements", [*REQUIREMENT_FILES.values(), "launcher-tests.txt"])
 def test_d13_every_requirement_is_exact_and_hashed(requirements):
     body = (ROOT / ".github" / "ci-requirements" / requirements).read_text()
     entries = re.findall(r"^(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", body, re.M)

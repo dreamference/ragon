@@ -823,7 +823,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         eprintln!("⚠️  {line}");
     }
-    if !needs_model(&user_args, subcommand) || std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+    if !needs_model(command, &user_args, subcommand) || std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
         if bare_remote.is_some() {
             bail!("{}", remote_default::refusal_without_session());
         }
@@ -1368,19 +1368,34 @@ pub fn removed_command(
         .copied()
 }
 
+/// The `app-server` subcommands that only write the protocol's definitions from the binary itself.
+/// A release build runs them on a machine with no Ragon node; every other `app-server` call opens
+/// sessions and needs the model.
+const APP_SERVER_GENERATORS: &[&str] = &["generate-ts", "generate-json-schema"];
+
+/// Tells whether `app-server`, followed by `rest`, only runs one of [`APP_SERVER_GENERATORS`].
+fn generates_protocol(command: &Command, rest: &[String]) -> bool {
+    command
+        .find_subcommand("app-server")
+        .and_then(|app_server| first_positional(app_server, rest))
+        .is_some_and(|index| APP_SERVER_GENERATORS.contains(&rest[index].as_str()))
+}
+
 /// Tells whether a command line talks to the model at all.
 ///
 /// `subcommand` is the index [`first_positional`] found.
-pub fn needs_model(user_args: &[String], subcommand: Option<usize>) -> bool {
+pub fn needs_model(command: &Command, user_args: &[String], subcommand: Option<usize>) -> bool {
     if user_args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
     {
         return false;
     }
-    !subcommand
-        .and_then(|index| user_args.get(index))
-        .is_some_and(|name| COMMANDS_WITHOUT_MODEL.contains(&name.as_str()))
+    let Some((index, name)) = subcommand.and_then(|index| Some((index, user_args.get(index)?))) else {
+        return true;
+    };
+    !(COMMANDS_WITHOUT_MODEL.contains(&name.as_str())
+        || name == "app-server" && generates_protocol(command, &user_args[index + 1..]))
 }
 
 /// True when the user's own `-c`/`--config` override already sets `chatgpt_base_url`; a prompt or
@@ -2661,7 +2676,7 @@ mod tests {
         use clap::Arg;
         use clap::ArgAction;
         let mut command = Command::new("ragon")
-            .arg(Arg::new("config").short('c').long("config").action(ArgAction::Append))
+            .arg(Arg::new("config").short('c').long("config").action(ArgAction::Append).global(true))
             .arg(Arg::new("model").short('m').long("model"))
             .arg(Arg::new("cd").short('C').long("cd"))
             .arg(Arg::new("oss").long("oss").action(ArgAction::SetTrue))
@@ -2671,7 +2686,15 @@ mod tests {
             .arg(Arg::new("prompt"))
             .subcommand(Command::new("exec"))
             .subcommand(Command::new("login"))
-            .subcommand(Command::new("completion"));
+            .subcommand(Command::new("completion"))
+            .subcommand(
+                Command::new("app-server")
+                    .arg(Arg::new("listen").long("listen"))
+                    .arg(Arg::new("strict-config").long("strict-config").action(ArgAction::SetTrue))
+                    .subcommand(Command::new("generate-ts"))
+                    .subcommand(Command::new("generate-json-schema"))
+                    .subcommand(Command::new("daemon")),
+            );
         command.build();
         command
     }
@@ -2687,7 +2710,32 @@ mod tests {
 
     fn model_needed(args: &[&str]) -> bool {
         let args = strings(args);
-        needs_model(&args, first_positional(&codex_like(), &args))
+        needs_model(&codex_like(), &args, first_positional(&codex_like(), &args))
+    }
+
+    #[test]
+    fn only_the_protocol_generators_of_app_server_run_without_a_model() {
+        for args in [
+            &["app-server", "generate-ts", "--experimental", "--out", "dir"][..],
+            &["app-server", "generate-json-schema", "--out", "dir"],
+            &["-c", "x=1", "-m", "m", "app-server", "generate-ts"],
+            &["app-server", "--strict-config", "generate-ts"],
+            &["app-server", "--listen", "stdio://", "generate-json-schema"],
+            &["app-server", "-c", "x=1", "generate-ts"],
+        ] {
+            assert!(!model_needed(args), "{args:?}");
+        }
+        for args in [
+            &["app-server"][..],
+            &["app-server", "daemon"],
+            &["app-server", "--listen", "generate-ts"],
+            &["app-server", "daemon", "generate-ts"],
+            &["-c", "x=generate-ts", "app-server"],
+            &["exec", "generate-ts"],
+            &["generate-ts"],
+        ] {
+            assert!(model_needed(args), "{args:?}");
+        }
     }
 
     #[test]
@@ -3832,7 +3880,7 @@ args = ["apps", "serve", "gmail"]
     #[test]
     fn ragon_node_never_waits_for_a_model() {
         let args = vec!["node".to_string(), "list".to_string()];
-        assert!(!needs_model(&args, Some(0)));
+        assert!(!needs_model(&codex_like(), &args, Some(0)));
     }
 
     #[test]

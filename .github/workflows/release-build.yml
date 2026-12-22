@@ -391,7 +391,18 @@ jobs:
         working-directory: desktop/electron
         shell: bash -eo pipefail {0}
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb
+          # python3-pil: phase3's pictures are put together with it. bubblewrap: an office file's preview
+          # (backlog-31) converts under it with the network unshared.
+          sudo apt-get install -y --no-install-recommends xvfb bubblewrap python3-pil
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile. The one `ragon-admin host setup`
+          # installs, for bwrap alone: turning the restriction off for the machine would also take it
+          # from the packaged-app steps below, which are there to pass under it.
+          sandboxed() { bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true; }
+          if ! sandboxed; then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+            sandboxed
+          fi
           npx playwright install --with-deps chromium
           # The look and theme specs skip without RAGON_LOOK_DIR (they save pictures there): give them one.
           export RAGON_LOOK_DIR="$RUNNER_TEMP/look"
@@ -450,7 +461,14 @@ jobs:
           sudo apt-get install -y xvfb "$deb"
           scratch=$(mktemp -d)
           mkdir -p "$scratch/.ragon"
+          # `ragon app-server` answers the app only once its model server does: a stand-in one.
+          python3 scripts/audit_model_server.py "$scratch/model-port" &
+          model=$!
+          trap 'kill "$model" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 100); do [[ -s "$scratch/model-port" ]] && break; sleep 0.1; done
+          port="$(cat "$scratch/model-port")"
           HOME="$scratch" CODEX_HOME="$scratch/.ragon" RAGON_APP_AUDIT=12 ELECTRON_ENABLE_LOGGING=1 \
+            DREAMFERENCE_VLLM_HOST="http://127.0.0.1:$port" \
             timeout 120 xvfb-run -a ragon-app 2>&1 | tee "$scratch/out.log"
           test "${PIPESTATUS[0]}" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
