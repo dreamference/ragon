@@ -1,5 +1,36 @@
 //! The session's rollout (Codex's JSONL), reduced to what the gate and the packet need.
 use serde_json::Value;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+const MAX_TRANSCRIPT_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(crate) enum ReadError {
+    Unavailable,
+    TooLarge,
+}
+
+/// Keep the entire rollout or skip the hook. A partial rollout would renumber the item indices
+/// in persisted gate state and could omit user messages or command results.
+pub(crate) fn read(path: &Path) -> Result<String, ReadError> {
+    let metadata = path.metadata().map_err(|_| ReadError::Unavailable)?;
+    if !metadata.is_file() {
+        return Err(ReadError::Unavailable);
+    }
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
+        return Err(ReadError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    // The rollout may grow between the metadata check and the read.
+    File::open(path)
+        .and_then(|file| file.take(MAX_TRANSCRIPT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| ReadError::Unavailable)?;
+    if bytes.len() as u64 > MAX_TRANSCRIPT_BYTES {
+        return Err(ReadError::TooLarge);
+    }
+    String::from_utf8(bytes).map_err(|_| ReadError::Unavailable)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {

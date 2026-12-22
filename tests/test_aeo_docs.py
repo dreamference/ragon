@@ -3,6 +3,7 @@
 import re
 from datetime import date
 
+import pytest
 from test_aeo import DEFINITION, REPO
 
 
@@ -35,3 +36,30 @@ def test_compare_ollama_sources_and_navigation() -> None:
 
     nav = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
     assert "- Ollama: compare/ollama.md" in [line.strip() for line in nav.splitlines()]
+
+
+@pytest.mark.parametrize(
+    ("slug", "name", "host"),
+    (
+        ("lm-studio", "LM Studio", r"lmstudio\.ai"),
+        ("llama-cpp", "llama.cpp", r"github\.com/ggml-org/llama\.cpp"),
+    ),
+)
+def test_compare_runtime_sources_and_navigation(slug: str, name: str, host: str) -> None:
+    """Each comparison row cites both projects, the sources are dated and the page is in the nav."""
+    page = (REPO / "docs" / "compare" / f"{slug}.md").read_text(encoding="utf-8")
+    assert f"\n\n{DEFINITION} " in page
+    assert f"## What {name} does well" in page
+    assert "## Which should you pick" in page
+    assert re.search(r"^Sources checked on \d{4}-\d{2}-\d{2}\. Next review due", page, re.MULTILINE)
+
+    rows = [line for line in page.splitlines() if line.startswith("| ")][1:]
+    rows = [line for line in rows if not line.startswith("| ---")]
+    assert rows, "The comparison table must contain factual rows"
+    for row in rows:
+        _, ragon, other = (cell.strip() for cell in row.strip("|").split("|"))
+        assert re.search(r"\]\(https://ragon\.dreamference\.ai/docs/[^\s)]*\)", ragon), row
+        assert re.search(rf"\]\(https://{host}[^\s)]*\)", other), row
+
+    nav = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
+    assert f"- {name}: compare/{slug}.md" in [line.strip() for line in nav.splitlines()]

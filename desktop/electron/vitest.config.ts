@@ -16,6 +16,7 @@ export default defineConfig({
       { extends: true, test: { name: "app", include: ["src/**/*.test.ts"], exclude: [ACCOUNTS_OFF_FILE] } },
       { extends: true, test: { name: "accounts-off", include: [ACCOUNTS_OFF_FILE], env: { DREAMFERENCE_ACCOUNTS_ENABLED: "0" } } },
     ],
+    coverage: { provider: "v8", reporter: ["json-summary"], include: ["src/**/*.ts"], exclude: ["src/**/*.test.ts"] },
     testTimeout: process.platform === "win32" ? 45_000 : 5_000,
   },
 });

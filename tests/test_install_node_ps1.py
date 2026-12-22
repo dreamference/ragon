@@ -387,3 +387,30 @@ def test_release_artifact_proof_harness_self_checks_pass(tmp_path: Path) -> None
     assert done.returncode == 0, done.stdout + done.stderr
     res = re.search(r"(\d+) of (\d+) proof-harness checks passed", done.stdout)
     assert res is not None and int(res.group(1)) == int(res.group(2)) > 0
+
+
+def test_windows_node_install_reads_the_user_pairing_switch_and_undo_bypasses_download() -> None:
+    reader = r'Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml")'
+    assert reader in INSTALL
+    call = INSTALL.index("$Healthy = Install-RagonNode $NodePaths", INSTALL.index(reader))
+    assert INSTALL[call : INSTALL.index("\n", call)].endswith("$NodeWeb $PairingV2")
+    fetch = INSTALL.index("$Release = Invoke-RestMethod")
+    assert INSTALL.index("if (-not ($Uninstall -or $UndoSsh))") < fetch
+    undo = INSTALL.index("if ($UndoSsh) {")
+    assert (
+        "Remove-NodeSshConsent $NodePaths.SshConsent $NodeHooks.SshControl"
+        in INSTALL[undo : INSTALL.index("if ($Uninstall)", undo)]
+    )
+
+
+def test_windows_node_undo_rejects_preview_before_the_dry_run() -> None:
+    undo_guard = INSTALL.index("if ($UndoSsh -and ($Uninstall -or $RemoveData -or $WhatIf))")
+    assert undo_guard < INSTALL.index("if ($WhatIf) {")
+
+
+def test_windows_node_install_keeps_legacy_ssh_and_consent_paths_exclusive() -> None:
+    install = INSTALL[INSTALL.index("function Install-RagonNode") :]
+    install = install[: install.index("function Uninstall-RagonNode")]
+    assert "if (-not $PairingV2 -and $SshdConfig -and (Set-NodeSshdBlock" in install
+    assert "if (-not $HasJobUser -and (-not $PairingV2 -or $SshPrior))" in install
+    assert "if ($SshPrior) {\n            Invoke-NodeSshConsent" in install

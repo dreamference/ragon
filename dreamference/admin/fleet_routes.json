@@ -1,0 +1,62 @@
+{
+  "status": {
+    "method": "GET",
+    "path": "/nodes/{nodeId}/server"
+  },
+  "model.download": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/models:download"
+  },
+  "update.check": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/updates:check"
+  },
+  "update.run": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/updates:run"
+  },
+  "update.restart": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/updates:restart"
+  },
+  "host.check": {
+    "method": "GET",
+    "path": "/nodes/{nodeId}/host/check"
+  },
+  "host.setup": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/host:setup"
+  },
+  "night.enable": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/night-shift:enable"
+  },
+  "night.disable": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/night-shift:disable"
+  },
+  "night.pause": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/night-shift:pause"
+  },
+  "night.resume": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/night-shift:resume"
+  },
+  "adapter.install": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/adapters:install"
+  },
+  "adapter.verify": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/adapters:verify"
+  },
+  "index.pause": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/index:pause"
+  },
+  "index.resume": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/index:resume"
+  }
+}

@@ -7,6 +7,7 @@ never the release key. Nothing is uploaded: the publishing step is never run.
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -129,7 +130,11 @@ def verifies(job, keys, key):
 def test_the_release_job_alone_holds_the_key_and_the_attestation_rights():
     jobs = workflow()["jobs"]
     assert jobs["release"]["environment"] == "release"
-    assert [name for name, job in jobs.items() if "environment" in job] == ["release"]
+    # winget (#945) enters the environment for its own token; it gets no other secret and no right.
+    assert [name for name, job in jobs.items() if "environment" in job] == ["release", "winget"]
+    winget = json.dumps(jobs["winget"])
+    assert set(re.findall(r"secrets\.(\w+)", winget)) == {"WINGET_TOKEN"}
+    assert "permissions" not in jobs["winget"]
     assert jobs["release"]["permissions"] == {
         "contents": "write",
         "id-token": "write",

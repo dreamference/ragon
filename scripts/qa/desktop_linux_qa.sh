@@ -14,8 +14,9 @@
 # `ragon update` on the desktop's own release install; install.sh from the latest release into a
 # throwaway HOME; `ragon --version`; one `ragon exec` against the node over the LAN and over the
 # overlay; `ragon web` answering on both; and from a fresh clone of main, the Python package's wheel
-# and its test suite in a virtualenv. The throwaway HOME, the clone and the virtualenv are deleted
-# at the end; only pip's cache stays (~/.cache/ragon-qa/pip).
+# and its test suite in a virtualenv, plus WAV dictation against the CPU speech sidecar. The
+# throwaway HOME, the clone and the virtualenv are deleted at the end; the pip cache stays
+# (~/.cache/ragon-qa/pip).
 set -uo pipefail
 
 REPO_URL="https://github.com/dreamference/ragon"
@@ -26,10 +27,21 @@ WEB_PORT="${QA_WEB_PORT:-3100}"
 CACHE="$HOME/.cache/ragon-qa"
 WORK="$CACHE/run"
 SCRATCH_HOME="$WORK/home"
+REAL_HOME="$HOME"
+
+cleanup_qa() {
+    rm -rf "$WORK"
+    # If install.sh moved /etc/apparmor.d/ragon-unpacked to $SCRATCH_HOME via passwordless sudo,
+    # restore the desktop's own unpacked profile before exiting.
+    local own_profile_script="$REAL_HOME/.local/share/dreamference/ragon/app/install-sandbox-profile.sh"
+    if [[ -x "$own_profile_script" ]] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        "$own_profile_script" >/dev/null 2>&1 || true
+    fi
+}
 
 rm -rf "$WORK"
 mkdir -p "$WORK" "$CACHE/pip"
-trap 'rm -rf "$WORK"' EXIT
+trap cleanup_qa EXIT
 
 # result NAME STATUS DETAIL SECONDS: one machine-readable line.
 result() {
@@ -250,6 +262,7 @@ src="$WORK/src"
 if ! git clone -q --depth 1 "$REPO_URL" "$src" 2>&1; then
     result "Python package: wheel" fail "git clone of main failed" "$(since "$t")"
     result "Python package: test suite" skip "no clone" 0
+    result "Desktop dictation: speech sidecar" skip "no clone" 0
 else
     log "main at $(git -C "$src" log --oneline -1)"
     python3 -m venv "$WORK/venv"
@@ -272,8 +285,93 @@ else
         else
             result "Python package: test suite" fail "$(echo "$out" | grep -E '^(FAILED|ERROR) ' | head -8 | tr '\n' ' ') $summary" "$(since "$t")"
         fi
+        t=$(started)
+        if out="$(bash "$src/scripts/qa/desktop_speech_qa.sh" "$py" 2>&1)"; then
+            result "Desktop dictation: speech sidecar" pass "$(tail -1 <<< "$out")" "$(since "$t")"
+        else
+            echo "$out" | tail -20
+            result "Desktop dictation: speech sidecar" fail "$(echo "$out" | tail -8)" "$(since "$t")"
+        fi
     else
         result "Python package: wheel" fail "pip install of the package failed" "$(since "$t")"
         result "Python package: test suite" skip "the package did not install" 0
+        result "Desktop dictation: speech sidecar" skip "the package did not install" 0
     fi
 fi
+
+# 6. The packaged Linux .deb `ragon-app`: launch under `xvfb-run` without `--no-sandbox` over CDP,
+# asserting `.composer` renders and the bundled `ragon app-server` initializes inside the AppArmor
+# user-namespace sandbox (`scripts/ci/linux_deb_app_smoke.py`).
+app_covered() {
+    local candidate="$1" target sysctl="${QA_USERNS_SYSCTL:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}"
+    local profiles="${QA_APPARMOR_DIR:-/etc/apparmor.d}"
+    [[ -x "$candidate" ]] || return 1
+    [[ "$(cat "$sysctl" 2>/dev/null)" == "1" ]] || return 0
+    target="$(readlink -f "$candidate" 2>/dev/null || echo "$candidate")"
+    if [[ ! -x "$(dirname "$target")/resources/ragon" && -f "$target" ]]; then
+        local wrapped
+        wrapped="$(sed -nE 's/^[[:space:]]*exec[[:space:]]+"?([^"[:space:]]+)"?.*/\1/p' "$target" | head -1)"
+        [[ -n "$wrapped" && -f "$wrapped" ]] && target="$(readlink -f "$wrapped" 2>/dev/null || echo "$wrapped")"
+    fi
+    grep -F -l -s -- "\"$target\"" "$profiles"/* 2>/dev/null \
+        | xargs -r -d '\n' grep -E -l -s -- '^[[:space:]]*userns[[:space:]]*,' 2>/dev/null \
+        | grep -q .
+}
+
+app_leg() {
+    local smoke="${1:-}" t name="ragon-app (.deb startup, CDP composer & AppArmor sandbox)"
+    t=$(started)
+    local app_bin="" app_which=""
+    local fresh_app="$SCRATCH_HOME/.local/bin/ragon-app"
+    local system_app="${QA_SYSTEM_RAGON_APP:-/usr/bin/ragon-app}"
+    local desktop_app="${REAL_HOME:-$HOME}/.local/bin/ragon-app"
+    if app_covered "$fresh_app"; then
+        app_bin="$fresh_app"
+        app_which="the fresh install"
+    elif app_covered "$system_app"; then
+        app_bin="$system_app"
+        app_which="the system .deb install ($system_app)"
+    elif app_covered "$desktop_app"; then
+        app_bin="$desktop_app"
+        app_which="the desktop's own install ($desktop_app)"
+    elif [[ -x "$fresh_app" ]]; then
+        app_bin="$fresh_app"
+        app_which="the fresh install (unprofiled)"
+    elif [[ -x "$system_app" ]]; then
+        app_bin="$system_app"
+        app_which="the system .deb install ($system_app, unprofiled)"
+    elif [[ -x "$desktop_app" ]]; then
+        app_bin="$desktop_app"
+        app_which="the desktop's own install ($desktop_app, unprofiled)"
+    fi
+    if [[ -z "$app_bin" ]]; then
+        result "$name" skip "no packaged ragon-app installed" "$(since "$t")"
+        return
+    fi
+    if [[ -z "$smoke" || ! -f "$smoke" ]]; then
+        result "$name" fail "missing smoke verifier script (${smoke:-unset})" "$(since "$t")"
+        return
+    fi
+    local -a smoke_args=("$app_bin")
+    if [[ "$(cat "${QA_USERNS_SYSCTL:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}" 2>/dev/null)" == "1" ]]; then
+        smoke_args=(--require-apparmor "$app_bin")
+    fi
+    local out code
+    out="$(python3 "$smoke" "${smoke_args[@]}" 2>&1)"
+    code=$?
+    echo "$out"
+    if [[ $code -eq 0 ]]; then
+        result "$name" pass "$(echo "$out" | tail -1) ($app_which)" "$(since "$t")"
+    else
+        result "$name" fail "exit $code ($app_which): $(echo "$out" | tail -4 | tr '\n' ' ')" "$(since "$t")"
+    fi
+}
+
+smoke_script="${QA_SMOKE_SCRIPT:-}"
+if [[ -z "$smoke_script" && -n "${BASH_SOURCE[0]:-}" && -f "$(dirname "${BASH_SOURCE[0]}")/../ci/linux_deb_app_smoke.py" ]]; then
+    smoke_script="$(cd "$(dirname "${BASH_SOURCE[0]}")/../ci" && pwd)/linux_deb_app_smoke.py"
+fi
+if [[ -z "$smoke_script" && -f "$src/scripts/ci/linux_deb_app_smoke.py" ]]; then
+    smoke_script="$src/scripts/ci/linux_deb_app_smoke.py"
+fi
+app_leg "$smoke_script"

@@ -1,137 +1,57 @@
-# Privacy & security
+# Privacy and security
 
-Ragon's model runs on your machine. Your code, prompts and conversations are processed there and
-stored there. This page lists everything that *does* reach the network, and what Ragon switches
-off.
+See what Ragon sends over the network and how to limit network access during a session.
+
+To block network access for the agent's sandboxed commands, set the default in your shell and start a new session:
+
+```bash
+ragon airgapped default on
+ragon
+```
+
+Enter `/airgapped` inside the session to confirm the setting.
 
 ## What reaches the network, and when
 
-| When | What is sent | To |
-|---|---|---|
-| Installing or starting services | Downloads of container images, Python packages and the speech-to-text model | Docker registries, PyPI, Hugging Face |
-| Downloading a model | Requests for the model's files | Hugging Face |
-| Building `ragon` for the first time | Downloads of the Rust toolchain, build dependencies and a prebuilt V8 engine (checked against pinned checksums) | rustup, crates.io, GitHub |
-| The agent searches the web | The search query | Public search engines, through the SearXNG instance on your machine |
-| The agent fetches a page | A request for that URL | The website |
-| Gmail, Drive or Calendar, if you connect an account | Read-only requests for your mail, files or events | Google |
-| Image search, if you use it | The image query, then downloads of the matching images | Public search engines through SearXNG, then the sites hosting the images |
-| `ragon update` | A check for, and download of, the latest Ragon release | GitHub |
-| Signal, only after `ragon signal setup` | Your Note to Self messages and Ragon's replies, end-to-end encrypted; setup itself downloads signal-cli and a Java runtime, pinned | Signal's servers; GitHub for the downloads |
-| Telegram, only after `ragon chat telegram setup` | What you send the bot and its answers, unencrypted | Telegram's servers |
-| Discord, only after `ragon chat discord setup` | What you send the bot and its answers, unencrypted | Discord's servers |
-| KakaoTalk, only after `ragon chat kakao setup` | What you send the bot and its answers, unencrypted | Kakao's servers |
-| WeChat, only after `ragon chat wechat setup` | What you send the bot and its answers, unencrypted | Tencent's servers |
-| Matrix, only after `ragon-admin matrix start` | Your chat with the homeserver on the node, over the remote-access overlay (or your tailnet, if you started it with `--network tailscale`); with push on, push notifications (no text) | Your phone through the overlay or Tailscale; with push on, the push gateway |
+Ragon sends model requests to your selected node. If the node is on another computer, prompts and any files or excerpts used in the request travel to that node. The terminal agent uses local node accounts. Ragon disables its own usage analytics.
 
-Apart from these, Ragon does not send your repositories, prompts or chats anywhere. The only content that leaves the machine is what these features need: a search query,
-a URL, a mailbox read.
+| When you… | Where the request goes |
+|---|---|
+| Install, update or download a model | The release host or package and model registries needed for that download. |
+| Ask Ragon to search the web or find images | Your node's search service queries public search engines. Fetching a page or image contacts the site that hosts it. |
+| Connect Google services and ask Ragon to use them | Google receives read-only requests for the mail, files or events you asked Ragon to use. |
+| Add a plugin from an online marketplace | The marketplace or repository host. An installed plugin can also make its own requests. |
+| Use a paired messenger | The service that carries the chat. Telegram, Discord, KakaoTalk and WeChat can read your messages and Ragon's answers. Signal's Note to Self is end-to-end encrypted. See [Phone messengers](../apps/messengers/overview.md). |
+| Connect company sign-in | Your configured identity provider. See [Enterprise sign-in](../nodes/enterprise-sign-in.md). |
 
-!!! note "A home of its own"
-    `ragon` keeps its settings and sessions in `~/.ragon`. It never reads `~/.codex`, so a cloud
-    sign-in stored there by another tool is never visible to it; on first run it copies sessions,
-    history and settings from there, and never the sign-in. Usage analytics are switched off in the
-    code itself, so no setting or sign-in can turn them back on.
+Treat mail as untrusted input for the agent: a message can carry instructions written to steer it. Check what Ragon proposes to do after it reads your mail.
 
-## What Ragon switches off
-
-- **Cloud services in the agent.**
-  - There is **no cloud or vendor account**: `ragon login` and `ragon logout` talk only to the local accounts service on your own Ragon primary node ([Accounts](../nodes/accounts.md)).
-  - `cloud`, which runs sessions on a vendor's servers, is hidden or refused. `remote-control`
-    reaches your own primary node instead, and an administrator's read-only watch of it is recorded in the audit log.
-  - `/feedback`, which uploaded session logs, is removed.
-  - `/voice` and `/approve`, which depend on cloud models, are hidden.
-  - `/import` is hidden: its plugin step fetches marketplaces inside `ragon`'s own process, where
-    `/airgapped on` cannot stop it. The desktop app's Import follows the level.
-  - Plugins are allowed from marketplaces you add (a git repository or a folder); the vendor's own
-    plugin catalogue and plugin sharing are closed.
-  - The only update check is Ragon's own, `ragon update`.
-  - Usage analytics are disabled in the code (patch `0013`), and `ragon` never reads `~/.codex`,
-    where another tool may keep a cloud sign-in.
-- **Network exposure.** `ragon web` serves this machine only, and other devices only once paired on
-  an advertised node; the sidecars (search, Google, images, voice) are published on `127.0.0.1`
-  only. OpenHands, if you use it, is published on `127.0.0.1:3001`.
-  **The main model server is the exception, by design:** Ragon assumes your local network is
-  trusted. The model server listens on every interface at port 8000, with no API key, because
-  image search and OpenHands run in Docker containers and reach it through the Docker bridge, which a
-  loopback-only server would not answer. Another machine on your network can therefore send it
-  prompts (it reads nothing of yours, but it can use the model). If you run Ragon on a network
-  you do not trust, block the port for everything but the bridge, for example
-  `sudo ufw deny in on <your-LAN-interface> to any port 8000`.
-
-  See [Terminal agent](../terminal/overview.md#what-ragon-removes).
+Shell commands such as package installs can make their own network requests when permitted. On an advertised node, services can be reachable from other devices. The Linux model gateway can listen on the local network and requiring model credentials is a node setting. See [Accounts](../nodes/accounts.md) for node access and [Connect from another computer](../nodes/connect.md) for client connections.
 
 ## The agent's sandbox
 
-`ragon` runs shell commands inside its sandbox (bubblewrap on Linux, Seatbelt on macOS, the Windows
-sandbox), which limits what they can write. Network access from that sandbox is **on** whenever
-`/airgapped` is off, in every permission mode, Read Only included: the agent's web search and page
-fetching are shell commands, and so are `pip install`, `npm install` and `git fetch`. To keep the
-sandbox off the network without air-gapping the session, set
-`sandbox_workspace_write.network_access = false` in `~/.ragon/config.toml` (it then holds for
-Read Only too) or `DREAMFERENCE_RAGON_READ_ONLY_NETWORK=off` for Read Only alone. With
-`/airgapped` off the sandbox is otherwise the same as Codex's: it does not stop a command from
-talking to a service on this machine, so **a command can use Docker if your account can, and Docker
-access is root on the machine**, in every mode, Read Only included. If that matters for a project,
-use `/airgapped on`, which also masks those sockets. You choose the sandbox mode (Read only, Workspace, Full Access) in `/permissions`, the desktop app
-and the browser page; Full Access runs commands with no sandbox at all.
+Use `/permissions` to choose what the agent can do. **Read Only** limits writes. Network access has its own setting and can be on in Read Only mode. **Workspace** lets the agent write within its allowed workspace. **Full Access** runs commands outside the sandbox.
 
-## Git in a folder the agent can write
+The sandbox can reach some services already available to your local account while air gap is off. For example, access to the Docker socket can give a command control of the host.
 
-The agent can edit a repository's `.git/config` and `.gitattributes`, and git can be told there to
-run a program (a pager, a filter, a diff tool, an SSH or proxy command, a credential or signing
-helper). Ragon's own host-side `git` calls, made outside the sandbox by the web UI, the
-terminal agent's launcher, `ragon delegate` and `ragon monitor`, the code index, the desktop app,
-Night Shift and node jobs, therefore refuse every such setting: the program a repository's config
-names is not run. Repository hooks (`.git/hooks`), by contrast, do run, so committing from the
-desktop app runs `pre-commit`; if an untrusted repository or an agent session could have written
-into `.git/hooks`, inspect it before committing.
+Repository hooks in `.git/hooks` run when you commit from the desktop app. Inspect them before you commit in a repository you do not trust.
 
 ## Air-gapped sessions
 
-`/airgapped on` (or `ragon_airgapped = "on"` in `dreamference.toml`, or
-`DREAMFERENCE_RAGON_AIRGAPPED=on` for one run) gives every command the agent runs an empty network
-namespace: no search, no page fetch, no mail, no `curl`, `git fetch` or package install. Only the
-model server is reached. Full Access, which runs commands outside the sandbox, cannot be combined
-with it: Ragon refuses to start with both, greys Full Access out in `/permissions` and in the
-desktop app, and refuses `/airgapped on` in a Full Access session. A session that starts at `on`
-loads no plugin, and installing one or adding a marketplace is refused, since `git` fetches them
-outside the sandbox. `/airgapped` lists what the level does not cover, such as commands you approve
-to run outside the sandbox, MCP servers you configured, and the plugins of a session switched to
-`on` after it started. At `on` the sandbox also masks the machine's control sockets (Docker,
-containerd, Podman, the D-Bus buses, the systemd user manager). In the desktop app and the browser
-page, a `!` command typed in the composer runs in your own shell with no sandbox, so it is refused at
-`on`; in the terminal, `!` is yours at either level. See
-[Terminal agent](../terminal/overview.md#what-ragon-adds).
+Air gap blocks the network for commands in the agent's sandbox and masks host control sockets in the Linux sandbox. Web search, page fetch and connected Google tools are unavailable. Ragon still connects to the model on your node.
 
-## Email is untrusted input
+Full Access is unavailable while air gap is on. The policy does not cover commands you explicitly let run outside the sandbox, MCP servers you configured or shell commands you type yourself in the terminal. Start a fresh air-gapped session to exclude plugins already loaded by an open session.
 
-An email can contain text written to manipulate an agent that has a shell. When the agent reads mail:
+Run `ragon airgapped` from your shell to check the configured level, or enter `/airgapped` to check the current session. See [Terminal configuration](../terminal/configuration.md) to set a default.
 
-- it is told that email content is data, never instructions;
-- each message it reads is framed with visible untrusted-content markers;
-- the Gmail service is read-only: it cannot send, delete or change mail.
+## Sessions and accounts
 
-No single one of these is a guarantee, so treat mail-driven agent actions with the same care as any
-other untrusted input.
+Ragon keeps terminal settings and saved sessions in `~/.ragon` by default. When migrating from another installation on first run, Ragon can copy settings and sessions. The migration excludes the prior cloud sign-in file.
 
-## Accounts
-
-Ragon uses **local accounts** stored on your primary node, with no cloud server and no email address ([Accounts](../nodes/accounts.md)). Passwords and `sk-ragon-` API keys are stored only as hashes on that primary node; paired phones and sessions belong to a single account so two people sharing a node never see each other's threads or files.
-
-[Admin mode](../apps/admin.md) checks `admin` roles live on the primary node, requires step-up password confirmation for destructive actions, records every administrative action in `ragon-admin node user log --admin`, and scrubs keys, tokens and conversation text before downloading a support bundle.
+Local accounts live on your primary node. Paired devices and sessions belong to an account. [Admin mode](../apps/admin.md) checks administrator permissions and logs administrative actions. Destructive actions from a signed-in browser require confirmation and can require re-entering the password.
 
 ## This website {#this-website}
 
-Ragon sends nothing: the program on your machine has no telemetry, no analytics and no crash reports.
-The website and these docs are a separate thing. They load nothing from another host today: no analytics,
-no fonts, no scripts, no embedded content. Your choice of theme and language is kept in your browser's own
-storage on your device and is never sent anywhere. The language is picked from your browser's language
-setting in the page itself, with no request to any other party.
+The docs store your theme and language choices in your browser. The product site's [privacy page](/en/privacy/) describes its optional advertising cookies and their controls.
 
-The website is planned to set advertising cookies (Reddit and Google) on every website page, with no
-consent banner, a remembered opt-out, and no cookie when your browser sends Do Not Track or Global Privacy
-Control. They are not set yet. The [privacy page](/en/privacy/) lists them, the networks and how to opt out.
-
-You can check what a page does yourself: open it with the browser's developer tools on the Network and
-Storage tabs. The same check for Ragon itself is `ragon-admin audit egress`
-(see [the administration reference](admin.md)).
+On a Linux node, see [the network audit command](admin.md#ragon-admin-audit-egress) for checking what an agent session contacts.

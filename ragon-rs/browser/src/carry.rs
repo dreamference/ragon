@@ -49,6 +49,20 @@ fn tracked_origin(url: &str) -> Option<String> {
     }
 }
 
+/// Check carry-over for a query navigation in the user's browser.
+pub(crate) fn ask_query<W: Write>(
+    handle: Option<CarryHandle>,
+    url: &str,
+    call: &Call<'_, W>,
+) -> Result<(), ToolOutput> {
+    if url.split('#').next().is_some_and(|url| url.contains('?'))
+        && let Some(handle) = handle
+    {
+        ask(&handle, url, call)?;
+    }
+    Ok(())
+}
+
 impl CarryOver {
     /// The conversation delivered the content of the page at `url` to the model.
     pub fn record_read(&mut self, thread: Option<&str>, url: &str) {

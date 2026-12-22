@@ -440,6 +440,15 @@ def test_the_container_address_is_none_when_docker_says_nothing(monkeypatch):
     assert MatrixHomeserver.container_address() == "172.20.0.2"
 
 
+def test_the_network_of_the_same_name_is_not_the_container(monkeypatch):
+    def network_only(cls, command, timeout=60):
+        typed = command[1:4] == ["inspect", "--type", "container"]
+        return subprocess.CompletedProcess(command, 1 if typed else 0, "", "")
+
+    monkeypatch.setattr(MatrixHomeserver, "_run", classmethod(network_only))
+    assert MatrixHomeserver.container_exists() is False
+
+
 def test_a_stopped_container_is_not_running(monkeypatch):
     _stub_run(monkeypatch, "false\n")
     assert MatrixHomeserver.container_running() is False

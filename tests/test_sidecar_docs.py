@@ -59,7 +59,24 @@ def test_planned_pages_render_links_to_the_shipped_node_instructions():
     import markdown
 
     for page, target in (("mac-sidecars", "mac.md"), ("windows-sidecars", "windows.md")):
-        paragraph = _text(page).split("\n\n")[1]
-        rendered = ElementTree.fromstring(markdown.markdown(paragraph, extensions=["md_in_html"]))
-        assert [a.get("href") for a in rendered.iter("a")] == [target]
-        assert rendered.findtext("strong") == "Planned"
+        lede = _text(page).split("\n## ")[0].split("\n\n", 1)[1]
+        rendered = ElementTree.fromstring(
+            f"<div>{markdown.markdown(lede, extensions=['md_in_html'])}</div>"
+        )
+        links = [a.get("href") for a in rendered.iter("a")]
+        assert links == [target, "sidecars.md"]
+        assert [s.text for s in rendered.iter("strong")] == ["Planned"]
+
+
+def test_the_mac_pages_say_which_sidecars_the_mac_node_installs():
+    from dreamference.chat.mac_platform_caps import SIDECAR_NAMES
+    from dreamference.chat.mac_sidecars import _title
+
+    shipped, planned = _text("mac-sidecars").split("**Planned**")
+    limits = next(line for line in _text("mac").splitlines() if "mac-sidecars.md" in line)
+    missing, present = limits.split("do not run on a Mac node")
+    for name in SIDECAR_NAMES:
+        title = _title(name).lower()
+        assert title in shipped.lower() and title in present.lower()
+        assert title not in missing.lower()
+    assert "private Git server" in planned and "private Git server" in missing

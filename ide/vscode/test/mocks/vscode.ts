@@ -18,6 +18,8 @@ interface ContentProvider {
 }
 
 export const registered = {
+  messages: [] as { message: string; actions: string[] }[],
+  clipboard: [] as string[],
   views: [] as { id: string; provider: unknown; options: unknown }[],
   commands: new Map<string, () => unknown>(),
   executions: [] as { id: string; args: unknown[] }[],
@@ -172,6 +174,9 @@ export const env = {
   get language(): string {
     return registered.language;
   },
+  clipboard: {
+    writeText: async (text: string) => void registered.clipboard.push(text),
+  },
 };
 
 export const workspace = {
@@ -228,7 +233,11 @@ export const window = {
     if (choice) await registered.beforeConfirm?.();
     return registered.confirm ? choice : undefined;
   },
-  async showInformationMessage(message: string): Promise<void> { registered.warnings.push(message); },
+  showInformationMessage(message: string, ...actions: string[]): Promise<string | undefined> {
+    if (!actions.length) registered.warnings.push(message);
+    registered.messages.push({ message, actions });
+    return Promise.resolve(actions[0]);
+  },
   registerWebviewViewProvider(id: string, provider: unknown, options: unknown) {
     registered.views.push({ id, provider, options });
     return { dispose() {} };
@@ -271,6 +280,8 @@ export const commands = {
 
 export function reset(): void {
   registered.views.length = 0;
+  registered.messages.length = 0;
+  registered.clipboard.length = 0;
   registered.commands.clear();
   registered.executions.length = 0;
   registered.providers.clear();

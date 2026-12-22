@@ -42,3 +42,24 @@ pub fn run_env(
     }
     env
 }
+
+/// Nonempty read-only mode marker. The historic name also works with older declarations.
+pub const BROWSER_LOG: &str = "RAGON_BROWSER_UNATTENDED_LOG";
+
+/// The server's `-c` flags that declare the browser tools for an unattended run (BR-2): the
+/// current executable as `browser serve`, the read-only mode marker, and `CODEX_HOME`. They go before the
+/// `app-server` subcommand. No flag is given when `/airgapped` is on: that run has no browser.
+pub fn browser_declaration(program: &Path, codex_home: &Path) -> Vec<std::ffi::OsString> {
+    let q = |p: &Path| serde_json::Value::String(p.to_string_lossy().into_owned()).to_string();
+    let mut out = Vec::new();
+    for setting in [
+        format!("mcp_servers.ragon_browser.command={}", q(program)),
+        "mcp_servers.ragon_browser.args=[\"browser\", \"serve\"]".to_owned(),
+        format!(r#"mcp_servers.ragon_browser.env.{BROWSER_LOG}="1""#),
+        format!("mcp_servers.ragon_browser.env.{CODEX_HOME}={}", q(codex_home)),
+    ] {
+        out.push("-c".into());
+        out.push(setting.into());
+    }
+    out
+}

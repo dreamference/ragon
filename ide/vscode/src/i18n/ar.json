@@ -1,0 +1,17 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: فتح في علامة تبويب المحرر",
+  "tabTitle": "Ragon",
+  "emptyBundle": "جارٍ تحميل Ragon.",
+  "notInstalled": "لم يُثبّت Ragon على هذا الجهاز",
+  "noAskThreads": "افتح Ask في تطبيق Ragon لبدء محادثة في Ask.",
+  "noPrompt": "تعذّر إعداد الموجّه {name}.",
+  "unsupportedMessage": "لا يمكن للوحة Ragon إرسال {type}.",
+  "description": "برمج في محررك مع Ragon، رفيق البرمجة المحلي.",
+  "executableMustBeAbsolute": "يجب أن يكون ragon.executable مسارًا مطلقًا (لا يُوسَّع الرمز ~)",
+  "executableNotRunnable": "ragon.executable ليس ملفًا قابلًا للتنفيذ",
+  "executableSetting": "المسار المطلق للملف التنفيذي `ragon` (لا يُوسَّع الرمز `~`). اتركه فارغًا للبحث عنه في PATH أو في مجلدات المثبّت. نطاق الجهاز: لا يمكن لمساحة العمل تعيينه.",
+  "containerNoRagon": "‏Ragon غير مثبّت في هذه الحاوية. ثبّته هنا بالأمر أدناه، ثم أعد تحميل النافذة.",
+  "copyInstallCommand": "نسخ أمر التثبيت"
+}
