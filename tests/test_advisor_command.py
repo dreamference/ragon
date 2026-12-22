@@ -75,6 +75,22 @@ class FakeProbe:
         return self.reading
 
 
+class FakeKeys:
+    def __init__(self, tmp_path: Path, peer_key: str = "ssh-ed25519 AAAApeer") -> None:
+        self.path = tmp_path / "own_key"
+        self.path.write_text("PRIVATE-OWN")
+        self.peer_key = peer_key
+        self.fail = False
+
+    def private_key(self) -> Path:
+        return self.path
+
+    def peer_public(self, peer: str) -> str:
+        if self.fail:
+            raise RuntimeError(f"{peer} has no ed25519 pairing key; pair it again")
+        return self.peer_key
+
+
 @pytest.fixture
 def env(tmp_path):
     return AdvisorEnv(
@@ -83,6 +99,7 @@ def env(tmp_path):
         source=FakeSource(),
         system=FakeSystem(),
         probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
         manifest_sha256=pinned(),
     )
 
@@ -127,6 +144,7 @@ def test_a_bad_hash_stores_nothing_and_fails_setup(tmp_path, capsys):
         FakeSource("half0/w.bin"),
         FakeSystem(),
         FakeProbe(),
+        FakeKeys(tmp_path),
         pinned(),
     )
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
@@ -165,7 +183,13 @@ def test_text_only_switch_is_told_and_reversible(env, capsys):
 
 def test_a_box_already_text_only_is_left_text_only_by_remove(tmp_path):
     env = AdvisorEnv(
-        tmp_path / "a", StubAdvisorEngine(), FakeSource(), FakeSystem(TEXT), FakeProbe(), pinned()
+        tmp_path / "a",
+        StubAdvisorEngine(),
+        FakeSource(),
+        FakeSystem(TEXT),
+        FakeProbe(),
+        FakeKeys(tmp_path),
+        pinned(),
     )
     run(env, "setup", "--half", "0", "--peer", "p")
     assert env.system.sets == []
@@ -311,7 +335,13 @@ def test_an_unreadable_link_measurement_is_refused(env, reading, capsys):
 )
 def test_ad1_f5_a_bad_previous_target_is_dropped_and_never_reaches_the_host(tmp_path, bad):
     env = AdvisorEnv(
-        tmp_path / "a", StubAdvisorEngine(), FakeSource(), FakeSystem(TEXT), FakeProbe(), pinned()
+        tmp_path / "a",
+        StubAdvisorEngine(),
+        FakeSource(),
+        FakeSystem(TEXT),
+        FakeProbe(),
+        FakeKeys(tmp_path),
+        pinned(),
     )
     env.root.mkdir(parents=True)
     (env.root / "state.json").write_text(json.dumps({"installed": True, "previous_target": bad}))
@@ -340,7 +370,13 @@ def test_ad1_f5_a_bad_peer_is_dropped_and_the_real_host_refuses_a_bad_target(tmp
 def test_ad1_f6_a_manifest_that_is_not_the_pinned_one_fetches_nothing(tmp_path, capsys):
     for pin in (None, "0" * 64):
         env = AdvisorEnv(
-            tmp_path / str(pin), StubAdvisorEngine(), FakeSource(), FakeSystem(), FakeProbe(), pin
+            tmp_path / str(pin),
+            StubAdvisorEngine(),
+            FakeSource(),
+            FakeSystem(),
+            FakeProbe(),
+            FakeKeys(tmp_path),
+            pin,
         )
         assert run(env, "setup", "--half", "0", "--peer", "p") == 1
         assert env.source.served == []
