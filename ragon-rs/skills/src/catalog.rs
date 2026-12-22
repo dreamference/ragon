@@ -51,10 +51,19 @@ pub enum Scope {
     Builtin,
     /// In the repository being worked in, and only when the user trusts it (spec §8.5).
     Repository,
+    /// In the Claude Code plugins the caller names (`Machine::plugin_skills`).
+    Plugins,
 }
 
 /// The id `ragon skill source` takes for both repository folders.
 pub const REPOSITORY_SOURCE: &str = "repo";
+
+impl Agent {
+    /// The id its folder is switched off under: a plugin's skills go with Claude Code's others.
+    pub fn source(&self) -> &'static str {
+        if self.scope == Scope::Plugins { "claude" } else { self.id }
+    }
+}
 
 /// Foreign skills that `ragon` never links into its own sessions
 /// (`specs/DREAMFERENCE_RAGON_CLAUDE_PLUGIN.md` §4.3): `delegate` is the Claude Code
@@ -86,6 +95,14 @@ pub const AGENTS: &[Agent] = &[
         product: "Claude Code",
         remove_hint: "delete its folder under ~/.claude/skills, or /plugin uninstall in Claude Code",
         scope: Scope::Home,
+    },
+    // Switched with `claude`: a session that takes over Claude Code's files names them.
+    Agent {
+        id: "claude-plugins",
+        folder: ".claude/plugins",
+        product: "Claude Code plugins",
+        remove_hint: "/plugin uninstall in Claude Code",
+        scope: Scope::Plugins,
     },
     Agent {
         id: "gemini",
@@ -120,7 +137,7 @@ pub const AGENTS: &[Agent] = &[
 ];
 
 pub fn agent(id: &str) -> Option<&'static Agent> {
-    AGENTS.iter().find(|agent| agent.id == id)
+    AGENTS.iter().find(|agent| agent.id == id && agent.source() == id)
 }
 
 /// The agents `ragon skill source <id>` switches: one, or both repository folders for `repo`.
@@ -245,6 +262,9 @@ pub struct Machine {
     /// The context window the launcher advertises for the served model; `None` when it is not
     /// known (a `ragon skill list` with no model server), which leaves the budget out.
     pub context_window: Option<u64>,
+    /// The skill folders of the Claude Code plugins that are switched on, under
+    /// `~/.claude/plugins`; empty unless the session takes over Claude Code's files.
+    pub plugin_skills: Vec<PathBuf>,
 }
 
 impl Machine {
@@ -289,7 +309,7 @@ impl Plan {
             .map(|agent| LinkSet {
                 agent: agent.id.to_string(),
                 source: match agent.scope {
-                    Scope::Home => Source::Folder(home.join(agent.folder)),
+                    Scope::Home | Scope::Plugins => Source::Folder(home.join(agent.folder)),
                     Scope::Builtin => Source::Folder(self.builtin_folder.clone()),
                     Scope::Repository => Source::AnyRepository(agent.folder),
                 },
@@ -502,6 +522,7 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
     for agent in AGENTS {
         match agent.scope {
             Scope::Home => add(skill_dirs(&machine.home.join(agent.folder), FOREIGN_SCAN_DEPTH), Origin::Linked(agent)),
+            Scope::Plugins => add(machine.plugin_skills.clone(), Origin::Linked(agent)),
             Scope::Builtin => add(skill_dirs(&crate::builtin::folder(&machine.codex_home), 1), Origin::Linked(agent)),
             // An untrusted repository's skills are not even read: the plan shows the folder as
             // waiting for trust, not its skills.
@@ -529,7 +550,7 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
         let status = match &skill.frontmatter {
             Err(error) => Status::Unreadable(error.clone()),
             Ok(_) if Settings::names(&settings.disabled, &skill.name, &paths) => Status::Disabled,
-            Ok(_) if matches!(&skill.origin, Origin::Linked(agent) if settings.sources_off.contains(agent.id)) => {
+            Ok(_) if matches!(&skill.origin, Origin::Linked(agent) if settings.sources_off.contains(agent.source())) => {
                 Status::SourceOff
             }
             Ok(_)
@@ -743,6 +764,29 @@ mod tests {
         // A home agent's links may point only into its own folder.
         let claude = plan.link_sets(&fixture.home).into_iter().find(|set| set.agent == "claude").map(|set| set.source);
         assert_eq!(claude, Some(Source::Folder(fixture.home.join(".claude/skills"))));
+    }
+
+    #[test]
+    fn a_plugins_skills_are_linked_after_claudes_own_and_switched_with_them() {
+        let fixture = Fixture::new("catalog-plugins");
+        let plugin = ".claude/plugins/cache/market/tools/1.0/skills";
+        fixture.skill(".claude/skills/a", "a", "");
+        let dirs = vec![
+            fixture.skill(&format!("{plugin}/a"), "a", ""),
+            fixture.skill(&format!("{plugin}/b"), "b", ""),
+            fixture.skill(&format!("{plugin}/delegate"), "delegate", ""),
+        ];
+        let bare = plan(&fixture.machine(), &Settings::default());
+        assert!(bare.find("b").is_none(), "a plugin the caller does not name is not looked for");
+        let machine = Machine { plugin_skills: dirs.clone(), ..fixture.machine() };
+        let built = plan(&machine, &Settings::default());
+        let links = |plan: &Plan| plan.link_sets(&fixture.home).into_iter().find(|set| set.agent == "claude-plugins").unwrap();
+        let set = links(&built);
+        assert_eq!(set.links.into_iter().collect::<Vec<_>>(), vec![("b".to_string(), dirs[1].clone())]);
+        assert!(set.source.holds(&dirs[1]));
+        let off = plan(&machine, &Settings { sources_off: ["claude".to_string()].into(), ..Settings::default() });
+        assert!(links(&off).links.is_empty());
+        assert!(sources("claude-plugins").is_empty(), "it has no switch of its own");
     }
 
     #[test]

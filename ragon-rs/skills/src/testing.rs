@@ -72,6 +72,7 @@ impl Fixture {
             cwd: self.cwd.clone(),
             host: Host { os: "linux".to_string(), ..Host::default() },
             context_window: None,
+            plugin_skills: Vec::new(),
         }
     }
 }

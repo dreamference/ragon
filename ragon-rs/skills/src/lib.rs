@@ -319,7 +319,7 @@ fn key_for(plan: &Plan, entry: &catalog::Entry) -> String {
 fn source_id(entry: &catalog::Entry) -> &'static str {
     match entry.skill.origin {
         Origin::Linked(agent) if agent.scope == catalog::Scope::Repository => catalog::REPOSITORY_SOURCE,
-        Origin::Linked(agent) => agent.id,
+        Origin::Linked(agent) => agent.source(),
         _ => "",
     }
 }
