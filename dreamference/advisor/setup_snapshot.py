@@ -1,0 +1,59 @@
+"""What a setup may change on this box, recorded before it starts so that a failed one can undo it."""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dreamference.advisor.link_binding import LINK_FILES
+from dreamference.advisor.state import STATE_NAME, AdvisorState
+from dreamference.advisor.system import HostSystem
+
+
+@dataclass
+class SetupSnapshot:
+    """The state file, the pairing's link files and the boot target as they were."""
+
+    root: Path
+    state: AdvisorState
+    files: dict[str, bytes | None]
+    target: str | None
+
+    @classmethod
+    def take(cls, root: Path, system: HostSystem | None) -> "SetupSnapshot":
+        """Records them; `system` is None when the setup does not switch the boot target."""
+        files = {}
+        for name in (*LINK_FILES, STATE_NAME):
+            path = root / name
+            files[name] = path.read_bytes() if path.is_file() else None
+        return cls(
+            root, AdvisorState.read(root), files, system.default_target() if system else None
+        )
+
+    @staticmethod
+    def write_private(path: Path, data: bytes) -> None:
+        """Replaces `path` with an owner-only file that never existed with wider permissions."""
+        path.unlink(missing_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+
+    def restore_files(self) -> None:
+        """Puts the state and link files back; one that did not exist is removed."""
+        for name, data in self.files.items():
+            if data is None:
+                (self.root / name).unlink(missing_ok=True)
+            else:
+                self.write_private(self.root / name, data)
+
+    def restore_target(self, system: HostSystem) -> None:
+        """Puts the boot target back; if that fails, records it so that `remove` can still do it."""
+        if self.target is None:
+            return
+        try:
+            if system.default_target() != self.target:
+                system.set_default_target(self.target)
+        except Exception:
+            state = AdvisorState.read(self.root)
+            state.previous_target = self.target
+            state.write(self.root)
+            raise

@@ -30,12 +30,18 @@ class LinkAuthorization:
 
     @staticmethod
     def revoke(root: Path) -> None:
-        """Stops the stage and clears its credentials while the caller holds the lock."""
-        ProcessAdvisorEngine(root, lambda: None).unload()
-        for name in LINK_FILES:
-            (root / name).unlink(missing_ok=True)
-        state = AdvisorState.read(root)
-        state.installed, state.half = False, None
-        state.peer, state.peer_node, state.link = "", "", ""
-        state.url, state.ca_file = "", ""
-        state.write(root)
+        """Stops the stage and clears its credentials while the caller holds the lock.
+
+        Raises:
+            RuntimeError: The stage does not stop; its credentials are cleared all the same.
+        """
+        try:
+            ProcessAdvisorEngine(root, lambda: None).unload()
+        finally:
+            for name in LINK_FILES:
+                (root / name).unlink(missing_ok=True)
+            state = AdvisorState.read(root)
+            state.installed, state.half = False, None
+            state.peer, state.peer_node, state.link = "", "", ""
+            state.url, state.ca_file = "", ""
+            state.write(root)

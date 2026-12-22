@@ -401,9 +401,10 @@ class NodeServe:
                 fields = (root / PEERS_NAME).read_text(encoding="utf-8").split()
             except FileNotFoundError:
                 fields = []
+            dropped = cls._drop_authorized_key(tag)
             if len(fields) >= MIN_KEY_FIELDS and cls.key_tag(" ".join(fields[:2])) == tag:
                 LinkAuthorization.revoke(root)
-            return cls._drop_authorized_key(tag)
+            return dropped
 
     @classmethod
     def _drop_authorized_key(cls, tag: str) -> bool:

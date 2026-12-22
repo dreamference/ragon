@@ -282,17 +282,60 @@ class BrokenSystem(FakeSystem):
         raise subprocess.CalledProcessError(1, "systemctl")
 
 
-def test_a_failed_engine_load_after_the_switch_can_still_be_undone(env, capsys):
+def recorded(env) -> set[str]:
+    return {p.name for p in env.root.iterdir() if p.is_file()} - {"link.lock"}
+
+
+def test_a_failed_engine_load_after_the_switch_is_undone(env, capsys):
     env.engine = FailingEngine()
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert env.system.target == TEXT
-    assert run(env, "text-only", "off") == 0
+    out = capsys.readouterr().out
+    assert "engine refused to load" in out and "is set up" not in out
+    assert env.system.sets == [TEXT, DESKTOP]
+    assert recorded(env) == set()
+    assert model_files(env)  # verified files are kept for the next try
+    assert run(env, "remove") == 0
     assert env.system.target == DESKTOP
 
 
-def test_a_failed_engine_load_is_undone_by_remove(env):
-    env.engine = FailingEngine()
-    run(env, "setup", "--half", "0", "--peer", "p")
+def test_an_interrupted_setup_is_undone(env):
+    class Interrupted(StubAdvisorEngine):
+        def load(self, model_dir, half) -> None:
+            raise KeyboardInterrupt
+
+    env.engine = Interrupted()
+    with pytest.raises(KeyboardInterrupt):
+        run(env, "setup", "--half", "0", "--peer", "p")
+    assert env.system.target == DESKTOP and recorded(env) == set()
+
+
+def test_a_setup_whose_endpoint_cannot_be_bound_leaves_no_engine(env, monkeypatch):
+    from dreamference.advisor.link_binding import LinkBinding
+
+    def full(*_: object) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(LinkBinding, "write", full)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert env.engine.loaded_half is None
+    assert env.system.target == DESKTOP and recorded(env) == set()
+
+
+def test_a_boot_target_that_cannot_be_put_back_is_told_and_remove_still_does_it(env, capsys):
+    switch = env.system.set_default_target
+
+    def only_to_text(target: str) -> None:
+        if target != TEXT:
+            raise subprocess.CalledProcessError(1, "systemctl")
+        switch(target)
+
+    engine, env.engine = env.engine, FailingEngine()
+    env.system.set_default_target = only_to_text
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    out = capsys.readouterr().out
+    assert "Not everything could be put back" in out and "ragon-admin advisor remove" in out
+    assert "as they were before" not in out
+    env.engine, env.system.set_default_target = engine, switch
     assert run(env, "remove") == 0
     assert env.system.target == DESKTOP
 
@@ -472,7 +515,8 @@ def _launcher_exports(root: Path) -> dict[str, str]:
     # only with a recorded peer and the pairing's key files beside the state.
     if not data.get("peer") or not all((root / n).is_file() for n in ("link.key", "link.peers")):
         return {}
-    out = {"RAGON_ADVISOR_URL": data["url"], "RAGON_ADVISOR_PAIRED": "1"}
+    pair = (root / "link.bind").read_text().strip()
+    out = {"RAGON_ADVISOR_URL": data["url"], "RAGON_ADVISOR_PAIR": pair}
     if str(data.get("ca_file", "")).strip():
         out["RAGON_ADVISOR_CA"] = data["ca_file"]
     return out
@@ -495,7 +539,7 @@ def test_setup_records_the_address_and_the_ca_the_launcher_exports(tmp_path: Pat
     assert (state.url, state.ca_file) == ("https://advisor.test:8730", env.engine.ca)
     assert _launcher_exports(env.root) == {
         "RAGON_ADVISOR_URL": "https://advisor.test:8730",
-        "RAGON_ADVISOR_PAIRED": "1",
+        "RAGON_ADVISOR_PAIR": (env.root / "link.bind").read_text().strip(),
         "RAGON_ADVISOR_CA": env.engine.ca,
     }
 
