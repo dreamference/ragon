@@ -671,6 +671,8 @@ def test_codex_build_audits_a_new_binary_and_keeps_its_own_exit_code(
 
 
 def test_the_desktop_app_is_traced_hidden_as_ragon_app_opens_it(tmp_path, monkeypatch, capsys):
+    from dreamference.audit.preview_page import FRAMES
+
     # A stand-in for strace: records how it was called, plays back the recorded trace, exits 0 as
     # an app that ran its audit session to the end does.
     calls = tmp_path / "calls.json"
@@ -683,10 +685,11 @@ json.dump({{"args": args, "HOME": os.environ.get("HOME"), "audit": os.environ.ge
            "bin": os.environ.get("RAGON_BIN"), "CODEX_HOME": os.environ.get("CODEX_HOME"),
            "preview": os.environ.get("RAGON_APP_AUDIT_PREVIEW")}}, open({str(calls)!r}, "w"))
 shutil.copy({os.fspath(Path(FIXTURES, "exec_pass.strace"))!r}, args[args.index("-o") + 1])
-# The app's preview tab loads the audit's page and runs its script (unless told not to).
+# The app's preview tab loads the audit's page and runs its script and its frames' (unless told not to).
 if not os.environ.get("NO_PREVIEW"):
     import urllib.request
-    urllib.request.urlopen(os.environ["RAGON_APP_AUDIT_PREVIEW"] + "seen", timeout=5).read()
+    for path in {("seen", *(f"seen-{name}" for name in FRAMES))!r}:
+        urllib.request.urlopen(os.environ["RAGON_APP_AUDIT_PREVIEW"] + path, timeout=5).read()
 """,
     )
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
@@ -1346,7 +1349,7 @@ def test_the_preview_page_reaches_for_the_internet_every_way_and_records_its_own
     import urllib.request
 
     from dreamference.audit import PreviewPage
-    from dreamference.audit.preview_page import PAGE
+    from dreamference.audit.preview_page import FRAMES, PAGE
 
     for way in (
         'rel="dns-prefetch"',
@@ -1363,7 +1366,8 @@ def test_the_preview_page_reaches_for_the_internet_every_way_and_records_its_own
         assert not page.loaded()
         with urllib.request.urlopen(page.url, timeout=5) as answer:
             assert b"egress audit's preview page" in answer.read()
-        urllib.request.urlopen(page.url + "seen", timeout=5).read()
+        for path in ("seen", *(f"seen-{name}" for name in FRAMES)):
+            urllib.request.urlopen(page.url + path, timeout=5).read()
         assert page.loaded()
 
 
@@ -1774,7 +1778,7 @@ def test_the_system_bus_and_other_unix_sockets_are_not_a_lookup():
 def test_the_preview_page_opens_a_peer_connection_with_a_stun_and_a_tcp_turn_server():
     from dreamference.audit.preview_page import PAGE
 
-    assert "new RTCPeerConnection" in PAGE
+    assert "new where.RTCPeerConnection" in PAGE
     assert "stun:" in PAGE
     assert "turn:" in PAGE and "transport=tcp" in PAGE
     assert PAGE.index("RTCPeerConnection") < PAGE.index('fetch("/seen")')
