@@ -123,7 +123,7 @@ pub fn detect(desk_root: &Path, host: &[PathBuf]) -> Option<PathBuf> {
 }
 
 pub(crate) fn detect_for_env(env: &Env, host: &[PathBuf]) -> Option<PathBuf> {
-    detect_for(&env.desk_root(), host, env.desk_office.then_some(std::env::consts::OS))
+    detect_for(&env.desk_root(), host, env.office_layout)
 }
 
 fn detect_for(desk_root: &Path, host: &[PathBuf], layout_os: Option<&str>) -> Option<PathBuf> {
@@ -266,6 +266,29 @@ mod tests {
             }
             fs::remove_file(&path).unwrap();
             fs::remove_file(&config_path).unwrap();
+        }
+    }
+
+    #[test]
+    fn setup_finds_an_extended_layout_only_when_the_environment_enables_it() {
+        for (os, program) in [("macos", MAC_PROGRAM), ("windows", "program/soffice.exe")] {
+            for enabled in [false, true] {
+                let home = tempfile::tempdir().unwrap();
+                let mut env = env_without_network(home.path(), false);
+                env.office_layout = enabled.then_some(os);
+                let path = env.desk_root().join("office").join(program);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
+                assert_eq!(detect_for_env(&env, &[]), enabled.then(|| path.clone()), "{os}");
+                let source = Counting(Cell::new(0));
+                assert_eq!(setup_office(&env, &source, &[], &OfficeRequest::default()), 0, "{os}");
+                assert_eq!(source.0.get(), u32::from(!enabled), "{os}: an install that is found is not fetched again");
+            }
         }
     }
 

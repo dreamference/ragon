@@ -33,8 +33,9 @@ pub struct Env {
     pub auto_fetch: bool,
     /// Where an office suite the user installed may be (absolute paths; the tests leave it empty).
     pub office_host_paths: Vec<PathBuf>,
-    /// Whether the additional Office layouts are enabled in the user's configuration.
-    pub(crate) desk_office: bool,
+    /// The operating system whose additional Office layouts are looked up; `None` unless the user's
+    /// configuration enables them.
+    pub(crate) office_layout: Option<&'static str>,
 }
 
 impl Env {
@@ -65,7 +66,7 @@ impl Env {
             verifier,
             auto_fetch: nonempty("RAGON_DESK_AUTOFETCH").as_deref() != Some("0"),
             office_host_paths: crate::office::host_candidates_with_layouts(desk_office),
-            desk_office,
+            office_layout: desk_office.then_some(std::env::consts::OS),
         })
     }
 
@@ -126,7 +127,7 @@ pub(crate) mod testing {
             verifier: Some(accept_all),
             auto_fetch: true,
             office_host_paths: Vec::new(),
-            desk_office: crate::office::extended_discovery(home),
+            office_layout: crate::office::extended_discovery(home).then_some(std::env::consts::OS),
         }
     }
 
@@ -219,6 +220,27 @@ mod process_tests {
         assert_eq!(env.target, target);
         assert!(env.auto_fetch && env.verifier.is_none());
         assert_eq!(env.codex_home, Path::new("home"));
+    }
+
+    #[test]
+    fn from_process_enables_the_office_layouts_only_for_a_true_office_feature() {
+        if host_target().is_none() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        for (config, enabled) in [
+            (None, false),
+            (Some("[features]\ndesk_office = false\n"), false),
+            (Some("[features]\ndesk_office = true\n"), true),
+        ] {
+            if let Some(text) = config {
+                std::fs::write(home.path().join("config.toml"), text).unwrap();
+            }
+            let env = with_vars(&[], || Env::from_process(home.path(), None).unwrap());
+            assert_eq!(env.office_layout, enabled.then_some(std::env::consts::OS), "{config:?}");
+            // The two lists differ on macOS and Windows only.
+            assert_eq!(env.office_host_paths, crate::office::host_candidates_with_layouts(enabled), "{config:?}");
+        }
     }
 
     #[test]
