@@ -57,6 +57,11 @@ const RUNTIME_ROOT_ACTIONS: &[&str] = &[
 ];
 const LAB_SWITCHES: &[(&str, &str, &str)] = &[
     (
+        "ask_context_at_tail",
+        "Places the current page data and reference in the last Admin Ask message so earlier turns can be reused.",
+        "Switch it off to restore the previous prompt layout on the next question.",
+    ),
+    (
         "dflash2",
         "Enable DFlash-2 speculative attention kernel when supported.",
         "Set switch off and restart the model server.",
