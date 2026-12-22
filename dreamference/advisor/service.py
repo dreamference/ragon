@@ -7,8 +7,8 @@ from collections.abc import Callable
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LinkAuthorization
+from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
-from dreamference.advisor.process_engine import KEY_NAME, PEERS_NAME
 from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
@@ -37,6 +37,12 @@ class AdvisorService:
         Returns:
             int: 0 on success, 1 when a step failed (nothing was switched before the failing step).
         """
+        missing = self.env.engine.unavailable()
+        if missing:
+            self.say(
+                f"❌ The Advisor is not available on this box: {missing}. Nothing was changed."
+            )
+            return 1
         reading = self.env.probe.measure(peer)
         refusal = LinkMeasure.refusal(reading)
         if refusal:
@@ -69,6 +75,12 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(self.env.root)  # the engine reads the peer from here
         self.env.engine.load(self.store.dir, half)
+        state.url, state.ca_file = self.env.engine.endpoint()
+        try:
+            LinkBinding.write(self.env.root, peer, state.url, state.ca_file)
+        except OSError as error:
+            self.say(f"❌ The endpoint could not be bound to the pairing: {error}.")
+            return 1
         state.installed = True
         state.write(self.env.root)
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
@@ -132,8 +144,11 @@ class AdvisorService:
         """Prints the state. 0 healthy, 1 set up but not answering, 3 not set up."""
         state = AdvisorState.read(self.env.root)
         if not state.installed:
+            missing = self.env.engine.unavailable()
             self.say(
-                "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+                f"Advisor (Preview): not available on this box: {missing}."
+                if missing
+                else "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
             )
             if self.store.present():
                 self.say("model: present (kept from an earlier setup)")
@@ -161,12 +176,13 @@ class AdvisorService:
     def _remove(self, purge: bool) -> int:
         state = AdvisorState.read(self.env.root)
         self.env.engine.unload()
-        for name in (KEY_NAME, PEERS_NAME):
+        for name in LINK_FILES:
             (self.env.root / name).unlink(missing_ok=True)
         if state.previous_target:
             self._text_only(state, on=False)
         state.installed = False
         state.half = None
+        state.url = state.ca_file = ""
         state.write(self.env.root)
         if purge:
             self.store.purge()

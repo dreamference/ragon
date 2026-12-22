@@ -18,7 +18,11 @@ def valid_target(value: object) -> bool:
 
 @dataclass
 class AdvisorState:
-    """What is recorded on this box. `previous_target` is set only when setup changed it."""
+    """What is recorded on this box. `previous_target` is set only when setup changed it.
+
+    `url` and `ca_file` are the engine's address and pinned CA; the launcher exports them as
+    RAGON_ADVISOR_URL and RAGON_ADVISOR_CA only while `installed` is true.
+    """
 
     installed: bool = False
     half: int | None = None
@@ -26,6 +30,8 @@ class AdvisorState:
     link: str = ""
     previous_target: str | None = None
     peer_node: str = ""
+    url: str = ""
+    ca_file: str = ""
 
     @staticmethod
     def _path(root: Path) -> Path:
@@ -65,6 +71,8 @@ class AdvisorState:
             and isinstance(known.get("peer", ""), str)
             and isinstance(known.get("link", ""), str)
             and isinstance(known.get("peer_node", ""), str)
+            and isinstance(known.get("url", ""), str)
+            and isinstance(known.get("ca_file", ""), str)
             and (target is None or isinstance(target, str))
         )
 
