@@ -36,6 +36,8 @@
 /specs/DREAMFERENCE_OBSERVABILITY.md @dreamference/docs
 /specs/DREAMFERENCE_NODE_HEALTH.md @dreamference/docs
 /specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
+/specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md @dreamference/docs
+/tests/test_update_rollback_spec.py @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
 /specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs

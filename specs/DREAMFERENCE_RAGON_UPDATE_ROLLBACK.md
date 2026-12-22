@@ -1,0 +1,185 @@
+# Update rollback: back to the previous version
+
+**Status.** 0.9.12 proposal, tracker #215 (parent #59). Nothing is built. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. The three findings of the last review are open in §8 and block the parts they name. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
+
+A rollback returns an installation to the version it ran before the last update, without a network. It covers Spark, Mac, Windows and AMD Linux.
+
+## 1. Command and switch
+
+| Command | What it does |
+|---|---|
+| `ragon update --rollback` | shows the plan, asks, then goes back one version |
+| `ragon update --rollback --yes` | the same without the question. Without a terminal and without `--yes` it refuses |
+| `ragon update --rollback --check [--json]` | changes nothing. Prints both versions, what stops, whether the model would load, whether administrator rights are needed, or why a rollback is not possible |
+| `ragon-rescue --rollback` | the same rollback when `ragon` itself no longer starts. Needs no launcher, Python or web service. Its fixed path is printed after every update |
+| `ragon-rescue --resume` | finishes or reverses an interrupted update or rollback |
+| `ragon-rescue --release` | removes a fleet reservation at the node, when the primary is lost |
+
+**Switch:** `[features] update_rollback`, off by default. While it is off, updates work as today (including the automatic return of a failed Mac or Windows node update), no previous version is kept, and `--rollback` is refused with one clear line. One thing applies even when off: every updater and installer from 0.9.12 on takes the shared update lock and stops if an update or rollback is unfinished.
+
+**One step back only.** After a rollback there is no previous version left, so a second rollback is refused until the next update commits.
+
+## 2. What exists today
+
+| Install | Kept by an update today | Way back today |
+|---|---|---|
+| Linux, Admin update | copies of `ragon` and most of its sibling programs, suffix `.rollback` (`dreamference/admin/update_power_actions.py`; `ragon-node-monitor` is not among them) | Admin action `update.rollback` copies them back. It does not restart or check a service, and does not cover the Python environment or the engine |
+| Linux, `ragon update` | nothing | none |
+| Mac node | `bin/ragon.previous` and the previous `engine-<version>` folder (`ragon-rs/src/mac_node_update.rs`) | automatic when the new version is not healthy; no command afterwards |
+| Windows node | the `previous` tree (`ragon-rs/src/node_update.rs`) | automatic when the new version is not healthy; no command afterwards |
+| Windows client | the replaced program as `<name>.old`, deleted at the next start | none |
+| Desktop app, any | nothing after the swap | none |
+
+## 3. What is kept, and where
+
+Each version lives in its own **generation folder**, built at its final path from the signed release, sealed, and never changed again. The old well-known paths hold small fixed **entries** that read one record and start the program of the right generation, or refuse. An update or a rollback changes the record, not the programs.
+
+The note names no folders. **Proposed here,** all owned by root or Administrators and unknown to 0.9.11:
+
+| | Generations | Record, lock and saved copies |
+|---|---|---|
+| Spark, AMD Linux | `/usr/local/lib/ragon-generations/<generation>/` | `/var/lib/ragon-update/` |
+| Mac | `/usr/local/lib/ragon-generations/<generation>/` | `/Library/Application Support/Ragon Update/` |
+| Windows | `%ProgramFiles%\Ragon-Generations\<generation>\` | `%ProgramData%\Ragon-Update\` |
+
+A client-only install uses a subfolder per user id in both places.
+
+**Kept files per platform.** The generation carries a manifest with the hash, owner and mode of every file.
+
+| Platform | In the generation folder | Kept outside it |
+|---|---|---|
+| Spark | every program `ragon update` installs beside `ragon` (today in `~/.local/share/dreamference/ragon`), plugin mirror, Python environment (today `~/.local/share/dreamference/venv`), Signal bridge program, desktop app if installed | engine and sidecar images, by image ID with a local tag per generation, so the "unused images" clean-up leaves them. Model and drafter revisions in the model cache. Java and signal-cli in their versioned folders under `/opt/ragon` |
+| AMD Linux | as Spark, built for x86-64 | as Spark, with this platform's engine image |
+| Mac | client programs, plugin mirror, `Ragon.app`; on a node also its `ragon` and the engine folder with its sidecars (today under `/usr/local/lib/ragon`) | model revisions in the model store |
+| Windows | client programs with both sandbox helpers (today `%LOCALAPPDATA%\Programs\Ragon\bin`), plugin mirror, desktop app; on a node also the tree of `current` (today `%ProgramFiles%\Ragon`) with its sidecars | model revisions in the model store, including sidecar models the update replaced |
+
+**Launch record.** Each generation also keeps, for the model server and every container it starts, the local image ID, the model and drafter snapshot folders with their revisions, and the arguments. A start after a rollback uses this record: `docker run --pull=never`, snapshot folders instead of repository names, and `HF_HUB_OFFLINE=1` inside the container. Anything missing is an error that names it, never a download.
+
+**Files changed outside the generations.** Before a change, a copy is saved and flushed, and going back restores it: Night Shift files, the four runtime fields of each Signal `bridge.json` (program, version, arguments, environment), definitions of services that are new in the target, firewall rules for program paths, and the app's Linux sandbox profile. If a restore fails, nothing starts and an alert is sent.
+
+**When a previous version exists.** Only after an update that was committed with the switch on. A fresh install has none. The generation before `previous` is deleted after each commit.
+
+## 4. Disk-space guard
+
+- **Before an update touches any file,** each volume it writes to must have free: the unpacked size of the new generation, plus the saved copies of §3, plus 2 GB. The versions already kept are not counted as free space, and the guard never deletes `previous` to make room.
+- The 2 GB are preallocated, so that a full disk cannot stop the record or a restore from being written. They are released at the end.
+- **Not enough room:** the update stops, nothing has changed, and the message names the volume, the space needed and the space free.
+- **Turning the switch on** builds one generation beside the live files and passes the same guard.
+- **A rollback** builds no generation. It needs room only for the saved copies and the preallocated part.
+- The size of a generation is not measured yet. The note estimates about 6 GB on a Linux node; #216 measures it.
+
+## 5. Confirm step
+
+**Command line.** The question names the installed and the previous version, the services that stop, whether the model will load, and that data stays as it is. The default answer is no.
+
+**Admin.**
+- One "Roll back" button, shown only when the switch is on and a previous version is kept. It runs `update.rollback`; today's stash code goes.
+- The confirm step lists each node with both versions, the order, what stops, and the sentence "Your data and accounts are not rolled back". Cancel does nothing.
+- The confirmation is bound to each node's two generations and to the order. A node whose generations differ from the confirmed ones refuses.
+- The node itself checks that the caller is an administrator allowed to update. Anyone else gets 403.
+- Where administrator rights on the machine are needed: owner point 4.
+
+**Fleet.** The runner is `ragon-rescue` on the primary. The order is the reverse of the recorded update. All nodes are reserved before the first one changes. Each node operation has one ID, sent on every attempt, and its result is part of the node's commit. A failed check, running job, lost node or withdrawn permission stops the rollout at that node: the nodes before it stay on the older version, and the page lists both groups. A fleet rollback is therefore **not** all or nothing. Late reservations are open: §8, R2.
+
+**Watchdog.** It has no person to ask. The rules of [the watchdog spec](DREAMFERENCE_PRIMARY_WATCHDOG.md) W6 stand in for the confirmation. Its deadline is open: §8, R3.
+
+## 6. What is never rolled back
+
+- **Accounts and data:** account store, threads, memories, projects, indexes, forge repositories, automations, monitoring history, messages.
+- **Settings and pairing:** configuration files, node keys, tickets, Signal account, owner and links.
+- **The watchdog's incident ledger.**
+- **The system:** operating system packages, kernel, GPU drivers, firmware.
+
+**Data the older version cannot read** refuses the rollback before anything changes (owner point 3). Each release ships a tested list of its stores and the formats it reads. Every live store is opened read-only and compared, before the question and again while services are held. An unknown store or format, or an unreadable file, also refuses.
+
+Stores known today, **not a complete list; #216 completes it:** `accounts.db`, the agent's own databases (`state_5.sqlite`, `thread_history_1.sqlite`, `logs_2.sqlite`, `goals_1.sqlite`, `memories_1.sqlite`, `memories_v2_1.sqlite`, `queue_1.sqlite`), `monitor.sqlite`, `context.db`, the code and document indexes, image search's `db.sqlite`, `forgejo.db`, and the automation definitions. `accounts.db` has no schema number, so it is compared by a fingerprint of its tables.
+
+## 7. The transaction
+
+`ragon-rescue`, a small native program outside every generation, runs each update and rollback, whoever asked. It holds one shared lock from the first check to the commit, together with `.install.lock`, the lock of today's updater. There is one record; each change is an atomic, flushed replacement. G is the installed generation, T the target.
+
+| State | An entry starts | After an interruption |
+|---|---|---|
+| STABLE G | G | nothing to do |
+| RESERVED G→T, for a fleet rollout | G | stays reserved. **Open: R2** |
+| CLAIMED G→T | G | STABLE G. A watchdog attempt is spent. **Open: R3** |
+| HELD G→T | nothing | an update returns to G; a rollback starts again at HELD, once |
+| CHECKING G→T | only T, only from `ragon-rescue`, closed to work | as HELD |
+| STABLE T, the commit | T, open to work | the clean-up is finished |
+| ADOPTING G, once per machine | **Open: R1** | **Open: R1** |
+| REPAIR, also an unreadable record | nothing | stays; alert |
+
+1. **Check** the target: seal, hashes, data, space, images and models. Services still run.
+2. **Hold:** write HELD. Services refuse new work; a running job or open session ends the attempt and G stays. Then services stop. Each service holds its own lock while it runs, so holding every lock proves that all have stopped.
+3. **Try T:** services start in order (accounts; node and model, if in the plan; web; code index; node monitor). They answer health checks and refuse work. A model starts only through the normal host-safety check.
+4. **Commit:** one write stores T, the activation time, `previous` and the result, and opens T to work. For a rollback `previous` is empty. Then bridges, automations and last the Night Shift timer start.
+
+**Failed check.** An update returns to G. A rollback returns to G if G was healthy at the start; otherwise T stays with the result `unhealthy`, an alert is sent, and nothing more is tried.
+
+**The record holds** a format number, state, both generations, activation time, `previous`, operation ID, who asked, retry count, result, and for the watchdog the incident and its time reading. The field names are fixed with R1 to R3, not before.
+
+**Older updaters.** 0.9.11 takes no shared lock. After the switch is on, its paths are fenced: the immutable flag on Linux and Mac, a deny rule that includes administrators on Windows. No update, rollback or recovery lifts that fence. Rollback is refused, and updates work as today, where the file system or the rights do not allow the fence, where a source checkout or a second 0.9.11 Python package is present, or where the app is installed and #217 cannot prove its opener.
+
+## 8. Must be resolved first
+
+From the review of revision 4. Each item states what a solution must do, not how. Where the note says otherwise, the note is not followed.
+
+| # | Open finding | A solution must | Blocks | Proven by |
+|---|---|---|---|---|
+| **R1** | **Adoption recovery.** While the switch is being turned on, power can fail after the old paths have moved but before the fence and the restart settings are complete. At the next boot an unconverted service or a Docker container can start before `ragon-rescue` has checked the layout, and an old updater can write the plugin mirror or app outside `.install.lock` while files are restored | put a durable barrier against both starts and old writers in place **before** adoption, or its undo, changes a live path | turning the switch on, on every platform (#216, #217) | #216 and #217 with a stop at every step; #219 with real power loss at those points |
+| **R2** | **Fleet abort order.** A RESERVE request can arrive after recovery has released its rollout. The node then stays reserved with no runner | make the abort durable and repeatable, so that a node rejects every later RESERVE of the same rollout | rollback of more than one node (#218) | #218: abort first, then the delayed RESERVE; also abort twice, and a node restart between them |
+| **R3** | **Watchdog deadline.** If the time reading equals the deadline and power fails before HELD is stored, only an expired CLAIMED is left. So the record that permits the rollback can first become durable after minute 30, which W6 and #198 forbid | have one durable admission point inside the window. The alternative is the owner's approval of a different deadline. **Recommended: keep the deadline** | automatic rollback by the watchdog (#198) | #198: before, at and one tick after 30:00, with a crash before and after each write |
+
+Until R1 is closed the switch cannot be turned on outside a fixture. Until R2 is closed the button offers one node. Until R3 is closed the watchdog only alerts.
+
+## 9. Owner points
+
+| # | Question | Recommended default |
+|---|---|---|
+| 1 | Whole version, or signed programs only? | **Whole version.** Differs from the default in [Admin UI](DREAMFERENCE_RAGON_ADMIN_UI.md) §7.7 and its open question 9 (signed programs only). Those are changed once the owner decides |
+| 2 | When is it switched on? | **Off** until #219 passes and the owner approves |
+| 3 | Data the older version cannot read? | **Refuse and say why** |
+| 4 | Admin button where administrator rights are needed? | **The Linux root helper**, with one verb that takes only a generation. Elsewhere show the command to run |
+| 5 | Watchdog, if the rollback would load the model? | **Alert only.** This narrows the ruling on #164 |
+| 6 | Accept that there is no way back from 0.9.12 to 0.9.11? The first rollback is then 0.9.13 to 0.9.12 | **Yes**, stated in the release notes. 0.9.11 has no entries and does not know the record |
+| 7 | Turning rollback on needs administrator rights and one restart per machine, on Linux too. Accept? | **Yes.** Without the restart, an older updater that is still running cannot be ruled out |
+
+## 10. Tests the sub-issues must pass
+
+Fixtures use a stand-in for the fence and the restart; the real ones are proven only in #219. Both test versions are 0.9.12 or later (point 6).
+
+**#216 (59-B), Linux**
+- B1. Update N to N+1, roll back with no network: every program, the Python environment and the launch record are N, and the launcher starts.
+- B2. A volume without room stops the update before any file changes, and the message names both sizes.
+- B3. Switch off: nothing is kept, and `--rollback` is refused with a clear line.
+- B4. A stop before and after every record write, service stop, start and restore: no service of the wrong generation runs, and T takes no work before its commit.
+- B5. The real 0.9.11 updater and installer, as user and as root, from the same and a second client folder: no generation, entry or record changes.
+- B6. A running job, a missing image or model, a changed file in `previous`, and a store in an unknown format each refuse. The installed version keeps running.
+- B7. No terminal and no `--yes` refuses; answering no changes nothing; a second rollback is refused.
+- B8. `ragon-rescue --rollback` works with a launcher that cannot start.
+- B9. R1 on Linux.
+
+**#217 (59-C), Mac and Windows**
+- C1. For each layout, client and node: update, roll back, version N is back, and the app and the service start N.
+- C2. Switch off: refused with a clear line, and today's automatic return still works.
+- C3. B2, B4, B5 and B6 on both platforms, with their own updaters and installers.
+- C4. The Windows service entry and the app opener start the right generation, or refuse.
+- C5. R1 on both platforms.
+
+**#218 (59-D), Admin**
+- D1. The button shows only with the switch on and a previous version kept.
+- D2. Confirm runs the rollback; cancel does nothing; someone who is not an administrator gets 403.
+- D3. A node that updates between the confirmation and its reservation: no node changes.
+- D4. The runner is interrupted in each state of the rollout: no node is skipped and no operation runs twice.
+- D5. A node fails halfway: the rollout stops, and the page lists both groups.
+- D6. R2.
+- D7. The stubbed update in `tests/test_admin_x14_3.py` is replaced by a real update of a test install.
+
+**#219 (59-E), real installs on Spark, Mac, Windows and AMD Linux**
+- E1. Update, network off, roll back: every version of B1 reported, and the node answers.
+- E2. Data written after the update, files and accounts are unchanged.
+- E3. The switch is turned on with its restart, and the fence holds against the real 0.9.11 updater.
+- E4. Power loss at the points of R1.
+- E5. `ragon-rescue --rollback` with a broken launcher.
+
+**#198, watchdog:** R3, and an unknown time, a held lock, a missing previous version or a rollback that would load the model each only alert.

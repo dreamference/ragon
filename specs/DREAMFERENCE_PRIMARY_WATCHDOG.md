@@ -1,6 +1,6 @@
 # Last-resort watchdog on the primary
 
-**Status.** 0.9.12 design, tracker #164. Owner rulings W1–W5 are incorporated below. The primary monitors itself. [Node health](DREAMFERENCE_NODE_HEALTH.md) covers the fleet. Rollback depends on the local previous-version facility in #59.
+**Status.** 0.9.12 design, tracker #164. Owner rulings W1–W5 are incorporated below. The primary monitors itself. [Node health](DREAMFERENCE_NODE_HEALTH.md) covers the fleet. Rollback depends on the local previous-version facility in #59 ([update rollback](DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md)).
 
 ## 1. Requirements
 
