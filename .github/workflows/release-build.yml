@@ -1014,6 +1014,15 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
+      - name: Test scheduled automation worktree runs against the built ragon
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          if ! test -S "$XDG_RUNTIME_DIR/bus"; then sudo systemctl start "user@$(id -u).service"; fi
+          test -x "$RAGON_BIN"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon/automations-runner"
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
+            ~/.cargo/bin/cargo test --release --test scheduled_app_server -- --ignored --nocapture
       # Leaf crates no workspace member depends on. Some inherit the Codex workspace's
       # package settings and build only as members of it. The build and the steps above are
       # done, so this step lists them as members of the export's workspace (the lockfile may gain
