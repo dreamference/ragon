@@ -14,7 +14,9 @@ use ragon_automations::{
     AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore,
     LoadedAutomation, RunMode, RunState, Sidecar,
 };
-use ragon_automations_runner::appserver::{ChannelTransport, ChildTransport, Client};
+#[cfg(unix)]
+use ragon_automations_runner::appserver::ChildTransport;
+use ragon_automations_runner::appserver::{ChannelTransport, Client};
 use ragon_automations_runner::limits::Limits;
 use ragon_automations_runner::run::{Host, RunInput, run};
 use serde_json::{Value, json};
@@ -259,6 +261,13 @@ fn protocol_carries_upstreams_markers_and_no_sandbox() {
     let auto = automation(&fx, AutomationKind::Cron, "Check the build.", RunMode::Local);
     let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "All good", touch: false }), false, None);
     assert_eq!(rec.state, RunState::Done, "{rec:?}");
+
+    // Unread notifications without a size bound are switched off; what the runner reads is not.
+    let init = sent(&log, "initialize").unwrap();
+    assert_eq!(
+        init["capabilities"]["optOutNotificationMethods"],
+        json!(["turn/diff/updated", "item/fileChange/patchUpdated", "item/commandExecution/outputDelta"])
+    );
 
     let thread = sent(&log, "thread/start").unwrap();
     assert_eq!(thread["threadSource"], "automation");
