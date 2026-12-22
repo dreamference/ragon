@@ -194,7 +194,9 @@ def windows_office_candidates() -> list[Path]:
     extended = extended_office_discovery()
     candidates = [ROOT / "office/program/soffice.exe"] if extended else []
     for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-        if (base := os.environ.get(folder)) and (not extended or local_office_root(base)):
+        if (base := os.environ.get(folder)) and Path(base).is_absolute() and (
+            not extended or local_office_root(base)
+        ):
             candidates.append(Path(base) / "LibreOffice/program/soffice.exe")
     if extended:
         if (local := os.environ.get("LOCALAPPDATA")) and local_office_root(local):

@@ -375,6 +375,90 @@ fn macos_mounts_read_only_copies_into_user_applications_and_always_unmounts() {
     let log = log.borrow();
     assert!(log[0].starts_with("hdiutil attach -nobrowse -readonly"), "{log:?}");
     assert!(log[1].starts_with("ditto ") && log[2].starts_with("hdiutil detach "), "{log:?}");
+    assert_eq!(names_in(&home.path().join("user/Applications")), ["LibreOffice.app"], "nothing left behind");
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+/// Runs the macOS install over an existing application (without `soffice`, so setup does not stop at
+/// it) and returns the exit code and the folder of applications.
+fn install_over_an_app(home: &Path, ditto: fn(&Path) -> Result<(), String>) -> (i32, PathBuf) {
+    let dmg = b"pretend dmg";
+    let name = "LibreOffice_26.8.3_MacOS_aarch64.dmg";
+    let server = serving(name, dmg);
+    let apps = home.join("user/Applications");
+    touch(&apps.join("LibreOffice.app/earlier"));
+    let behaviour: Behaviour = Box::new(move |program, args| if program == "ditto" { ditto(Path::new(&args[1])) } else { Ok(()) });
+    let pins = vec![pin_for(Os::Mac, Kind::Dmg, name, dmg, &server.base)];
+    let (installer, log) = installer(Os::Mac, home, pins, behaviour, yes);
+    let code = run(&env(home, false, &server.base), &installer, &consent());
+    assert!(log.borrow().last().unwrap().starts_with("hdiutil detach "));
+    (code, apps)
+}
+
+#[test]
+fn macos_replaces_an_earlier_app_only_with_a_complete_one() {
+    let home = tempfile::tempdir().unwrap();
+    let (code, apps) = install_over_an_app(home.path(), |new| {
+        touch(&new.join("Contents/MacOS/soffice"));
+        Ok(())
+    });
+    assert_eq!(code, 0);
+    assert_eq!(names_in(&apps), ["LibreOffice.app"]);
+    assert_eq!(names_in(&apps.join("LibreOffice.app")), ["Contents"]);
+
+    // The copy stops half way, and an image without the program.
+    let half: fn(&Path) -> Result<(), String> = |new| {
+        touch(&new.join("Contents/MacOS/soffice"));
+        Err("ditto failed".into())
+    };
+    let empty: fn(&Path) -> Result<(), String> = |new| {
+        touch(&new.join("Contents/Info.plist"));
+        Ok(())
+    };
+    for ditto in [half, empty] {
+        let home = tempfile::tempdir().unwrap();
+        let (code, apps) = install_over_an_app(home.path(), ditto);
+        assert_eq!(code, 1);
+        assert_eq!(names_in(&apps), ["LibreOffice.app"]);
+        assert_eq!(names_in(&apps.join("LibreOffice.app")), ["earlier"], "the earlier application is untouched");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn macos_refuses_an_image_whose_program_is_outside_the_app() {
+    let home = tempfile::tempdir().unwrap();
+    let (code, apps) = install_over_an_app(home.path(), |new| {
+        let programs = new.join("Contents/MacOS");
+        fs::create_dir_all(&programs).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", programs.join("soffice")).unwrap();
+        Ok(())
+    });
+    assert_eq!(code, 1);
+    assert_eq!(names_in(&apps.join("LibreOffice.app")), ["earlier"]);
+}
+
+#[test]
+fn linux_keeps_an_earlier_suite_when_the_archive_has_no_program() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("desk");
+    touch(&root.join("office/earlier"));
+    let behaviour: Behaviour = Box::new(|program, args| {
+        if program == "tar" {
+            touch(&PathBuf::from(&args[3]).join("LibreOffice_deb/DEBS/a.deb"));
+        }
+        Ok(())
+    });
+    let (installer, _) = installer(Os::Linux, home.path(), official_pins(), behaviour, never_asked);
+    let error = installer.install_linux(&root, Path::new("archive.tar.gz"), Kind::DebTarball).unwrap_err();
+    assert!(error.contains("no soffice"), "{error}");
+    assert_eq!(names_in(&root.join("office")), ["earlier"]);
+    assert_eq!(names_in(&root), ["office"]);
 }
 
 #[test]
