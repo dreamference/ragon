@@ -47,6 +47,10 @@ describe("Ask session limits (18.2)", () => {
     "-----BEGIN OPENSSH PRIVATE KEY----- abc",
     "api key: Zq9sample-not-a-real-value",
     "the one-time code is 493817",
+    "The code is 493817.",
+    "code: 482913",
+    "The error code is 0x80070005. Use this pasted token to set it up.",
+    "Error code: (0x80070005) canary-3f9a0c1d2b4e5f60",
     "Use this pasted token to set it up. 0x80070005",
     "What does error code 0x80070005 mean? Use this pasted token to set it up.",
     "What does error code 0x80070005 mean? canary-3f9a0c1d2b4e5f60",
@@ -82,6 +86,10 @@ describe("Ask session limits (18.2)", () => {
     "lets an ordinary question through: %s", text => { expect(looksSecret(text)).toBe(false); });
 
   it.each([
+    "What does error code: 0x80070005 mean?",
+    "Windows Update says error code: 0x80070005. What does it mean?",
+    "Error code: (0x80070005)",
+    "The error code is 0x80070005. What should I do?",
     "What does error code 0x80070005 mean?",
     "What does error code `0X80004005` mean?",
   ])("sends a question about a Windows error code: %s", async text => {

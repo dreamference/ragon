@@ -79,7 +79,7 @@ export function looksSecret(text: string): boolean {
 // `pasted_credential`); this one keeps the words off the page's own turn list as well.
 const pastedNoun = /\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b/i;
 // Keep the Windows diagnostic shape in sync with ask_actions.rs.
-const hexErrorCode = /\berror[ \t]+code[ \t]+[`"'(\[]?0x[0-9a-f]{8}[`"'.!,;?)\]]*(?:\s|$)/gi;
+const hexErrorCode = /\berror[ \t]+code(?:[ \t]*:[ \t]*|[ \t]+is[ \t]+|[ \t]+)[`"'(\[]?0x[0-9a-f]{8}[`"'.!,;?)\]]*(?:\s|$)/gi;
 const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function pastedValue(word: string): boolean {
