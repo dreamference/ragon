@@ -12,17 +12,25 @@ It listens on a free port of 127.0.0.1, writes that port to <port-file>, and ser
 """
 
 import json
-import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 LIFETIME_S = 600
-MODELS = {"object": "list", "data": [{"id": "audit-stand-in", "object": "model", "owned_by": "vllm", "max_model_len": 131072}]}
+MODELS = {
+    "object": "list",
+    "data": [
+        {"id": "audit-stand-in", "object": "model", "owned_by": "vllm", "max_model_len": 131072}
+    ],
+}
 
 
 class Handler(BaseHTTPRequestHandler):
+    """Answers the two requests the launcher makes while it waits for its model server."""
+
     def do_GET(self):
+        """`/v1/models` and `/health`; anything else is not found."""
         bodies = {"/v1/models": json.dumps(MODELS).encode(), "/health": b""}
         body = bodies.get(self.path.split("?")[0])
         self.send_response(404 if body is None else 200)
@@ -32,15 +40,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body or b"")
 
     def log_message(self, *args):
-        pass
+        """Quiet: the step's log is the app's."""
 
 
 def main(port_file):
+    """Listen, write the port, serve until killed."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     # Renamed into place, so a reader never sees half a number.
-    with open(port_file + ".part", "w", encoding="ascii") as out:
-        out.write(str(server.server_address[1]))
-    os.replace(port_file + ".part", port_file)
+    part = Path(port_file + ".part")
+    part.write_text(str(server.server_address[1]), encoding="ascii")
+    part.replace(port_file)
     timer = threading.Timer(LIFETIME_S, server.shutdown)
     timer.daemon = True
     timer.start()
