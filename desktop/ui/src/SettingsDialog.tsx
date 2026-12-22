@@ -5,7 +5,7 @@
 // Personalization (memory, then custom instructions), Mini & Pets, Keyboard shortcuts (§2.19), Your documents,
 // Profile, Suggested prompts, Browser, Git, Worktrees, Agents, Archived chats, Notifications, Connections (the nodes), Hooks and Import.
 
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import * as bridge from "./bridge";
 import { Icon } from "./icons";
@@ -43,6 +43,8 @@ export interface SettingsProps {
   customize?: CustomizeHost | null;
   page: SettingsPage;
   setPage: (page: SettingsPage) => void;
+  connection?: bridge.LinkTarget["connection"];
+  setConnection?: (target: bridge.LinkTarget["connection"]) => void;
   prefs: Prefs;
   onChange: (values: Partial<Prefs>) => void;
   onClose: () => void;
@@ -139,7 +141,7 @@ export function SettingsDialog(props: SettingsProps) {
         {props.page === "suggestions" ? <Suggestions {...props} /> : null}
         {props.page === "agents" ? <Agents {...props} /> : null}
         {props.page === "notifications" ? <NotificationsPage {...props} /> : null}
-        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage notice={props.notice} /> : null}
+        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage notice={props.notice} connection={props.connection} setConnection={props.setConnection} /> : null}
         {props.page === "hooks" || props.page === "import" ? <CustomizePane {...props} /> : null}
       </main>
     </section>
@@ -686,16 +688,61 @@ function NotificationsPage(props: SettingsProps) {
   );
 }
 
+const CONNECTION_PANES = [
+  ["computer", "Computer"],
+  ["devices", "Devices"],
+  ["ssh", "SSH"],
+] as const;
+
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice }: { notice: (error: unknown) => void }) {
+function ConnectionsPage({ notice, connection, setConnection }: Pick<SettingsProps, "notice" | "connection" | "setConnection">) {
+  const pane = connection?.pane;
   return (
     <>
       <h3>Connections</h3>
-      <NodePage notice={notice} />
-      <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
-        note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
-        commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
+      {pane ? (
+        <nav className="settings-nav" aria-label="Connection panes">
+          {CONNECTION_PANES.map(([id, label]) => (
+            <button key={id} type="button" aria-current={pane === id ? "page" : undefined} onClick={() => setConnection?.({ pane: id })}>{label}</button>
+          ))}
+        </nav>
+      ) : null}
+      {!pane || pane === "computer" ? <NodePage notice={notice} /> : null}
+      {!pane || pane === "devices" ? (
+        <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
+          note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
+          commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
+      ) : null}
+      {pane === "ssh" ? (
+        <section aria-label="SSH connections">
+          <h4>SSH connections</h4>
+          {connection?.addAlias !== undefined ? (
+            <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
+          ) : null}
+        </section>
+      ) : null}
     </>
+  );
+}
+
+function AddSshDialog({ alias, onClose }: { alias: string; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog ssh-add-dialog"
+      aria-label="Add SSH connection"
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+    >
+      <h2>Add SSH connection</h2>
+      <label className="field">SSH alias<input readOnly value={alias} /></label>
+      <p className="dialog-note">SSH setup is unavailable in this build.</p>
+      <button type="button" onClick={onClose}>Close</button>
+    </dialog>
   );
 }
 

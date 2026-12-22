@@ -281,7 +281,7 @@ export async function main(options: MainOptions): Promise<void> {
       }
       return existing;
     }
-    return openWindow({ kind: "full", view, target: link ? { cwd: link.cwd, thread: link.thread } : undefined });
+    return openWindow({ kind: "full", view, target: link });
   };
   /** Shows a thread: the window whose composer it is, brought forward, or the most recent full window. */
   const showThread = (thread: string | null) => {
