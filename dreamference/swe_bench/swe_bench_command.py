@@ -1073,7 +1073,7 @@ class SweBenchCommand:
             try:
                 return [
                     line.strip()
-                    for line in path.read_text().splitlines()
+                    for line in swe_bench_text.read_text(path).splitlines()
                     if line.strip() and not line.startswith("#")
                 ]
             except OSError as error:
@@ -1102,7 +1102,9 @@ class SweBenchCommand:
             source, ids, repos, count, out_dir or source.parent, balanced or None
         ):
             shard = [
-                line for line in path.read_text().splitlines() if line and not line.startswith("#")
+                line
+                for line in swe_bench_text.read_text(path).splitlines()
+                if line and not line.startswith("#")
             ]
             cls._say(f"✅ {path}: {len(shard)} tasks, {SweBenchShards.mix(shard, repos)}")
         return 0
