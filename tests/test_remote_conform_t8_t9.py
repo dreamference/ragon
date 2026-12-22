@@ -12,7 +12,7 @@ import asyncio
 import base64
 
 import pytest
-from remote_conform import first_difference, normalize, server_binary
+from remote_conform import binary, first_difference, normalize, server_binary
 from remote_conform_runs import direct, gated
 from test_model_gate_session_ws import quiet, signed_in  # noqa: F401 - fixtures
 
@@ -217,7 +217,7 @@ def pty_output(rpc, handle):
 
 
 def test_spawned_pty_resize_matches_the_pinned_server(tmp_path, quiet, signed_in):  # noqa: F811
-    reference = binary("codex")
+    reference = server_binary()
     candidate = binary("ragon")
     want = asyncio.run(direct(reference, tmp_path, spawned_pty_sizes))
     got = asyncio.run(gated(candidate, tmp_path, spawned_pty_sizes))
