@@ -152,10 +152,13 @@ jobs:
         run: pip install -e ".[dev]" pytest
       # The real-binary tests of the remote area (audit rows 134-141) need these programs: the relay box's
       # haproxy checks its generated config (tests/test_remote_public_route_real_haproxy.py), sshd takes the
-      # tunnel's reverse forward, bwrap runs a node job.
+      # tunnel's reverse forward, bwrap runs a node job, nft and ip fence a cloud task.
       - name: Install the programs the remote tests run
         if: ${{ inputs.run_tests }}
-        run: sudo apt-get install -y -q haproxy bubblewrap openssh-server
+        run: |
+          sudo apt-get install -y -q haproxy bubblewrap openssh-server nftables iproute2
+          # Ubuntu 24.04 blocks the unprivileged user namespaces the fence test makes.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
       # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
@@ -168,6 +171,7 @@ jobs:
         env:
           RAGON_REQUIRE_HAPROXY: "1"
           RAGON_REQUIRE_PWSH: "1"
+          RAGON_REQUIRE_NETNS: "1"
           RAGON_TEST_MAKENSIS: makensis
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
