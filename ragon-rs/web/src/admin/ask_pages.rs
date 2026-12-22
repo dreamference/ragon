@@ -276,7 +276,7 @@ pub fn system(reference: &Reference, question: &Question, pick: Pick<'_>) -> Str
 
 /// The prompt of a picked reply: the picked pages instead of the whole rulebook, then the history window.
 pub fn messages(reference: &Reference, question: &Question, history: &[(String, String)], pick: Pick<'_>) -> Vec<Value> {
-    with_history(system(reference, question, pick), question, history)
+    with_history(system(reference, question, pick), &question.words, history)
 }
 
 #[cfg(test)]

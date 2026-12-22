@@ -41,11 +41,13 @@ pub struct Settings {
     pub budget: Duration,
     /// Whether a proposal becomes a review card (`ask::ACTING_ENV`), so that its inputs matter.
     pub acting: bool,
+    /// Put per-question data after history when the node has opted in through Labs.
+    pub context_at_tail: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { enabled: true, model_check: true, budget: CHECK_BUDGET, acting: true }
+        Settings { enabled: true, model_check: true, budget: CHECK_BUDGET, acting: true, context_at_tail: false }
     }
 }
 
@@ -54,8 +56,13 @@ impl Settings {
     /// an unreadable file is the defaults.
     pub fn parse(text: &str) -> Settings {
         let table = toml::from_str::<toml::Table>(text).ok();
-        let flag = |name: &str, default: bool| table.as_ref().and_then(|table| table.get("ask")?.get(name)?.as_bool()).unwrap_or(default);
-        Settings { enabled: flag("self_check", true), model_check: flag("self_check_model", true), ..Settings::default() }
+        let flag = |section: &str, name: &str, default: bool| table.as_ref().and_then(|table| table.get(section)?.get(name)?.as_bool()).unwrap_or(default);
+        Settings {
+            enabled: flag("ask", "self_check", true),
+            model_check: flag("ask", "self_check_model", true),
+            context_at_tail: flag("labs", "ask_context_at_tail", false),
+            ..Settings::default()
+        }
     }
 
     /// The switches of the user's configuration file (`Config::user_config`); the defaults without one.
@@ -374,13 +381,13 @@ fn spoken(id: &str) -> String {
 /// Answers one question that passed `screen` with `ask::answer`, then makes the second pass on the reply.
 /// What the history keeps is that of the reply shown, never the attempt the pass set aside.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: Settings) -> (Reply, Option<String>) {
-    let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
+    let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history, settings.context_at_tail).await;
     if !settings.enabled || exempt(&first) {
         return (first, kept);
     }
     CHECKED.fetch_add(1, Ordering::Relaxed);
     let until = tokio::time::Instant::now() + settings.budget;
-    let asked = messages(reference, question, history);
+    let asked = messages_with_context(reference, question, history, settings.context_at_tail);
     // The first reply as the box kept it, the object the model is told to write.
     let said = kept.clone().unwrap_or_else(|| history_turn(&first));
     let mut faults = code_faults(reference, question, kept.is_none(), &first);
@@ -519,6 +526,33 @@ mod tests {
         assert_eq!(model.calls(), 1);
         assert_eq!(reply.body["citations"][0]["id"], "fact.dashboard.served-model");
         assert!(kept.is_some());
+    }
+
+    #[tokio::test]
+    async fn current_page_context_follows_history_only_when_enabled() {
+        let reference = Reference::installed();
+        let history = [("Show the dashboard.".to_owned(), "Here it is.".to_owned())];
+        let q = question("dashboard", "Which model is actually serving here?");
+        let legacy = messages(reference, &q, &history);
+        for (config, enabled) in [("", false), ("[labs]\nask_context_at_tail = false", false), ("[labs]\nask_context_at_tail = true", true)] {
+            let model = Script::new(vec![Ok(r#"{"answer":"It is busy."}"#), Ok(r#"{"answer":"Unknown."}"#)]);
+            answer(&model, reference, &catalogue(), &q, &history, Settings::parse(config)).await;
+            let sent = model.sent.lock().unwrap();
+            assert_eq!(sent.len(), 2);
+            let prompt = &sent[0];
+            assert_eq!(sent[1][..prompt.len()], prompt[..], "retry must reuse the first prompt");
+            if enabled {
+                let context = legacy[0]["content"].as_str().unwrap().strip_prefix(&format!("{INSTRUCTIONS}\n\n")).unwrap();
+                assert!(context.contains("CURRENT PAGE: dashboard") && context.contains("REFERENCE:\n"));
+                assert_eq!(prompt[0], json!({"role": "system", "content": INSTRUCTIONS}));
+                assert_eq!(prompt[1..3], legacy[1..3]);
+                assert_eq!(prompt[3], json!({"role": "user", "content": format!("{}\n\n{context}", q.words)}));
+            } else {
+                assert_eq!(prompt, &legacy);
+                assert_eq!(prompt[3]["content"], q.words);
+                assert!(prompt[0]["content"].as_str().unwrap().contains("CURRENT PAGE: dashboard"));
+            }
+        }
     }
 
     #[test]

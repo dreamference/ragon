@@ -1482,12 +1482,20 @@ Set \"dismiss\" true only when the administrator asks to drop, cancel or forget 
 
 /// The prompt: instructions, the page's context and facts, and the reference excerpt within its bound.
 pub fn messages(reference: &Reference, question: &Question, history: &[(String, String)]) -> Vec<Value> {
+    messages_with_context(reference, question, history, false)
+}
+
+fn messages_with_context(reference: &Reference, question: &Question, history: &[(String, String)], context_at_tail: bool) -> Vec<Value> {
     let mut context = page_context(question);
     context.push_str("REFERENCE:\n");
     let prior = words(&history.iter().map(|(asked, _)| asked.as_str()).collect::<Vec<_>>().join(" "));
     reference.page_excerpt_into(&mut context, &question.words, &prior, &question.page, question.control.as_deref(), EXCERPT_MAX);
     pending_parameters_into(&mut context, question);
-    with_history(format!("{INSTRUCTIONS}\n\n{context}"), question, history)
+    if context_at_tail {
+        with_history(INSTRUCTIONS.to_owned(), &format!("{}\n\n{context}", question.words), history)
+    } else {
+        with_history(format!("{INSTRUCTIONS}\n\n{context}"), &question.words, history)
+    }
 }
 
 /// The pending review card's parameters, appended after the reference so that neither the reference nor
@@ -1499,13 +1507,13 @@ pub(crate) fn pending_parameters_into(out: &mut String, question: &Question) {
 }
 
 /// The system message followed by the session's history and the question.
-pub(crate) fn with_history(system: String, question: &Question, history: &[(String, String)]) -> Vec<Value> {
+pub(crate) fn with_history(system: String, user: &str, history: &[(String, String)]) -> Vec<Value> {
     let mut out = vec![json!({ "role": "system", "content": system })];
     for (asked, answered) in history {
         out.push(json!({ "role": "user", "content": asked }));
         out.push(json!({ "role": "assistant", "content": answered }));
     }
-    out.push(json!({ "role": "user", "content": question.words }));
+    out.push(json!({ "role": "user", "content": user }));
     out
 }
 
@@ -2403,13 +2411,13 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
 /// Answers one question that passed `screen`, given the model and the session's history, with what the
 /// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
-    let (reply, kept, _) = answer_with_raw(model, reference, catalogue, question, history).await;
+    let (reply, kept, _) = answer_with_raw(model, reference, catalogue, question, history, false).await;
     (reply, kept)
 }
 
 /// `answer`, with the text the model wrote (empty when it was not asked or did not answer): the second pass
 /// (check.rs) reads there which change an incomplete proposal was for.
-async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>, String) {
+async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], context_at_tail: bool) -> (Reply, Option<String>, String) {
     // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
     // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
     // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
@@ -2418,7 +2426,7 @@ async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &A
         let kept = Some(history_turn(&reply));
         return (reply, kept, String::new());
     }
-    match model.complete(messages(reference, question, history)).await {
+    match model.complete(messages_with_context(reference, question, history, context_at_tail)).await {
         Ok(raw) => {
             let reply = checked(reference, catalogue, question, &raw);
             let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
