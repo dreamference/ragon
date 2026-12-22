@@ -285,14 +285,20 @@ impl Page {
             }
             // As in Chromium, the text of a heading, link or button is an inline text child; with
             // a text field on the page a name is trusted only when that child spells it.
-            if matches!(role, "heading" | "link" | "button") && !name.is_empty() {
+            // Put filled textbox values into the text descendants the snapshot must mask.
+            let inline_text = match role {
+                "textbox" => value.filter(|value| !value.is_empty()).map(|value| (value.as_str(), false)),
+                "heading" | "link" | "button" if !name.is_empty() => Some((name.as_str(), true)),
+                _ => None,
+            };
+            if let Some((text, ignored)) = inline_text {
                 let parent = node["nodeId"].clone();
                 let child = format!("n{}t", nodes.len());
                 node["childIds"] = json!([child]);
                 nodes.push(node);
                 nodes.push(json!({
-                    "nodeId": child, "parentId": parent, "ignored": true,
-                    "role": {"value": "StaticText"}, "name": {"value": name},
+                    "nodeId": child, "parentId": parent, "ignored": ignored,
+                    "role": {"value": "StaticText"}, "name": {"value": text},
                 }));
                 return;
             }
