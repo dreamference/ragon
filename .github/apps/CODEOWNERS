@@ -946,3 +946,4 @@
 /tests/test_night_shift_admin_exec_0911.py       @dreamference/quality
 /desktop/electron/src/remote-awake.ts @dreamference/desktop
 /desktop/electron/e2e/remote-awake-native.cjs @dreamference/desktop
+/tests/test_advisor_real.py                     @dreamference/nodes
