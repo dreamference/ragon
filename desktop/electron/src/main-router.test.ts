@@ -187,7 +187,7 @@ function fixture() {
     session: new WindowSession(path.join(home, "windows.json")),
     offline, paintTheme: vi.fn(), send,
     sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
-    syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false,
+    syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false, renewSignIn: vi.fn(async () => {}),
   });
   return {
     home, agent, ask, file, nodes, target, window, own, handle, prefs, terminals, openWindow,
