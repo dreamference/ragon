@@ -539,6 +539,11 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     assert any(
         "RAGON_REQUIRE_REAL=1" in line and "src/automations.real.test.ts" in line for line in lines
     )
+    # Tracker #1042: the handoff runs on the built app-server, and a skip there is a failure.
+    handoff = next(line for line in lines if "src/handoff.appserver.test.ts" in line)
+    assert "RAGON_REQUIRE_REAL=1" in handoff
+    assert 'RAGON_APP_SERVER="$RAGON_REAL_BIN"' in handoff
+    assert "||" not in handoff
 
 
 def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
