@@ -18,6 +18,7 @@ vi.mock("./bridge", async (original) => ({
   nodes: { list: vi.fn(async () => ({ thisMachine: "client", nodes: [], rememberedAway: null, hint: null })), use: vi.fn() },
   statusText: vi.fn(async () => "Signal: not set up"),
   remoteAwakeAvailable: vi.fn(async () => false),
+  sshConnections: { list: vi.fn(async () => [{ alias: "box", enabled: false, endpoint: null }]), update: vi.fn() },
   readPersonal: vi.fn(async () => null),
   insights: vi.fn(async () => ({ sessions: 3, days: 2, lifetimeTokens: 48210, peakDay: null, currentStreak: 1, longestStreak: 2, longestSession: null })),
   chooseImage: vi.fn(async () => "/home/you/cat.png"),

@@ -47,6 +47,8 @@ export interface SettingsProps {
   reviewSettings?: boolean;
   page: SettingsPage;
   setPage: (page: SettingsPage) => void;
+  connection?: bridge.LinkTarget["connection"];
+  setConnection?: (target: bridge.LinkTarget["connection"]) => void;
   prefs: Prefs;
   onChange: (values: Partial<Prefs>) => void;
   onClose: () => void;
@@ -747,8 +749,15 @@ function NotificationsPage(props: SettingsProps) {
   );
 }
 
+const CONNECTION_PANES = [
+  ["computer", "Computer"],
+  ["devices", "Devices"],
+  ["ssh", "SSH"],
+] as const;
+
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice, prefs, onChange }: SettingsProps) {
+function ConnectionsPage({ notice, prefs, onChange, connection, setConnection }: SettingsProps) {
+  const pane = connection?.pane;
   const [awakeAvailable, setAwakeAvailable] = useState(false);
   useEffect(() => {
     let open = true;
@@ -762,14 +771,100 @@ function ConnectionsPage({ notice, prefs, onChange }: SettingsProps) {
   return (
     <>
       <h3>Connections</h3>
-      {awakeAvailable ? <SwitchRow title="Keep computer awake"
+      {pane ? (
+        <nav className="settings-nav" aria-label="Connection panes">
+          {CONNECTION_PANES.map(([id, label]) => (
+            <button key={id} type="button" aria-current={pane === id ? "page" : undefined} onClick={() => setConnection?.({ pane: id })}>{label}</button>
+          ))}
+        </nav>
+      ) : null}
+      {(!pane || pane === "computer") && awakeAvailable ? <SwitchRow title="Keep computer awake"
         note="Keeps this computer available for remote connections while Ragon is running and plugged in."
         checked={prefs.keepRemoteAwake} onChange={(value) => onChange({ keepRemoteAwake: value })} /> : null}
-      <NodePage notice={notice} />
-      <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
-        note="A phone or another computer signs in to this machine's web page by a pairing code you can revoke. A node elsewhere on the internet joins with a remote code."
-        commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
+      {!pane || pane === "computer" ? <NodePage notice={notice} /> : null}
+      {!pane || pane === "ssh" ? <SshConnectionsPane notice={notice} /> : null}
+      {connection?.addAlias !== undefined ? (
+        <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
+      ) : null}
+      {!pane || pane === "devices" ? (
+        <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
+          note="A phone or another computer signs in to this machine's web page by a pairing code you can revoke. A node elsewhere on the internet joins with a remote code."
+          commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
+      ) : null}
     </>
+  );
+}
+
+function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
+  const [connections, setConnections] = useState<bridge.SshConnection[] | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    bridge.sshConnections.list().then((rows) => {
+      if (current) setConnections(rows);
+    }).catch((error) => {
+      if (current) notice(error);
+    });
+    return () => { current = false; };
+  }, [notice]);
+
+  const update = async (alias: string, choice: "enabled" | "removed") => {
+    setBusy(true);
+    try {
+      await bridge.sshConnections.update(alias, choice);
+      setConnections((rows) => choice === "removed"
+        ? rows?.filter((row) => row.alias !== alias) ?? null
+        : rows?.map((row) => row.alias === alias ? { ...row, enabled: true } : row) ?? null);
+    } catch (error) {
+      notice(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!connections) return null;
+  return (
+    <SettingCard legend="SSH">
+      {connections.length === 0 ? <p className="empty small">No OpenSSH aliases.</p> : (
+        <table className="shortcut-table" aria-label="SSH connections">
+          <thead><tr><th>Alias</th><th>OpenSSH settings</th><th>Actions</th></tr></thead>
+          <tbody>{connections.map(({ alias, enabled, endpoint }) => (
+            <tr key={alias}>
+              <th scope="row">{alias}</th>
+              <td>{endpoint
+                ? <>{endpoint.user}@{endpoint.hostname} · Port {endpoint.port}{endpoint.proxyJump && ` · Jump host ${endpoint.proxyJump}`}</>
+                : "OpenSSH could not resolve this alias."}</td>
+              <td>
+                <button type="button" disabled={busy || enabled || !endpoint} onClick={() => void update(alias, "enabled")}>{enabled ? "Enabled" : "Enable"}</button>
+                <button type="button" disabled={busy} onClick={() => void update(alias, "removed")} title="Remove from Ragon">Remove</button>
+              </td>
+            </tr>
+          ))}</tbody>
+        </table>
+      )}
+    </SettingCard>
+  );
+}
+
+function AddSshDialog({ alias, onClose }: { alias: string; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog ssh-add-dialog"
+      aria-label="Add SSH connection"
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+    >
+      <h2>Add SSH connection</h2>
+      <label className="field">SSH alias<input readOnly value={alias} /></label>
+      <p className="dialog-note">The link only names this host. Enable the host in the SSH list to use it.</p>
+      <button type="button" onClick={onClose}>Close</button>
+    </dialog>
   );
 }
 
