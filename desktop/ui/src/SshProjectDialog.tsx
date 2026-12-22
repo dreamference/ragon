@@ -173,12 +173,12 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
             <p><strong>{host}</strong> · <code>{cwd}</code></p>
             {thread === null ? (
               <>
-                <button className="primary" disabled={busy} onClick={() => void openThread()}>New thread</button>
-                {threads.length ? <h4>Resume a thread</h4> : null}
+                <button className="primary" disabled={busy} onClick={() => void openThread()}>New chat</button>
+                {threads.length ? <h4>Resume a chat</h4> : null}
                 <ul>
                   {threads.map((entry) => <li key={entry.id}><button disabled={busy} onClick={() => void openThread(entry.id)}>{entry.name || entry.preview || entry.id}</button></li>)}
                 </ul>
-                {cursor ? <button disabled={busy} onClick={() => void run((active) => list(active, cursor))}>More threads</button> : null}
+                {cursor ? <button disabled={busy} onClick={() => void run((active) => list(active, cursor))}>More chats</button> : null}
               </>
             ) : (
               <>
