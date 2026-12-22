@@ -273,6 +273,9 @@ async fn the_bridge_loop_handles_sync_events_without_a_refusal() {
     const NEW: &str = "!new:node.tail.ts.net";
     let (strict, root) = strict_server().await;
     let dir = setup("loop", &root);
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("matrix", OWNER, ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-test".into(), chat: "matrix:!dm:node.tail.ts.net".into() });
+    bindings.save(&dir).unwrap();
     let member = |sender: &str| json!({ "type": "m.room.member", "state_key": BOT, "sender": sender, "content": { "membership": "invite" } });
     let invites = json!({ "next_batch": "s2", "rooms": { "invite": {
         NEW: { "invite_state": { "events": [member(OWNER)] } },
