@@ -13,7 +13,6 @@ import { AUTH_FILE, AccountGate, TEXT, isAccountMessage, type AccountHost, type 
 import { EditorPrompts, FAILED, PolicyFilter, isRefusal } from "./policy";
 
 const VECTORS = path.resolve(__dirname, "../../../ragon-rs/web/vectors/account.json");
-const ELECTRON_ONLY = new Set(["account/replacePassword"]);
 const SENTINEL = "s3ntinel-PASSWORD-7f1c";
 
 type Call = { method: string; params: unknown };
@@ -64,7 +63,7 @@ function gate(options: { answer?: (call: Call) => unknown; status?: unknown; rag
 
 const signInMessage = (mode: string, password: string = SENTINEL) => ({ type: "account/signIn", mode, username: " ann ", password });
 // Messages in policy.json's `desktopAccount` that belong only to Electron (host-inventory.json `"ide": "none"`).
-const ELECTRON_ONLY = new Set(["account/companyStart", "account/companyCancel"]);
+const ELECTRON_ONLY = new Set(["account/companyStart", "account/companyCancel", "account/replacePassword"]);
 
 describe("the panel's account messages (vectors/account.json)", () => {
   it("answers every accepted case and refuses every other before anything runs, naming no value it carried", async () => {
@@ -109,7 +108,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
   });
 
   it("tells the account messages from the protocol's", () => {
-    for (const type of ["account/state", "account/signIn", "account/signOut", "account/companyStart", "account/companyCancel", ...ELECTRON_ONLY]) {
+    for (const type of ["account/state", "account/signIn", "account/signOut", ...ELECTRON_ONLY]) {
       expect(isAccountMessage({ type })).toBe(true);
     }
     expect(isAccountMessage({ type: "account/login/start" })).toBe(false);
