@@ -131,6 +131,7 @@
    "node.drain": "no-cli",
    "node.emergency": "local",
    "node.emergency-code": "local",
+      "node.features": "local",
    "node.enable": "local",
    "node.fetch": [
     "git-upload-pack",
