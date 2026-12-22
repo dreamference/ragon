@@ -37,6 +37,10 @@ class Service:
     def unit(self) -> str:
         return f"sc11-{self.home.parent.name}-{self.name}-{self.generation}.service"
 
+    @property
+    def web_token_file(self) -> Path:
+        return self.home / "ragon/web/token"
+
     def start(self) -> None:
         self.home.mkdir(exist_ok=True)
         self.generation += 1
@@ -94,7 +98,8 @@ class Service:
                 break
             if expected in ports:
                 return expected
-            if expected is None and len(ports) == 1:
+            auth_ready = self.name != "web" or self.web_token_file.is_file()
+            if expected is None and len(ports) == 1 and auth_ready:
                 return ports.pop()
             time.sleep(0.25)
         raise AssertionError(f"{self.name} did not open its HTTP listener")
@@ -133,7 +138,7 @@ def health(service: Service, port: int) -> None:
         cases = DATA["sidecars"][service.name]["cases"]
         replay(port, [next(case for case in cases if case["name"] == "health")])
         return
-    token = (service.home / "ragon/web/token").read_text().strip()
+    token = service.web_token_file.read_text().strip()
     case = {"method": "GET", "path": "/healthz", "status": 200, "equals_at": {"ok": True}}
     response = sc.request_full(base(port), case, {"Authorization": f"Bearer {token}"})
     assert not sc.case_errors(case, *response), "web health check failed"
