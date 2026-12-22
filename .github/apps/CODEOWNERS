@@ -353,6 +353,7 @@
 /dreamference/config/labs_registry.py             @dreamference/agent
 /dreamference/config/labs_switch.py               @dreamference/agent
 /desktop/electron/src/admin-connection.ts         @dreamference/desktop
+/desktop/electron/src/fixtures/gh-pr-json-fields.json @dreamference/desktop
 
 # Desktop
 /desktop/                                       @dreamference/desktop
