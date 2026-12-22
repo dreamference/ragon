@@ -159,7 +159,8 @@ def _start_node(stack, tools, root, public_key):
     config.mkdir(parents=True)
     (config / "node-id").write_text(NODE_ID + "\n")
     run.mkdir(mode=0o700)
-    bootstrap = run / "bootstrap_keys"
+    node.chmod(0o700)
+    bootstrap = node / ".ssh/bootstrap_keys"
     bootstrap.write_text(public_key)
     _key(tools, run / "host_key")
     with socket.socket() as sock:
@@ -168,7 +169,7 @@ def _start_node(stack, tools, root, public_key):
     settings = run / "sshd_config"
     settings.write_text(
         f"Port {port}\nListenAddress {LOOPBACK}\nHostKey {run}/host_key\nPidFile {run}/sshd.pid\n"
-        f"AllowUsers {NODE_USER}\nAuthorizedKeysFile .ssh/authorized_keys {bootstrap}\n"
+        f"AllowUsers {NODE_USER}\nAuthorizedKeysFile .ssh/authorized_keys .ssh/bootstrap_keys\n"
         "PasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\n"
         "DisableForwarding yes\nPermitUserRC no\nPermitUserEnvironment no\n"
     )
@@ -186,7 +187,7 @@ def _start_node(stack, tools, root, public_key):
         _process([*sandbox, tools["sshd"], "-D", "-e", "-f", str(settings)], log)
     )
     _wait_ready(proc, (LOOPBACK, port), log)
-    return {"node": node, "bootstrap": bootstrap, "port": port, "sandbox": sandbox}
+    return {"node": node, "bootstrap": bootstrap, "port": port, "sandbox": sandbox, "sshd_log": log}
 
 
 @pytest.fixture
@@ -286,7 +287,7 @@ def pair_node(world):
 
 def test_ssh_login_uses_the_scratch_account_and_only_scratch_is_writable(world):
     login = over_key(world, 'printf "%s\\n" "$HOME"; pwd', paired=False)
-    assert login.returncode == 0, login.stderr
+    assert login.returncode == 0, login.stderr + world["sshd_log"].read_text()[-800:]
     assert login.stdout.splitlines() == [str(world["node"])] * 2
     outside = world["root"] / "outside"
     outside.touch()
