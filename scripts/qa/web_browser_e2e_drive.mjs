@@ -62,12 +62,28 @@ async function signInPage(page, who, password) {
   await page.click("#do-signin");
 }
 
+// After a wrong password the accounts service holds that account back for a second (the delay doubles
+// with each further one), so even the right password typed at once is refused.
+const RETRY_WAIT_MS = 1500;
+
 const scenarios = {
   // Row 54: the Account page's own form, a wrong then the right password.
   async account() {
-    const { context, page } = await owner();
-    const seen = answers(page);
+    // A `/login` code gives a phone bridge's session, which opens no page of the UI: a person signs
+    // in with their password on the root page, and that browser then opens Account.
+    const context = await browser.newContext({ baseURL: cfg.url });
+    const page = await context.newPage();
+    page.setDefaultTimeout(T);
+    await page.goto("/");
+    await signInPage(page, cfg.ann.name, cfg.ann.password);
+    await page.waitForFunction(() => localStorage.getItem("ragon.account.token") && !document.getElementById("do-signin"));
     await page.goto("/account");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    check("54 a browser signed in on the root page opens Account", true);
+    // The page's own form is for a signed-in browser that no longer holds the session's tokens.
+    await page.evaluate(() => ["ragon.session", "ragon.account.token", "ragon.account.refresh"].forEach(k => localStorage.removeItem(k)));
+    const seen = answers(page);
+    await page.reload();
     await page.waitForSelector("#signin:not([hidden])");
     await page.fill("#username", cfg.ann.name);
     await page.fill("#password", "wrong-" + cfg.ann.password);
@@ -75,6 +91,7 @@ const scenarios = {
     await page.waitForSelector("#status.error");
     check("54 a wrong password is refused on the Account page", seen.some(r => r.path === "/api/admin/v1/account/token" && r.status === 400) &&
       await hidden(page, "signed-in") && !(await stored(page, "ragon.account.token")), await message(page));
+    await page.waitForTimeout(RETRY_WAIT_MS);
     await page.fill("#username", cfg.ann.name);
     await page.fill("#password", cfg.ann.password);
     await page.click("#signin button[type=submit], #signin input[type=submit]");
@@ -104,6 +121,7 @@ const scenarios = {
     await signInPage(page, cfg.ann.name, "wrong-" + cfg.ann.password);
     await page.waitForFunction(() => document.getElementById("message").className === "bad");
     check("55 a wrong password is refused and the form stays", !(await hidden(page, "signin")), await message(page));
+    await page.waitForTimeout(RETRY_WAIT_MS);
     // The forced replacement belongs to another account than the one this server serves: the
     // node serves `cat` for this step.
     await probe("serve:cat");
