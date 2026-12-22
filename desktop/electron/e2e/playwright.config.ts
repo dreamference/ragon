@@ -18,6 +18,8 @@ export default defineConfig({
   testIgnore: [
     ...(process.env.RAGON_REAL_E2E === "1" ? [] : [/real-(?!command-review\.).*\.e2e\.ts$/]),
     ...(process.env.RAGON_REVIEW_E2E_APP ? [] : [/real-command-review\.e2e\.ts$/]),
+    // Admin entry has its own step with a disposable primary.
+    ...(process.env.RAGON_GATE_ADMIN_CASE ? [] : [/admin-entry\.e2e\.ts$/]),
   ],
   outputDir: "results",
   timeout: 120_000,
