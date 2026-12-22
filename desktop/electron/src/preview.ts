@@ -1,15 +1,18 @@
 // The preview tab (specs/DREAMFERENCE_RAGON_DESKTOP_PARITY.md §2.9, Phase 3 item 4): a page shown
 // in a `WebContentsView` laid over the tab's body, on a session of its own (`persist:ragon-
 // preview`, its own cookies and history), with the rules of preview-rules.ts applied to every
-// request and every navigation before anything connects. Nothing of the app reaches the page: no
-// preload, `sandbox`, `contextIsolation`, no Node, no permission granted (camera, microphone,
+// request and every navigation before anything connects. Nothing of the app reaches the page: its
+// preload only takes WebRTC away at `/airgapped on` (preview-guard.ts), `sandbox`, `contextIsolation`, no Node, no permission granted (camera, microphone,
 // location, notifications, clipboard), no pop-up window. A download asks where to save every time
 // and is refused from a blocked site or at `/airgapped on`. Comment mode runs a picker in an
 // isolated world of the page and hands the clicked element back. Developer tools only with
 // Settings › Browser › Developer mode.
 
+import * as path from "node:path";
+
 import { BrowserWindow, WebContentsView, session, type Session, type WebContents } from "electron";
 
+import { PREVIEW_AIRGAP_CHANNEL, PeerGuard } from "./preview-guard";
 import { PICK_SCRIPT, consoleLine, decide, inward, type Decision, type SiteChoice } from "./preview-rules";
 
 /**
@@ -17,7 +20,7 @@ import { PICK_SCRIPT, consoleLine, decide, inward, type Decision, type SiteChoic
  * that answers DIRECT for loopback (a dev server loads as ever) and fails every other address, so it
  * never connects anywhere, not even to a dead proxy's port. Chromium does not fall back to a direct
  * connection when the script fails. The request rules cannot see a peer connection's STUN or TURN
- * traffic (TURN over TCP would go direct, and ask a resolver for its name); this closes that.
+ * traffic; the page has no peer connection at `on` (preview-guard.ts), and this proxy stands behind that.
  */
 export const AIR_GAP_PAC = [
   "function FindProxyForURL(url, host) {",
@@ -66,9 +69,17 @@ interface Preview {
   window: BrowserWindow;
   thread: string | null;
   airgapOn: boolean;
+  /** Keeps WebRTC from the page while the tab is at `on`, and the change in flight (changes run one after another). */
+  guard: PeerGuard;
+  guarding: Promise<void>;
+  /** The empty page the guard started the view on is the history's first entry: dropped once a real page is there. */
+  blankFirst: boolean;
   /** The page's recent console messages and errors, oldest first (the agent's console tool, desktop/ui/src/windowtools.ts). */
   console: string[];
 }
+
+/** Why a tab at `on` loads nothing when its page's WebRTC could not be taken away. */
+const UNGUARDED = "airgapped is on, and WebRTC could not be turned off in this page";
 
 /** How many console lines each preview keeps, and how long one may be. */
 const CONSOLE_KEPT = 400;
@@ -146,13 +157,53 @@ export class Previews {
     return this.proxying;
   }
 
+  /** The guard ended by itself (its debugger was detached): held again, and the page loaded again, since it may have used the gap. */
+  private async regain(id: string, preview: Preview): Promise<void> {
+    await this.syncGuard(id, preview);
+    if (this.previews.get(id) === preview && preview.guard.holds && !preview.view.webContents.isDestroyed()) preview.view.webContents.reload();
+  }
+
   private byContents(id: number): [string, Preview] | null {
     for (const entry of this.previews) if (!entry[1].view.webContents.isDestroyed() && entry[1].view.webContents.id === id) return entry;
     return null;
   }
 
   private decision(preview: Preview, url: string): Decision {
-    return decide(url, this.settings().sites, this.once, preview.airgapOn);
+    const decision = decide(url, this.settings().sites, this.once, preview.airgapOn);
+    // At `on`, a page that could still open a peer connection loads nothing.
+    if (decision.verdict === "allow" && preview.airgapOn && !preview.guard.holds) return { ...decision, verdict: "block", reason: UNGUARDED };
+    return decision;
+  }
+
+  /**
+   * Asks a tab's air-gap level and puts its page's WebRTC and the session's proxy where it says; resolves
+   * with whether the tab turned `on`. The page a tab had open when it turned loses its constructors at
+   * once, but keeps a connection it already made: the caller loads it again.
+   */
+  private async level(id: string, preview: Preview): Promise<boolean> {
+    const was = preview.airgapOn;
+    preview.airgapOn = await this.airgapOn(preview.thread);
+    await Promise.all([this.syncGuard(id, preview), this.syncProxy()]);
+    return preview.airgapOn && !was;
+  }
+
+  private syncGuard(id: string, preview: Preview): Promise<void> {
+    preview.guarding = preview.guarding.then(async () => {
+      const contents = preview.view.webContents;
+      if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
+      if (!preview.airgapOn) return preview.guard.release();
+      if (preview.guard.holds) return;
+      if (!contents.getURL()) preview.blankFirst = true;
+      try {
+        await preview.guard.hold();
+      } catch {
+        // The page may still have WebRTC: it ends here, and decision() refuses the next load until the guard holds.
+        if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
+        contents.forcefullyCrashRenderer();
+        this.emit(preview.window, { id, kind: "blocked", site: this.decision(preview, contents.getURL()).site, reason: UNGUARDED });
+      }
+    });
+    return preview.guarding;
   }
 
   private refused(id: string, preview: Preview, decision: Decision): void {
@@ -164,9 +215,10 @@ export class Previews {
   private state(id: string, preview: Preview, error: string | null = null): void {
     const contents = preview.view.webContents;
     if (contents.isDestroyed()) return;
+    if (preview.blankFirst && contents.getURL() === "about:blank") return;
     this.emit(preview.window, {
       id, kind: "state", url: contents.getURL(), title: contents.getTitle(), loading: contents.isLoading(),
-      canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), error,
+      canGoBack: !preview.blankFirst && contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), error,
     });
   }
 
@@ -176,6 +228,9 @@ export class Previews {
     const view = new WebContentsView({
       webPreferences: {
         partition: PREVIEW_PARTITION,
+        preload: path.join(__dirname, "preview-preload.cjs"),
+        // The preload in every frame, not only the page's own. The sandbox stays: no frame gets Node.
+        nodeIntegrationInSubFrames: true,
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -185,9 +240,18 @@ export class Previews {
       },
     });
     this.session();
-    const preview: Preview = { view, window, thread, airgapOn: await this.airgapOn(thread), console: [] };
+    const contents = view.webContents;
+    // Held as `on` until its level is known.
+    const guard = new PeerGuard(contents, () => void this.regain(id, preview));
+    const preview: Preview = { view, window, thread, airgapOn: true, guard, guarding: Promise.resolve(), blankFirst: false, console: [] };
+    contents.ipc.on(PREVIEW_AIRGAP_CHANNEL, (event) => { event.returnValue = preview.airgapOn; });
     this.previews.set(id, preview);
-    await this.syncProxy();
+    await this.level(id, preview);
+    // The tab, or its window, closed while its level was asked.
+    if (this.previews.get(id) !== preview || window.isDestroyed()) {
+      this.close(id);
+      return;
+    }
     if (!this.rechecking) {
       this.rechecking = setInterval(() => void this.recheck().catch(() => {}), RECHECK_MS);
       this.rechecking.unref?.();
@@ -197,9 +261,8 @@ export class Previews {
     // The tab's body is already laid out: the view goes there at once, not at the next layout change.
     const placed = this.placements.get(id);
     if (placed) this.place(id, placed.bounds, placed.visible);
-    const contents = view.webContents;
-    // A peer connection's STUN and TURN traffic never passes the request rules above: no UDP for it
-    // (TURN over TCP would still go direct; the preview has no proxy).
+    // A peer connection's STUN and TURN traffic never passes the request rules above: no UDP for it at
+    // `off` (at `on` the page cannot make one).
     contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     // A page's new window opens in the same tab, if the rules let it.
     contents.setWindowOpenHandler(({ url: target }) => {
@@ -207,15 +270,24 @@ export class Previews {
       else this.refused(id, preview, this.decision(preview, target));
       return { action: "deny" };
     });
-    const guard = (event: { preventDefault: () => void }, target: string) => {
+    const refuse = (event: { preventDefault: () => void }, target: string) => {
       const decision = this.decision(preview, target);
       if (decision.verdict === "allow") return;
       event.preventDefault();
       this.refused(id, preview, decision);
     };
-    contents.on("will-navigate", (event) => guard(event, event.url));
-    contents.on("will-redirect", (event) => guard(event, event.url));
-    contents.on("will-frame-navigate", (event) => guard(event, event.url));
+    contents.on("will-navigate", (event) => refuse(event, event.url));
+    contents.on("will-redirect", (event) => refuse(event, event.url));
+    contents.on("will-frame-navigate", (event) => refuse(event, event.url));
+    contents.on("did-navigate", (_event, url) => {
+      if (!preview.blankFirst || url === "about:blank") return;
+      preview.blankFirst = false;
+      contents.navigationHistory.clear();
+    });
+    // A page that asks to stay when it is left keeps its open connections: not at `on`.
+    contents.on("will-prevent-unload", (event) => {
+      if (preview.airgapOn) event.preventDefault();
+    });
     for (const name of ["did-navigate", "did-navigate-in-page", "page-title-updated", "did-start-loading", "did-stop-loading"] as const) {
       contents.on(name as "did-stop-loading", () => this.state(id, preview));
     }
@@ -257,15 +329,20 @@ export class Previews {
     const preview = this.previews.get(id);
     if (!preview) return;
     preview.thread = thread;
-    preview.airgapOn = await this.airgapOn(thread);
-    await this.syncProxy();
+    const turned = await this.level(id, preview);
+    const contents = preview.view.webContents;
+    if (contents.isDestroyed()) return;
     this.asked.delete(id);
     const decision = this.decision(preview, url);
     if (decision.verdict !== "allow") {
       this.refused(id, preview, decision);
+      if (turned) contents.reload();
       return;
     }
-    await preview.view.webContents.loadURL(url).catch(() => {});
+    await contents.loadURL(url).catch(() => {
+      // An address that opens no page (a download) leaves the old one, with what it opened at `off`.
+      if (turned && !contents.isDestroyed() && !contents.isLoading()) contents.reload();
+    });
   }
 
   /**
@@ -276,14 +353,11 @@ export class Previews {
    */
   async recheck(): Promise<void> {
     await Promise.all([...this.previews].map(async ([id, preview]) => {
-      const was = preview.airgapOn;
-      preview.airgapOn = await this.airgapOn(preview.thread);
-      if (preview.airgapOn && !was && !preview.view.webContents.isDestroyed()) {
+      if (await this.level(id, preview) && !preview.view.webContents.isDestroyed()) {
         this.asked.delete(id);
         preview.view.webContents.reload();
       }
     }));
-    await this.syncProxy();
   }
 
   /** Allow once (this run of the app) or after Settings › Browser changed: load the page again. */
