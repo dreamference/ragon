@@ -15,7 +15,7 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 const VARS: [&str; 11] = [
-    "RAGON_ADVISOR_HOME", "CODEX_HOME", "HOME", "RAGON_ADVISOR_URL", "RAGON_ADVISOR_TOKEN", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIRED",
+    "RAGON_ADVISOR_HOME", "CODEX_HOME", "HOME", "RAGON_ADVISOR_URL", "RAGON_ADVISOR_TOKEN", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR",
     "RAGON_ADVISOR_LEVEL", "RAGON_ADVISOR_BACKGROUND", "RAGON_ADVISOR_WAIT_MS", "RAGON_ADVISOR_QUEUE_WAIT_MS",
 ];
 
@@ -51,7 +51,7 @@ fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
     set("RAGON_ADVISOR_URL", "http://127.0.0.1:1");
     set("RAGON_ADVISOR_TOKEN", "tok");
     set("RAGON_ADVISOR_CA", "/ca.pem");
-    set("RAGON_ADVISOR_PAIRED", "1");
+    set("RAGON_ADVISOR_PAIR", "1");
     let env = Env::from_process();
     assert_eq!((env.url.as_deref(), env.token.as_deref()), (Some("http://127.0.0.1:1"), Some("tok")));
     assert_eq!(env.ca_file, None);

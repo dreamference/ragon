@@ -95,9 +95,10 @@ impl Env {
     }
 
     /// The environment from the verified setup state and a variable lookup. The advisor is set up
-    /// only when the state is installed and its pairing binding verifies and the address and CA
-    /// handed to the session are the recorded ones (AD1 F1, F2); the address, the CA and `paired`
-    /// the consult uses come from the launcher's one trusted record, never from the variables.
+    /// only when the state is installed and its pairing binding verifies and the address, the CA and
+    /// the pairing's identity handed to the session are the recorded ones; the address, the CA
+    /// and `paired` the consult uses come from the launcher's one trusted record, never from the
+    /// variables.
     pub fn from_vars(setup: Option<crate::setup::Setup>, lookup: &dyn Fn(&str) -> Option<String>) -> Env {
         let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
         let home = var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
@@ -111,9 +112,10 @@ impl Env {
         // with the address, from one trusted record (src/advise.rs; AD1 F3). The CA variable is only
         // compared here with the recorded one, never used as the CA.
         let handed_ca = var("RAGON_ADVISOR_CA").map(PathBuf::from);
+        let handed_pair = var("RAGON_ADVISOR_PAIR");
         env.set_up = setup.is_some_and(|s| {
             let recorded_ca = (!s.ca_file.is_empty()).then(|| PathBuf::from(&s.ca_file));
-            s.installed && s.paired && env.url.as_deref() == Some(s.url.as_str()) && handed_ca == recorded_ca
+            s.installed && s.pair.is_some() && handed_pair == s.pair && env.url.as_deref() == Some(s.url.as_str()) && handed_ca == recorded_ca
         });
         env.level = match var("RAGON_ADVISOR_LEVEL").as_deref() {
             Some("off") => Level::Off,

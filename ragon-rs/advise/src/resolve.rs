@@ -142,6 +142,17 @@ pub fn status_with(resolved: Option<&Resolved>, level: Level, suggestion: Option
     lines.join("\n")
 }
 
+/// [`status_with`] for a box without a setup of its own: its hooks ask nobody, also when a node resolves.
+pub fn status_not_set_up(resolved: Option<&Resolved>, level: Level, suggestion: Option<&Peer>) -> String {
+    let Some(found) = resolved else { return status_with(None, level, suggestion) };
+    [
+        format!("advisor node: {} ({})", found.peer.name, found.source.label()),
+        format!("level: {} (moot: the advisor is not set up on this box)", level_name(level)),
+        "a session does not consult it; set it up with ragon-admin advisor setup".to_string(),
+    ]
+    .join("\n")
+}
+
 /// The one-line status message of a consult (section 3.1).
 pub fn status_message(node: &str, limit_minutes: u64) -> String {
     format!("Advisor on {node} is reviewing (up to {limit_minutes} min)")
