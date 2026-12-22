@@ -33,7 +33,44 @@ const OWNER: &str = "@owner:node.tail.ts.net";
 struct Strict {
     refused: Arc<Mutex<Vec<String>>>,
     ok: Arc<Mutex<Vec<String>>>,
-    syncs: Arc<Mutex<std::collections::VecDeque<Value>>>,
+    /// Sync answers in order, each with the `since` cursor the adapter must present for it.
+    syncs: Arc<Mutex<std::collections::VecDeque<(Option<String>, Value)>>>,
+    /// Every accepted request: method, decoded path, decoded query and JSON body (null when none).
+    reqs: Arc<Mutex<Vec<Req>>>,
+}
+
+#[derive(Clone, Debug)]
+struct Req {
+    method: String,
+    path: String,
+    query: String,
+    body: Value,
+}
+
+impl Strict {
+    /// The accepted requests of one method whose path contains `needle`.
+    fn find(&self, method: &str, needle: &str) -> Vec<Req> {
+        self.reqs.lock().unwrap().iter().filter(|r| r.method == method && r.path.contains(needle)).cloned().collect()
+    }
+}
+
+/// What the strict homeserver does with a sync filter: events whose type the filter does not list
+/// never reach the client.
+fn apply_filter(mut batch: Value, filter: &Value) -> Value {
+    let types = |section: &str| -> Vec<String> {
+        filter["room"][section]["types"].as_array().map(|l| l.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    };
+    let (timeline, state) = (types("timeline"), types("state"));
+    if let Some(rooms) = batch.pointer_mut("/rooms/join").and_then(Value::as_object_mut) {
+        for room in rooms.values_mut() {
+            for (section, allowed) in [("timeline", &timeline), ("state", &state)] {
+                if let Some(events) = room[section]["events"].as_array_mut() {
+                    events.retain(|e| e["type"].as_str().is_some_and(|t| allowed.iter().any(|a| a == t)));
+                }
+            }
+        }
+    }
+    batch
 }
 
 fn user_id(value: &Value) -> bool {
@@ -172,10 +209,29 @@ async fn handle(State(strict): State<Strict>, method: Method, uri: Uri, headers:
     match check(&method, &uri, &headers, &body) {
         Ok(value) => {
             strict.ok.lock().unwrap().push(line);
+            let query_text = percent(uri.query().unwrap_or_default());
+            strict.reqs.lock().unwrap().push(Req {
+                method: method.to_string(),
+                path: percent(uri.path()),
+                query: query_text,
+                body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+            });
             let value = if value.is_null() {
-                let next = strict.syncs.lock().unwrap().pop_front();
-                match next {
-                    Some(body) => body,
+                // A sync: the next queued batch is served only for the cursor it follows and
+                // only through the filter the adapter sent; anything else is a contract breach.
+                let since = query(&uri, "since").map(|s| percent(&s));
+                let filter: Value = serde_json::from_str(&percent(&query(&uri, "filter").unwrap_or_default())).unwrap_or(Value::Null);
+                let front = strict.syncs.lock().unwrap().front().map(|(s, _)| s.clone());
+                match front {
+                    Some(expected) if expected == since => {
+                        let (_, batch) = strict.syncs.lock().unwrap().pop_front().unwrap();
+                        apply_filter(batch, &filter)
+                    }
+                    Some(expected) => {
+                        strict.refused.lock().unwrap().push(format!("{line}: sync since {since:?}, expected {expected:?}"));
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        json!({ "next_batch": "idle" })
+                    }
                     None => {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                         json!({ "next_batch": "idle" })
@@ -259,10 +315,40 @@ async fn every_request_the_adapter_builds_is_accepted_by_the_strict_homeserver()
     renderer.render(Outbound::File { chat, name: "report.md".into(), bytes: b"# r".to_vec() }).await;
     let refused = strict.refused.lock().unwrap().clone();
     assert!(refused.is_empty(), "the homeserver refused: {refused:?}");
-    let ok = strict.ok.lock().unwrap().join("\n");
-    for needle in ["POST /_matrix/client/v3/createRoom", "POST /_matrix/media/v3/upload", "/typing/", "/send/m.room.message/", "GET /_matrix/client/v3/sync"] {
-        assert!(ok.contains(needle), "no accepted request for {needle}: {ok}");
-    }
+
+    // Each expected request, by room, method and body.
+    let create = strict.find("POST", "/createRoom");
+    assert_eq!(create.len(), 1);
+    assert_eq!(create[0].body["invite"], json!([OWNER]));
+    let join = strict.find("POST", "/join/!r:node.tail.ts.net");
+    assert_eq!(join.len(), 1, "one join of the room");
+    let leave = strict.find("POST", "/rooms/!r:node.tail.ts.net/leave");
+    assert_eq!(leave.len(), 1, "one leave of the room");
+    let syncs = strict.find("GET", "/sync");
+    assert_eq!(syncs.len(), 2);
+    assert!(!syncs[0].query.contains("since="), "the first sync has no cursor: {}", syncs[0].query);
+    assert!(syncs[1].query.contains("since=s1"), "the second sync follows s1: {}", syncs[1].query);
+    let typing = strict.find("PUT", &format!("/rooms/!dm:node.tail.ts.net/typing/{BOT}"));
+    let typing: Vec<Value> = typing.into_iter().map(|r| r.body).collect();
+    assert_eq!(typing, [json!({ "typing": true, "timeout": 30_000 }), json!({ "typing": false })], "typing on, then off");
+    let sends = strict.find("PUT", "/rooms/!dm:node.tail.ts.net/send/m.room.message/");
+    assert_eq!(sends.len(), 2, "the formatted text and the file message: {sends:?}");
+    let formatted = &sends[0].body;
+    assert_eq!(formatted["msgtype"], "m.text");
+    assert_eq!(formatted["body"], "**Yes**");
+    assert_eq!(formatted["format"], "org.matrix.custom.html");
+    assert!(formatted["formatted_body"].as_str().is_some_and(|h| h.contains("<strong>Yes</strong>")), "{formatted}");
+    let file = &sends[1].body;
+    assert_eq!(file["msgtype"], "m.file");
+    assert_eq!(file["url"], "mxc://node.tail.ts.net/up1", "the file message carries the uploaded URI");
+    assert_eq!(file["body"], "report.md");
+    let plain = strict.find("PUT", "/rooms/!r:node.tail.ts.net/send/m.room.message/");
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].body, json!({ "msgtype": "m.text", "body": "hi" }));
+    let uploads = strict.find("POST", "/_matrix/media/v3/upload");
+    assert_eq!(uploads.len(), 2, "the direct upload and the renderer's");
+    assert!(uploads[0].query.contains("filename=a report.md") || uploads[0].query.contains("filename=a%20report.md"), "{}", uploads[0].query);
+    assert!(uploads[1].query.contains("filename=report.md"), "{}", uploads[1].query);
 }
 
 /// The loop runs real sync answers (an invite, a text turn, a refused encrypted room, a stranger's
@@ -288,28 +374,36 @@ async fn the_bridge_loop_handles_sync_events_without_a_refusal() {
     } } } });
     {
         let mut queue = strict.syncs.lock().unwrap();
-        queue.push_back(json!({ "next_batch": "s1" }));
-        queue.push_back(invites);
-        queue.push_back(text("!dm:node.tail.ts.net", OWNER, "a question", json!([])));
-        queue.push_back(text("!enc:node.tail.ts.net", OWNER, "secret", json!([{ "type": "m.room.encryption", "state_key": "", "content": {} }])));
-        queue.push_back(text("!dm:node.tail.ts.net", "@bob:node.tail.ts.net", "hello", json!([])));
+        let chain = |since: Option<&str>, mut batch: Value, next: &str| {
+            batch["next_batch"] = json!(next);
+            (since.map(str::to_string), batch)
+        };
+        queue.push_back(chain(None, json!({}), "s1"));
+        queue.push_back(chain(Some("s1"), invites, "s2"));
+        queue.push_back(chain(Some("s2"), text("!dm:node.tail.ts.net", OWNER, "a question", json!([])), "s3"));
+        queue.push_back(chain(Some("s3"), text("!enc:node.tail.ts.net", OWNER, "secret", json!([{ "type": "m.room.encryption", "state_key": "", "content": {} }])), "s4"));
+        queue.push_back(chain(Some("s4"), text("!dm:node.tail.ts.net", "@bob:node.tail.ts.net", "hello", json!([])), "s5"));
     }
     let (hub, mut inbound) = mpsc::unbounded_channel();
     let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
     let task = tokio::spawn(syncer.run());
     let seen = |needle: &str| strict.ok.lock().unwrap().iter().any(|line| line.contains(needle));
-    for _ in 0..300 {
-        if seen("!enc:node.tail.ts.net/leave") && seen("/leave") && MatrixState::load(&dir).rooms.contains_key(OWNER) {
+    // Wait until the last batch (the unallowed sender's) was served and its cursor persisted.
+    let mut finished = false;
+    for _ in 0..500 {
+        if MatrixState::load(&dir).next_batch.as_deref() == Some("s5") && MatrixState::load(&dir).rooms.contains_key(OWNER) {
+            finished = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     std::fs::remove_file(MatrixConfig::path(&dir)).unwrap();
     tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+    assert!(finished, "the last sync batch was never processed: {:?}", MatrixState::load(&dir).next_batch);
+    assert!(strict.syncs.lock().unwrap().is_empty(), "every queued batch was served");
     assert!(strict.refused.lock().unwrap().is_empty(), "refused: {:?}", strict.refused.lock().unwrap());
     let state = MatrixState::load(&dir);
     assert_eq!(state.rooms.get(OWNER).map(String::as_str), Some("!dm:node.tail.ts.net"), "the room was not created");
-    assert!(state.next_batch.is_some());
     // The allowed user's invite is joined, a stranger's refused, the encrypted room left with a notice.
     assert!(seen(&format!("POST /_matrix/client/v3/join/{NEW}")), "invite not joined");
     assert!(seen("POST /_matrix/client/v3/rooms/!eve:elsewhere/leave"), "stranger's invite not refused");
@@ -320,25 +414,78 @@ async fn the_bridge_loop_handles_sync_events_without_a_refusal() {
     assert!(inbound.try_recv().is_err());
 }
 
-/// In-room `/pair` with a code-shaped text from an allowed but unbound sender reaches the accounts
-/// redemption (unreachable here: no primary), answered by a well-formed notice the server accepts.
+/// In-room `/pair` from an allowed but unbound sender arrives through `/sync`, is redeemed at a
+/// loopback accounts primary, saved as a Matrix binding and answered by a notice.
 #[tokio::test]
-async fn an_unbound_sender_gets_an_accepted_notice_for_a_pairing_code() {
+async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
+    use axum::Json;
+    use axum::routing::post;
     const BOB: &str = "@bob:node.tail.ts.net";
+    const ROOM: &str = "!bob:node.tail.ts.net";
     let (strict, root) = strict_server().await;
     let dir = setup("pair", &root);
     let config = json!({ "homeserver": root, "server_name": "node.tail.ts.net", "user_id": BOT, "access_token": "bot-token", "allowed": [OWNER, BOB] });
     write_private(&MatrixConfig::path(&dir), &config.to_string()).unwrap();
-    let config = MatrixConfig::load(&dir).unwrap();
-    let (hub, mut inbound) = mpsc::unbounded_channel();
-    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
-    let body = json!({ "next_batch": "s3", "rooms": { "join": { "!bob:node.tail.ts.net": {
+    // The loopback primary: K7Q2XM redeems to "ada" once; the service key is the bearer.
+    let redeemed: Arc<Mutex<Vec<(Option<String>, Value)>>> = Arc::default();
+    let log = redeemed.clone();
+    let app = Router::new().route(
+        "/ragon/v1/bindings/redeem",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let log = log.clone();
+            async move {
+                let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let good = body["code"] == "K7Q2XM";
+                log.lock().unwrap().push((auth, body));
+                if good {
+                    (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-matrix" })))
+                } else {
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    ragon_chat::bindings::write_primary(&dir, &gate, "node-one", None).unwrap();
+    write_private(&dir.join("service-key"), "sk-ragon-service\n").unwrap();
+    let body = json!({ "rooms": { "join": { ROOM: {
         "summary": { "m.joined_member_count": 2 },
         "timeline": { "events": [{ "type": "m.room.message", "sender": BOB, "event_id": "$m", "content": { "msgtype": "m.text", "body": "/pair K7Q2XM" } }] },
     } } } });
-    syncer.handle(&config, &body, false).await;
-    assert!(inbound.try_recv().is_err(), "an unpaired sender's text never reaches the hub");
+    {
+        let mut queue = strict.syncs.lock().unwrap();
+        queue.push_back((None, json!({ "next_batch": "s1" })));
+        queue.push_back((Some("s1".into()), { let mut b = body; b["next_batch"] = json!("s2"); b }));
+    }
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
+    let task = tokio::spawn(syncer.run());
+    let mut done = false;
+    for _ in 0..500 {
+        if ragon_chat::bindings::Bindings::load(&dir).get("matrix", BOB).is_some() && !strict.find("PUT", &format!("/rooms/{ROOM}/send/m.room.message/")).is_empty() {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::remove_file(MatrixConfig::path(&dir)).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+    assert!(done, "the pairing never completed");
+    assert!(inbound.try_recv().is_err(), "the pairing text never reaches the hub");
     assert!(strict.refused.lock().unwrap().is_empty(), "refused: {:?}", strict.refused.lock().unwrap());
-    let ok = strict.ok.lock().unwrap().join("\n");
-    assert!(ok.contains("PUT /_matrix/client/v3/rooms/!bob:node.tail.ts.net/send/m.room.message/"), "no notice answered the code: {ok}");
+    // The redeem request: bearer, code, kind and the sender's identity.
+    let redeemed = redeemed.lock().unwrap().clone();
+    assert_eq!(redeemed.len(), 1, "one redemption: {redeemed:?}");
+    assert_eq!(redeemed[0].0.as_deref(), Some("Bearer sk-ragon-service"));
+    assert_eq!(redeemed[0].1, json!({ "code": "K7Q2XM", "chat_kind": "matrix", "chat_identity": BOB }));
+    // The saved binding.
+    let bindings = ragon_chat::bindings::Bindings::load(&dir);
+    let binding = bindings.get("matrix", BOB).expect("a Matrix binding for the sender");
+    assert_eq!((binding.username.as_str(), binding.key.as_str(), binding.chat.as_str()), ("ada", "sk-ragon-matrix", "matrix:!bob:node.tail.ts.net"));
+    // The success notice, in the sender's room.
+    let notices = strict.find("PUT", &format!("/rooms/{ROOM}/send/m.room.message/"));
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].body, json!({ "msgtype": "m.notice", "body": "Paired to ada on node-one. Send a message to start." }));
 }
