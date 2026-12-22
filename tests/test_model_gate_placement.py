@@ -369,7 +369,7 @@ class Cluster:
             user = USERS.get(headers.get("authorization", "").removeprefix("Bearer "))
             if user is None:
                 return 401, {}, {}
-            return 200, {}, {"preferred_username": user}
+            return 200, {}, {"preferred_username": user, "sub": f"id-{user}"}
 
         def secondary_users(method, path, headers):
             code, extra, document = secondary_accounts.handle(method, path, headers, b"")

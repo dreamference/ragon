@@ -124,7 +124,7 @@ def signed_in(monkeypatch):
     """The accounts service accepts every credential (AUTH §10: a bad one gets 401 at once)."""
 
     async def accept(self, bearer):
-        return {"name": "someone", "claims": None}
+        return {"name": "someone", "sub": "u1", "claims": None}
 
     monkeypatch.setattr(ModelGateAuth, "lookup", accept)
 

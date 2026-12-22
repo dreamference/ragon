@@ -349,7 +349,7 @@ def test_a_revoked_key_on_a_secondary_is_refused_within_a_minute(
 
     monkeypatch.setattr(gate, "fetch", through_the_secondary)
     key = "sk-ragon-0123456789abcdef"
-    alice = {"name": "alice", "claims": None}
+    alice = {"name": "alice", "sub": "u1", "claims": None}
     assert secondary.live_check({"authorization": f"Bearer {key}"})[0] == 200  # kept at 0 s
     clock.now = 59.0
     assert asyncio.run(gate.lookup(key)) == alice

@@ -158,7 +158,7 @@ def signed_in(monkeypatch):
     """The accounts service knows one key; any other credential is invalid."""
 
     async def lookup(self, bearer):
-        return {"name": "alice", "claims": None} if bearer == GOOD else None
+        return {"name": "alice", "sub": "u1", "claims": None} if bearer == GOOD else None
 
     monkeypatch.setattr(ModelGateAuth, "lookup", lookup)
 
