@@ -282,6 +282,7 @@ def test_r2_blocking_detach_the_node_did_not_confirm_is_not_reported_revoked(
     assert "pairing" not in result["revoked"] and result["unconfirmed"] == ["node-key"]
     assert result["failed"] == ["node-key"]
     assert "did not confirm" in result["message"] and "authorized_keys" in result["message"]
+    assert "--local-only" not in result["message"]
 
 
 def test_retry_revokes_only_the_departing_legacy_key(store, monkeypatch, tmp_path, capsys):
@@ -480,9 +481,16 @@ def test_wipe_can_retry_an_interrupted_key_replacement(monkeypatch, capsys):
     assert auth.read_text() == other
 
 
+@pytest.fixture
+def local_only_enabled():
+    config = Path.home() / ".ragon" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[features]\nnode_remove_local_only = true\n", encoding="utf-8")
+
+
 @pytest.mark.parametrize("secondary", ["lost reply", "decommissioned", "reinstalled"])
 def test_local_only_recovers_when_remote_confirmation_is_impossible(
-    paired, store, monkeypatch, tmp_path, secondary
+    paired, store, monkeypatch, tmp_path, secondary, local_only_enabled
 ):
     secondary_keys = tmp_path / "authorized_keys"
     departing = NodePairing.authorized_line(
@@ -528,14 +536,22 @@ def test_local_only_recovers_when_remote_confirmation_is_impossible(
 
 
 @pytest.mark.parametrize("entry", ["cli", "admin"])
-def test_local_only_is_available_through_operator_commands(
-    paired, store, monkeypatch, capsys, entry
+@pytest.mark.parametrize("setting", [None, "false", '"true"', "true"])
+def test_local_only_switch_for_operator_commands(
+    paired, store, monkeypatch, capsys, entry, setting
 ):
     from dreamference.accounts import accounts_store
     from dreamference.admin.runner import AdminRunner
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
     monkeypatch.setattr(accounts_store, "AccountsStore", lambda: store)
+    config = Path.home() / ".ragon" / "config.toml"
+    if setting is not None:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(f"[features]\nnode_remove_local_only = {setting}\n", encoding="utf-8")
+    record = NodePairing.record_path(NODE_ID)
+    known = NodePairing.known_hosts()
+    pin = known.read_text()
     inputs = {"name": "spark-2", "localOnly": True}
     with pytest.raises(SystemExit) as exited:
         if entry == "admin":
@@ -544,12 +560,21 @@ def test_local_only_is_available_through_operator_commands(
             AdminRunner._call_command(namespace)
         else:
             DreamferenceCLIController.run_cli(["node", "remove", "spark-2", "--local-only"])
-    assert exited.value.code == 0
-    assert "Remote key removal is unconfirmed" in capsys.readouterr().out
-    assert paired == [] and NodePairing.paired() == []
+    output = capsys.readouterr().out
+    assert paired == []
+    if setting == "true":
+        assert exited.value.code == 0
+        assert "Remote key removal is unconfirmed" in output
+        assert not record.exists() and not _key_live(store)
+    else:
+        assert exited.value.code == 1
+        assert "Local-only node removal is disabled" in output
+        assert record.exists() and known.read_text() == pin and _key_live(store)
 
 
-def test_local_only_cannot_be_combined_with_wipe(paired, store, monkeypatch, capsys):
+def test_local_only_cannot_be_combined_with_wipe(
+    paired, store, monkeypatch, capsys, local_only_enabled
+):
     from dreamference.accounts import accounts_store
     from dreamference.admin.runner import AdminRunner
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController

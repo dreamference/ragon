@@ -52,7 +52,7 @@ NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 KEY_COMMENT: Final[str] = "ragon-node"
 UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
 LOCAL_ONLY_GUIDANCE: Final[str] = (
-    "Use `ragon-admin node remove <name> --local-only` or Admin node.remove with localOnly "
+    " Use `ragon-admin node remove <name> --local-only` or Admin node.remove with localOnly "
     "only after verifying the pairing key is absent from the secondary's authorized_keys "
     "or the secondary was decommissioned or reinstalled without the key."
 )
@@ -1494,6 +1494,23 @@ class NodePairing:
         print(f"✅ {record['name']} is no longer paired.")
         return True
 
+    @staticmethod
+    def local_only_removal_enabled() -> bool:
+        """Reads the primary's opt-in for removing a pairing without remote confirmation."""
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        home = Path(os.environ.get("CODEX_HOME") or "~/.ragon").expanduser()
+        try:
+            features = NightShiftSettings.read_table(home / "config.toml", section="features")
+        except UnicodeDecodeError:
+            return False
+        return features.get("node_remove_local_only") is True
+
+    @classmethod
+    def local_only_guidance(cls) -> str:
+        """Offers the recovery command when local-only removal is enabled."""
+        return LOCAL_ONLY_GUIDANCE if cls.local_only_removal_enabled() else ""
+
     @classmethod
     def forget(cls, record: dict[str, Any], ask_node: bool = True) -> str:
         """Drops a pairing after the node confirms that it removed the restricted key.
@@ -1514,7 +1531,8 @@ class NodePairing:
             if cls.run(record, "unpair").returncode != 0:
                 return (
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
-                    f"The pairing was kept. Retry when the node is reachable. {LOCAL_ONLY_GUIDANCE}"
+                    "The pairing was kept. Retry when the node is reachable, after checking authorized_keys."
+                    f"{cls.local_only_guidance()}"
                 )
             # Once revoked, the key cannot authenticate another cleanup request.
             cls._save({**record, UNPAIR_CONFIRMED: True})
