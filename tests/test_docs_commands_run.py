@@ -128,6 +128,22 @@ def _listed(text: str) -> set[str]:
     return names
 
 
+def _option_lines(text: str, word: str = "") -> str:
+    """The indented flag lines of a help's `Options:` sections (`<word> options:` when `word` is given).
+
+    Clap and the hand-written usages list a command's flags after the synopsis and a blank line.
+    """
+    header = re.compile(rf"{re.escape(word + ' ') if word else ''}options:", flags=re.I)
+    lines: list[str] = []
+    inside = False
+    for line in text.splitlines():
+        if not line[:1].isspace() and line.strip():
+            inside = header.fullmatch(line.strip()) is not None
+        elif inside and line.lstrip().startswith("-"):
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def _takes_args(synopsis: str) -> bool:
     """Whether the synopsis has a placeholder positional (`<COMMAND>`, `[TARGET]`, `[OPTIONS]`)."""
     return re.search(r"<[A-Za-z_.|-]+>|\[[A-Z_.]{2,}\]|\b[A-Z]{3,}\b", synopsis) is not None
@@ -195,6 +211,8 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
     text = usage(binary, path[:1]) or ""
     scope = syn = _synopsis(text)
     listed, depth = _listed(text), 1
+    # The flags of the command whose help `text` is; a parent's repeated help lends only `<word> options:`.
+    options = _option_lines(text)
     while depth < len(path):
         alternatives = _alternatives(syn, path[:depth])
         word = path[depth]
@@ -206,7 +224,9 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
             if deeper and deeper != syn:
                 syn, depth, listed = deeper, depth + 1, _listed(text)
                 scope = syn
+                options = _option_lines(text)
                 continue
+            options = _option_lines(text, word)
             if word in alternatives:
                 gaps += [
                     f"the usage for `{shown} {word}` {g}"
@@ -233,7 +253,7 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
     gaps += [
         f"the launcher's usage for `{shown}` has no {f}"
         for f in sorted(flags)
-        if f != "--help" and not _names(scope, f)
+        if f != "--help" and not _names(f"{scope}\n{options}", f)
     ]
     return gaps
 
@@ -376,6 +396,31 @@ def test_clap_style_usage_lists_and_placeholders_are_read(monkeypatch: pytest.Mo
     bad = refusals("ragon", commands)
     assert sorted(b.split(":")[1] for b in bad) == ["2", "7"], bad
     assert refusals("ragon", [("a.md", 8, ["docs", "reindex", "--bogus"])]), "flag"
+
+
+def test_flags_listed_under_a_commands_own_options_are_known(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clap's `Options:` and a parent's `<word> options:` section name flags; other sections do not."""
+    resume = "Usage: ragon resume [OPTIONS] [ID]\n\nOptions:\n      --last\n          Newest\n"
+    delegate = (
+        "Usage: ragon delegate <command> [options]\n\nCommands:\n  watch  Wait\n  classes  Show\n\n"
+        "Watch options:\n  --kind <kind>   Condition\n\nOptions:\n  --parent  Of delegate\n"
+    )
+
+    def answer(binary: str, words: list[str]) -> str | None:
+        return {"resume": resume, "delegate": delegate}.get(words[0])
+
+    monkeypatch.setattr(sys.modules[__name__], "usage", answer)
+    commands = [
+        ("a.md", 1, ["resume", "--last"]),
+        ("a.md", 2, ["resume", "--bogus"]),
+        ("a.md", 3, ["delegate", "watch", "--kind", "timeout"]),
+        ("a.md", 4, ["delegate", "watch", "--parent"]),
+        ("a.md", 5, ["delegate", "classes", "--kind", "timeout"]),
+    ]
+    bad = refusals("ragon", commands)
+    assert sorted(b.split(":")[1] for b in bad) == ["2", "4", "5"], bad
 
 
 def test_the_release_step_keeps_the_docs_binary_variable_for_ragon_docs() -> None:
