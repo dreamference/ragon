@@ -281,11 +281,17 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.skipIf(!hasOpenSsl)("rejects an endpoint whose TLS certificate differs from the private web record", async () => {
+  it.skipIf(!hasOpenSsl)("sends no application bytes to an endpoint with a mismatched TLS certificate", async () => {
     const { codexHome, cleanup } = tempHome();
     const webDir = privateWebDir(codexHome);
     fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
-    const listener = tls.createServer(testIdentity(), (socket) => socket.end());
+    let receivedBytes = 0;
+    const listener = tls.createServer(testIdentity(), (socket) => {
+      socket.on("data", (chunk: Buffer) => {
+        receivedBytes += chunk.length;
+        socket.end();
+      });
+    });
     await listen(listener, webDir, identity.cert);
     try {
       await expect(localWebSession(codexHome)).rejects.toThrow("The app could not verify ragon web.");
@@ -294,6 +300,7 @@ describe("desktop automations bridge", () => {
       await new Promise<void>((resolve) => listener.close(() => resolve()));
       cleanup();
     }
+    expect(receivedBytes).toBe(0);
   });
 
   /** A stand-in `ragon web` that holds the app's sign-in open, as the real one does; `refuse` answers 403 first, so often. */
