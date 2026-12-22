@@ -38,6 +38,7 @@ PUBLIC_HOST_HEADER: Final[str] = "x-ragon-public-host"
 SCHEMA_VERSION: Final[int] = 1
 MAX_DECOMPRESSED_BYTES: Final[int] = 512 * 1024 * 1024
 MAX_MEMBER_BYTES: Final[int] = 64 * 1024 * 1024
+MAX_SNAPSHOT_BUNDLE_BYTES: Final[int] = 512 * 1024 * 1024
 MAX_MEMBERS: Final[int] = 4096
 MAX_PLUGINS: Final[int] = 2048
 MAX_INSTALLED_PER_USER: Final[int] = 512
@@ -252,27 +253,32 @@ class AccountsPluginMirror:
         return loaded
 
     @classmethod
-    def _load_local_bundles(cls, folder: Path) -> dict[str, dict[str, Any]]:
-        """Load optional operator-placed ``<name>.tar.gz`` bundles from the node's local index."""
+    def _merge_local_bundles(
+        cls, folder: Path, plugins: dict[str, dict[str, Any]], remaining: int
+    ) -> None:
+        """Merge operator-placed bundles into the snapshot's remaining byte budget."""
         if not folder.is_dir():
-            return {}
-        local: dict[str, dict[str, Any]] = {}
+            return
         for bundle_file in sorted(folder.glob("*.tar.gz")):
             if bundle_file.is_symlink():
                 continue
             stem = bundle_file.name[: -len(".tar.gz")]
             if not PLUGIN_ID_RE.fullmatch(stem):
                 continue
+            previous = plugins.get(stem)
+            replaced_bytes = len(previous["bundle"]) if previous is not None else 0
+            limit = min(MAX_MEMBER_BYTES, remaining + replaced_bytes)
             try:
-                raw = bundle_file.read_bytes()
-                if len(raw) > MAX_MEMBER_BYTES:
+                if not bundle_file.is_file() or bundle_file.stat().st_size > limit:
                     continue
+                with bundle_file.open("rb") as stream:
+                    raw = cls._read_bounded(stream, limit)
                 meta = cls._inspect_bundle_manifest(stem, raw)
             except (OSError, EOFError, zlib.error, tarfile.TarError, ValueError):
                 continue
             if meta is not None:
-                local[stem] = {**meta, "bundle": raw, "sha256": cls._sha256(raw)}
-        return local
+                plugins[stem] = {**meta, "bundle": raw, "sha256": cls._sha256(raw)}
+                remaining += replaced_bytes - len(raw)
 
     @classmethod
     def _inspect_bundle_manifest(cls, name: str, bundle_bytes: bytes) -> dict[str, Any] | None:
@@ -344,7 +350,11 @@ class AccountsPluginMirror:
                 self.oauth.log(f"plugin mirror verification failed: {error}")
                 return None
 
-        merged.update(self._load_local_bundles(local_folder))
+        remaining = MAX_SNAPSHOT_BUNDLE_BYTES - sum(len(item["bundle"]) for item in merged.values())
+        if remaining < 0:
+            self.oauth.log("plugin mirror exceeds snapshot bundle byte limit")
+            return None
+        self._merge_local_bundles(local_folder, merged, remaining)
         digest_src = "|".join(f"{k}:{merged[k]['sha256']}" for k in sorted(merged)).encode("utf-8")
         self._cached_digest = self._sha256(digest_src)
         self._cached_plugins = merged
