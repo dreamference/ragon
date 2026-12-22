@@ -13,7 +13,7 @@ const cdp = vi.hoisted(() => ({
   hold: null as null | string,
   on: {} as Record<string, (...args: unknown[]) => void>,
 }));
-const page = vi.hoisted(() => ({ url: "", preferences: {} as Record<string, unknown>, events: {} as Record<string, (...args: unknown[]) => void>, log: [] as string[], ask: null as null | (() => unknown), cleared: 0, back: false }));
+const page = vi.hoisted(() => ({ url: "", preferences: {} as Record<string, unknown>, events: {} as Record<string, (...args: unknown[]) => void>, log: [] as string[], ask: null as null | (() => unknown), cleared: 0, back: false, never: false }));
 
 vi.mock("electron", () => {
   const ses = {
@@ -53,9 +53,10 @@ vi.mock("electron", () => {
       setWindowOpenHandler: () => {},
       isDestroyed: () => false,
       isCrashed: () => false,
+      close() { page.log.push("close"); },
       crashes: 0,
       forcefullyCrashRenderer() { this.crashes += 1; },
-      loadURL: async (url: string) => { page.log.push(`load ${url}`); page.url = url; },
+      loadURL: async (url: string) => { page.log.push(`load ${url}`); page.url = url; if (page.never) await new Promise(() => {}); },
       reload() { this.reloads += 1; page.log.push("reload"); },
       getURL: () => page.url,
       getTitle: () => "",
@@ -72,7 +73,7 @@ import { AIR_GAP_PAC, AIR_GAP_PROXY, Previews } from "./preview";
 
 afterEach(() => {
   Object.assign(cdp, { attached: false, silent: false, sent: [], waiting: [], hold: null, on: {} });
-  Object.assign(page, { url: "", events: {}, log: [], ask: null, cleared: 0, back: false });
+  Object.assign(page, { url: "", events: {}, log: [], ask: null, cleared: 0, back: false, never: false });
   vi.useRealTimers();
 });
 
@@ -203,6 +204,81 @@ describe("WebRTC in a preview page at /airgapped", () => {
     expect(scripts()).toHaveLength(1);
     expect(chats[0]).toEqual(["thread-1", "/open"]);
     expect(chats.at(-1)).toEqual(["thread-2", "/sealed"]);
+  });
+
+  /** A tab whose level answers come when a test gives them, in any order. */
+  async function answered() {
+    const answers: Array<(on: boolean) => void> = [];
+    const previews = new Previews(() => {}, () => ({ sites: { "example.com": "allow" }, devTools: false }), () => new Promise((resolve) => { answers.push(resolve); }));
+    const window = { contentView: { addChildView: () => {}, removeChildView: () => {} }, on: () => {}, isDestroyed: () => false };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    /** Answers every question asked so far, the newest first, and the ones asked after them. */
+    const answer = async (level: (question: number) => boolean) => {
+      for (let done = 0; done < answers.length;) {
+        const from = done;
+        done = answers.length;
+        for (let question = done - 1; question >= from; question -= 1) answers[question](level(question));
+        await settle();
+      }
+    };
+    const opening = previews.open(window as never, "tab", "http://localhost:5173/", "thread-1");
+    await settle();
+    answers[0](false);
+    await opening;
+    return { previews, answers, answer, settle };
+  }
+
+  it("does not come back when an older question is answered off after a newer one was answered on", async () => {
+    const { previews, answers, answer, settle } = await answered();
+    // The timer asks; before its answer (off) comes the user turns the level on, which asks again.
+    const timer = previews.recheck();
+    await settle();
+    const turned = previews.recheck();
+    await settle();
+    await answer((question) => question >= 2);
+    await Promise.all([timer, turned]);
+    expect(answers).toHaveLength(3);
+    expect(cdp.attached).toBe(true);
+    expect(page.ask!()).toBe(true);
+    expect(await asked("https://example.com/")).toBe(true);
+    expect(page.log.at(-1)).toBe("reload");
+  });
+
+  it("asks for a navigation in its turn: the last address asked for is the one that stays, decided at its own level", async () => {
+    const { previews, answer, settle } = await answered();
+    const first = previews.navigate("tab", "https://example.com/", "thread-1", "/open");
+    const second = previews.navigate("tab", "http://localhost:5173/second", "thread-2", "/sealed");
+    const timer = previews.recheck();
+    await settle();
+    await answer((question) => question >= 2);
+    await Promise.all([first, second, timer]);
+    expect(page.log.filter((line) => line.startsWith("load "))).toEqual(["load http://localhost:5173/", "load https://example.com/", "load http://localhost:5173/second"]);
+    expect(page.log.indexOf("Page.addScriptToEvaluateOnNewDocument")).toBeLessThan(page.log.indexOf("load http://localhost:5173/second"));
+    expect(cdp.attached).toBe(true);
+  });
+
+  it("does not wait for a page that never ends loading before it follows the level", async () => {
+    const { previews, answer, settle } = await answered();
+    page.never = true;
+    void previews.navigate("tab", "https://example.com/", "thread-1");
+    await settle();
+    await answer((question) => question >= 2);
+    const turned = previews.recheck();
+    await settle();
+    await answer((question) => question >= 2);
+    await turned;
+    expect(cdp.attached).toBe(true);
+    expect(page.log.at(-1)).toBe("reload");
+  });
+
+  it("leaves nothing behind when the tab closes while its level is asked", async () => {
+    const { previews, answer, settle } = await answered();
+    const going = previews.navigate("tab", "http://localhost:5173/late", "thread-1");
+    await settle();
+    previews.close("tab");
+    await answer(() => false);
+    await going;
+    expect(page.log).not.toContain("load http://localhost:5173/late");
   });
 
   it("keeps the page from loading when it cannot be taken away", async () => {

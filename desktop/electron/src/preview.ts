@@ -71,9 +71,11 @@ interface Preview {
   /** The project folder, whose own `dreamference.toml` may say `on`. */
   cwd: string | null;
   airgapOn: boolean;
-  /** Keeps WebRTC from the page while the tab is at `on`, and the change in flight (changes run one after another). */
+  /** Keeps WebRTC from the page while the tab is at `on`. */
   guard: PeerGuard;
-  guarding: Promise<void>;
+  /** The tab's last update (see `update`), and the recheck that waits for its turn. */
+  updating: Promise<void>;
+  recheck: Promise<void> | null;
   /** The empty page the guard started the view on is the history's first entry: dropped once a real page is there. */
   blankFirst: boolean;
   /** The page's recent console messages and errors, oldest first (the agent's console tool, desktop/ui/src/windowtools.ts). */
@@ -159,10 +161,26 @@ export class Previews {
     return this.proxying;
   }
 
+  /**
+   * Runs one update of a tab after the ones before it: the question for its level, what the answer changes, and
+   * the start of the load that depends on it. A slow answer can so never undo a later one. An update does not
+   * wait for its page to load: a page that never ends loading would keep the tab at its old level.
+   */
+  private update(id: string, preview: Preview, change: () => Promise<void>): Promise<void> {
+    const run = preview.updating.then(async () => {
+      if (this.previews.get(id) === preview && !preview.view.webContents.isDestroyed()) await change();
+    });
+    preview.updating = run.catch(() => {});
+    return run;
+  }
+
   /** The guard ended by itself (its debugger was detached): held again, and the page loaded again, since it may have used the gap. */
-  private async regain(id: string, preview: Preview): Promise<void> {
-    await this.syncGuard(id, preview);
-    if (this.previews.get(id) === preview && preview.guard.holds && !preview.view.webContents.isDestroyed()) preview.view.webContents.reload();
+  private regain(id: string, preview: Preview): Promise<void> {
+    return this.update(id, preview, async () => {
+      if (preview.guard.holds) return;
+      await this.syncGuard(id, preview);
+      if (this.previews.get(id) === preview && preview.guard.holds) preview.view.webContents.reload();
+    });
   }
 
   private byContents(id: number): [string, Preview] | null {
@@ -180,7 +198,7 @@ export class Previews {
   /**
    * Asks a tab's air-gap level and puts its page's WebRTC and the session's proxy where it says; resolves
    * with whether the tab turned `on`. The page a tab had open when it turned loses its constructors at
-   * once, but keeps a connection it already made: the caller loads it again.
+   * once, but keeps a connection it already made: the caller loads it again. Only from an `update`.
    */
   private async level(id: string, preview: Preview): Promise<boolean> {
     const was = preview.airgapOn;
@@ -189,23 +207,20 @@ export class Previews {
     return preview.airgapOn && !was;
   }
 
-  private syncGuard(id: string, preview: Preview): Promise<void> {
-    preview.guarding = preview.guarding.then(async () => {
-      const contents = preview.view.webContents;
+  private async syncGuard(id: string, preview: Preview): Promise<void> {
+    const contents = preview.view.webContents;
+    if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
+    if (!preview.airgapOn) return preview.guard.release();
+    if (preview.guard.holds) return;
+    if (!contents.getURL()) preview.blankFirst = true;
+    try {
+      await preview.guard.hold();
+    } catch {
+      // The page may still have WebRTC: it ends here, and decision() refuses the next load until the guard holds.
       if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
-      if (!preview.airgapOn) return preview.guard.release();
-      if (preview.guard.holds) return;
-      if (!contents.getURL()) preview.blankFirst = true;
-      try {
-        await preview.guard.hold();
-      } catch {
-        // The page may still have WebRTC: it ends here, and decision() refuses the next load until the guard holds.
-        if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
-        contents.forcefullyCrashRenderer();
-        this.emit(preview.window, { id, kind: "blocked", site: this.decision(preview, contents.getURL()).site, reason: UNGUARDED });
-      }
-    });
-    return preview.guarding;
+      contents.forcefullyCrashRenderer();
+      this.emit(preview.window, { id, kind: "blocked", site: this.decision(preview, contents.getURL()).site, reason: UNGUARDED });
+    }
   }
 
   private refused(id: string, preview: Preview, decision: Decision): void {
@@ -217,7 +232,7 @@ export class Previews {
   private state(id: string, preview: Preview, error: string | null = null): void {
     const contents = preview.view.webContents;
     if (contents.isDestroyed()) return;
-    if (preview.blankFirst && contents.getURL() === "about:blank") return;
+    if (preview.blankFirst && ["", "about:blank"].includes(contents.getURL())) return;
     this.emit(preview.window, {
       id, kind: "state", url: contents.getURL(), title: contents.getTitle(), loading: contents.isLoading(),
       canGoBack: !preview.blankFirst && contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), error,
@@ -245,15 +260,9 @@ export class Previews {
     const contents = view.webContents;
     // Held as `on` until its level is known.
     const guard = new PeerGuard(contents, () => void this.regain(id, preview));
-    const preview: Preview = { view, window, thread, cwd, airgapOn: true, guard, guarding: Promise.resolve(), blankFirst: false, console: [] };
+    const preview: Preview = { view, window, thread, cwd, airgapOn: true, guard, updating: Promise.resolve(), recheck: null, blankFirst: false, console: [] };
     contents.ipc.on(PREVIEW_AIRGAP_CHANNEL, (event) => { event.returnValue = preview.airgapOn; });
     this.previews.set(id, preview);
-    await this.level(id, preview);
-    // The tab, or its window, closed while its level was asked.
-    if (this.previews.get(id) !== preview || window.isDestroyed()) {
-      this.close(id);
-      return;
-    }
     if (!this.rechecking) {
       this.rechecking = setInterval(() => void this.recheck().catch(() => {}), RECHECK_MS);
       this.rechecking.unref?.();
@@ -330,22 +339,27 @@ export class Previews {
   async navigate(id: string, url: string, thread: string | null, cwd: string | null = null): Promise<void> {
     const preview = this.previews.get(id);
     if (!preview) return;
-    preview.thread = thread;
-    preview.cwd = cwd;
-    const turned = await this.level(id, preview);
-    const contents = preview.view.webContents;
-    if (contents.isDestroyed()) return;
-    this.asked.delete(id);
-    const decision = this.decision(preview, url);
-    if (decision.verdict !== "allow") {
-      this.refused(id, preview, decision);
-      if (turned) contents.reload();
-      return;
-    }
-    await contents.loadURL(url).catch(() => {
-      // An address that opens no page (a download) leaves the old one, with what it opened at `off`.
-      if (turned && !contents.isDestroyed() && !contents.isLoading()) contents.reload();
+    let loading: Promise<void> | null = null;
+    await this.update(id, preview, async () => {
+      preview.thread = thread;
+      preview.cwd = cwd;
+      const turned = await this.level(id, preview);
+      // The tab closed while its level was asked.
+      const contents = preview.view.webContents;
+      if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
+      this.asked.delete(id);
+      const decision = this.decision(preview, url);
+      if (decision.verdict !== "allow") {
+        this.refused(id, preview, decision);
+        if (turned) contents.reload();
+        return;
+      }
+      loading = contents.loadURL(url).catch(() => {
+        // An address that opens no page (a download) leaves the old one, with what it opened at `off`.
+        if (turned && !contents.isDestroyed() && !contents.isLoading()) contents.reload();
+      });
     });
+    await loading;
   }
 
   /**
@@ -355,11 +369,16 @@ export class Previews {
    * stream) closes, and every request of the new load is decided at `on`.
    */
   async recheck(): Promise<void> {
-    await Promise.all([...this.previews].map(async ([id, preview]) => {
-      if (await this.level(id, preview) && !preview.view.webContents.isDestroyed()) {
-        this.asked.delete(id);
-        preview.view.webContents.reload();
-      }
+    await Promise.all([...this.previews].map(([id, preview]) => {
+      // One that has not asked yet will see what this one would.
+      preview.recheck ??= this.update(id, preview, async () => {
+        preview.recheck = null;
+        if (await this.level(id, preview) && this.previews.get(id) === preview && !preview.view.webContents.isDestroyed()) {
+          this.asked.delete(id);
+          preview.view.webContents.reload();
+        }
+      });
+      return preview.recheck;
     }));
   }
 
