@@ -68,13 +68,14 @@ def replay_landing(
     latest_attempt: int = 2,
     no_second_run: bool = False,
     incomplete: bool = False,
+    event: str = "merge_group",
 ) -> tuple[int, str]:
     """Run the CLI against two hosted workflows that claim overall success."""
     run = {
         "id": 42,
         "head_sha": HEAD,
         "path": f".github/workflows/{WORKFLOW}",
-        "event": "merge_group",
+        "event": event,
         "status": "completed",
         "conclusion": "success",
         "run_attempt": 2,
@@ -112,11 +113,11 @@ def replay_landing(
             ]
         raise AssertionError(endpoint)
 
-    query = f"head_sha={HEAD}&event=merge_group&per_page=100"
+    query = f"head_sha={HEAD}&event={event}&per_page=100"
     run_calls = [run, {**run, "run_attempt": latest_attempt}]
     errors = StringIO()
     with (
-        patch.object(sys, "argv", LANDING_ARGS),
+        patch.object(sys, "argv", [*LANDING_ARGS, "--event", event]),
         patch.object(required_ci, "api_json", side_effect=api),
         redirect_stdout(StringIO()),
         redirect_stderr(errors),
@@ -162,14 +163,29 @@ class TestRequiredCIJobs(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(message, errors)
 
+    def test_pull_request_proof_uses_the_pull_request_event(self) -> None:
+        self.assertEqual(replay_landing(job(RUST_JOB), event="pull_request"), (0, ""))
+        self.assertEqual(
+            replay_landing(job(RUST_JOB), event="pull_request", override={"event": "merge_group"})[
+                0
+            ],
+            1,
+        )
+
     def test_merge_queue_runs_landing_gate_and_every_required_workflow(self) -> None:
         gate = workflow("landing-required-ci.yml")
         trigger = {"branches": ["next/0.9.12"], "types": ["checks_requested"]}
         self.assertEqual(gate[True]["merge_group"], trigger)
+        self.assertEqual(gate[True]["pull_request"], {"branches": ["next/0.9.12"]})
         self.assertEqual(gate["jobs"]["required-jobs"]["name"], "Landing required jobs")
+        step = gate["jobs"]["required-jobs"]["steps"][-1]
         self.assertIn(
-            'scripts/required_ci_jobs.py landing --repo "$GITHUB_REPOSITORY" --head "$GITHUB_SHA"',
-            gate["jobs"]["required-jobs"]["steps"][-1]["run"],
+            'scripts/required_ci_jobs.py landing --repo "$GITHUB_REPOSITORY" --head "$PROOF_HEAD"',
+            step["run"],
+        )
+        self.assertIn('--event "$GITHUB_EVENT_NAME"', step["run"])
+        self.assertEqual(
+            step["env"]["PROOF_HEAD"], "${{ github.event.pull_request.head.sha || github.sha }}"
         )
         self.assertEqual(set(required_ci.LANDING_JOBS), {WORKFLOW, SECOND_WORKFLOW})
         for name in (WORKFLOW, SECOND_WORKFLOW):

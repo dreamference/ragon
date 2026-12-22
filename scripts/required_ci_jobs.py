@@ -42,6 +42,7 @@ COMPLETED: Final = "completed"
 SUCCESS: Final = "success"
 LANDING: Final = "landing"
 MERGE_GROUP: Final = "merge_group"
+PULL_REQUEST: Final = "pull_request"
 LANDING_JOBS: Final = {
     "rust-lint.yml": (
         "lint (ragon-web-rs)",
@@ -175,30 +176,34 @@ def paginated_records(endpoint: str, key: str) -> list[dict[str, Any]]:
     return records
 
 
-def latest_landing_runs(repo: str, head: str) -> dict[str, dict[str, Any]]:
-    """Find the newest merge-queue run of each required workflow for this head."""
+def latest_landing_runs(repo: str, head: str, event: str) -> dict[str, dict[str, Any]]:
+    """Find the newest run of each required workflow on the requested head and event."""
     runs = {}
-    query = urlencode({"head_sha": head, "event": MERGE_GROUP, "per_page": 100})
+    query = urlencode({"head_sha": head, "event": event, "per_page": 100})
     for workflow in LANDING_JOBS:
         endpoint = f"repos/{repo}/actions/workflows/{workflow}/runs?{query}"
         matches = paginated_records(endpoint, "workflow_runs")
         if any(
             run["head_sha"] != head
             or run["path"] != f".github/workflows/{workflow}"
-            or run["event"] != MERGE_GROUP
+            or run["event"] != event
             for run in matches
         ):
-            raise ValueError(f"{workflow}: workflow runs did not match the merge-group head")
+            raise ValueError(
+                f"{workflow}: workflow runs did not match the requested head and event"
+            )
         if matches:
             runs[workflow] = max(matches, key=lambda run: run["id"])
     return runs
 
 
-def landing_runs_ready(repo: str, head: str, wait_seconds: int) -> dict[str, dict[str, Any]]:
+def landing_runs_ready(
+    repo: str, head: str, event: str, wait_seconds: int
+) -> dict[str, dict[str, Any]]:
     """Allow concurrent workflows to finish, with a deadline for missing runs."""
     deadline = time.monotonic() + wait_seconds
     while True:
-        runs = latest_landing_runs(repo, head)
+        runs = latest_landing_runs(repo, head, event)
         pending = [
             workflow
             for workflow in LANDING_JOBS
@@ -212,13 +217,13 @@ def landing_runs_ready(repo: str, head: str, wait_seconds: int) -> dict[str, dic
         time.sleep(min(20, remaining))
 
 
-def landing_failures(repo: str, head: str, wait_seconds: int) -> list[str]:
-    """Verify every checked-in landing requirement against this merge-group head."""
+def landing_failures(repo: str, head: str, event: str, wait_seconds: int) -> list[str]:
+    """Verify every checked-in landing requirement against this PR or merge-group head."""
     if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo):
         raise ValueError("landing requires an owner/repository name")
     if not re.fullmatch(r"[0-9a-f]{40}", head):
         raise ValueError("landing requires a full commit SHA")
-    runs = landing_runs_ready(repo, head, wait_seconds)
+    runs = landing_runs_ready(repo, head, event, wait_seconds)
     failures = []
     for workflow, required in LANDING_JOBS.items():
         run = runs[workflow]
@@ -235,7 +240,7 @@ def landing_failures(repo: str, head: str, wait_seconds: int) -> list[str]:
                 jobs, required, head=head, run_id=run["id"], attempt=run["run_attempt"]
             )
         )
-    if not failures and runs != latest_landing_runs(repo, head):
+    if not failures and runs != latest_landing_runs(repo, head, event):
         raise ValueError("landing workflow runs changed during verification")
     return failures
 
@@ -260,19 +265,20 @@ def release_failures() -> tuple[list[str], str, int]:
 
 
 def main() -> int:
-    """Check a merge-group head or the current release build attempt."""
+    """Check a landing head or the current release build attempt."""
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     landing = modes.add_parser(LANDING)
     landing.add_argument("--repo", required=True)
     landing.add_argument("--head", required=True)
+    landing.add_argument("--event", choices=(PULL_REQUEST, MERGE_GROUP), default=MERGE_GROUP)
     landing.add_argument("--wait-seconds", type=int, default=0)
     modes.add_parser("release-build")
     args = parser.parse_args()
     try:
         if args.mode == LANDING:
             head = args.head
-            failures = landing_failures(args.repo, head, args.wait_seconds)
+            failures = landing_failures(args.repo, head, args.event, args.wait_seconds)
             count = sum(map(len, LANDING_JOBS.values()))
         else:
             failures, head, count = release_failures()
