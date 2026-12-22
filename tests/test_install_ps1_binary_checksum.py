@@ -23,11 +23,13 @@ param([string]$Script, [string]$Release, [string]$Out)
 $ErrorActionPreference = "Stop"
 $Ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
 foreach ($Wanted_ in @("Say", "Fail", "Read-Sums", "Get-Asset", "Expand-Gzip")) {
-    $Found = @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $Wanted_ }, $true))
+    $Found = @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $n.Name -eq $Wanted_ }, $true))
     if ($Found.Count -ne 1) { throw "install.ps1 should define $Wanted_ once, found $($Found.Count)" }
     . ([ScriptBlock]::Create($Found[0].Extent.Text))
 }
-$Loops = @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] -and $n.Condition.Extent.Text -eq '$Wanted' }, $true))
+$Loops = @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] -and
+    $n.Condition.Extent.Text -eq '$Wanted' }, $true))
 $Loops = @($Loops | Where-Object { $_.Body.Extent.Text -match 'Get-Asset' })
 if ($Loops.Count -ne 1) { throw "install.ps1 should have one download loop, found $($Loops.Count)" }
 
@@ -77,8 +79,16 @@ def _run(tmp_path: Path, corrupt: str | None) -> tuple[subprocess.CompletedProce
     harness = tmp_path / "harness.ps1"
     harness.write_text(HARNESS, encoding="ascii")
     done = subprocess.run(
-        [_powershell(), "-NoProfile", "-NonInteractive", "-File", str(harness),
-         str(INSTALL_PS1), str(release), str(work)],
+        [
+            _powershell(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(harness),
+            str(INSTALL_PS1),
+            str(release),
+            str(work),
+        ],
         env={**os.environ, "HOME": str(home), "POWERSHELL_TELEMETRY_OPTOUT": "1"},
         capture_output=True,
         text=True,
