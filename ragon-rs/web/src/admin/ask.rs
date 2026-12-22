@@ -1264,14 +1264,14 @@ pub fn action_place<'r>(reference: &'r Reference, action: &str) -> Option<(&'r s
 /// Built by code from the installed reference only: no model text, no input value and no name from the
 /// words or the fleet, which may carry injected text. It holds no proposal and no review, so nothing can
 /// be confirmed or sent from it.
-pub fn advised(reference: &Reference, proposed: &Proposed) -> Reply {
-    let help = reference.actions.get(&proposed.action).and_then(|entry| entry.get("help")).and_then(Value::as_str).unwrap_or_default();
+fn advised(reference: &Reference, node: &str, action: &str) -> Reply {
+    let help = reference.actions.get(action).and_then(|entry| entry.get("help")).and_then(Value::as_str).unwrap_or_default();
     let what = if help.is_empty() { String::new() } else { format!("{}. ", help.trim_end_matches('.')) };
-    let mut body = json!({ "summary": "", "referenceIds": [proposed.action], "review": null, "citations": [] });
-    let summary = match action_place(reference, &proposed.action) {
+    let mut body = json!({ "summary": "", "referenceIds": [action], "review": null, "citations": [] });
+    let summary = match action_place(reference, action) {
         Some((page, control)) => {
             let label = reference.page_labels.get(page).filter(|label| !label.is_empty()).map_or(page, String::as_str);
-            body["destination"] = json!({ "node": proposed.node, "page": page, "control": control.unwrap_or_default() });
+            body["destination"] = json!({ "node": node, "page": page, "control": control.unwrap_or_default() });
             format!(
                 "Ask does not make this change itself. {what}To do it: 1. Open the {label} page (the link below goes there). \
                  2. Fill in the form there. 3. Check it and confirm it on that page. {ADVISOR_NOTE}"
@@ -1285,14 +1285,48 @@ pub fn advised(reference: &Reference, proposed: &Proposed) -> Reply {
 
 /// A reply as advisor mode lets it out: a proposal becomes its advisory reply, and no reply carries a
 /// review. Every other reply (answer, question back, refusal, error) is unchanged.
-pub fn as_advice(reference: &Reference, mut reply: Reply) -> Reply {
+fn as_advice(reference: &Reference, mut reply: Reply) -> Reply {
     if let Some(proposed) = reply.proposal.take() {
-        return advised(reference, &proposed);
+        return advised(reference, &proposed.node, &proposed.action);
     }
     if reply.body.get("review").is_some_and(|review| !review.is_null()) {
         reply.body["review"] = Value::Null;
     }
     reply
+}
+
+/// A complete, single invitation request on Accounts needs no follow-up in advisor mode.
+fn explicit_invite(question: &Question) -> bool {
+    if question.page != "accounts" {
+        return false;
+    }
+    static INVITE: OnceLock<regex::Regex> = OnceLock::new();
+    let invite = INVITE.get_or_init(|| regex::Regex::new(concat!(
+        r"^(?:please )?(?:(?:create|make) (?:a|an) (?:user|regular|standard|admin) invit(?:e|ation)",
+        r"|invite (?:a|an) (?:regular|standard|admin) user)",
+        r" (?:(?:good|valid) )?for (?:an hour|one hour|a day|one day|a week|one week|thirty days|30 days)$",
+        r"|^(?:please )?(?:create|make) a day-long (?:user|regular|standard|admin) invit(?:e|ation) for this group$",
+    )).expect("fixed invitation pattern"));
+    let words = normal_words(&question.words);
+    invite.is_match(&words)
+        && (!words.ends_with(" for this group") || question.row.as_ref().is_some_and(|row| row.kind == "group"))
+}
+
+/// Answers using the node's Ask mode. Advisor replies carry neither a proposal nor a review.
+pub async fn answer_in_mode(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: check::Settings) -> (Reply, Option<String>) {
+    let (reply, kept) = check::answer(model, reference, catalogue, question, history, settings).await;
+    if settings.acting {
+        return (reply, kept);
+    }
+    // A checked question back can still come from a model that overlooked the supplied role, duration
+    // or selected group. Only the matched request gets the Accounts control. Errors and refusals pass through.
+    let reply = if reply.body.get("clarify").is_some() && explicit_invite(question) {
+        advised(reference, &question.node, "node.user.invite")
+    } else {
+        as_advice(reference, reply)
+    };
+    let kept = kept.map(|_| history_turn(&reply));
+    (reply, kept)
 }
 
 fn retry_later(mut reply: Reply, seconds: u64) -> Reply {
@@ -4600,6 +4634,53 @@ mod tests {
         // An action no page registers a control for links its family's page, without a control.
         let (page, control) = action_place(reference(), "fleet.tag.set").expect("fleet.tag.set has a family page");
         assert!(reference().pages.contains(page) && control.is_none(), "{page} {control:?}");
+    }
+
+    #[tokio::test]
+    async fn advisor_explicit_invite_replay() {
+        let cases = [
+            ("35", "Create a user invite for one hour.", false),
+            ("36", "Make a regular invite good for a day.", false),
+            ("37", "Invite a regular user for a week.", false),
+            ("38", "Make a regular invite valid for thirty days.", false),
+            ("39", "Make a day-long user invite for this group.", true),
+        ];
+        let model = Canned(Ok(r#"{"answer":"","ask":"Which role and group should the invitation use?"}"#.into()));
+        let advisor = check::Settings { acting: acting_from(None), ..check::Settings::default() };
+        let acting = check::Settings { acting: acting_from(Some("1")), ..advisor };
+        let mut mismatches = Vec::new();
+        for (row, words, group_selected) in cases {
+            let mut question = question("accounts", words);
+            if group_selected {
+                question.row = Some(Row { kind: "group".into(), id: "fixture-group".into() });
+            }
+            let (reply, kept) = answer_in_mode(&model, reference(), &catalogue(), &question, &[], advisor).await;
+            println!("ASK_INVITE_REPLAY {row} {}", reply.body);
+            if reply.status != 200
+                || reply.body.get("clarify").is_some()
+                || reply.body["destination"] != json!({ "node": "node-1", "page": "accounts", "control": "node.user.invite" })
+                || reply.body["review"] != Value::Null
+                || reply.proposal.is_some()
+                || kept.as_deref() != Some(history_turn(&reply).as_str())
+            {
+                mismatches.push(row);
+            }
+            let (reply, _) = answer_in_mode(&model, reference(), &catalogue(), &question, &[], acting).await;
+            assert!(reply.body.get("clarify").is_some(), "{row}: acting mode follows its original path");
+            assert!(reply.body.get("destination").is_none());
+        }
+        assert!(mismatches.is_empty(), "rows without the expected advisory reply: {mismatches:?}");
+
+        for (page, words) in [
+            ("accounts", "Make a day-long user invite for this group."),
+            ("accounts", "Create an invite for one hour."),
+            ("accounts", "Make a regular invite good for a day. Then revoke the first invitation."),
+            ("nodes", "Create a user invite for one hour."),
+        ] {
+            let question = question(page, words);
+            let (reply, _) = answer_in_mode(&model, reference(), &catalogue(), &question, &[], advisor).await;
+            assert!(reply.body.get("clarify").is_some() && reply.body.get("destination").is_none(), "{words}: {}", reply.body);
+        }
     }
 
     #[test]
