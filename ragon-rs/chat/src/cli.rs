@@ -38,7 +38,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | <messenger> group allow|disallow|list|members ... | telegram serve [--port <port>] [--data-dir <dir>] [--state-dir <dir>] | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao pair | kakao users | kakao remove <key> | kakao off | kakao relay on | kakao relay off | kakao relay status | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> | wecom group remove <chatid> | wecom group list | wecom group name|unname <chatid> <userid> | wecom off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | <messenger> group allow|disallow|list|members ... | telegram serve [--port <port>] [--data-dir <dir>] [--state-dir <dir>] | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao pair | kakao users | kakao remove <key> | kakao off | kakao relay on | kakao relay off | kakao relay status | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> | wecom group remove <chatid> | wecom group list | wecom group members add|remove <chatid> <userid> | wecom group members list <chatid> | wecom off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -733,10 +733,6 @@ async fn kakao_consent(dir: &Path, endpoint: Option<&crate::relay_client::Endpoi
 
 async fn kakao_relay_off(dir: &Path) -> i32 {
     match crate::relay_client::off(dir, &None).await {
-        Err(err) => {
-            eprintln!("The shared relay could not be turned off: {err}");
-            1
-        }
         Ok(None) => {
             println!("The shared relay is already off.");
             0
@@ -748,6 +744,10 @@ async fn kakao_relay_off(dir: &Path) -> i32 {
         Ok(Some(false)) => {
             println!("The shared relay is off on this node. The relay could not be reached, so it frees the name itself after 30 days without a request.");
             0
+        }
+        Err(err) => {
+            eprintln!("Could not turn off the shared relay: {err}");
+            1
         }
     }
 }
@@ -2397,6 +2397,23 @@ approval_timeout_s = 81
         assert_eq!(wechat_remove(dir.path(), "member", true), 0);
         assert!(crate::bindings::Bindings::load(dir.path()).get("wechat", "member").is_none());
         assert_eq!(wechat_remove(dir.path(), "member", true), 1);
+    }
+
+    #[test]
+    fn wecom_usage_lists_current_group_member_commands() {
+        assert!(USAGE.contains("wecom group members add|remove <chatid> <userid>"));
+        assert!(USAGE.contains("wecom group members list <chatid>"));
+        assert!(!USAGE.contains("group name|unname"));
+    }
+
+    #[tokio::test]
+    async fn relay_off_reports_a_local_cleanup_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(kakao_relay_off(dir.path()).await, 0);
+        let config_path = dir.path().join(crate::relay_client::CONFIG_FILE);
+        std::fs::create_dir(&config_path).unwrap();
+        assert_eq!(kakao_relay_off(dir.path()).await, 1);
+        assert!(config_path.is_dir());
     }
 
     #[test]
