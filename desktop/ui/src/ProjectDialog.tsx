@@ -16,16 +16,34 @@ import { FILE_LIMIT_MB, MAX_FILES, dropEntries, itemsFromEntries, itemsFromFiles
 import { projectText as t } from "./projectText";
 import { INSTRUCTIONS_KEY, instructionsOf, primaryFolder, withMetadata, type KnowledgeFile } from "./projects";
 import type { Project } from "./protocol/v2/Project";
-import type { RpcClient } from "./rpc";
+import { RpcError, type RpcClient } from "./rpc";
 
 const LIMIT_BYTES = FILE_LIMIT_MB * 1024 * 1024;
 
+/** The projects being given a folder now, by id: a second request for one waits for the first. */
+const giving = new Map<string, Promise<string>>();
+
 /**
  * Gives a project that has no folder one Ragon makes for it, as a new project gets, and answers its path.
- * The name's folder may be there already (an older project of the same name): then the next number is tried.
+ * One request at a time for a project; one that has a folder by now keeps it, and that one is answered.
  */
-export async function giveFolder(client: RpcClient, project: Project): Promise<string> {
+export function giveFolder(client: RpcClient, project: Project): Promise<string> {
+  const running = giving.get(project.id);
+  if (running) return running;
+  const given = makeAndAssign(client, project).finally(() => giving.delete(project.id));
+  giving.set(project.id, given);
+  return given;
+}
+
+/** The project's first folder as the server has it now, not as the page last saw it. */
+const folderNow = async (client: RpcClient, projectId: string) =>
+  primaryFolder(((await client.request("project/read", { projectId })) as { project: Project }).project);
+
+async function makeAndAssign(client: RpcClient, project: Project): Promise<string> {
+  const assigned = await folderNow(client, project.id);
+  if (assigned) return assigned;
   let folder = "";
+  // The name's folder may be there already (an older project of the same name): then the next number is tried.
   for (let count = 1; !folder; count++) {
     try {
       folder = await bridge.projectFolders.create(count === 1 ? project.name : `${project.name} ${count}`);
@@ -34,9 +52,14 @@ export async function giveFolder(client: RpcClient, project: Project): Promise<s
     }
   }
   try {
-    await client.request("project/update", { projectId: project.id, roots: [{ path: folder }], metadata: withMetadata(project.metadata, {}) });
+    // Only the folder: metadata sent along would replace what was edited since the page read it.
+    await client.request("project/update", { projectId: project.id, roots: [{ path: folder }] });
   } catch (failure) {
-    await bridge.projectFolders.remove(folder).catch(() => undefined);
+    // The change may be made though its answer was lost. The folder is taken back only when the server
+    // refused and the project does not have it; an empty folder left over harms nothing.
+    const now = await folderNow(client, project.id).catch(() => undefined);
+    if (now === folder) return folder;
+    if (failure instanceof RpcError && now !== undefined) await bridge.projectFolders.remove(folder).catch(() => undefined);
     throw failure;
   }
   return folder;

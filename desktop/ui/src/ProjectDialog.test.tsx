@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProjectDialog, giveFolder } from "./ProjectDialog";
 import type { Project } from "./protocol/v2/Project";
-import type { RpcClient } from "./rpc";
+import { RpcError, type RpcClient } from "./rpc";
 
 const knowledge = vi.hoisted(() => ({
   available: vi.fn(() => true),
@@ -245,28 +245,86 @@ describe("ProjectDialog", () => {
 
 describe("giveFolder", () => {
   const bare: Project = { ...SAMPLE, roots: [] };
+  const made = "/srv/ragon-projects/ann/delta";
   const client = () => ({ request }) as unknown as RpcClient;
+  const updates = () => request.mock.calls.filter(([method]) => method === "project/update").map(([, params]) => params);
+  /** The project as the server keeps it. An update is refused before the change is made, or loses its answer after it. */
+  let stored: Project;
+  function serve(update: { refuse?: Error; loseAnswer?: Error; readFails?: boolean } = {}): void {
+    let failed = false;
+    request.mockImplementation(async (method: string, params: Partial<Project>) => {
+      if (method === "project/read") {
+        if (failed && update.readFails) throw new Error("the server went away");
+        return { project: stored };
+      }
+      failed = true;
+      if (update.refuse) throw update.refuse;
+      stored = { ...stored, ...(params.roots ? { roots: params.roots } : {}), ...(params.metadata ? { metadata: params.metadata } : {}) };
+      if (update.loseAnswer) throw update.loseAnswer;
+      return { project: stored };
+    });
+  }
+  beforeEach(() => {
+    stored = bare;
+    serve();
+  });
 
-  it("gives a project with no folder the one Ragon makes, and keeps its metadata", async () => {
-    folders.create.mockResolvedValueOnce("/srv/ragon-projects/ann/alpha");
-    await expect(giveFolder(client(), bare)).resolves.toBe("/srv/ragon-projects/ann/alpha");
+  it("gives a project with no folder the one Ragon makes, and leaves an edit made meanwhile", async () => {
+    stored = { ...bare, metadata: { "ragon.instructions": "Edited in another window" } };
+    await expect(giveFolder(client(), bare)).resolves.toBe(made);
     expect(folders.create.mock.calls).toEqual([["Alpha"]]);
-    expect(request).toHaveBeenCalledWith("project/update", { projectId: "p1", roots: [{ path: "/srv/ragon-projects/ann/alpha" }], metadata: { "ragon.instructions": "Be brief" } });
+    expect(updates()).toEqual([{ projectId: "p1", roots: [{ path: made }] }]);
+    expect(stored.metadata).toEqual({ "ragon.instructions": "Edited in another window" });
+  });
+
+  it("makes one folder for two requests at once, and one for each project", async () => {
+    await expect(Promise.all([giveFolder(client(), bare), giveFolder(client(), bare)])).resolves.toEqual([made, made]);
+    expect(folders.create).toHaveBeenCalledOnce();
+    expect(updates()).toHaveLength(1);
+    stored = bare;
+    await Promise.all([giveFolder(client(), bare), giveFolder(client(), { ...bare, id: "p2", name: "Beta" })]);
+    expect(folders.create.mock.calls.slice(1)).toEqual([["Alpha"], ["Beta"]]);
+  });
+
+  it("keeps the folder a project has by now, though the page still shows none", async () => {
+    await giveFolder(client(), bare);
+    await expect(giveFolder(client(), bare)).resolves.toBe(made);
+    expect(folders.create).toHaveBeenCalledOnce();
+    expect(updates()).toHaveLength(1);
   });
 
   it("takes the next number when the name's folder is there already, and passes on any other refusal", async () => {
     folders.create.mockRejectedValueOnce(new folders.ProjectFolderError("You already have a project called Alpha.", "taken"));
     await giveFolder(client(), bare);
     expect(folders.create.mock.calls).toEqual([["Alpha"], ["Alpha 2"]]);
+    stored = bare;
     request.mockClear();
     folders.create.mockRejectedValueOnce(new folders.ProjectFolderError("Give the project a name with at least one letter or digit.", "no-name"));
     await expect(giveFolder(client(), bare)).rejects.toThrow("at least one letter");
-    expect(request).not.toHaveBeenCalled();
+    expect(updates()).toEqual([]);
   });
 
-  it("takes the empty folder back when the project could not be changed", async () => {
-    request.mockRejectedValueOnce(new Error("boom"));
-    await expect(giveFolder(client(), bare)).rejects.toThrow("boom");
-    expect(folders.remove).toHaveBeenCalledWith("/srv/ragon-projects/ann/delta");
+  it("takes the empty folder back when the server refused the change, and can be asked again", async () => {
+    serve({ refuse: new RpcError(-32600, "refused") });
+    await expect(giveFolder(client(), bare)).rejects.toThrow("refused");
+    expect(folders.remove).toHaveBeenCalledWith(made);
+    serve();
+    await expect(giveFolder(client(), bare)).resolves.toBe(made);
+  });
+
+  it("keeps the folder of a change that was made though its answer was lost", async () => {
+    serve({ loseAnswer: new Error("the server went away") });
+    await expect(giveFolder(client(), bare)).resolves.toBe(made);
+    expect(folders.remove).not.toHaveBeenCalled();
+  });
+
+  it("deletes nothing while it is not known whether the change was made", async () => {
+    serve({ loseAnswer: new Error("the server went away"), readFails: true });
+    await expect(giveFolder(client(), bare)).rejects.toThrow("went away");
+    // Not made as far as the server says, but never refused either: it may still come.
+    stored = bare;
+    serve({ refuse: new Error("the server went away") });
+    await expect(giveFolder(client(), bare)).rejects.toThrow("went away");
+    expect(folders.remove).not.toHaveBeenCalled();
   });
 });
