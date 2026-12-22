@@ -96,3 +96,50 @@ def test_status_without_a_timer_says_how_to_enable_it_and_that_the_queue_is_empt
     ]
     # Without a timer there is no next run to ask systemd for.
     assert commands == []
+
+
+def test_status_json_reports_timer_on_and_off_and_cli_emits_it(monkeypatch, capsys):
+    import sys
+
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    _systemctl(monkeypatch)
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    monkeypatch.setattr(NightShiftQueue, "runner_active", classmethod(lambda cls: False))
+    monkeypatch.setattr(NightShiftQueue, "tasks", classmethod(lambda cls, night_dir: []))
+
+    assert NightShiftScheduler.status_json() == {
+        "timer": "off",
+        "window": None,
+        "running": False,
+        "queue": {},
+    }
+
+    assert NightShiftScheduler.enable("01:30-06:15")
+    capsys.readouterr()
+    try:
+        DreamferenceCLIController.run_cli(["night", "status", "--json"])
+    except SystemExit as exc:
+        assert exc.code == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "timer": "on",
+        "window": "01:30-06:15",
+        "running": False,
+        "queue": {},
+    }
+
+    assert NightShiftScheduler.disable()
+    capsys.readouterr()
+    try:
+        DreamferenceCLIController.run_cli(["night", "status", "--json"])
+    except SystemExit as exc:
+        assert exc.code == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "timer": "off",
+        "window": None,
+        "running": False,
+        "queue": {},
+    }
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert NightShiftScheduler.status_json()["timer"] == "unsupported"
