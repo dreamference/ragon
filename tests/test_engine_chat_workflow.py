@@ -23,6 +23,20 @@ def chat_job() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["engine-chat"]
 
 
+def test_trusted_triggers_cover_release_lines_and_engine_pin() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    events = workflow[True]  # PyYAML reads the unquoted "on" key as True.
+    assert set(events) == {"push", "workflow_dispatch"}
+    assert set(events["push"]) == {"branches", "paths"}
+    assert set(events["push"]["branches"]) == {"main", "next/**"}
+    assert set(events["push"]["paths"]) == {
+        "ragon-engine",
+        ".gitmodules",
+        ".github/workflows/engine-chat.yml",
+    }
+    assert workflow["concurrency"]["group"] == "pinned-server-chat-${{ github.ref }}"
+
+
 def test_pinned_server_build_and_ctest_are_required() -> None:
     job = chat_job()
     assert job["runs-on"] == ["self-hosted", "linux", "ARM64", "gb10"]
@@ -49,6 +63,15 @@ def test_pinned_server_build_and_ctest_are_required() -> None:
     assert results["shell"] == "python3 {0}"
 
 
+def run_results_step(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", chat_job()["steps"][-1]["run"]],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+
 @pytest.mark.parametrize(
     ("missing", "future_status"),
     [(name, "run") for name in CONTRACTS]
@@ -65,12 +88,7 @@ def test_real_server_results_require_all_contracts(
     if future_status == "notrun":
         ET.SubElement(case, "skipped")
     ET.ElementTree(suite).write(tmp_path / "tiny-results.xml")
-    result = subprocess.run(
-        [sys.executable, "-c", chat_job()["steps"][-1]["run"]],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
+    result = run_results_step(tmp_path)
     if missing is None and future_status == "run":
         assert result.returncode == 0, result.stderr
     else:
@@ -79,3 +97,53 @@ def test_real_server_results_require_all_contracts(
             assert missing in result.stderr
         if future_status != "run":
             assert "tiny_future" in result.stderr
+
+
+def test_pytest_skips_in_passing_ctest_report(tmp_path: Path) -> None:
+    # Captured CTest report, retaining the statuses and pytest output used by the gate.
+    report = """<testsuite tests="5" failures="0" skipped="0">
+  <testcase name="tiny_chat" status="run">
+    <system-out>ssss                                                                     [100%]
+4 skipped in 0.01s
+</system-out></testcase>
+  <testcase name="tiny_structured" status="run">
+    <system-out>sssssss                                                                  [100%]
+7 skipped in 0.01s
+</system-out></testcase>
+  <testcase name="tiny_context_limit" status="run">
+    <system-out>sss                                                                      [100%]
+3 skipped in 0.01s
+</system-out></testcase>
+  <testcase name="tiny_sessions" status="run">
+    <system-out>s                                                                        [100%]
+1 skipped in 0.01s
+</system-out></testcase>
+  <testcase name="tiny_memory_gate" status="run">
+    <system-out>ss                                                                       [100%]
+2 skipped in 0.01s
+</system-out></testcase>
+</testsuite>"""
+    (tmp_path / "tiny-results.xml").write_text(report, encoding="utf-8")
+    result = run_results_step(tmp_path)
+    assert result.returncode != 0
+    assert all(name in result.stderr for name in CONTRACTS)
+
+
+@pytest.mark.parametrize(
+    ("summary", "skipped"),
+    [("2 passed in 0.01s", False), ("1 passed, 1 skipped, 2 warnings in 0.01s", True)],
+)
+def test_pytest_summary_in_future_contract(tmp_path: Path, summary: str, skipped: bool) -> None:
+    suite = ET.Element("testsuite")
+    for name in (*CONTRACTS, "tiny_future"):
+        case = ET.SubElement(suite, "testcase", name=name, status="run")
+        ET.SubElement(case, "system-out").text = (
+            summary if name == "tiny_future" else "1 passed in 0.01s"
+        )
+    ET.ElementTree(suite).write(tmp_path / "tiny-results.xml")
+    result = run_results_step(tmp_path)
+    if skipped:
+        assert result.returncode != 0
+        assert "tiny_future" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr

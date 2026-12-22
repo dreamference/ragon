@@ -2,7 +2,7 @@ name: Pinned server chat
 
 on:
   push:
-    branches: [main, next/0.9.12, r12/661-early]
+    branches: [main, "next/**"]
     paths: [ragon-engine, .gitmodules, .github/workflows/engine-chat.yml]
   workflow_dispatch:
 
@@ -11,7 +11,7 @@ permissions:
 
 # Trusted pushes only. The GB10 runner provides the CUDA build dependencies and Python with pytest.
 concurrency:
-  group: pinned-server-chat
+  group: pinned-server-chat-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -40,14 +40,19 @@ jobs:
         working-directory: ${{ runner.temp }}/tiny-build
         shell: python3 {0}
         run: |
+          import re
           import xml.etree.ElementTree as ET
 
           cases = ET.parse("tiny-results.xml").findall("testcase")
           required = {"tiny_chat", "tiny_structured", "tiny_context_limit", "tiny_sessions", "tiny_memory_gate"}
           missing = required.difference(case.attrib["name"] for case in cases)
+          # A passing CTest can still contain skipped pytest cases in its summary.
+          pytest_skip = re.compile(r"^(?:=+ )?(?:\d+ [\w -]+, )*[1-9]\d* skipped(?:, | in )", re.MULTILINE)
           skipped = [
               case.attrib["name"] for case in cases
-              if case.get("status") != "run" or case.find("skipped") is not None
+              if case.get("status") != "run"
+              or case.find("skipped") is not None
+              or pytest_skip.search(case.findtext("system-out", ""))
           ]
           if missing or skipped:
               raise SystemExit(f"Missing real-server tests: {sorted(missing)}; skipped: {skipped}")
