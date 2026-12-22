@@ -419,6 +419,7 @@
 /desktop/ui/src/admin/navigation.ts             @dreamference/desktop
 /desktop/electron/e2e/night-shift-real.e2e.ts    @dreamference/desktop
 /desktop/electron/e2e/night-shift-run-fixture.py @dreamference/desktop
+/desktop/electron/e2e/real-app-desk.e2e.ts      @dreamference/desktop
 /desktop/electron/e2e/real-command-review.e2e.ts @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
