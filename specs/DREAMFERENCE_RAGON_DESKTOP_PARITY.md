@@ -126,7 +126,7 @@ A `tests/` drift test (§5) recounts the four generated schema files so a Codex 
 | `codex app-server` spawned by the window with `features.code_mode_host=true` | `server.ts` spawns `<resources>/ragon -c features.code_mode_host=true app-server` with `LOG_FORMAT=json`; the launcher adds the model, catalog and `CODEX_HOME=~/.ragon` |
 | A client names itself in `initialize`'s `clientInfo` | `ragon_desktop` / "Ragon Desktop", `experimentalApi: true` |
 | The vendor's desktop shell | Stock Electron 42.11.11 pinned exactly (`desktop/electron/package.json`), Vite 8, Forge 8.0.1, `maker-deb` (Linux) and `maker-zip` (the Windows app, §2.17) |
-| Window → main process IPC, unvetted | One IPC channel, every request vetted against `ragon-rs/web/policy.json` (75 requests, 1 notification, 10 dropped thread fields; 67 requests; 43 requests), the same file `ragon web` enforces; both run `ragon-rs/web/vectors/` (148 cases in `outgoing.json`) |
+| Window → main process IPC, unvetted | One IPC channel, every request vetted against `ragon-rs/web/policy.json` (75 requests, 1 notification, 10 dropped thread fields; 67 requests; 43 requests), the same file `ragon web` enforces; both run `ragon-rs/web/vectors/` (146 cases in `outgoing.json`) |
 | Telemetry | None; egress closed in the main process; `ragon-admin audit egress --app` |
 | Window-side git, terminal, previews | Built: review pane and git, worktrees, terminal tabs, preview tab (§4) |
 
