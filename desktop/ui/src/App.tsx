@@ -1490,7 +1490,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const promptText = message.trim();
       if (!promptText) return;
       const from = draftKeyRef.current;
-      const branch = (newChoice.base ?? newBranches?.current ?? "main").trim() || "main";
+      const branch = (newChoice.cloudBranch ?? newBranches?.current ?? "main").trim() || "main";
       const env = newChoice.cloudEnvironment;
       setSending(true);
       setDraftFor(from, "");
@@ -3840,7 +3840,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 ...current,
                 mode: "cloud",
                 cloudEnvironment: env,
-                base: current.mode === "cloud" && current.base ? current.base : newBranches?.current ?? "main",
               }))
             }
             nodes={otherNodes}

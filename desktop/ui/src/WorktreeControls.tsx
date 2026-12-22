@@ -19,8 +19,10 @@ export interface CloudEnvironmentOption {
 
 export interface NewThreadChoice {
   mode: "local" | "worktree" | "cloud";
-  /** The branch to start from; null for the current one. */
+  /** The branch a worktree starts from; null for the current one. */
   base: string | null;
+  /** The branch of the cloud environment's own repository, as typed; unset for the current one's name. */
+  cloudBranch?: string | null;
   /** With the current branch: apply its uncommitted changes to the worktree. */
   withChanges: boolean;
   /** The environment (its file) whose setup runs, or null. */
@@ -44,9 +46,6 @@ export function NewThreadOptions(props: {
     : choice.cloudEnvironment
       ? [choice.cloudEnvironment]
       : [];
-  const branchOptions = branches
-    ? Array.from(new Set([...(branches.current ? [branches.current] : []), ...branches.branches]))
-    : [];
   return (
     <div className="new-thread-options" aria-label="Where the new chat works">
       {props.hideMode ? null : <span className="segmented" role="radiogroup" aria-label="Checkout">
@@ -93,24 +92,13 @@ export function NewThreadOptions(props: {
             </label>
           ) : null}
           <label>branch
-            {branchOptions.length > 0 ? (
-              <select
-                aria-label="Branch"
-                value={choice.base ?? branches?.current ?? branchOptions[0] ?? "main"}
-                onChange={(event) => onChange({ ...choice, base: event.target.value || null })}
-              >
-                {branchOptions.map((name) => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </select>
-            ) : (
-              <input
-                aria-label="Branch"
-                value={choice.base ?? "main"}
-                placeholder="main"
-                onChange={(event) => onChange({ ...choice, base: event.target.value || null })}
-              />
-            )}
+            <input
+              aria-label="Branch"
+              value={choice.cloudBranch ?? branches?.current ?? "main"}
+              placeholder="main"
+              spellCheck={false}
+              onChange={(event) => onChange({ ...choice, cloudBranch: event.target.value })}
+            />
           </label>
         </>
       ) : null}

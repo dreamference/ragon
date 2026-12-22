@@ -67,7 +67,7 @@ async function createCloudFixture(scratchRoot: string): Promise<CloudFixture> {
   gitIn(alphaBare, gitEnv, "init", "--bare", "-q");
   gitIn(betaBare, gitEnv, "init", "--bare", "-q");
 
-  // Local working copy cloned/pushed against betaBare: has `main` and `cloud-feature`, left on `main`.
+  // Local working copy pushed against betaBare: has `main` only.
   const localRepo = path.join(scratchRoot, "workspace", "sample-project");
   fs.mkdirSync(localRepo, { recursive: true });
   gitIn(localRepo, gitEnv, "init", "-q", "-b", "main");
@@ -78,13 +78,15 @@ async function createCloudFixture(scratchRoot: string): Promise<CloudFixture> {
   gitIn(localRepo, gitEnv, "remote", "add", "origin", betaBare);
   gitIn(localRepo, gitEnv, "push", "-q", "origin", "main");
 
-  // Create `cloud-feature` with its own committed marker, push it to the remote origin, and switch localRepo back to `main`.
-  gitIn(localRepo, gitEnv, "checkout", "-q", "-b", "cloud-feature");
-  fs.writeFileSync(path.join(localRepo, "BRANCH_MARKER.txt"), "branch:cloud-feature\n");
-  gitIn(localRepo, gitEnv, "add", "BRANCH_MARKER.txt");
-  gitIn(localRepo, gitEnv, "commit", "-q", "-m", "Cloud feature branch marker");
-  gitIn(localRepo, gitEnv, "push", "-q", "origin", "cloud-feature");
-  gitIn(localRepo, gitEnv, "checkout", "-q", "main");
+  // `cloud-feature` exists only in the environment's repository: it is made in another clone, and the
+  // local working copy never has a ref for it.
+  const betaSeed = path.join(scratchRoot, "remotes", "beta-seed");
+  gitIn(scratchRoot, gitEnv, "clone", "-q", "--branch", "main", betaBare, betaSeed);
+  gitIn(betaSeed, gitEnv, "checkout", "-q", "-b", "cloud-feature");
+  fs.writeFileSync(path.join(betaSeed, "BRANCH_MARKER.txt"), "branch:cloud-feature\n");
+  gitIn(betaSeed, gitEnv, "add", "BRANCH_MARKER.txt");
+  gitIn(betaSeed, gitEnv, "commit", "-q", "-m", "Cloud feature branch marker");
+  gitIn(betaSeed, gitEnv, "push", "-q", "origin", "cloud-feature");
   const initialHead = gitIn(localRepo, gitEnv, "rev-parse", "HEAD");
 
   // Seed alphaBare too so any misrouted run would hit a completely different repository.
@@ -386,7 +388,8 @@ test("896 switch on: choose cloud environment and branch in a real desktop windo
     await expect(session.page.locator(".location-chip")).toContainText("Cloud: Beta Cloud");
     const options = session.page.getByLabel("Where the new chat works");
     await expect(options).toBeVisible();
-    await options.getByRole("combobox", { name: "Branch" }).selectOption("cloud-feature");
+    expect(gitIn(fixture.localRepo, gitEnv, "for-each-ref", "--format=%(refname)")).not.toContain("cloud-feature");
+    await options.getByRole("textbox", { name: "Branch" }).fill("cloud-feature");
 
     // Submit the task from the real desktop composer.
     const composer = session.page.getByRole("textbox", { name: "Message", exact: true });
@@ -431,6 +434,53 @@ test("896 switch on: choose cloud environment and branch in a real desktop windo
     expect(fs.existsSync(path.join(session.home, ".ragon", "worktrees"))).toBe(false);
     expect(received(session.home).filter((m) => m.method === "thread/start" && !m.params?.ephemeral)).toEqual([]);
     expect(received(session.home).filter((m) => m.method === "turn/start")).toEqual([]);
+  } finally {
+    fixture.releaseJobExecution();
+    await session.close();
+    await fixture.close();
+    fs.rmSync(scratchRoot, { recursive: true, force: true });
+  }
+});
+
+test("896 Cloud then Worktree: the worktree keeps its base and takes the uncommitted changes", async () => {
+  const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-896-wt-"));
+  const fixture = await createCloudFixture(scratchRoot);
+  const session = await openDesktop(fixture.port, fixture.caPem, "on");
+
+  try {
+    await mode(session.page, "Work");
+    await workIn(session.app, session.page, fixture.localRepo);
+    fs.writeFileSync(path.join(fixture.localRepo, "README.md"), "uncommitted local work\n");
+
+    const chip = session.page.locator(".location-chip");
+    const menu = session.page.getByRole("menu", { name: "Work in" });
+    const options = session.page.getByLabel("Where the new chat works");
+    await chip.click();
+    await menu.getByRole("menuitemradio", { name: "Worktree" }).click();
+    const base = options.getByRole("combobox", { name: "Base branch" });
+    const changes = options.getByRole("checkbox", { name: "uncommitted changes" });
+    await expect(base).toHaveValue("");
+    await expect(changes).toBeChecked();
+
+    // Look at a cloud choice, name a branch there, and go back without sending.
+    await chip.click();
+    await menu.getByRole("menuitemradio", { name: "Cloud: Beta Cloud" }).click();
+    await options.getByRole("textbox", { name: "Branch" }).fill("cloud-feature");
+    await chip.click();
+    await menu.getByRole("menuitemradio", { name: "Worktree" }).click();
+    await expect(base).toHaveValue("");
+    await expect(changes).toBeChecked();
+
+    // The worktree made by the first message is on `main` and carries the uncommitted edit.
+    const composer = session.page.getByRole("textbox", { name: "Message", exact: true });
+    await composer.fill("Read the README.");
+    await composer.press("Enter");
+    await expect.poll(() => received(session.home).find((m) => m.method === "thread/start" && !m.params?.ephemeral)?.params?.cwd as string | undefined)
+      .toMatch(/[\\/]\.ragon[\\/]worktrees[\\/]/);
+    const checkout = received(session.home).find((m) => m.method === "thread/start" && !m.params?.ephemeral)!.params!.cwd as string;
+    expect(fs.readFileSync(path.join(checkout, "README.md"), "utf8")).toBe("uncommitted local work\n");
+    expect(fs.readFileSync(path.join(checkout, "BRANCH_MARKER.txt"), "utf8")).toBe("branch:main\n");
+    expect(fixture.executedJobs).toEqual([]);
   } finally {
     fixture.releaseJobExecution();
     await session.close();

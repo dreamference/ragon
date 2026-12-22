@@ -76,9 +76,10 @@ describe("CloudTaskView and cloud NewThreadOptions", () => {
     );
 
     const envSelect = host.querySelector('select[aria-label="Cloud environment"]') as HTMLSelectElement;
-    const branchSelect = host.querySelector('select[aria-label="Branch"]') as HTMLSelectElement;
+    const branchInput = host.querySelector('input[aria-label="Branch"]') as HTMLInputElement;
     expect(envSelect.value).toBe("env_a");
-    expect(branchSelect.value).toBe("main");
+    // The current local branch is only the starting text: any branch of the environment's repository goes.
+    expect(branchInput.value).toBe("main");
 
     act(() => {
       envSelect.value = "env_b";
@@ -87,10 +88,13 @@ describe("CloudTaskView and cloud NewThreadOptions", () => {
     expect(latest.cloudEnvironment).toEqual({ id: "env_b", label: "Beta Cloud" });
 
     act(() => {
-      branchSelect.value = "feature/cloud";
-      branchSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      // React tracks the value through the element's own setter.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(branchInput, "only-in-the-cloud");
+      branchInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(latest.base).toBe("feature/cloud");
+    expect(latest.cloudBranch).toBe("only-in-the-cloud");
+    // The worktree's base is a separate choice and is left alone.
+    expect(latest.base).toBe("main");
   });
 
   it("follows cloud task status and renders the resulting unified diff", async () => {
