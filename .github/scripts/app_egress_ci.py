@@ -22,6 +22,7 @@ evidence check failed; exit 2 means bad CLI usage.
 import contextlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -35,10 +36,12 @@ from pathlib import Path
 from typing import Final
 from unittest import mock
 
+from dreamference.audit import egress_audit as egress_audit_mod
 from dreamference.audit import preview_page as preview_page_mod
 from dreamference.audit.egress_audit import EgressAudit
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.egress_verdict import FAIL, PASS, EgressVerdict
+from dreamference.audit.ide_editor_session import CREATION_SYSCALLS, IdeEditorSession
 from dreamference.audit.strace_parser import StraceParser
 
 APP_DATA_ID: Final[str] = "dev.dreamference.ragon"
@@ -55,6 +58,16 @@ CONTROL_PORT: Final[int] = 80
 CONTROL_DESTINATION: Final[str] = f"{CONTROL_HOST}:{CONTROL_PORT}"
 EXTERNAL_URL: Final[str] = f"http://{CONTROL_HOST}/audit"
 SEEN_CALL: Final[str] = 'fetch("/seen");'
+# The control runs at `/airgapped off`, where the app's own `ragon advise --status` may look for a
+# paired node on the local network. Only these packets of that process are set aside: the
+# multicast question for `_ragon-node._tcp.local`, and the browse library waking its own thread.
+NODE_STATUS_ARGS: Final[list[str]] = ["advise", "--status"]
+NODE_SEARCH: Final[re.Pattern[str]] = re.compile(
+    r'sendto\(\d+<UDP(?:v6)?:\[[^>]*:5353\]>, "[\\0-9]*\\v_ragon-node\\4_tcp\\5local\\0\\0\\f\\0\\1", '
+    r'.*(?:inet_addr\("224\.0\.0\.251"\)|"ff02::fb")'
+    r'|sendto\(\d+<UDP:\[127\.0\.0\.1:\d+\]>, "Command (?:Browse|StopBrowse|Exit)", '
+    r'.*inet_addr\("127\.0\.0\.1"\)'
+)
 FORBIDDEN_FETCHERS: Final[frozenset[str]] = frozenset({"curl", "wget", "nc", "ncat"})
 
 STUB: Final[Path] = Path(__file__).with_name("stub_model_server.py")
@@ -139,7 +152,12 @@ def _preview_page_for_mode(mode: str) -> Iterator[None]:
     if mode != FETCH_MODE:
         yield
         return
-    with mock.patch.multiple(preview_page_mod, PAGE=control_preview_html(), FRAMES=()):
+    # Process creations too: they tell which process sent a packet (`_without_node_search`).
+    syscalls = f"{egress_audit_mod.TRACED_SYSCALLS},{CREATION_SYSCALLS}"
+    with (
+        mock.patch.multiple(preview_page_mod, PAGE=control_preview_html(), FRAMES=()),
+        mock.patch.object(egress_audit_mod, "TRACED_SYSCALLS", syscalls),
+    ):
         yield
 
 
@@ -247,6 +265,30 @@ def _unexpected_destinations(
     return unexpected
 
 
+def _without_node_search(raw_trace: str, ragon_bin: str) -> str:
+    """Drop the node search of the bundled `ragon advise --status` from a trace, and nothing else.
+
+    Args:
+        raw_trace: The strace output of the whole session, process creations included.
+        ragon_bin: Path to the bundled `ragon`.
+
+    Returns:
+        The trace without the search packets that command's own processes and threads sent.
+    """
+    created, _ = IdeEditorSession.creations(raw_trace)
+    searching: dict[str, int] = {}
+    for _, end, tid, path, argv, _ in IdeEditorSession.exec_records(raw_trace):
+        if path == ragon_bin and argv[1:] == NODE_STATUS_ARGS:
+            for thread in IdeEditorSession.scope(tid, created):
+                searching.setdefault(thread, end)
+    kept: list[str] = []
+    for index, line in enumerate(raw_trace.splitlines(keepends=True)):
+        started = searching.get(IdeEditorSession.thread_of(line) or "")
+        if started is None or index <= started or not NODE_SEARCH.search(line):
+            kept.append(line)
+    return "".join(kept)
+
+
 def _find_app_exec_index(lines: list[str], app_bin: str) -> int | None:
     """Return the first trace line index executing `app_bin` (or its resolved path)."""
     candidates = {f'execve("{app_bin}"', f'execve("{Path(app_bin).resolve()}"'}
@@ -335,17 +377,19 @@ def verify_outcome(mode: str, outcome: AuditRun, app_bin: str, ragon_bin: str) -
             problems.append(f"unexpected destinations in clean run: {', '.join(unexpected)}")
         return problems
 
+    rest = StraceParser.parse(_without_node_search(outcome.raw_trace, ragon_bin))
     count = outcome.trace.destinations.get(CONTROL_DESTINATION, 0)
     if count < 1:
         problems.append(f"missing control destination {CONTROL_DESTINATION} in trace")
     else:
         expected_finding = f"connected to {CONTROL_DESTINATION} ({count}x): not on this machine"
-        if outcome.verdict.problems != [expected_finding]:
-            problems.append(
-                f"verdict problems {outcome.verdict.problems!r} != [{expected_finding!r}]"
-            )
+        if expected_finding not in outcome.verdict.problems:
+            problems.append(f"verdict problems {outcome.verdict.problems!r} lack the control's own")
+        judged = EgressAudit.judge(rest, outcome.allowed_ports, outcome.replied).problems
+        if judged != [expected_finding]:
+            problems.append(f"verdict problems {judged!r} != [{expected_finding!r}]")
     unexpected = _unexpected_destinations(
-        outcome.trace.destinations, outcome.allowed_ports, frozenset({CONTROL_DESTINATION})
+        rest.destinations, outcome.allowed_ports, frozenset({CONTROL_DESTINATION})
     )
     if unexpected:
         problems.append(f"unexpected extra destinations in fetch control: {', '.join(unexpected)}")
