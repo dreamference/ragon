@@ -49,11 +49,98 @@ def test_the_review_findings_and_owner_points_stay_open():
     assert all(points[str(number)][-1] for number in range(1, 8))
 
 
-@pytest.mark.parametrize(("issue", "letter"), [(216, "B"), (217, "C"), (218, "D"), (219, "E")])
-def test_every_sub_issue_has_numbered_tests(issue: int, letter: str):
+@pytest.mark.parametrize(
+    ("section", "required"),
+    [
+        (
+            4,
+            (
+                "Before an update touches any file",
+                "each volume it writes to must have free",
+                "the unpacked size of the new generation, plus the saved copies of §3, plus 2 GB",
+                "never deletes `previous` to make room",
+                "The 2 GB are preallocated",
+                "the update stops, nothing has changed",
+                "the volume, the space needed and the space free",
+            ),
+        ),
+        (
+            5,
+            (
+                "The default answer is no",
+                "lists each node with both versions, the order, what stops",
+                "Cancel does nothing",
+                "both generations on each node and to the node order",
+                "428 `confirmation_required`",
+                "409 `stale_confirmation`",
+                "Otherwise it returns 403",
+            ),
+        ),
+        (
+            6,
+            (
+                "Accounts and data:** account store, threads, memories, projects",
+                "Settings and pairing:** configuration files, node keys",
+                "refuses the rollback before anything changes",
+                "Every live store is opened read-only",
+            ),
+        ),
+    ],
+    ids=("disk-space", "confirmation", "data-and-accounts"),
+)
+def test_the_spec_keeps_the_required_acceptance_clauses(
+    section: int, required: tuple[str, ...]
+) -> None:
+    text = _section(section)
+    for clause in required:
+        assert clause in text, f"§{section} is missing: {clause}"
+
+
+@pytest.mark.parametrize(
+    ("section", "required"),
+    [
+        (
+            5,
+            (
+                "Off, never adopted",
+                "Existing binary restore result, including `unavailable`",
+                "Stop writing the legacy stash at adoption",
+                "with no restore or promotion to a generation slot",
+                "Off, previously adopted",
+                "409 `rollback_disabled`; no legacy restore",
+                "At each dispatch, including on resume after reservation",
+                "revalidates the currently paired peer and the confirming administrator's current permission",
+            ),
+        ),
+        (
+            7,
+            (
+                "Before CLAIMED or any hold",
+                "every service in the plan starts through its guarded entry",
+                "each entry answers a test call",
+                "the boot recovery job is enabled and able to run",
+                "Docker restart policy `no`",
+                "refuse starts even when the recovery job fails to run",
+                "only the target started by a live `ragon-rescue` holding the transaction lock",
+            ),
+        ),
+    ],
+    ids=("admin-migration-and-fleet", "boot-recovery"),
+)
+def test_the_spec_keeps_the_review_safeguards(section: int, required: tuple[str, ...]) -> None:
+    text = _section(section)
+    for clause in required:
+        assert clause in text, f"§{section} is missing: {clause}"
+
+
+@pytest.mark.parametrize(
+    ("issue", "letter", "last_case"),
+    [(216, "B", 9), (217, "C", 5), (218, "D", 10), (219, "E", 5)],
+)
+def test_every_sub_issue_keeps_its_required_cases(issue: int, letter: str, last_case: int) -> None:
     part = _section(10).split(f"**#{issue} (59-{letter})")[1].split("\n**#")[0]
-    numbers = [int(n) for n in re.findall(rf"^- {letter}(\d+)\. ", part, flags=re.MULTILINE)]
-    assert numbers == list(range(1, len(numbers) + 1)) and numbers
+    cases = re.findall(rf"^- ({letter}\d+)\. \S", part, flags=re.MULTILINE)
+    assert cases == [f"{letter}{number}" for number in range(1, last_case + 1)]
 
 
 def test_what_it_says_about_today_is_in_the_tree():
