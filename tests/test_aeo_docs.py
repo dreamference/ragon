@@ -4,7 +4,6 @@ import re
 from datetime import date
 
 import pytest
-
 from test_aeo import DEFINITION, REPO
 
 
