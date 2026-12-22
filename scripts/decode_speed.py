@@ -30,6 +30,8 @@ import sys
 import time
 import urllib.request
 import uuid
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Final
 
@@ -307,6 +309,23 @@ def _refuse_unproven(ours: dict[str, Any], other: dict[str, Any]) -> None:
         raise ValueError("quality check differs: both arms must pass the same check")
 
 
+def _reason(ours: dict[str, Any], other: dict[str, Any]) -> str:
+    """The recorded reason for different weights or precision: nonblank text, or "" when absent.
+
+    Raises:
+        ValueError: When a record carries a reason that is not text (`true`, a number, an object).
+    """
+    found = ""
+    for arm in (ours, other):
+        value = arm.get("precision_reason")
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError("precision_reason must be text, not " + type(value).__name__)
+        found = found or value.strip()
+    return found
+
+
 def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
     """Refuse a comparison whose two arms are not like for like.
 
@@ -323,7 +342,7 @@ def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
         a, b = _text(ours, name), _text(other, name)
         if a != b:
             raise ValueError(f"{name} differs: {a!r} v {b!r}")
-    reason = ours.get("precision_reason") or other.get("precision_reason")
+    reason = _reason(ours, other)
     if _text(ours, "weights") != _text(other, "weights") and not reason:
         raise ValueError(
             f"weights differ: {ours['weights']!r} v {other['weights']!r} with no recorded reason"
@@ -336,17 +355,50 @@ def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
         )
 
 
-def _bar_map(arm: dict[str, Any], bar: str) -> dict[str, float]:
+MAX_EXPONENT: Final[int] = 5000
+
+
+def _exact(value: object, label: str) -> Fraction:
+    """A recorded bar value as an exact fraction, refusing non-numbers and non-positive values.
+
+    JSON numbers are read as `Decimal` (see `_load_record`) so nothing is rounded before the
+    comparison; an exponent beyond `MAX_EXPONENT` is refused instead of expanded.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise ValueError(f"{label} is not a number")
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError(f"{label} is not a positive finite number")
+        if abs(value.adjusted()) > MAX_EXPONENT:
+            raise ValueError(f"{label} is out of range")
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{label} is not a positive finite number")
+    elif value.bit_length() > MAX_EXPONENT * 4:
+        raise ValueError(f"{label} is out of range")
+    exact = Fraction(value)
+    if exact <= 0:
+        raise ValueError(f"{label} is not a positive finite number")
+    return exact
+
+
+def _shown(value: Fraction) -> float | str:
+    """A float for display when it is finite and not collapsed to zero, else exact text."""
+    try:
+        shown = float(value)
+    except OverflowError:
+        shown = math.inf
+    if math.isfinite(shown) and shown != 0:
+        return shown
+    return f"{Decimal(value.numerator) / Decimal(value.denominator):.6E}"
+
+
+def _bar_map(arm: dict[str, Any], bar: str) -> dict[str, Fraction]:
     bars = arm.get("bars")
     rows = bars.get(bar) if isinstance(bars, dict) else None
     if not isinstance(rows, dict) or not rows:
         raise ValueError(f"{bar}: missing or empty in {arm.get('engine', '?')}")
-    for key, value in rows.items():
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{bar}[{key}] is not a number")
-        if not math.isfinite(value) or value <= 0:
-            raise ValueError(f"{bar}[{key}] is not a positive finite number")
-    return rows
+    return {key: _exact(value, f"{bar}[{key}]") for key, value in rows.items()}
 
 
 def compare_bars(ours: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
@@ -373,9 +425,15 @@ def compare_bars(ours: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
             )
         rows = {}
         for key in sorted(mine):
-            a, b = float(mine[key]), float(theirs[key])
+            a, b = mine[key], theirs[key]
             exact = a / b if higher_better else b / a
-            rows[key] = {"ours": a, "other": b, "ratio": round(exact, 4), "met": exact >= 1}
+            ratio = _shown(exact)
+            rows[key] = {
+                "ours": _shown(a),
+                "other": _shown(b),
+                "ratio": round(ratio, 4) if isinstance(ratio, float) else ratio,
+                "met": exact >= 1,
+            }
         bars[bar] = {"rows": rows, "met": all(r["met"] for r in rows.values())}
     return {
         "machine_id": ours["machine_id"],
@@ -383,7 +441,7 @@ def compare_bars(ours: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
         "model": ours["model"],
         "bars": bars,
         "all_met": all(b["met"] for b in bars.values()),
-        "precision_reason": ours.get("precision_reason") or other.get("precision_reason") or "",
+        "precision_reason": _reason(ours, other),
     }
 
 
@@ -404,11 +462,17 @@ def digest_report(arm: dict[str, Any], prompt_tokens: str, sessions: str) -> dic
         if key not in rows:
             raise ValueError(f"{bar}: no row {key!r} (have {sorted(rows)})")
         values.append(rows[key])
+    shown = [_shown(v) for v in values]
+    if not all(isinstance(v, float) for v in shown):
+        raise ValueError("a bar is out of the range a scalar report can show")
+    # The chosen rows are part of the identity: the digest only compares reports of the same
+    # prompt set, so two different row choices of one arm can never be paired as a regression.
     return {
         "box": _text(arm, "machine_id"),
-        "prompt_set": _text(arm, "prompts_sha256"),
+        "prompt_set": f"{_text(arm, 'prompts_sha256')}#prompt_tokens={prompt_tokens},sessions={sessions}",
+        "rows": {"prompt_tokens": prompt_tokens, "sessions": sessions},
         "date": _text(arm, "date"),
-        "bars": dict(zip(("first_word_s", "writing_tps", "sessions_tps"), values, strict=True)),
+        "bars": dict(zip(("first_word_s", "writing_tps", "sessions_tps"), shown, strict=True)),
     }
 
 
@@ -478,18 +542,29 @@ def result_json(
     }
 
 
+def _no_constant(name: str) -> object:
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _load_record(path: str) -> object:
+    """Read a recorded JSON file with exact numbers (decimals kept as `Decimal`, no NaN)."""
+    return json.loads(
+        Path(path).read_text(encoding="utf-8"), parse_float=Decimal, parse_constant=_no_constant
+    )
+
+
 def _recorded_mode(args: argparse.Namespace) -> int:
     """The two offline modes: --compare (exit 0 all met, 1 a bar lost, 2 refused) and --digest."""
     try:
         paths = args.compare or [args.digest]
-        records = [json.loads(Path(p).read_text(encoding="utf-8")) for p in paths]
+        records = [_load_record(p) for p in paths]
         if args.compare:
             outcome = compare_bars(*records)
         else:
             if not isinstance(records[0], dict):
                 raise ValueError("a record is not a JSON object")
             outcome = digest_report(records[0], args.prompt_tokens, args.sessions)
-    except (ValueError, OSError) as err:  # JSONDecodeError is a ValueError
+    except (ValueError, OSError, RecursionError) as err:  # JSONDecodeError is a ValueError
         print(f"refused: {err}", file=sys.stderr)  # noqa: T201
         return 2
     print(json.dumps(outcome, indent=2, allow_nan=False))  # noqa: T201
