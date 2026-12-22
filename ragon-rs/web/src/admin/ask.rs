@@ -2320,7 +2320,7 @@ fn snapped_names(reference: &Reference, question: &Question, action: &str, mut i
 /// catalogue switch is needed until someone reviews it into this list. Never listed (`ASKED_WHEN_LEFT_OUT`):
 /// the states an action writes and the safeguards a benchmark job runs with.
 const OFF_WHEN_LEFT_OUT: &[(&str, &[&str])] = &[
-    ("server.start", &["noGate", "tensorize", "noDiffusion", "enableAutoToolChoice"]),
+    ("server.start", &["noGate", "tensorize", "noDiffusion", "noDraft", "enableAutoToolChoice"]),
     ("node.remove", &["wipe"]),
     ("node.reboot", &["force"]),
     ("node.shutdown", &["force"]),
@@ -3555,6 +3555,9 @@ mod tests {
         // A reviewed flag left out is the ordinary command: force off, the build is not forced.
         let build = checked(reference, &catalogue, &question("developer", "Rebuild the agent."), r#"{"answer":"x","propose":{"action":"codex.build","node":"node-1","inputs":{}}}"#);
         assert_eq!(build.proposal.map(|proposed| proposed.inputs), Some(json!({ "force": false, "noAudit": false })));
+        // So a start with the saved settings needs nothing more: the drafter stays on unless asked otherwise.
+        let start = checked(reference, &catalogue, &question("server", "Start the model server on node-1."), r#"{"answer":"x","propose":{"action":"server.start","node":"node-1","inputs":{}}}"#);
+        assert_eq!(start.proposal.map(|proposed| proposed.inputs["noDraft"].clone()), Some(json!(false)), "{}", start.body);
         // A benchmark safeguard left out is asked for, never recorded as off (x2-secrev-1473 round 2): validation
         // after set-up and image builds, the run's loop, test and finish guards.
         let bench = question("benchmark", "Start a SWE-bench run.");
