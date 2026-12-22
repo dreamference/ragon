@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.windows_pair_plan import WindowsPairPlan
+from dreamference.advisor.windows_pair_plan import DEDICATED_MIB, WindowsPairPlan
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
 
@@ -20,7 +20,25 @@ class AdvisorWindowsWeights:
         """Run the offline tool when [features] advisor_windows_pair is explicitly true."""
         parser = argparse.ArgumentParser(description=cls.__doc__)
         commands = parser.add_subparsers(dest="command", required=True)
-        commands.add_parser(PLAN, help="print weights and cache for one session per box")
+        plan = commands.add_parser(
+            PLAN, help="print what each box must hold and refuse a short one"
+        )
+        plan.add_argument(
+            "--dedicated-mib",
+            type=int,
+            nargs=2,
+            metavar=("FRONT", "BACK"),
+            default=(DEDICATED_MIB, DEDICATED_MIB),
+            help="dedicated GPU memory of each box (default: 98304)",
+        )
+        plan.add_argument(
+            "--in-use-mib",
+            type=int,
+            nargs=2,
+            metavar=("FRONT", "BACK"),
+            default=(0, 0),
+            help="GPU memory other programs hold on each box; at least 256 is always counted",
+        )
         pack = commands.add_parser("pack", help="pack checkpoint shards into a new directory")
         pack.add_argument("checkpoint", type=Path)
         pack.add_argument("destination", type=Path)
@@ -31,7 +49,7 @@ class AdvisorWindowsWeights:
             print("Enable [features] advisor_windows_pair in the settings file to use this tool.")
             return 2
         if args.command == PLAN:
-            return WindowsPairPlan.report(print)
+            return WindowsPairPlan.report(print, tuple(args.dedicated_mib), tuple(args.in_use_mib))
 
         from safetensors import SafetensorError
 
