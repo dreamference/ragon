@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 E2E = ROOT / "desktop" / "electron" / "e2e"
 STEP = "Packaged app against the real ragon"
 APPROVAL_STEP = "Packaged command approval gate (shellApprovalDeny)"
+REVIEW_STEP = "Packaged command review settings (desktop_review_settings)"
 
 
 def desktop_steps() -> list[dict]:
@@ -118,6 +119,33 @@ def test_the_approval_gate_selects_its_packaged_spec_and_requires_every_case():
     )
     assert re.search(
         r"^if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real-approval\.log; then .*exit 1",
+        script,
+        re.M,
+    )
+
+
+def test_the_command_review_step_runs_its_packaged_spec_and_requires_both_switch_states():
+    steps = desktop_steps()
+    order = names(steps)
+    # After the step that installs the package's sandbox profile.
+    assert order.index(STEP) < order.index(REVIEW_STEP)
+    step = steps[order.index(REVIEW_STEP)]
+    script = step["run"]
+    assert "if" not in step and not step.get("continue-on-error")
+    assert step["working-directory"] == "desktop/electron"
+    assert step["shell"] == "bash -eo pipefail {0}"
+    assert re.search(
+        r'^RAGON_REVIEW_E2E_APP="\$app" xvfb-run -a npx playwright test '
+        r"-c e2e/playwright\.config\.ts real-command-review 2>&1 \| tee e2e-real-review\.log$",
+        script,
+        re.M,
+    )
+    spec = (E2E / "real-command-review.e2e.ts").read_text()
+    assert "for (const enabled of [true, false])" in spec
+    assert len(re.findall(r"^\s*test\(", spec, re.M)) == 1
+    assert re.search(r"^grep -Eq '\^ \+2 passed' e2e-real-review\.log \|\| .*exit 1", script, re.M)
+    assert re.search(
+        r"^if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real-review\.log; then .*exit 1",
         script,
         re.M,
     )
