@@ -476,6 +476,7 @@ def relay_forward_binary():
     return path if b"ragon relay-forward" in probe.stdout else None
 
 
+@pytest.mark.installed_binary
 def test_t15_a_host_through_the_ragon_relay_forward_binary(tmp_path):
     if relay_forward_binary() is None:
         # The release build sets REQUIRE: the ragon it just built must have `relay-forward`, a
