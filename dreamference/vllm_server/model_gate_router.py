@@ -2402,11 +2402,4 @@ class Dialer:
         """The raw stream: the unix socket for this node, TLS under the node's pinned CA otherwise."""
         if node_id == self.local:
             return await self.connect_local()
-        target = self.targets[node_id]
-        return await asyncio.open_connection(
-            target.host,
-            target.port,
-            ssl=target.context(),
-            server_hostname=target.server_name,
-            limit=HEAD_MAX,
-        )
+        return await self.targets[node_id].open(HEAD_MAX)

@@ -126,3 +126,18 @@ def test_other_paths_are_not_capped_at_8k():
     body = json.dumps({"pad": "x" * 9000}).encode()
     status, parsed = asyncio.run(serve_once(b"HTTP/1.1 200 OK\r\n\r\n" + body)("/other"))
     assert status == 200 and len(parsed["pad"]) == 9000
+
+
+@pytest.mark.parametrize("path", ["/oauth/userinfo", "/.well-known/jwks.json"])
+def test_an_answer_over_the_accounts_limit_is_refused_as_an_unreachable_service(path):
+    big = b"HTTP/1.1 200 OK\r\n\r\n" + b"x" * (600 * 1024)
+    with pytest.raises(OSError, match="too large"):
+        asyncio.run(serve_once(big)(path))
+
+
+def test_an_answer_nested_too_deep_is_no_document_not_a_crash():
+    deep = b"[" * 200_000
+    assert asyncio.run(serve_once(b"HTTP/1.1 200 OK\r\n\r\n" + deep)("/oauth/userinfo")) == (
+        200,
+        None,
+    )
