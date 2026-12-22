@@ -54,6 +54,10 @@ The W-A core uses `[features] primary_watchdog`, off by default. Its named polic
 parameters implement W9's limits and waits, with a separate 15-second observation
 wait after the single guarded model-start attempt.
 
+W-B1 is the crate's `service` module: the systemd, launchd and Windows service definitions with
+their install and removal steps. With the switch off, or away from the confirmed primary, the
+install does nothing. No release ships the watchdog program yet, so no installer calls it.
+
 ## 4. Open design details
 
 - W-B2 is unblocked for design and qualification. Freeze the finite hardware streak and timer windows after validating the native driver and early-boot cutoff on Spark, Mac and Windows. Record unsupported controls and bring any platform that cannot meet universal hardware coverage back for an owner decision. The action log and alert path must survive repeated resets in the platform proof.
