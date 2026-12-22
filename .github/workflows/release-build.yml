@@ -801,6 +801,20 @@ jobs:
           launcher="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_LAUNCHER_UNDER_TEST="$launcher" RAGON_DOCS_BIN="$(dirname "$launcher")/ragon-docs" \
             python -m pytest -q tests/test_docs_commands_run.py
+      - name: Gate browser sign-in against the real accounts service
+        timeout-minutes: 15
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: none
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: |
+          export RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist"
+          export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target"
+          (
+            cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+            ~/.cargo/bin/cargo build --release -p ragon-web-server --example signin_node
+          )
+          export RAGON_WEB_SIGNIN_NODE="$CARGO_TARGET_DIR/release/examples/signin_node"
+          python scripts/release_check_suites.py --only web-signin
       # The sign-in and Account pages in a real Chromium against a real `ragon web` and the real
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
       # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
