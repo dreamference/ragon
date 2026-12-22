@@ -1324,3 +1324,19 @@ def test_desk_check_spreadsheet_rejects_adjacent_operands_and_accepts_references
     assert [line for line in result.stdout.splitlines() if "invalid formula syntax" in line] == [
         f"- Sheet!E{row} has invalid formula syntax." for row in (1, 2, 3)
     ]
+
+
+@pytest.mark.parametrize(("absolute", "found"), [(True, True), (False, False)])
+def test_a_relative_windows_install_folder_is_never_used(tmp_path, monkeypatch, absolute, found):
+    office_command = runpy.run_path(str(BIN / "desk_tool.py"))["office_command"]
+    monkeypatch.setitem(office_command.__globals__, "WINDOWS", True)
+    monkeypatch.setitem(office_command.__globals__, "ROOT", tmp_path / "desk")
+    monkeypatch.setitem(office_command.__globals__, "native_command", lambda *_: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    soffice = tmp_path / "local/LibreOffice/program/soffice.exe"
+    _executable(soffice, "")
+    monkeypatch.chdir(tmp_path)
+    for folder in ("ProgramFiles", "ProgramFiles(x86)"):
+        monkeypatch.delenv(folder, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local") if absolute else "local")
+    assert office_command() == (soffice if found else None)
