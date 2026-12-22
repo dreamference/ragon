@@ -12,9 +12,17 @@ from dreamference.config.labs_switch import LabsSwitch
 
 TABLE: Final[str] = "labs"
 DIFFUSION_SIDECAR: Final[str] = "diffusion_sidecar"
+AUTHENTICATE_PRIMARY_PAGE: Final[str] = "authenticate_primary_page"
 
 
 SWITCHES: Final[tuple[LabsSwitch, ...]] = (
+    LabsSwitch(
+        AUTHENTICATE_PRIMARY_PAGE,
+        "On a secondary, verify the primary's HTTPS page against the paired primary CA "
+        "before sending browsers there. Restart the secondary web service to apply.",
+        "Set switch off and restart the secondary web service to return to discovery "
+        "by node ID alone.",
+    ),
     LabsSwitch(
         DIFFUSION_SIDECAR,
         "Allows the experimental diffusion sidecar to start alongside the main model "
