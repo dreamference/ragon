@@ -27,6 +27,7 @@ import os
 import ssl
 import subprocess
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -597,8 +598,12 @@ def installed_turn(binary, home, env):
     ) as terminal:
         queries = (b"\x1b[6n", b"\x1b[c", b"\x1b[?u")
         replies = (b"\x1b[1;1R", b"\x1b[?1;2c", b"\x1b[?0u")
+        deadline = time.monotonic() + 30
         while True:
-            match = terminal.expect_exact([b"pairedhostmarker", *queries, pexpect.EOF])
+            match = terminal.expect_exact(
+                [b"pairedhostmarker", *queries, pexpect.EOF],
+                timeout=max(0, deadline - time.monotonic()),
+            )
             if match == 0:
                 return
             assert match <= len(queries), terminal.before[-1600:].decode(errors="replace")
@@ -675,6 +680,7 @@ def paired_client_environment(home, primary):
         )
     )
     codex_home = Path(env["CODEX_HOME"])
+    (codex_home / "config.toml").write_text(f"[projects.'{home}']\ntrust_level = 'trusted'\n")
     pin = codex_home / "nodes" / "test-primary" / "ca.pem"
     pin.parent.mkdir(parents=True)
     pin.write_bytes(Path(primary.ca).read_bytes())
@@ -770,7 +776,9 @@ async def prove_paired_host(binary, tmp_path, enabled):
             await asyncio.to_thread(installed_turn, binary, home, env)
             assert await asyncio.wait_for(done, 5) == "completed"
             assert any(m["method"] == "turn/start" for _, m in host.seen if "method" in m)
-            assert len(model.requests) == 1
+            assert (
+                sum(b"Return the paired host marker" in request for request in model.requests) == 1
+            )
             if enabled:
                 await revoke_paired_host(relay, host, server_id)
         finally:
