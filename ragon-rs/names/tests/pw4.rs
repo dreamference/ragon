@@ -495,9 +495,10 @@ fn the_command_line_parses_claim_update_release() {
 }
 
 #[test]
-fn an_https_service_address_is_not_silently_downgraded() {
-    let t = HttpTransport { base: "https://names.example".into() };
-    assert!(t.post("/v1/claim", "{}").unwrap_err().contains("TLS"));
+fn a_plain_http_address_off_this_machine_is_refused_not_used() {
+    // An https:// address is never downgraded either: tests/tls.rs reads what the client sends.
+    let t = HttpTransport { base: "http://names.example".into() };
+    assert!(t.post("/v1/claim", "{}").unwrap_err().contains("https://"));
 }
 
 #[test]

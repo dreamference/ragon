@@ -131,6 +131,20 @@ fn a_tls_client_on_a_plain_port_fails() {
 }
 
 #[test]
+fn an_https_service_address_is_not_silently_downgraded() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let first = std::thread::spawn(move || {
+        let mut byte = [0u8; 1];
+        std::io::Read::read_exact(&mut l.accept().unwrap().0, &mut byte).unwrap();
+        byte[0]
+    });
+    let cfg = tls::client_config(Some(roots(&pki(&["localhost"])))).unwrap();
+    assert!(http::post_with(&format!("https://localhost:{port}"), "/v1/claim", "{}", Some(&cfg)).is_err());
+    assert_eq!(first.join().unwrap(), 0x16, "the client must open with a TLS handshake record");
+}
+
+#[test]
 fn https_without_a_tls_configuration_is_an_error_not_a_downgrade() {
     assert!(http::post_with("https://localhost:1", "/v1/claim", "{}", None).is_err());
 }
