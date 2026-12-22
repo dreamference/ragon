@@ -117,7 +117,13 @@ struct Env {
 /// The front over a real `Server`, served on a loopback port; `check_ms`: how often an idle socket
 /// is checked (production: `UPSTREAM_CHECK_SECS`).
 async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env {
-    let dir = std::env::temp_dir().join(format!("pw-ws-{tag}-{}", auth::random_hex(16)));
+    // A macOS per-user temp directory can leave too little room for the Unix socket path.
+    let base = if cfg!(unix) && std::path::Path::new("/tmp").is_dir() {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = base.join(format!("pw-ws-{tag}-{}", auth::random_hex(16)));
     std::fs::create_dir(&dir).unwrap();
     let dir = Scratch(dir);
     let config = Config {
