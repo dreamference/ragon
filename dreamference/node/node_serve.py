@@ -373,6 +373,8 @@ class NodeServe:
         if code is None:
             code = cls.routed_operation(operation, arguments)
         if code is None:
+            code = cls.advisor_operation(operation, arguments)
+        if code is None:
             _say(REFUSAL, stream=sys.stderr)
             return 2
         return code
@@ -406,6 +408,19 @@ class NodeServe:
             _say("unpaired" if removed else "no such key")
             return 0 if removed else 1
         return None
+
+    @staticmethod
+    def advisor_operation(operation: str, arguments: list[str]) -> int | None:
+        """Answers the Advisor pair's two fixed requests (`advisor-probe N`, `advisor-key`).
+
+        Returns:
+            int | None: The exit code, or None when this is not one of them.
+        """
+        if not operation.startswith("advisor-"):
+            return None
+        from dreamference.node.node_advisor_serve import NodeAdvisorServe
+
+        return NodeAdvisorServe.serve(operation, arguments)
 
     @classmethod
     def routed_operation(cls, operation: str, arguments: list[str]) -> int | None:
