@@ -88,6 +88,9 @@ export type FromView =
   | { type: "worktree/restore"; sourceCwd: string; snapshot: string; root: string | null }
   | { type: "worktree/branch"; checkout: string; name: string }
   | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string; local: string; root: string | null; thread: string }
+  | { type: "handoff/enabled" }
+  | { type: "handoff/send"; thread: string; cwd: string }
+  | { type: "handoff/receive" }
   | { type: "git/branches"; root: string }
   /** Local environments (environments.ts): read from .codex/ and .ragon/, written to .ragon/ only. */
   | { type: "env/list"; project: string }

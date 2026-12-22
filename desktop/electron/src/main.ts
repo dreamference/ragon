@@ -33,6 +33,7 @@ import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
 import { environments, writeEnvironment } from "./environments";
 import * as git from "./git";
+import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
 import { runRagon } from "./account";
@@ -628,6 +629,7 @@ export async function main(options: MainOptions): Promise<void> {
   const adminSession = new AdminSession(codexHome, app.getPath("home"));
   const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
   const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin };
+  let handoffInProgress = false;
   async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
@@ -968,6 +970,39 @@ export async function main(options: MainOptions): Promise<void> {
         return worktree.restore(await folder(message.sourceCwd), message.snapshot, worktreeRoot(message.root));
       case "worktree/branch":
         return worktree.createBranch(await git.checkRoot(message.checkout), message.name);
+      case "handoff/enabled":
+        return handoff.enabled(codexHome());
+      case "handoff/send":
+      case "handoff/receive": {
+        const home = codexHome();
+        if (!home || !await handoff.enabled(home)) throw new Error("Remote sessions are disabled.");
+        if (handoffInProgress) throw new Error("Another chat handoff is in progress.");
+        handoffInProgress = true;
+        const request = server.request.bind(server);
+        const filters = [{ name: "Ragon handoff", extensions: ["ragon-handoff"] }];
+        try {
+          if (message.type === "handoff/send") {
+            if (hub.shown(String(own.webContents.id)) !== message.thread) throw new Error("Open the chat before handing it off.");
+            const picked = await dialog.showSaveDialog(own, {
+              title: "Hand off to another computer", defaultPath: "chat.ragon-handoff", filters,
+              message: "Share this file only with its intended recipient. It contains chat history and project changes. Saving it stops the turn and saves pending changes in a local Git stash.",
+            });
+            if (picked.canceled || !picked.filePath) return false;
+            await server.duringHandoff(message.thread, () => handoff.send(home, request, message.thread, message.cwd, picked.filePath!));
+            return true;
+          }
+          const picked = await dialog.showOpenDialog(own, { title: "Open a chat handoff", properties: ["openFile"], filters });
+          if (picked.canceled || !picked.filePaths[0]) return null;
+          const folder = await dialog.showOpenDialog(own, {
+            title: "Select the matching project folder", properties: ["openDirectory"],
+            message: "Choose the same repository and subfolder on this computer.",
+          });
+          if (folder.canceled || !folder.filePaths[0]) return null;
+          return await handoff.receive(home, request, folder.filePaths[0], picked.filePaths[0]);
+        } finally {
+          handoffInProgress = false;
+        }
+      }
       case "worktree/handoff":
         return worktree.handOff(message.direction === "toLocal" ? "toLocal" : "toWorktree", message.worktree, message.local, worktreeRoot(message.root), message.thread);
       case "git/branches":

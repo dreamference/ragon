@@ -2355,6 +2355,35 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const envProject = view !== "work" ? null : selected ? (selectedLink?.sourceCwd ?? selected.thread.cwd) : (newCwd.trim() || null);
   setActiveChatRepoCwd(HOST === "web" && view === "work" ? workFolder : null);
   const selectedChatRepoThread = HOST === "web" && view === "work" ? checkoutThreadForCwd(workFolder) : null;
+  const [remoteHandoff, setRemoteHandoff] = useState(false);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  useEffect(() => {
+    if (state.server === "ready" && HOST === "electron") void bridge.chatHandoff.enabled().then(setRemoteHandoff);
+  }, [state.server]);
+  const transferChat = async (direction: "send" | "receive") => {
+    setHandoffBusy(true);
+    try {
+      if (direction === "send") {
+        if (!selected || !workFolder) return;
+        const threadId = selected.thread.id;
+        if (await bridge.chatHandoff.send(threadId, workFolder)) {
+          dispatch({ type: "archived", threadId });
+          setGitTick((tick) => tick + 1);
+          notice("Handoff saved. Open the file from Run location on the other computer.");
+        }
+      } else {
+        const threadId = await bridge.chatHandoff.receive();
+        if (threadId) {
+          await openThread(threadId);
+          setGitTick((tick) => tick + 1);
+        }
+      }
+    } catch (error) {
+      notice(error);
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
   const [chatRepoState, setChatRepoState] = useState<ChatRepoState | null>(null);
   const chatRepoStateFor = useRef<string | null>(null);
   useEffect(() => {
@@ -3854,6 +3883,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onFiles={onFiles} onPaste={onPaste}
             searchFiles={searchFiles} skills={rootSkills}
             leading={<>
+            {remoteHandoff && view === "work" ? (
+              <details className="composer-run-location">
+                <summary>Run location</summary>
+                <div className="menu" aria-label="Run location">
+                  <button type="button" disabled={handoffBusy || !selected || selected.thread.ephemeral || !headerGit?.root}
+                    onClick={() => void transferChat("send")}>Hand off</button>
+                  <button type="button" disabled={handoffBusy} onClick={() => void transferChat("receive")}>Open handoff</button>
+                </div>
+              </details>
+            ) : null}
             <input ref={fileInput} type="file" multiple hidden onChange={(event) => {
               const picked = Array.from(event.target.files ?? []);
               if (view === "ask") addFiles(picked);

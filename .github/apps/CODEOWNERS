@@ -954,3 +954,5 @@
 /desktop/ui/src/i18n/desktop.tsx                 @dreamference/desktop
 /desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop
 /desktop/ui/src/i18n/desktop.test.ts             @dreamference/desktop
+/desktop/electron/src/handoff.ts @dreamference/desktop
+/desktop/electron/src/handoff.test.ts @dreamference/desktop
