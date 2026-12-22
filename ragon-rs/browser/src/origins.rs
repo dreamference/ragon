@@ -1936,6 +1936,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::policy::ask_on_new_sites(&home);
         let store = Arc::new(MemorySavedOriginsStore::new());
         let gate = OriginGate::with_airgap_and_store(
@@ -1979,6 +1980,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::policy::ask_on_new_sites(&home);
         std::fs::write(
             home.join("config.toml"),
