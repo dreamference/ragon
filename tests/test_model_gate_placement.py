@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import shutil
+import socket
 import struct
 import tempfile
 import time
@@ -1773,3 +1774,132 @@ def test_unpaired_live_host_is_not_chosen_for_a_new_controller(tmp_path, monkeyp
             assert host.seen == []
 
     run(go())
+
+
+# -- nodes are dialled on the local network or the overlay only -----------------------------------
+
+
+def resolve_to(monkeypatch, *addresses):
+    """Makes the name `node.example` resolve to these addresses; every other name is unchanged."""
+    real = socket.getaddrinfo
+
+    def answer(host, port, *args, **kwargs):
+        if host != "node.example":
+            return real(host, port, *args, **kwargs)
+        return [
+            entry
+            for address in addresses
+            for entry in real(address, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", answer)
+
+
+def rename_host(node, field):
+    """The node's placement file names the other node by `node.example`, not by its address."""
+    path = node["state"] / mgp.PLACEMENT_FILE
+    data = json.loads(path.read_bytes())
+    record = data[field][0] if field == "peers" else data[field]
+    record["host"] = "node.example"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("address", "local"),
+    [
+        ("127.0.0.1", True),
+        ("192.168.1.20", True),
+        ("169.254.3.4", True),
+        ("100.64.0.1", True),
+        ("100.127.255.254", True),
+        ("::1", True),
+        ("fe80::1%2", True),
+        ("fd00::7", True),
+        ("::ffff:10.0.0.4", True),
+        ("100.128.0.1", False),
+        ("8.8.8.8", False),
+        ("::ffff:8.8.8.8", False),
+        ("2606:4700::1", False),
+        ("node.example", False),
+    ],
+)
+def test_a_local_address_is_loopback_private_link_local_or_overlay(address, local):
+    assert mgp.is_local_address(address) is local
+
+
+def test_a_secondary_never_dials_a_primary_that_resolves_off_the_local_network(
+    tmp_path, monkeypatch
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["S"], "primary")
+            # One answer is the real primary: a dialler that tried the list in order would reach it.
+            resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
+            answer = await refused_at(c.nodes["S"], BOB)
+            assert answer.startswith(b"HTTP/1.1 502")
+            assert b"placement_refused" in answer
+            assert not c.nodes["P"]["app"].heads and not c.nodes["S"]["app"].heads
+            resolve_to(monkeypatch, "127.0.0.1")
+            _, writer, head = await attach_at(c.nodes["S"], BOB)
+            writer.close()
+            assert status(head) == 101
+
+    run(go())
+
+
+def test_a_placed_session_is_not_carried_to_a_node_that_moved_off_the_local_network(
+    tmp_path, monkeypatch
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["P"], "peers")
+            resolve_to(monkeypatch, "127.0.0.1")
+            placement = c.nodes["P"]["gate"].placement
+            placement.remember_last("bob", "S")
+            config = placement.config()
+            assert await placement.report(config, config.peers["S"]) is not None  # kept 5 s
+            resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
+            answer = await refused_at(c.nodes["P"], BOB)
+            assert answer.startswith(b"HTTP/1.1 502")
+            assert not c.nodes["S"]["app"].heads
+
+    run(go())
+
+
+def test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_answer(
+    tmp_path, monkeypatch
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["P"], "peers")
+            resolve_to(monkeypatch, "127.0.0.9", "127.0.0.1")
+            c.nodes["P"]["gate"].placement.remember_last("bob", "S")
+            _, writer, head = await attach_at(c.nodes["P"], BOB)
+            writer.close()
+            assert status(head) == 101
+            assert len(c.nodes["S"]["app"].heads) == 1
+
+    run(go())
+
+
+# -- counts and model lists from another node or the file -----------------------------------------
+
+
+@pytest.mark.parametrize("models", ["qwen", {"qwen": True}, ["qwen", 7]])
+def test_a_malformed_model_list_serves_no_model(models):
+    report = mgp.GatePlacement.read_report({"sessions": 0, "capacity": 4, "models": models})
+    assert report is not None
+    assert not view("S", models=report["models"]).serves("qwen")
+    assert view("S", models=None).serves("qwen")
+
+
+@pytest.mark.parametrize("field", ["sessions", "capacity"])
+def test_a_count_no_node_can_have_makes_the_report_unusable(field):
+    counts = {"sessions": 0, "capacity": 4, field: 10**400}
+    assert mgp.GatePlacement.read_report(counts) is None
+
+
+def test_a_capacity_no_node_can_have_makes_the_file_unusable():
+    base = {"node_id": "P", "role": "primary"}
+    assert mgp.GatePlacement.parse({**base, "capacity": mgp.MAX_COUNT}) is not None
+    assert mgp.GatePlacement.parse({**base, "capacity": mgp.MAX_COUNT + 1}) is None
