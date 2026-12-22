@@ -121,3 +121,27 @@ fn a_sandboxed_windows_shell_finds_the_desk_python_first_in_a_desk_folder_only()
         .expect("start ragon sandbox");
     assert!(!String::from_utf8_lossy(&in_code.stdout).to_lowercase().contains(&home.to_string_lossy().to_lowercase()), "{in_code:?}");
 }
+
+/// The same command line must still be sandboxed: under a read-only policy a write in the desk folder
+/// is refused. A sandbox that runs the shell unconfined would pass the `PATH` tests above.
+#[test]
+fn a_sandboxed_shell_is_refused_a_write() {
+    let Some(ragon) = ragon() else {
+        eprintln!("skipped: RAGON_SANDBOX_TEST names no ragon");
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let folder = root.path().join("budget");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let (shell, script): (&[&str], &str) = if cfg!(windows) {
+        (&["cmd.exe", "/c"], "echo ran& (echo x > refused.txt) || echo refused")
+    } else {
+        (&["sh", "-c"], "echo ran; touch refused.txt || echo refused")
+    };
+    let lines = run(&ragon, &home, &folder, Some("sandbox_mode=\"read-only\""), shell, script);
+    let lines: Vec<&str> = lines.iter().map(|line| line.trim()).collect();
+    assert_eq!(lines, ["ran", "refused"], "the write was not refused");
+    assert!(!folder.join("refused.txt").exists(), "a file was written through a read-only sandbox");
+}
