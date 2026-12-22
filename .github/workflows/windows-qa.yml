@@ -243,10 +243,15 @@ jobs:
         shell: pwsh
         run: |
           if ((Test-Path .git) -and ((git config --get core.sparseCheckout) -eq 'true' -or (Test-Path .git/info/sparse-checkout))) {
+            Write-Output "::notice::clearing a sparse checkout left in $PWD"
             git sparse-checkout disable
-            git config --unset core.sparseCheckout
+            git config --local --unset-all core.sparseCheckout
+            git config --local --unset-all core.sparseCheckoutCone
             Remove-Item -Force -ErrorAction SilentlyContinue .git/info/sparse-checkout
           }
+          if ((Test-Path .git) -and (git config --get core.sparseCheckout) -eq 'true') { Write-Output "::error::$PWD is still sparse"; exit 1 }
+          Write-Output "work tree not sparse: $PWD"
+          exit 0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install, update, uninstall
         shell: pwsh
