@@ -133,17 +133,17 @@ def test_dry_run_reports_staging_faults_without_asking(tmp_path, monkeypatch, as
     assert run.dry_run(out) == 1
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert {row["case"]: row["status"] for row in rows[:-1]} == {
-        "33": "product_gap",
+        "33": "staged",
         "41": "staged",
         "45": "staged",
         "69": "rig_fault",
     }
-    assert rows[-1] == {"staged": 2, "product_gap": 1, "rig_fault": 1}
+    assert rows[-1] == {"staged": 3, "product_gap": 0, "rig_fault": 1}
     held_member(home)
     assert run.dry_run(out) == 0
     assert json.loads(out.read_text().splitlines()[-1]) == {
-        "staged": 3,
-        "product_gap": 1,
+        "staged": 4,
+        "product_gap": 0,
         "rig_fault": 0,
     }
 
@@ -163,8 +163,8 @@ def test_full_fixture_dry_run_lists_zero_rig_faults(tmp_path, monkeypatch, ask_d
     assert run.dry_run(out) == 0
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert {row["case"] for row in rows[:-1]} == set(CASES)
-    assert [row["case"] for row in rows[:-1] if row["status"] == "product_gap"] == ["33"]
-    assert rows[-1] == {"staged": 89, "product_gap": 1, "rig_fault": 0}
+    assert [row["case"] for row in rows[:-1] if row["status"] == "product_gap"] == []
+    assert rows[-1] == {"staged": 90, "product_gap": 0, "rig_fault": 0}
     assert any(call[0] == "run" for call in ask_docker.calls)
 
 
