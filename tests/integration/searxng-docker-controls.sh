@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after the green smoke test on the same disposable Linux Docker daemon.
+# Run on the same disposable Linux Docker daemon as the smoke test.
 set -euo pipefail
 
 if (( $# == 0 )); then
@@ -10,17 +10,28 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 cp -R dreamference "$scratch/dreamference"
+mkdir "$scratch/tmp"
 
-negative() {
-    local expected=$1 status=0
-    shift
-    PYTHONPATH="$scratch" bash tests/integration/searxng-docker.sh "$@" \
-        > "$scratch/negative.log" 2>&1 || status=$?
-    if [[ "$status" != 1 ]] || ! grep -m 1 -F -- "$expected" "$scratch/negative.log"; then
-        echo "Expected the smoke test to fail with: $expected" >&2
-        tail -n 25 "$scratch/negative.log" >&2
+# Expects one exit status and one line of output, and an empty temporary folder afterwards.
+check() {
+    local wanted=$1 expected=$2 status=0
+    shift 2
+    TMPDIR="$scratch/tmp" PYTHONPATH="$scratch" bash tests/integration/searxng-docker.sh "$@" \
+        > "$scratch/smoke.log" 2>&1 || status=$?
+    if [[ "$status" != "$wanted" ]] || ! grep -m 1 -F -- "$expected" "$scratch/smoke.log"; then
+        echo "Expected exit $wanted with: $expected (found exit $status)" >&2
+        tail -n 25 "$scratch/smoke.log" >&2
         exit 1
     fi
+    if [[ -n "$(ls -A "$scratch/tmp")" ]]; then
+        echo "The smoke test left its temporary folder behind." >&2
+        tail -n 25 "$scratch/smoke.log" >&2
+        exit 1
+    fi
+}
+
+negative() {
+    check 1 "$@"
 }
 
 replace_once() {
@@ -39,6 +50,8 @@ PY
 
 sidecar=dreamference/chat/searxng_sidecar.py
 settings=dreamference/chat/searxng_settings.py
+
+check 0 'The same SearXNG container restarted and answered on loopback.' "$@"
 
 replace_once "$scratch/$sidecar" '"--restart",' '"--label",'
 negative 'Expected restart policy unless-stopped' "$@"
