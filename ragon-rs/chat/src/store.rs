@@ -9,7 +9,7 @@
 //! - `discord-state.json`: the Gateway session to resume, and the identifies of the last day;
 //! - `discord/pairing/`: pending Discord pairing codes, apart from Telegram's;
 //! - `wechat.json`, `wechat-state.json`: WeChat's iLink binding with the consent, and its poll state;
-//! - `wecom.json`, `wecom-state.json`: WeCom's bot id and secret with the consent, the paired members and the allowed groups, and the connection's status;
+//! - `wecom.json`, `wecom-state.json`: WeCom's bot id and secret with the consent, the paired members, and the connection's status;
 //! - `threads.json`: which thread each chat is on, and its recent threads;
 //! - `pairing/`: pending Telegram pairing codes, under their SHA-256 (the web crate's functions).
 //!
@@ -315,7 +315,7 @@ pub(crate) fn messenger_lock(dir: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// `wecom.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §7), 0600: the intelligent bot's
-/// BotID and Secret, the consent, the members who may use it and the groups the owner allowed.
+/// BotID and Secret, the consent, and the members who may use it.
 /// `"enabled": true` is what the egress audit's declared exception keys on; `ragon chat wecom off`
 /// deletes the file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -326,9 +326,8 @@ pub struct WecomConfig {
     pub consented: u64,
     /// Members paired for direct chat. Group authority is granted separately.
     pub users: Vec<String>,
-    /// Allowed group chat ids (`chatid`); in any other group the bot says one line, then nothing.
-    pub groups: Vec<String>,
-    pub members: BTreeMap<String, Vec<String>>,
+    /// Exact name members must mention in a group. Empty disables group messages.
+    pub bot_name: String,
 }
 
 impl WecomConfig {
@@ -348,8 +347,7 @@ impl WecomConfig {
             secret: text("secret")?,
             consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
             users: list("users"),
-            groups: list("groups"),
-            members: value.get("members").map(|v| serde_json::from_value(v.clone())).transpose().ok()?.unwrap_or_default(),
+            bot_name: text("bot_name").unwrap_or_default(),
         };
         (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
     }
@@ -361,8 +359,7 @@ impl WecomConfig {
             "secret": self.secret,
             "consented": self.consented,
             "users": self.users,
-            "groups": self.groups,
-            "members": self.members,
+            "bot_name": self.bot_name,
         });
         crate::kakao::write_private(&Self::path(dir), &serde_json::to_vec_pretty(&text)?)
     }

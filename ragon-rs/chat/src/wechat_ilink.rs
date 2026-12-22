@@ -568,11 +568,23 @@ pub struct Incoming {
     pub lost: usize,
 }
 
+/// iLink carries direct messages only. Drop a group marker before creating a private reply route.
+fn names_a_group(message: &Value) -> bool {
+    ["group_id", "chat_room_id", "chatroom_id", "room_id", "group_name", "chatroom"]
+        .iter()
+        .any(|field| match message.get(field) {
+            None | Some(Value::Null | Value::Bool(false)) => false,
+            Some(Value::String(text)) => !text.is_empty(),
+            Some(Value::Number(id)) => id.as_i64() != Some(0),
+            Some(_) => true,
+        })
+}
+
 /// The user messages in a `getupdates` answer: `message_type` 1 only, never from the bot itself.
 pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
     let mut out = Vec::new();
     for message in response.get("msgs").and_then(Value::as_array).into_iter().flatten() {
-        if message.get("message_type").and_then(Value::as_i64) != Some(1) {
+        if message.get("message_type").and_then(Value::as_i64) != Some(1) || names_a_group(message) {
             continue;
         }
         let from = message.get("from_user_id").and_then(Value::as_str).unwrap_or_default();
@@ -1198,6 +1210,20 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updates_drop_group_messages_before_building_direct_routes() {
+        let direct = json!({
+            "message_id": 1, "message_type": 1, "from_user_id": "member",
+            "item_list": [{"type": 1, "text_item": {"text": "hello"}}]
+        });
+        let mut group = direct.clone();
+        group["message_id"] = json!(2);
+        group["chatroom_id"] = json!("team");
+        let updates = parse_updates(&json!({"msgs": [group, direct]}), "bot");
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].id, "1");
+    }
 
     #[test]
     fn only_tencents_names_get_the_token() {

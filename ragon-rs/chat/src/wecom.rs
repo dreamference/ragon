@@ -12,10 +12,9 @@
 //! - one to one: only a paired `userid` (`wecom.json` `users`, or the bound identities of a node with
 //!   accounts). Any other member gets one line a day, and on a node with accounts may redeem a
 //!   pairing code;
-//! - in a group: only a group the owner allowed (`wecom.json` `groups`); an unknown group gets one
-//!   line, then silence. A tag from a member who is not paired gets one fixed line and reaches
-//!   neither the hub nor an approval: only named members start tasks and approve. The hub's
-//!   answers-only role for everyone else is the group rows' (MESSENGER_GROUPS, GR8), not this one's.
+//! - In a group, the audited group store owns the allow-list and named members. An exact bot
+//!   mention from a named member enters the hub as group traffic with the member's stable id.
+//!   Untagged messages and non-text messages are dropped.
 //!
 //! A second connection with the same bot takes the first over (`disconnected_event`): this one says
 //! so in `ragon chat status` and stops, it does not fight back.
@@ -45,6 +44,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::hub::Inbound;
 use crate::hub::Outbound;
 use crate::hub::WecomRequest;
+use crate::groups::{Groups, Role};
 pub use crate::lines::Lang;
 use crate::lines::Line;
 use crate::lines::pick;
@@ -185,17 +185,14 @@ fn is_kick(frame: &Value) -> bool {
     frame.get("cmd").and_then(Value::as_str) == Some("aibot_event_callback") && frame.pointer("/body/event/eventtype").and_then(Value::as_str) == Some("disconnected_event")
 }
 
-/// A group message's text without the leading `@name` that tagged the bot.
-pub fn strip_tag(text: &str) -> &str {
-    let text = text.trim_start();
-    match text.strip_prefix('@') {
-        Some(rest) => rest.split_once(char::is_whitespace).map_or("", |(_, after)| after).trim_start(),
-        None => text,
+/// An exact leading mention of the configured bot, followed by whitespace or the end of the text.
+fn tag_rest<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    if name.is_empty() || name.len() > 128 || name.chars().any(|c| c.is_control() || c == '@') {
+        return None;
     }
+    let rest = text.trim_start().strip_prefix('@')?.strip_prefix(name)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
-
-// ---------------------------------------------------------------------------------------------
-// The throttle
 
 /// At most `limit` frames to one chat in any `window`.
 #[derive(Debug)]
@@ -276,12 +273,15 @@ fn paired(dir: &Path, config: &WecomConfig, accounts: bool, member: &str) -> boo
     }
 }
 
+pub(crate) fn group_member(dir: &Path, chat: &str, member: &str) -> bool {
+    Groups::load(dir).role(chat, member, false) == Role::Member
+}
+
 fn allowed(dir: &Path, config: &WecomConfig, accounts: bool, chat: &str, member: &str) -> bool {
-    paired(dir, config, accounts, member) && match group_of(chat) {
-        Some(group) => config.groups.iter().any(|id| id == group)
-            && config.members.get(group).is_some_and(|members| members.iter().any(|id| id == member)),
-        None => chat.strip_prefix("wecom:") == Some(member),
+    if group_of(chat).is_some() {
+        return !config.bot_name.is_empty() && group_member(dir, chat, member);
     }
+    chat.strip_prefix("wecom:") == Some(member) && paired(dir, config, accounts, member)
 }
 
 /// Shared by the renderer and its queued frames. Once either sees revocation, the
@@ -481,6 +481,7 @@ impl Link {
         // What was queued while the connection was down answers requests that WeCom has closed.
         while self.frames.try_recv().is_ok() {}
         let mut beat = tokio::time::interval(self.timing.heartbeat);
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         beat.tick().await;
         let mut heard = true;
         let ended = loop {
@@ -527,6 +528,8 @@ impl Link {
                         if self.events.send(Event::Message(message)).await.is_err() {
                             break Ended::Stop;
                         }
+                        // Backpressure on our own queue does not indicate a silent peer.
+                        heard = true;
                     }
                 }
             }
@@ -574,6 +577,7 @@ pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut dyn SetupIo) -> S
     let Some(member) = io.ask("Your WeCom userid (the member who may use the bot): ", false).map(|id| id.trim().to_string()).filter(|id| valid_id(id)) else {
         return SetupResult::Failed("The userid is missing or has characters a userid does not have.".to_string());
     };
+    let bot_name = io.ask("The bot's name as members @-mention it (empty for direct messages only): ", false);
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     match open(url, &bot_id, &secret).await {
         Ok((mut socket, Subscribed::Yes)) => {
@@ -593,6 +597,9 @@ pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut dyn SetupIo) -> S
     config.bot_id = bot_id;
     config.secret = secret;
     config.consented = consented;
+    if let Some(name) = bot_name {
+        config.bot_name = name.trim().trim_start_matches('@').to_string();
+    }
     if !config.users.contains(&member) {
         config.users.push(member.clone());
     }
@@ -647,7 +654,7 @@ pub struct Handler {
     pub language: Option<Lang>,
     replier: Replier,
     accounts: bool,
-    seen: VecDeque<String>,
+    seen: VecDeque<(String, String)>,
     told: HashSet<String>,
     wrong_codes: HashMap<String, u32>,
     wrong_total: u32,
@@ -710,39 +717,42 @@ impl Handler {
 
     pub async fn handle(&mut self, message: Incoming) {
         if !message.msgid.is_empty() {
-            if self.seen.contains(&message.msgid) {
+            let key = (message.from.clone(), message.msgid.clone());
+            if self.seen.contains(&key) {
                 return;
             }
-            self.seen.push_back(message.msgid.clone());
+            self.seen.push_back(key);
             if self.seen.len() > SEEN {
                 self.seen.pop_front();
             }
         }
         let Some(config) = WecomConfig::load(&self.dir) else { return };
-        let paired = paired(&self.dir, &config, self.accounts, &message.from);
         let (chat, text) = match &message.group {
             Some(group) => {
-                let mention = message.text.split_whitespace().next().unwrap_or("");
-                if mention != "@Ragon" && mention.strip_prefix('@') != Some(config.bot_id.as_str()) {
-                    return;
-                }
-                if !config.groups.contains(group) {
-                    if self.told.len() < TOLD_GROUPS && self.told.insert(group.clone()) {
-                        self.replier.say_if_free(&group_key(group), &message.req_id, &render(&Line::GroupUnknown, self.lang(&message.text)));
-                    }
+                let Some(text) = tag_rest(&message.text, &config.bot_name) else { return };
+                if text.is_empty() || message.unsupported {
                     return;
                 }
                 let chat = group_key(group);
-                if !paired || !config.members.get(group).is_some_and(|members| members.contains(&message.from)) {
-                    if self.refusal_due(&format!("{group}/{}", message.from)) {
-                        self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotNamed, self.lang(&message.text)));
+                let groups = Groups::load(&self.dir);
+                if !groups.is_allowed(&chat) {
+                    if self.told.len() < TOLD_GROUPS && self.told.insert(chat.clone())
+                        && Groups::tell_unknown(&self.dir, &chat)
+                    {
+                        self.replier.say_if_free(&chat, &message.req_id, &render(&Line::GroupUnknown, self.lang(text)));
                     }
                     return;
                 }
-                (chat, strip_tag(&message.text).trim().to_string())
+                if groups.role(&chat, &message.from, false) != Role::Member {
+                    if self.refusal_due(&format!("{group}/{}", message.from)) {
+                        self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotNamed, self.lang(text)));
+                    }
+                    return;
+                }
+                (chat, text.chars().take(8_000).collect())
             }
             None => {
-                if !paired {
+                if !paired(&self.dir, &config, self.accounts, &message.from) {
                     self.unpaired(&message).await;
                     return;
                 }
@@ -757,17 +767,14 @@ impl Handler {
             }
             return;
         }
-        if !self.admitted.contains(&chat) && self.admitted.len() >= MAX_CHATS { return; }
-        self.admitted.insert(chat.clone());
+        if group_of(&chat).is_none() {
+            if !self.admitted.contains(&chat) && self.admitted.len() >= MAX_CHATS { return; }
+            self.admitted.insert(chat.clone());
+        }
+        let request = WecomRequest { id: message.req_id.clone(), member: message.from.clone() };
         match read_approval_reply(&self.shared, &chat, &text) {
-            Reading::Forward(text) => {
-                if !self.admit_callback() { return; }
-                let _ = self.hub.send(Inbound::WecomText { chat, request: WecomRequest { id: message.req_id, member: message.from }, text });
-            }
-            Reading::Answer { approval, choice } => {
-                if !self.admit_callback() { return; }
-                let _ = self.hub.send(Inbound::WecomAnswer { chat, request: WecomRequest { id: message.req_id, member: message.from }, approval, choice });
-            }
+            Reading::Forward(text) => self.send_to_hub(Inbound::WecomText { chat, request, text }),
+            Reading::Answer { approval, choice } => self.send_to_hub(Inbound::WecomAnswer { chat, request, approval, choice }),
             Reading::Refused => {
                 if self.refusal_due(&format!("{chat}/{}", message.from)) {
                     let body = render(&Line::NothingPending, self.lang(&text));
@@ -775,6 +782,12 @@ impl Handler {
                     self.replier.send_if_free(&chat, frame);
                 }
             }
+        }
+    }
+
+    fn send_to_hub(&self, message: Inbound) {
+        if self.admit_callback() && self.hub.send(message).is_err() {
+            lock(&self.shared).in_flight -= 1;
         }
     }
 
@@ -1081,7 +1094,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut cfg = WecomConfig {
                 bot_id: "bot".into(), secret: "secret".into(), consented: 1,
-                users: vec!["member".into()], groups: vec![], members: Default::default(),
+                users: vec!["member".into()], bot_name: String::new(),
             };
             cfg.save(dir.path()).unwrap();
             let (tx, mut frames) = mpsc::channel(8);
@@ -1160,12 +1173,79 @@ mod tests {
     }
 
     #[test]
-    fn a_leading_tag_is_dropped_from_a_group_message() {
-        assert_eq!(strip_tag("@Ragon hello"), "hello");
-        assert_eq!(strip_tag("@Ragon\u{2005}你好"), "你好");
-        assert_eq!(strip_tag("  @Ragon   hi there"), "hi there");
-        assert_eq!(strip_tag("@Ragon"), "");
-        assert_eq!(strip_tag("hello @Ragon"), "hello @Ragon");
+    fn only_a_leading_exact_mention_is_a_tag() {
+        assert_eq!(tag_rest("@Work Bot hello", "Work Bot"), Some("hello"));
+        assert_eq!(tag_rest("  @Ragon\u{2005}你好", "Ragon"), Some("你好"));
+        assert_eq!(tag_rest("@Ragon", "Ragon"), Some(""));
+        assert_eq!(tag_rest("hello @Ragon", "Ragon"), None);
+        assert_eq!(tag_rest("@RagonOther hello", "Ragon"), None);
+        assert_eq!(tag_rest("@Ragon hello", ""), None);
+    }
+
+    #[tokio::test]
+    async fn callbacks_are_bounded_and_slots_return_after_dispatch_or_a_closed_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        WecomConfig {
+            bot_id: "bot".into(), secret: "secret".into(), consented: 1,
+            users: vec!["member".into()], bot_name: String::new(),
+        }.save(dir.path()).unwrap();
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let (frames, _frames) = mpsc::channel(8);
+        let shared = SharedRef::default();
+        let timing = Timing::default();
+        let replier = Replier::new(frames, &timing);
+        let mut handler = Handler::new(dir.path().into(), hub, shared.clone(), replier.clone(), false);
+        let mut renderer = Renderer::new(dir.path().into(), shared.clone(), replier, &timing);
+        let message = |index: usize| Incoming {
+            req_id: format!("r{index}"), msgid: format!("m{index}"), group: None,
+            from: "member".into(), text: "hello".into(), unsupported: false,
+        };
+        for index in 0..=QUEUE_LIMIT {
+            handler.handle(message(index)).await;
+        }
+        assert_eq!(lock(&shared).in_flight, QUEUE_LIMIT);
+        for _ in 0..QUEUE_LIMIT {
+            let Inbound::WecomText { chat, request, .. } = inbound.try_recv().unwrap() else { panic!("expected text"); };
+            renderer.render(Outbound::WecomCallback { chat, request }).await;
+        }
+        assert!(inbound.try_recv().is_err());
+        handler.handle(message(QUEUE_LIMIT + 1)).await;
+        assert!(matches!(inbound.try_recv(), Ok(Inbound::WecomText { .. })));
+        drop(inbound);
+        handler.handle(message(QUEUE_LIMIT + 2)).await;
+        assert_eq!(lock(&shared).in_flight, 1, "a closed hub does not consume another slot");
+    }
+
+    #[tokio::test]
+    async fn redelivery_is_scoped_to_sender_within_the_same_group() {
+        use crate::groups::Change;
+        let dir = tempfile::tempdir().unwrap();
+        WecomConfig {
+            bot_id: "bot".into(), secret: "secret".into(), consented: 1,
+            bot_name: "Ragon".into(), users: vec![],
+        }.save(dir.path()).unwrap();
+        assert!(Groups::apply(dir.path(), &Change::Allow { chat: "wecom:~team", name: "Team" }).unwrap());
+        for user in ["first", "second"] {
+            assert!(Groups::apply(dir.path(), &Change::AddMember { chat: "wecom:~team", user }).unwrap());
+        }
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let (frames, _frames) = mpsc::channel(8);
+        let replier = Replier::new(frames, &Timing::default());
+        let mut handler = Handler::new(dir.path().into(), hub, SharedRef::default(), replier, false);
+        for (index, sender) in ["first", "first", "second"].into_iter().enumerate() {
+            handler.handle(Incoming {
+                req_id: format!("r{index}"), msgid: "same-message-id".into(),
+                group: Some("team".into()), from: sender.into(),
+                text: "@Ragon hello".into(), unsupported: false,
+            }).await;
+        }
+        for (id, member) in [("r0", "first"), ("r2", "second")] {
+            assert_eq!(inbound.try_recv().unwrap(), Inbound::WecomText {
+                chat: "wecom:~team".into(), request: WecomRequest { id: id.into(), member: member.into() },
+                text: "hello".into(),
+            });
+        }
+        assert!(inbound.try_recv().is_err());
     }
 
     fn callback(chattype: &str, chat: Option<&str>, from: &str, msgtype: &str) -> Value {

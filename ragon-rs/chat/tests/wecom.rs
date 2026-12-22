@@ -23,6 +23,7 @@ use ragon_chat::hub::Hub;
 use ragon_chat::hub::HubConfig;
 use ragon_chat::hub::Outbound;
 use ragon_chat::store::WecomConfig;
+use ragon_chat::groups::{Change, Groups};
 use ragon_chat::store::WecomState;
 use ragon_chat::wecom;
 use ragon_chat::wecom::Lang;
@@ -146,7 +147,17 @@ fn scratch(tag: &str) -> tempfile::TempDir {
 }
 
 fn config() -> WecomConfig {
-    WecomConfig { bot_id: BOT.into(), secret: SECRET.into(), consented: 1_700_000_000, users: vec![OWNER.into(), NAMED.into()], groups: vec![GROUP.into()], members: [(GROUP.into(), vec![NAMED.into()])].into() }
+    WecomConfig { bot_id: BOT.into(), secret: SECRET.into(), consented: 1_700_000_000, users: vec![OWNER.into(), NAMED.into()], bot_name: "Ragon".into() }
+}
+
+fn allow_group(dir: &std::path::Path) {
+    let chat = wecom::group_key(GROUP);
+    assert!(Groups::apply(dir, &Change::Allow { chat: &chat, name: "Test group" }).unwrap());
+    assert!(Groups::apply(dir, &Change::AddMember { chat: &chat, user: NAMED }).unwrap());
+}
+
+fn remove_group_member(dir: &std::path::Path, user: &str) {
+    assert!(Groups::apply(dir, &Change::RemoveMember { chat: &wecom::group_key(GROUP), user }).unwrap());
 }
 
 fn stand_secret(stand: &Stand) {
@@ -238,6 +249,7 @@ async fn rig_core(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, 
         }
     };
     cfg.save(&dir).unwrap();
+    allow_group(&dir);
     let (agent, mut commands) = AgentHandle::channel();
     let agent_log = Arc::new(Mutex::new(Vec::new()));
     let responses = Arc::new(Mutex::new(Vec::new()));
@@ -587,9 +599,9 @@ async fn named_members_must_mention_this_bot_before_dispatch() {
     let rig = default_rig("mention").await;
     rig.deliver(callback("unmentioned", "m1", NAMED, Some(GROUP), "start a task"));
     rig.deliver(callback("wrong-target", "m2", NAMED, Some(GROUP), "@Elsewhere start a task"));
-    rig.deliver(callback("marker", "m3", NAMED, Some(GROUP), "@Ragon /help"));
-    until("the tagged command was handled", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "marker")).await;
-    assert!(rig.turn_starts().is_empty());
+    rig.deliver(callback("marker", "m3", NAMED, Some(GROUP), "@Ragon tagged question"));
+    until("the tagged message was handled", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "marker")).await;
+    assert_eq!(rig.turn_starts().len(), 1);
     assert!(rig.stand.responses().iter().all(|f| f["headers"]["req_id"] == "marker"));
 }
 
@@ -622,7 +634,7 @@ async fn a_group_message_that_tags_the_bot_is_answered_in_the_group() {
 #[tokio::test]
 async fn a_tag_from_an_unnamed_member_gets_one_fixed_line_and_starts_nothing() {
     let rig = default_rig("unnamed").await;
-    rig.deliver(callback("req-g", "mg", STRANGER, Some(GROUP), "@Ragon run rm -rf /"));
+    rig.deliver(callback("req-g", "mg", STRANGER, Some(GROUP), "@Ragon start a task"));
     until("the line", || rig.stand.texts().iter().any(|t| t.starts_with("Only members the owner has named"))).await;
     settle().await;
     assert!(rig.turn_starts().is_empty());
@@ -663,9 +675,7 @@ async fn a_tag_with_nothing_after_it_is_not_a_task() {
 #[tokio::test]
 async fn a_group_the_owner_removes_goes_silent_at_once() {
     let rig = default_rig("group-removed").await;
-    let mut cfg = config();
-    cfg.groups.clear();
-    cfg.save(&rig.dir).unwrap();
+    assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: &wecom::group_key(GROUP) }).unwrap());
     rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon hello"));
     until("the unknown-group line", || rig.stand.texts().iter().any(|t| t.contains("not allowed yet"))).await;
     assert!(rig.turn_starts().is_empty());
@@ -674,9 +684,7 @@ async fn a_group_the_owner_removes_goes_silent_at_once() {
 #[tokio::test]
 async fn a_member_removed_by_the_owner_is_refused_at_once() {
     let rig = default_rig("member-removed").await;
-    let mut cfg = config();
-    cfg.users.retain(|u| u != NAMED);
-    cfg.save(&rig.dir).unwrap();
+    remove_group_member(&rig.dir, NAMED);
     rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon hello"));
     until("the line", || rig.stand.texts().iter().any(|t| t.starts_with("Only members the owner has named"))).await;
     assert!(rig.turn_starts().is_empty());
@@ -685,7 +693,7 @@ async fn a_member_removed_by_the_owner_is_refused_at_once() {
 #[tokio::test]
 async fn removal_during_a_turn_suppresses_its_remaining_output() {
     use ragon_chat::bindings::{Binding, Bindings};
-    for revoke in ["direct", "paired", "group", "named", "binding"] {
+    for revoke in ["direct", "group", "named", "binding"] {
         let accounts = revoke == "binding";
         let mut cfg = config();
         let rig = rig_with_accounts("turn-removal", false, fast(), cfg.clone(), accounts).await;
@@ -696,14 +704,14 @@ async fn removal_during_a_turn_suppresses_its_remaining_output() {
         bindings.save(&rig.dir).unwrap();
         rig.deliver(callback("control", "control", OWNER, None, "/help"));
         until("control callback", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "control")).await;
-        let group = (revoke != "direct").then_some(GROUP);
+        let group = matches!(revoke, "group" | "named").then_some(GROUP);
         let chat = group.map_or_else(|| wecom::chat_key(NAMED), wecom::group_key);
         rig.deliver(callback("turn", "one", NAMED, group, "@Ragon start"));
         until("first draft", || rig.stand.responses().iter().any(|frame| frame["headers"]["req_id"] == "turn")).await;
         match revoke {
-            "direct" | "paired" => cfg.users.retain(|user| user != NAMED),
-            "group" => cfg.groups.clear(),
-            "named" => cfg.members.get_mut(GROUP).unwrap().clear(),
+            "direct" => cfg.users.retain(|user| user != NAMED),
+            "group" => { assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: &chat }).unwrap()); }
+            "named" => remove_group_member(&rig.dir, NAMED),
             "binding" => {
                 assert!(bindings.remove("wecom", NAMED));
                 bindings.save(&rig.dir).unwrap();
@@ -725,15 +733,13 @@ async fn removal_during_a_turn_suppresses_its_remaining_output() {
 
 #[tokio::test]
 async fn a_second_group_member_cannot_adopt_a_revoked_turn() {
-    let mut cfg = config();
-    cfg.members.get_mut(GROUP).unwrap().push(OWNER.into());
-    let rig = rig("turn-owner", false, fast(), cfg.clone()).await;
+    let rig = default_rig("turn-owner").await;
+    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat: &wecom::group_key(GROUP), user: OWNER }).unwrap());
     rig.deliver(callback("turn", "one", NAMED, Some(GROUP), "@Ragon start"));
     until("first draft", || !rig.stand.responses().is_empty()).await;
     rig.deliver(callback("other", "two", OWNER, Some(GROUP), "@Ragon /help"));
     until("second callback", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "other")).await;
-    cfg.members.get_mut(GROUP).unwrap().retain(|m| m != NAMED);
-    cfg.save(&rig.dir).unwrap();
+    remove_group_member(&rig.dir, NAMED);
     let chat = wecom::group_key(GROUP);
     rig.out.send(Outbound::Approval { chat: chat.clone(), id: "old".into(), text: "old prompt".into(), options: vec!["yes".into(), "no".into()] }).unwrap();
     rig.out.send(Outbound::Message { chat: chat.clone(), markdown: "old answer".into() }).unwrap();
@@ -866,12 +872,12 @@ async fn setup_checks_the_credentials_saves_them_privately_and_never_prints_the_
     let url = serve(&stand).await;
     let root = scratch("setup-ok");
     let dir = root.path().to_path_buf();
-    let mut io = Script::new(&["yes", BOT, SECRET, OWNER]);
+    let mut io = Script::new(&["yes", BOT, SECRET, OWNER, "Ragon"]);
     assert_eq!(wecom::setup(&dir, &url, Lang::En, &mut io).await, SetupResult::Bound(OWNER.into()));
     assert_eq!(io.secret_prompts, [true], "the secret is asked with echo off");
     assert!(!io.said.iter().any(|line| line.contains(SECRET)));
     let saved = WecomConfig::load(&dir).unwrap();
-    assert_eq!((saved.bot_id.as_str(), saved.secret.as_str(), saved.users.clone(), saved.groups.len()), (BOT, SECRET, vec![OWNER.to_string()], 0));
+    assert_eq!((saved.bot_id.as_str(), saved.secret.as_str(), saved.users.clone(), saved.bot_name.as_str()), (BOT, SECRET, vec![OWNER.to_string()], "Ragon"));
     assert!(saved.consented > 0);
     let subscribe = stand.frames("aibot_subscribe");
     assert_eq!(subscribe.len(), 1);
@@ -883,12 +889,13 @@ async fn setup_checks_the_credentials_saves_them_privately_and_never_prints_the_
     // A second setup keeps the groups and members the owner already named.
     let mut again = saved.clone();
     again.users.push(NAMED.into());
-    again.groups.push(GROUP.into());
+    allow_group(&dir);
     again.save(&dir).unwrap();
     let mut io = Script::new(&["yes", BOT, SECRET, OWNER]);
     wecom::setup(&dir, &url, Lang::En, &mut io).await;
     let kept = WecomConfig::load(&dir).unwrap();
-    assert_eq!((kept.users, kept.groups), (vec![OWNER.to_string(), NAMED.to_string()], vec![GROUP.to_string()]));
+    assert_eq!(kept.users, vec![OWNER.to_string(), NAMED.to_string()]);
+    assert!(Groups::load(&dir).is_allowed(&wecom::group_key(GROUP)));
 }
 
 /// `wecom setup` takes the messenger lock a pairing holds while it writes: it saves nothing until the lock is free.
