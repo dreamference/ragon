@@ -275,7 +275,10 @@ fn gate_stub(key: &'static str, requests: usize, reply_size: Option<usize>) -> (
             let reply = if text.contains(&format!("authorization: bearer {key}")) {
                 let body = r#"{"choices":[{"message":{"content":"RATING_A: 3\nRATING_B: 8"}}]}"#;
                 match reply_size {
-                    Some(size) => format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body:<size$}"),
+                    Some(size) => {
+                        let padding = " ".repeat(size - body.len());
+                        format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}{padding}")
+                    }
                     None => format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
                 }
             } else {
