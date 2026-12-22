@@ -361,7 +361,6 @@ for (const enabled of [false, true]) {
         name: unified ? "exec_command" : "shell_command",
         arguments: JSON.stringify({
           [unified ? "cmd" : "command"]: command,
-          login: false,
           ...(command !== safeCommand ? { sandbox_permissions: "require_escalated", justification: "The fixture requests execution outside the sandbox." } : {}),
         }),
       };
