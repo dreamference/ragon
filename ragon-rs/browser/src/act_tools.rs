@@ -40,9 +40,12 @@ pub const NO_DISPLAY_HANDOFF_REFUSAL: &str =
 pub const ENTER_RECIPIENT_REFUSAL: &str = "not sent: cannot tell what Enter would reach; \
      focus a field in the main document, or call browser_handoff";
 
+const ENTER_EDITOR_TEXT_REFUSAL: &str =
+    "not sent: cannot verify this editor's text from its markup; use browser_handoff";
+
 /// `browser_type` typed its text, but what Enter would then send is not what was approved.
 pub const TYPED_NOT_SUBMITTED: &str = "the text was typed but not submitted: the recipient, \
-     text or destination could not be verified; take a snapshot, then press Enter to ask again";
+     text or destination could not be verified; review the field before trying again";
 
 const MAX_FORM_FILL_FIELDS: usize = 64;
 const MAX_SELECT_VALUES: usize = 64;
@@ -450,6 +453,9 @@ impl<A: ActionGate> ActDispatcher<A> {
                 let Some(target) = inspection.build_enter_target(ctrl, typed) else {
                     return ToolOutput::error(ENTER_RECIPIENT_REFUSAL);
                 };
+                if ctrl.is_contenteditable_attr() && ctrl.enter_text().is_none() {
+                    return ToolOutput::error(ENTER_EDITOR_TEXT_REFUSAL);
+                }
                 (inspection.page_url, target)
             } else {
                 (pre_url.clone(), inspection.build_action_target(ctrl, None))
@@ -504,6 +510,9 @@ impl<A: ActionGate> ActDispatcher<A> {
                 }
                 if let Err(msg) = ctrl.validate_typeable() {
                     return ToolOutput::error(msg);
+                }
+                if ctrl.is_contenteditable_attr() && ctrl.enter_text().is_none() {
+                    return ToolOutput::error(ENTER_EDITOR_TEXT_REFUSAL);
                 }
                 let target = current.build_enter_target(ctrl, Some((backend_id, &sanitized)));
                 if current.page_url != action_url || current.documents != docs_fingerprint
@@ -1105,12 +1114,24 @@ fn plan_press(
     }
     let target = if parsed_key.can_submit_form() {
         let ctrl = inspection.enter_recipient().ok_or(ENTER_RECIPIENT_REFUSAL)?;
-        // Show the exact editor value even when there is no enclosing form.
-        let sent = if ctrl.is_text_editor() && ctrl.secret_kind().is_none() {
-            Some((ctrl.backend_node_id, ctrl.enter_text().ok_or(ENTER_RECIPIENT_REFUSAL)?))
-        } else {
+        // Show the live value even when there is no enclosing form. Specialized inputs
+        // submit through their native control and can expose a formatted value in AX.
+        let value = if !ctrl.is_text_editor() || ctrl.secret_kind().is_some() {
             None
+        } else if matches!(
+            ctrl.input_type_lower().as_str(),
+            "number" | "date" | "datetime-local" | "month" | "week" | "time"
+        ) {
+            ctrl.ax_value.as_deref()
+        } else {
+            let refusal = if ctrl.is_contenteditable_attr() {
+                ENTER_EDITOR_TEXT_REFUSAL
+            } else {
+                ENTER_RECIPIENT_REFUSAL
+            };
+            Some(ctrl.enter_text().ok_or(refusal)?)
         };
+        let sent = value.map(|text| (ctrl.backend_node_id, text));
         Some(inspection.build_enter_target(ctrl, sent).ok_or(ENTER_RECIPIENT_REFUSAL)?)
     } else {
         focused.map(|ctrl| inspection.build_action_target(ctrl, None))
@@ -2054,7 +2075,14 @@ fn inspect_active_page(
             let summary = AxNodeSummary {
                 role: role.to_owned(),
                 accessible_name: names.accessible_name(node).to_owned(),
-                value: ax_string(node, "value").map(str::to_owned),
+                value: ax_string(node, "value").map(str::to_owned).or_else(|| {
+                    // A native number input can report a numeric AX value.
+                    if role == "spinbutton" {
+                        node["value"]["value"].as_number().map(ToString::to_string)
+                    } else {
+                        None
+                    }
+                }),
                 protected: ax_bool_prop(node, "protected") == Some(true),
                 editable: crate::snapshot::has_editable_value(node),
                 expanded,
@@ -2327,7 +2355,7 @@ impl<'a> InspectionBuilder<'a> {
                     download_link,
                 };
                 if ctrl.is_contenteditable_attr() {
-                    ctrl.contenteditable_text = plain_editable_text(node);
+                    ctrl.contenteditable_text = editable_dom_text(node);
                 }
                 if ctrl.is_native_submit_control()
                     && let Some(form) = self.forms.get_mut(&effective_scope)
@@ -2383,28 +2411,53 @@ impl<'a> InspectionBuilder<'a> {
     }
 }
 
-/// Read the simple DOM that Blink creates for plain text and multiline insertions. Rich markup
-/// can change how a chat interprets the text, so an unrecognized tree cannot authorize Enter.
-fn plain_editable_text(node: &Value) -> Option<String> {
+/// Read text-only blocks and inline spans, including the line markup Blink inserts. The
+/// caller also checks AX so line layout, hidden text and collapsed spaces cannot silently
+/// change the draft. Rich objects and embedded controls have no verified text representation.
+fn editable_dom_text(node: &Value) -> Option<String> {
+    fn children(node: &Value) -> Option<&[Value]> {
+        let children = node["children"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if node["childNodeCount"].as_u64().is_some_and(|count| count != children.len() as u64)
+            || node["shadowRoots"].as_array().is_some_and(|roots| !roots.is_empty())
+        {
+            return None;
+        }
+        Some(children)
+    }
+
     fn append_inline(node: &Value, text: &mut String) -> Option<()> {
         match node["nodeType"].as_u64()? {
             3 => text.push_str(node["nodeValue"].as_str()?),
-            1 if node["localName"] == "br" => text.push('\n'),
+            1 if node["localName"] == "br" && readable_markup(node) => text.push('\n'),
+            1 if node["localName"] == "span" && readable_markup(node) => {
+                for part in children(node)? {
+                    append_inline(part, text)?;
+                }
+            }
             _ => return None,
         }
         Some(())
     }
 
+    fn readable_markup(node: &Value) -> bool {
+        let attrs = dom_attributes(node);
+        !attrs.contains_key("contenteditable")
+            && !attrs.contains_key("hidden")
+            && !attrs.get("aria-hidden").is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    }
+
     let mut text = String::new();
-    for (index, child) in node["children"].as_array().into_iter().flatten().enumerate() {
-        if child["nodeType"] == 1 && child["localName"] == "div" {
+    for (index, child) in children(node)?.iter().enumerate() {
+        if child["nodeType"] == 1 && matches!(child["localName"].as_str(), Some("div" | "p")) {
+            if !readable_markup(child) {
+                return None;
+            }
             if index != 0 {
                 text.push('\n');
             }
-            if let Some(children) = child["children"].as_array()
-                && !(children.len() == 1 && children[0]["localName"] == "br")
-            {
-                for part in children {
+            let parts = children(child)?;
+            if parts.len() != 1 || parts[0]["localName"] != "br" || !readable_markup(&parts[0]) {
+                for part in parts {
                     append_inline(part, &mut text)?;
                 }
             }
@@ -6940,21 +6993,25 @@ mod tests {
     }
 
     #[test]
-    fn plain_contenteditable_send_checks_both_the_dom_and_rendered_value() {
+    fn contenteditable_send_checks_both_the_dom_and_rendered_value() {
         let scope = FormScopeId::Unformed(1);
         let text = "line one\nline two";
         let node = dom_el(30, "div", &[("contenteditable", "")], vec![
             dom_text("line one"), dom_el(31, "div", &[], vec![dom_text("line two")]),
         ]);
         let mut editor = control(30, "div", &[("contenteditable", "")], "Message", Some(text), scope);
-        editor.contenteditable_text = plain_editable_text(&node);
+        editor.contenteditable_text = editable_dom_text(&node);
         assert_eq!(editor.enter_text(), Some(text));
         let mut changed = node.clone();
         changed["children"][0]["nodeValue"] = json!("line  one");
-        editor.contenteditable_text = plain_editable_text(&changed);
+        editor.contenteditable_text = editable_dom_text(&changed);
         assert_eq!(editor.enter_text(), None, "rendered whitespace alone is lossy");
-        changed["children"][0] = dom_el(32, "span", &[], vec![dom_text("line one")]);
-        assert_eq!(plain_editable_text(&changed), None);
+        changed["children"][0] = dom_el(32, "p", &[], vec![
+            dom_el(33, "span", &[], vec![dom_text("line one")]),
+        ]);
+        assert_eq!(editable_dom_text(&changed).as_deref(), Some(text));
+        changed["children"][0]["children"][0]["attributes"] = json!(["contenteditable", "false"]);
+        assert_eq!(editable_dom_text(&changed), None);
     }
 
     #[test]
