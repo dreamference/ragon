@@ -2,7 +2,7 @@
 // Electron development dependencies installed. Only the renderer runs.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -2924,3 +2924,71 @@ for (const host of ["web", "electron"]) {
     }
   });
 }
+
+test("Usage export downloads the report the page shows (tracker 714)", async () => {
+  const context = await browser.newContext({ bypassCSP: true, acceptDownloads: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(25000);
+  const origin = new URL(server.resolvedUrls.local[0]).origin;
+  const rows = [
+    { key: "ana", devices: 2, sessions: 1, tokens: 1500, keys: 1 },
+    { key: "=cmd|calc", devices: 0, sessions: 0, tokens: 7, keys: 0 },
+  ];
+  const asked = [];
+  const fixture = { answer(message) {
+    if (message.type === "admin/nodes") {
+      return { status: 200, body: { primary: PRIMARY, nodes: [{ id: PRIMARY, name: "Primary", state: "online" }] } };
+    }
+    if (message.type === "admin/catalogue") {
+      return { status: 200, body: { actions: { "node.user.usage": { risk: "read" } } } };
+    }
+    if (message.type === "admin/run" && message.action === "node.user.usage") {
+      asked.push(message.inputs);
+      return { status: 200, body: { ok: true, result: { summary: JSON.stringify({ rows }) } } };
+    }
+    return { status: 404, body: {} };
+  } };
+  try {
+    await page.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "sample-account" } });
+      if (url.pathname.startsWith("/api/admin/")) {
+        const { status, body } = await answerWeb(fixture, route.request());
+        return route.fulfill({ status, json: body });
+      }
+      if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+      return route.continue();
+    });
+    await page.addInitScript(() => {
+      window.ragonWindowType = "web";
+      localStorage.setItem("ragon.account.token", "sample-session");
+      localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+      window.electronBridge = { async sendMessageFromView(message) {
+        if (message.type === "prefs/read") return { welcomed: true };
+        if (message.type === "account/state") return { reachable: true, accounts: true,
+          signedIn: true, user: "sample-account", role: "admin", local: false,
+          apiKey: false, lang: "en", text: {} };
+        if (message.type === "work/start") return { started: true, served_model: null };
+      } };
+    });
+    await page.goto(origin);
+    await page.getByRole("button", { name: "Admin", exact: true }).click();
+    await page.getByRole("navigation", { name: "Areas" }).getByRole("link", { name: "Usage", exact: true }).click();
+    const exportButton = page.getByRole("button", { name: "Export CSV", exact: true });
+    assert.equal(await exportButton.isDisabled(), true, "nothing to export before a report is shown");
+    await page.getByLabel("From").fill("2026-12-01");
+    await page.getByLabel("To", { exact: true }).fill("2026-12-03");
+    await page.getByRole("button", { name: "Show usage", exact: true }).click();
+    await page.getByRole("table").getByText("ana", { exact: true }).waitFor();
+    assert.deepEqual(asked, [{ from: "2026-12-01", to: "2026-12-03", by: "user" }]);
+    const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+    assert.equal(download.suggestedFilename(), "usage-2026-12-01-2026-12-03-user.csv");
+    assert.equal(await readFile(await download.path(), "utf8"),
+      "User,Signed-in devices,Running sessions,Tokens,API keys\r\n"
+      + "ana,2,1,1500,1\r\n"
+      + "'=cmd|calc,0,0,7,0\r\n");
+  } finally {
+    await context.close();
+  }
+});
