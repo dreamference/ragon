@@ -1,0 +1,77 @@
+//! `ragon chat wechat users`: what the operator reads. The command prints to standard output, so this
+//! test runs itself again as a child process and reads what the child wrote.
+use std::path::Path;
+use std::process::Command;
+
+use ragon_chat::bindings::Binding;
+use ragon_chat::bindings::Bindings;
+use ragon_chat::cli::Environment;
+use ragon_chat::cli::run_cli;
+use ragon_chat::store::WechatConfig;
+
+const CHILD: &str = "RAGON_TEST_WECHAT_USERS_HOME";
+const ACCOUNTS: &str = "RAGON_TEST_WECHAT_USERS_ACCOUNTS";
+
+fn environment(home: &Path, accounts: bool) -> Environment {
+    Environment { codex_home: home.join(".ragon"), home: home.to_path_buf(), ragon: home.join("no-ragon"), accounts: Some(accounts) }
+}
+
+/// The child's side: run the command on the folder the parent prepared.
+#[tokio::test]
+async fn child_runs_the_listing() {
+    let Some(home) = std::env::var_os(CHILD) else { return };
+    let accounts = std::env::var_os(ACCOUNTS).is_some();
+    let args = ["wechat", "users"].map(str::to_owned);
+    assert_eq!(run_cli(&args, environment(Path::new(&home), accounts)).await, 0);
+}
+
+fn listing(home: &Path, accounts: bool) -> String {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["child_runs_the_listing", "--exact", "--nocapture", "--test-threads=1"]).env(CHILD, home);
+    if accounts {
+        child.env(ACCOUNTS, "1");
+    }
+    let output = child.output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success() && text.contains("1 passed"), "{text}");
+    text
+}
+
+#[test]
+fn the_listing_shows_who_is_paired_and_nothing_secret() {
+    let home = std::env::temp_dir().join(format!("ragon-chat-wechat-users-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let dir = environment(&home, false).dir();
+    std::fs::create_dir_all(&dir).unwrap();
+
+    assert!(listing(&home, false).contains("WeChat is off."));
+
+    let mut config = WechatConfig {
+        bot_token: "secret-token".into(),
+        ilink_bot_id: "bot@im.bot".into(),
+        baseurl: "https://ilinkai.weixin.qq.com".into(),
+        binder: "first@im.wechat".into(),
+        consented: 1,
+        users: vec!["first@im.wechat".into(), "second@im.wechat".into()],
+    };
+    config.save(&dir).unwrap();
+    let shown = listing(&home, false);
+    assert!(shown.contains("first@im.wechat\n") && shown.contains("second@im.wechat\n"), "{shown}");
+    assert!(!shown.contains("secret-token"), "{shown}");
+
+    // With accounts only a binding pairs a person: the ids kept in the WeChat file do not count.
+    let shown = listing(&home, true);
+    assert!(shown.contains("No paired users") && !shown.contains("first@im.wechat"), "{shown}");
+    let mut bindings = Bindings::default();
+    bindings.bind("wechat", "bound@im.wechat", Binding { username: "ada".into(), key: "sk-secret".into(), chat: "wechat:bound@im.wechat".into() });
+    bindings.bind("telegram", "4242", Binding { username: "bob".into(), key: "sk-other".into(), chat: "telegram:4242".into() });
+    bindings.save(&dir).unwrap();
+    let shown = listing(&home, true);
+    assert!(shown.contains("bound@im.wechat\n"), "{shown}");
+    assert!(!shown.contains("first@im.wechat") && !shown.contains("4242") && !shown.contains("sk-secret"), "{shown}");
+
+    config.users.clear();
+    config.save(&dir).unwrap();
+    assert!(listing(&home, false).contains("No paired users"));
+    let _ = std::fs::remove_dir_all(&home);
+}
