@@ -849,6 +849,13 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
             # hash, WSL staging, node placement, health probe and rollback path in install.ps1 runs.
             $RawInstaller = Get-Content -LiteralPath $InstallerPath -Raw
             $Patched = [regex]::Replace($RawInstaller, '(?m)^\$ReleaseKeys = [^\r\n]*', "`$ReleaseKeys = @('$($Rel.PublicKey)')")
+            # The WSL import takes a machine-wide lock and refuses while another holds it. The fixture's WSL
+            # is its own, so its lock is too: another run or the installer's own tests may work beside it.
+            $WslLock = '"Global\Ragon.Wsl.Install"'
+            if ($Patched.Split(@($WslLock), [StringSplitOptions]::None).Count -ne 2) {
+                throw "Expected one WSL install lock in the installer"
+            }
+            $Patched = $Patched.Replace($WslLock, "`"Global\Ragon.Wsl.Install.$([Guid]::NewGuid().ToString('N'))`"")
             $Patched = Add-WslImportEvidence $Patched
             $Patched = $Patched.Replace('$Build = [Environment]::OSVersion.Version.Build', '$Build = 26100')
             $Patched = [regex]::Replace($Patched, '(?m)^(\s*\$Elevated = )[^\r\n]+', '${1}$$true')
@@ -1319,6 +1326,7 @@ exit 0
             # --- Exercise A: Clean positive install from signed release artifacts + WSL import + real HTTP health ---
             $PositiveHost = New-FixtureHost (Join-Path $WorkDir "positive") $Rel.Keygen $Port ""
             $PosRun = Invoke-PatchedInstaller $PositiveHost $Patched $Rel.AssetsDir $Rel.CleanVersion $Port
+            if ($PosRun.ExitCode -ne 0) { throw "the fixture install failed: $($PosRun.Error)" }
 
             $NodeStateDir = Join-Path $PositiveHost.ProgramData "Ragon\node"
             $Status = Invoke-ProofCommand $PositiveHost.RagonTool @("server", "status", "--name", "ragon-node", "--state-dir", $NodeStateDir, "--port", "$Port")
