@@ -403,7 +403,7 @@ async fn refresh_browser(server: &Arc<Server>, refresh: &str, peer: Option<Socke
     let renewal = server.login.browser_presents(refresh);
     let encoded = web_login::form_encode(&[
         ("grant_type", "refresh_token"),
-        ("refresh_token", renewal.as_ref().map_or(refresh, web_login::Renewal::token)),
+        ("refresh_token", refresh),
         ("client_id", web_login::CLIENT_ID),
     ]);
     let ct = HeaderValue::from_static("application/x-www-form-urlencoded");

@@ -128,9 +128,6 @@ struct Handoff {
     /// The refresh token the browser holds: the last one it gave or was answered with. The
     /// app-server's own refreshes rotate past it.
     browser: Refresh,
-    /// The service took the browser's token, and its answer was withheld from the browser. The
-    /// browser still holds that spent token: its next refresh goes out with the session's.
-    owed: bool,
     identity: Identity,
 }
 
@@ -152,13 +149,6 @@ impl Handoff {
 pub struct Renewal {
     started: Handoff,
     presented: Refresh,
-}
-
-impl Renewal {
-    /// The refresh token to send to the accounts service.
-    pub fn token(&self) -> &str {
-        &self.presented.token
-    }
 }
 
 /// What became of a refresh.
@@ -399,7 +389,7 @@ impl Login {
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
         let refresh = Refresh { token: refresh_token.to_string(), step: 0, issued: 0 };
         *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, owed: false, identity: identity.clone() });
+            Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, identity: identity.clone() });
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
             if tx.send(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
@@ -410,16 +400,13 @@ impl Login {
     }
 
     /// To be called before a browser's refresh goes out with `presented`: Some when that is the token
-    /// the session's browser holds, and then `Renewal::token` is what to send. That is the token the
-    /// browser presented, never the session's newer one, so the service's reuse rule holds for it: a
-    /// spent token is good for 30 seconds only. The one exception is a browser whose last answer was
-    /// withheld here (`Handoff::owed`): it could not learn the successor, so the session's token goes
-    /// out for it until one answer reaches it.
+    /// the session's browser holds. A browser's refresh always goes to the accounts service with the
+    /// token the browser presented, never the session's newer one, so the service's reuse rule holds
+    /// for it: a spent token is good for 30 seconds only, also when its answer was withheld here.
     pub fn browser_presents(&self, presented: &str) -> Option<Renewal> {
         let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let held = held.as_ref().filter(|held| held.browser.token == presented)?;
-        let sent = if held.owed { held.next() } else { &held.browser };
-        Some(Renewal { started: held.clone(), presented: sent.clone() })
+        Some(Renewal { started: held.clone(), presented: held.browser.clone() })
     }
 
     /// Takes the service's answer to a browser's refresh into the session that refresh started from,
@@ -461,12 +448,10 @@ impl Login {
             return Told::Gone;
         };
         if ours.is_none() || now.replaced(&successor) {
-            now.owed |= now.browser.token == renewal.started.browser.token;
             return Told::Unchecked;
         }
         if successor.follows(&now.browser) {
             now.browser = successor;
-            now.owed = false;
         }
         Told::Set
     }
