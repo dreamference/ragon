@@ -275,7 +275,16 @@ def test_run_sh_leaves_the_nodes_alone_when_its_preflight_fails(tmp_path):
         # the stand-in's folder is put first from inside.
         command += ["-c", 'PATH="$(cygpath -u "$0"):$PATH" exec bash "$@"', str(bin_dir)]
     done = subprocess.run(
-        [*command, script.as_posix(), "--primary", "p.example", "--secondary", "s.example", "--model", "m"],
+        [
+            *command,
+            script.as_posix(),
+            "--primary",
+            "p.example",
+            "--secondary",
+            "s.example",
+            "--model",
+            "m",
+        ],
         capture_output=True,
         text=True,
         timeout=60,
