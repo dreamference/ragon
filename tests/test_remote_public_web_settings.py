@@ -44,6 +44,22 @@ def test_write_then_read_round_trips_with_a_private_file_and_a_grant(tmp_path):
 
 
 @REQUIRES_RESTART_PERMIT
+def test_the_public_web_switch_requires_explicit_opt_in(tmp_path):
+    settings = _settings(tmp_path)
+    settings.write(NAME, staging=True)
+    enabled = settings.path.read_text(encoding="utf-8")
+    assert settings.read() == (NAME, True)
+
+    base = enabled.split("[features]", maxsplit=1)[0]
+    for features in ("", "[features]\npublic_web = false\n", '[features]\npublic_web = "true"\n'):
+        _plain(settings.path, base + features)
+        assert settings.read() is None
+
+    _plain(settings.path, enabled)
+    assert settings.read() == (NAME, True)
+
+
+@REQUIRES_RESTART_PERMIT
 def test_a_disabled_write_turns_the_page_off_and_clears_the_grant(tmp_path):
     settings = _settings(tmp_path)
     settings.write(NAME, staging=False)
