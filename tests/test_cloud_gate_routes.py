@@ -1093,6 +1093,42 @@ def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
     run(go())
 
 
+def test_the_attempts_of_a_task_are_browsed_from_any_of_them_and_only_with_the_switch(tmp_path):
+    cloud = plain_cloud(tmp_path)
+    set_remote_sessions(tmp_path, True)
+    request = json.loads(task_body(cloud.add_environment("repo", REPO)))
+    request["metadata"] = {"best_of_n": 3}
+    _, made = cloud.answer("alice", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    detail = f"wham/tasks/{made['id']}"
+
+    def read(route, user="alice"):
+        return cloud.answer(user, "GET", route, {}, b"")
+
+    def shown():
+        (listed,) = read("wham/tasks/list")[1]["items"]
+        display = listed["task_status_display"]["latest_turn_status_display"]
+        main = read(detail)[1]["current_assistant_turn"]
+        assert display["sibling_turn_ids"] == main["sibling_turn_ids"]
+        return [main["id"], *main["sibling_turn_ids"]]
+
+    turns = shown()
+    assert len(turns) == 3
+    for turn in turns:
+        route = f"{detail}/turns/{turn}/sibling_turns"
+        code, answer = read(route)
+        assert code == 200
+        assert [row["id"] for row in answer["sibling_turns"]] == [t for t in turns if t != turn]
+        assert read(route, "bob")[0] == 404
+    assert read(f"{detail}/turns/unknown/sibling_turns")[0] == 404
+
+    set_remote_sessions(tmp_path, False)
+    assert shown() == turns[:1]
+    for turn in turns:
+        assert read(f"{detail}/turns/{turn}/sibling_turns") == (200, {"sibling_turns": []})
+    set_remote_sessions(tmp_path, True)
+    assert shown() == turns
+
+
 @pytest.mark.parametrize("first", [mgc.RUNNING, mgc.FAILED, mgc.COMPLETED])
 def test_an_attempt_keeps_its_number_when_an_earlier_one_has_no_patch(tmp_path, first):
     """Patch 0054 counts every attempt the gate lists, so the gate must list the patchless ones."""

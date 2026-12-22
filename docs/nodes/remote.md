@@ -255,13 +255,17 @@ ragon cloud list
 ragon apply <task_id>
 ```
 
-To include uncommitted changes when submitting a cloud task, enable the default-off switch in
+To run several attempts of a cloud task or to include uncommitted changes, enable the default-off switch in
 `~/.local/state/dreamference/model-gate/config.toml` on the primary:
 
 ```toml
 [features]
 remote_sessions = true
 ```
+
+`ragon cloud exec --attempts 2` runs the task twice, up to four times. `ragon cloud` opens the task
+list; in a task with several attempts, Tab and Shift+Tab move between them. While the switch is off,
+only the first attempt is shown.
 
 Set `CODEX_STARTING_DIFF` to a Git patch against the target branch when running
 `ragon cloud exec`. The patch can be up to 128 KiB within the request size limit. The node applies
