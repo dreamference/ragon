@@ -212,7 +212,15 @@ def test_start_on_strix_refuses_below_one_session(monkeypatch, capsys):
     with pytest.raises((SystemExit, RuntimeError)):
         mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
     assert "sessions" not in calls
-    assert "Not enough GPU memory for one ragon-serve session" in capsys.readouterr().out
+    refusal = capsys.readouterr().out
+    assert "Not enough GPU memory for one ragon-serve session" in refusal
+    # Admin offers no retry for it: neither the drafter nor the context makes a session fit. The job
+    # log's tail can lose the refusal's first line.
+    from dreamference.admin import start_failure
+
+    assert start_failure.classify(refusal) is None
+    tail = refusal.split("ragon-serve session.", 1)[1]
+    assert start_failure.classify(f"not enough memory\n{tail}") is None
 
 
 def _start_on_strix_with_host(monkeypatch, plan_extra, available_gb):
