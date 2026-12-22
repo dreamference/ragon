@@ -18,6 +18,8 @@ from dreamference.advisor import (
 )
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
+from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
 
 TEXT = "multi-user.target"
@@ -375,3 +377,152 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
     # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
     if os.name == "posix":
         assert set(seen) == {0o600}
+
+
+class FakeWindowsSCM:
+    """Simulates the Windows commands without invoking a process."""
+
+    def __init__(self) -> None:
+        self.commands: list[list[str]] = []
+        self.running = False
+        self.fail: str | None = None
+
+    def run(self, args, *, check, capture_output, text, timeout):
+        assert check and capture_output and text and timeout == 30
+        command = args[-1]
+        if args[0].endswith("sc.exe"):
+            command = args[1]
+        self.commands.append(args)
+        if self.fail is not None and self.fail in command:
+            raise subprocess.CalledProcessError(1, args)
+        if "Start-Service" in command:
+            self.running = True
+        if "Stop-Service" in command:
+            self.running = False
+        return subprocess.CompletedProcess(args, 0, "Running\n" if self.running else "Stopped\n")
+
+
+@pytest.fixture
+def windows_scm(env, monkeypatch, tmp_path):
+    env.windows = True
+    env.windows_service = WindowsServiceManager()
+    env.system = BrokenSystem()
+    env.engine = FailingEngine()
+    scm = FakeWindowsSCM()
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
+    monkeypatch.setattr(subprocess, "run", scm.run)
+    return scm
+
+
+@pytest.mark.parametrize("setting", ["", "false", '"true"'])
+def test_windows_pair_requires_opt_in(env, windows_scm, setting, tmp_path, monkeypatch, capsys):
+    config = tmp_path / "ragon.toml"
+    config.write_text(
+        f"[features]\nadvisor_windows_pair = {setting}\n" if setting else "[features]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(advisor_command, "_WINDOWS", advisor_command.sys.platform)
+    default = AdvisorCommand.default_env(str(config))
+    env.windows_service = default.windows_service
+    assert default.windows
+    assert run(env, "setup", "--half", "0", "--peer", "stage-b") == 1
+    assert "advisor_windows_pair" in capsys.readouterr().out
+    assert run(env, "start") == 2
+    assert windows_scm.commands == []
+    assert env.source.served == []
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_windows_stage_service_lifecycle(env, windows_scm, half, monkeypatch, tmp_path, capsys):
+    config = tmp_path / "ragon.toml"
+    config.write_text("[features]\nadvisor_windows_pair = true\n", encoding="utf-8")
+    monkeypatch.setattr(advisor_command, "_WINDOWS", advisor_command.sys.platform)
+    env.windows_service = AdvisorCommand.default_env(str(config)).windows_service
+    executable = tmp_path / "Synthetic Advisor.exe"
+    executable.touch()
+    assert (
+        run(
+            env,
+            "setup",
+            "--half",
+            str(half),
+            "--peer",
+            "stage-peer",
+            "--service-executable",
+            str(executable),
+        )
+        == 0
+    )
+    install, start = windows_scm.commands
+    assert install[1:4] == ["create", "RagonAdvisor", "binPath="]
+    assert install[4].startswith(f'"{executable}" --stage {half} --model-dir ')
+    assert install[4].endswith(" --peer stage-peer")
+    assert install[5:9] == ["start=", "demand", "obj=", r"NT SERVICE\RagonAdvisor"]
+    assert "Start-Service" in start[-1]
+    assert AdvisorState.read(env.root).half == half
+
+    assert run(env, "status") == 0
+    out = capsys.readouterr().out
+    assert f"stage {half}, peer stage-peer" in out
+    assert "Windows service: running" in out
+
+    assert run(env, "restart") == 0
+    stop, start = windows_scm.commands[-2:]
+    assert "Stop-Service" in stop[-1] and "Start-Service" in start[-1]
+    assert "WaitForStatus('Stopped'" in stop[-1]
+    assert run(env, "stop") == 0
+    assert run(env, "status") == 1
+    assert "Sessions can continue without advice." in capsys.readouterr().out
+    assert run(env, "start") == 0
+    assert run(env, "remove") == 0
+    stop, remove = windows_scm.commands[-2:]
+    assert "Stop-Service" in stop[-1] and remove[1:] == ["delete", "RagonAdvisor"]
+    assert not AdvisorState.read(env.root).installed
+
+
+def test_windows_start_failure_preserves_registration_and_recovers(
+    env, windows_scm, tmp_path, capsys
+):
+    executable = tmp_path / "stage.exe"
+    executable.touch()
+    windows_scm.fail = "Start-Service"
+    setup = ("setup", "--half", "0", "--peer", "stage-peer")
+    assert run(env, *setup, "--service-executable", str(executable)) == 1
+    assert "Sessions can continue without advice." in capsys.readouterr().out
+    assert AdvisorState.read(env.root).installed
+
+    windows_scm.fail = None
+    assert run(env, *setup) == 0
+    assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
+    assert run(env, "status") == 0
+
+    windows_scm.fail = "Get-Service"
+    assert run(env, "status") == 1
+    assert "Sessions can continue without advice." in capsys.readouterr().out
+
+
+def test_windows_controller_dispatches_lifecycle(monkeypatch, tmp_path):
+    config = tmp_path / "ragon.toml"
+    executable = tmp_path / "Synthetic Advisor.exe"
+    monkeypatch.setattr(
+        dreamference_cli_controller, "_WINDOWS", dreamference_cli_controller.sys.platform
+    )
+    seen = []
+    monkeypatch.setattr(AdvisorCommand, "default_env", staticmethod(lambda path: path))
+    monkeypatch.setattr(
+        AdvisorCommand,
+        "run",
+        classmethod(lambda cls, argv, env=None: seen.append((argv, env)) or 0),
+    )
+    for argv in (
+        ["setup", "--half", "1", "--peer", "stage-peer", "--service-executable", str(executable)],
+        ["start"],
+        ["stop"],
+        ["restart"],
+    ):
+        with pytest.raises(SystemExit) as info:
+            dreamference_cli_controller.DreamferenceCLIController.run_cli(
+                ["--config", str(config), "advisor", *argv]
+            )
+        assert info.value.code == 0
+        assert seen[-1] == (argv, str(config))
