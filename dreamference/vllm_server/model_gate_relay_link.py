@@ -81,6 +81,7 @@ class Host(Protocol):
     """What the link needs of `model_gate_relay.RelayHost`."""
 
     server_id: str
+    paired_only: bool
     environment_id: str
     owner: str
 
@@ -240,10 +241,19 @@ class RelayHub:
             pass
         finally:
             if self.sockets.get(server_id) is socket:
-                del self.sockets[server_id]
-                self.down_since[server_id] = self.now()
-                self.hosts.touch(server_id, connected=False)
+                self.disconnect(host)
             await socket.close()
+
+    def disconnect(self, host: Host) -> None:
+        """Record a lost host link. Managed desktop streams end with that link."""
+        server_id = host.server_id
+        del self.sockets[server_id]
+        self.down_since[server_id] = self.now()
+        self.hosts.touch(server_id, connected=False)
+        if host.paired_only:
+            for stream in list(self.streams.get(server_id, {}).values()):
+                self.end(stream)
+            self.log.pop(server_id, None)
 
     async def replay(self, server_id: str, socket: Socket, cursor: str | None) -> None:
         """Sends the logged client messages after the host's cursor, or closes lost streams."""
@@ -409,6 +419,8 @@ class RelayHub:
         """
         if access != DRIVE or self.hosts.owner_of(host.server_id) != account:
             raise PermissionError("only the host's own account drives it")
+        if host.paired_only and client_id is None:
+            raise PermissionError("this desktop requires a paired client")
         if client_id is not None and not self.hosts.client_allowed(host.environment_id, client_id):
             raise PermissionError("client is not paired with this host")
         if host.server_id not in self.sockets:
