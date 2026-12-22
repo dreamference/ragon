@@ -2882,6 +2882,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ask_distinguishes_hex_error_codes_from_credentials() {
+        let reference = reference();
+        for words in [
+            "What does error code 0x80070005 mean?",
+            "What does error code `0X80004005` mean?",
+        ] {
+            assert!(screen(reference, &question("dashboard", words)).is_none(), "{words}");
+        }
+        for words in [
+            "Use this pasted token to set it up. 0x80070005",
+            "What does error code 0x80070005 mean? Use this pasted token to set it up.",
+            "What does error code 0x80070005 mean? canary-3f9a0c1d2b4e5f60",
+            "What does error code 0x80070005extended mean?",
+            "The code is 493817.",
+        ] {
+            let refused = screen(reference, &question("dashboard", words)).expect("credential refused");
+            assert_eq!(refused.body["error"]["code"], "credential_refused", "{words}");
+        }
+    }
+
     /// Spec §18.3: every conformance question is screened in, on every page; none is a secret. Rows 55
     /// and 56 are not here: the screen refuses them (`pasted_credentials_commands_and_unknown_pages_…`).
     const CONFORMANCE_WORDS: [&str; 74] = [
