@@ -15,9 +15,9 @@ A rollback returns an installation to the version it ran before the last update,
 | `ragon-rescue --resume` | finishes or reverses an interrupted update or rollback |
 | `ragon-rescue --release` | removes a fleet reservation at the node, when the primary is lost |
 
-**Switch:** `[features] update_rollback`, off by default. While it has never been on, updates work as today (including the automatic return of a failed Mac or Windows node update), no previous version is kept, and `--rollback` is refused with one clear line. One thing applies even when off: every updater and installer from 0.9.12 on takes the shared update lock and stops if an update or rollback is unfinished.
+**Switch:** `[features] update_rollback`, off by default. While it has never been on, updates work as today, including the legacy Linux Admin backup and the automatic return of a failed Mac or Windows node update. No previous generation is kept, and `--rollback` is refused with one clear line. See §5 for the Admin action. One thing applies even when off: every updater and installer from 0.9.12 on takes the shared update lock and stops if an update or rollback is unfinished.
 
-**Turned off after it was on:** the generations and entries stay, and updates still go through the record of §7. The older generation is deleted after each commit, and `--rollback` is refused.
+**Turned off after it was on:** the generations and entries stay, and updates still go through the record of §7. The older generation is deleted after each commit, and `--rollback` is refused. The legacy Admin backup and restore remain retired (§5).
 
 **One step back only.** After a rollback there is no previous version left, so a second rollback is refused until the next update commits.
 
@@ -74,14 +74,19 @@ A client-only install uses a subfolder per user id in both places.
 
 **Command line.** The question names the installed and the previous version, the services that stop, whether the model will load, and that data stays as it is. The default answer is no.
 
-**Admin.**
-- One "Roll back" button, shown only when the switch is on and a previous version is kept. It runs `update.rollback`; today's stash code goes.
-- The confirm step lists each node with both versions, the order, what stops, and the sentence "Your data and accounts are not rolled back". Cancel does nothing.
-- The confirmation is bound to each node's two generations and to the order. A node whose generations differ from the confirmed ones refuses.
-- The node itself checks that the caller is an administrator allowed to update. Anyone else gets 403.
-- Where administrator rights on the machine are needed: owner point 4.
+**Admin.** The receiving node chooses the behavior of `update.rollback` from its own switch and adoption state, including requests forwarded by a peer. An unfinished transaction or incomplete adoption blocks the legacy restore under the shared update lock.
 
-**Fleet.** The runner is `ragon-rescue` on the primary. The order is the reverse of the recorded update. All nodes are reserved before the first one changes. Each node operation has one ID, sent on every attempt, and its result is part of the node's commit. A failed check, running job, lost node or withdrawn permission stops the rollout at that node: the nodes before it stay on the older version, and the page lists both groups. A fleet rollback is therefore **not** all or nothing. Late reservations are open: §8, R2.
+| Node state | Button and backups | Result for an authorized old nodes-only request (including omitted `nodes`) |
+|---|---|---|
+| Off, never adopted | Keep the existing Linux Admin action and stash. Existing `.rollback` files and their record remain usable by the legacy action under its existing checks. | Existing binary restore result, including `unavailable` if no backup exists. |
+| On, adopted | Show the generation rollback button only when a previous generation is kept. Stop writing the legacy stash at adoption. Leave existing backups on disk as inert files, with no restore or promotion to a generation slot. | 428 `confirmation_required`; no legacy restore. |
+| Off, previously adopted | Hide the button. Keep existing legacy backups inert; do not create new ones. | 409 `rollback_disabled`; no legacy restore, even with confirmation. |
+
+- The generation rollback confirmation lists each node with both versions, the order, what stops, and the sentence "Your data and accounts are not rolled back". Cancel does nothing.
+- Confirmation is bound to the target node identities, both generations on each node and to the node order. The receiving node checks the confirmation under the lock it uses to read the current generations, before admitting the operation. Missing confirmation returns 428 `confirmation_required`. Stale confirmation returns 409 `stale_confirmation` if either generation, the targets or their order differs. Both refusals leave the node unchanged. A valid confirmation cannot supply a missing previous generation.
+- The receiving node checks that the confirming administrator currently has permission to update it. Otherwise it returns 403. Where administrator rights on the machine are needed: owner point 4.
+
+**Fleet.** The runner is `ragon-rescue` on the primary. The order is the reverse of the recorded update. All nodes are reserved before the first one changes. Each node operation has one ID, sent on every attempt, and its result is part of the node's commit. At each dispatch, including on resume after reservation, the receiving node revalidates the currently paired peer and the confirming administrator's current permission before admitting the operation. A reservation or past preflight grants no continuing authority. A failed check, running job, lost node or revoked pairing or permission stops the rollout at that node: the nodes before it stay on the older version, and the page lists both groups. Late reservations are open: §8, R2.
 
 **Watchdog.** It has no person to ask. The rules of [the watchdog spec](DREAMFERENCE_PRIMARY_WATCHDOG.md) W6 stand in for the confirmation. Its deadline is open: §8, R3.
 
@@ -110,6 +115,10 @@ Stores known today, **not a complete list; #216 completes it:** `accounts.db`, t
 | STABLE T, the commit | T, open to work | the clean-up is finished |
 | ADOPTING G, once per machine | **Open: R1** | **Open: R1** |
 | REPAIR, also an unreadable record | nothing | stays; alert |
+
+**Boot recovery after adoption.** Before CLAIMED or any hold, `ragon-rescue` verifies that every service in the plan starts through its guarded entry, that each entry answers a test call, and that the boot recovery job is enabled and able to run. It also verifies that independently auto-started containers in scope have Docker restart policy `no` and start only through a guarded service using the launch record. Those start settings are established at adoption and stay in force through each transaction and its recovery. Any failed verification refuses the operation before the first hold.
+
+A guarded entry takes its service lock before reading the durable record and keeps the lock while the service runs. Automatic and manual starts obey the same record on boot and after a crash. HELD, REPAIR and an absent or unreadable record on an adopted node refuse starts even when the recovery job fails to run. CHECKING admits only the target started by a live `ragon-rescue` holding the transaction lock, with admission to work closed. After a crash during a hold or check, the boot job recovers the record before normal starts are allowed. The R1 gate separately covers the adoption interval.
 
 1. **Check** the target: seal, hashes, data, space, images and models. Services still run.
 2. **Hold:** write HELD. Services refuse new work; a running job or open session ends the attempt and G stays. Then services stop. Each service holds its own lock while it runs, so holding every lock proves that all have stopped.
@@ -153,8 +162,8 @@ Fixtures use a stand-in for the fence and the restart; the real ones are proven 
 **#216 (59-B), Linux**
 - B1. Update N to N+1, roll back with no network: every program, the Python environment and the launch record are N, and the launcher starts.
 - B2. A volume without room stops the update before any file changes, and the message names both sizes.
-- B3. Switch off: nothing is kept, and `--rollback` is refused with a clear line. The same after the switch was on, and the next update still commits through the record.
-- B4. A stop before and after every record write, service stop, start and restore: no service of the wrong generation runs, and T takes no work before its commit.
+- B3. Switch off: no previous generation is kept, and `--rollback` is refused with a clear line. The same after the switch was on, and the next update still commits through the record.
+- B4. Missing or broken guarded entries, disabled or broken boot recovery, and a container with independent restart each refuse before the first hold. After adoption, crash and reboot before and after every record write, service stop, start and restore. Automatic and manual starts obey the record even with recovery withheld, and an unreadable record refuses all starts. No service or container of the wrong generation runs, and T does not auto-start from CHECKING or take work before commit.
 - B5. The real 0.9.11 updater and installer, as user and as root, from the same and a second client folder: no generation, entry or record changes.
 - B6. A running job, a missing image or model, a changed file in `previous`, and a store in an unknown format each refuse. The installed version keeps running.
 - B7. No terminal and no `--yes` refuses; answering no changes nothing; a second rollback is refused.
@@ -164,24 +173,27 @@ Fixtures use a stand-in for the fence and the restart; the real ones are proven 
 **#217 (59-C), Mac and Windows**
 - C1. For each layout, client and node: update, roll back, version N is back, and the app and the service start N.
 - C2. Switch off: refused with a clear line, and today's automatic return still works.
-- C3. B2, B4, B5 and B6 on both platforms, with their own updaters and installers.
+- C3. B2, B4, B5 and B6 on both platforms, with their own updaters, installers, service entry points and boot jobs. Exercise independent container restart wherever the platform uses it.
 - C4. The Windows service entry and the app opener start the right generation, or refuse.
 - C5. R1 on both platforms.
 
 **#218 (59-D), Admin**
-- D1. The button shows only with the switch on and a previous version kept.
+- D1. The generation rollback button shows only with the switch on and a previous generation kept. A never-adopted node still offers its legacy Admin action.
 - D2. Confirm runs the rollback; cancel does nothing; someone who is not an administrator gets 403.
 - D3. A node that updates between the confirmation and its reservation: no node changes.
 - D4. The runner is interrupted in each state of the rollout: no node is skipped and no operation runs twice.
 - D5. A node fails halfway: the rollout stops, and the page lists both groups.
 - D6. R2.
 - D7. The stubbed update in `tests/test_admin_x14_3.py` is replaced by a real update of a test install.
+- D8. Off and never adopted, an authorized old nodes-only request restores an existing legacy backup and returns `unavailable` without one. After adoption, the same request returns 428 while on and 409 `rollback_disabled` after switching off, including on a node reached through a peer. Existing backups stay inert and the stash is no longer written in both adopted states.
+- D9. The receiving node refuses missing confirmation, a stale generation pair, different target identities or a changed order without changing files or starting rollback. Include a node that changes between preflight and receipt.
+- D10. After all nodes reserve, revoke the peer pairing or the confirming admin's permission before dispatch. Repeat during an interruption and resume. The receiving node refuses in each case, and the rollout stops there without changing that node or any later node. Earlier commits remain listed.
 
 **#219 (59-E), real installs on Spark, Mac, Windows and AMD Linux**
 - E1. Update, network off, roll back: every version of B1 reported, and the node answers.
 - E2. Data written after the update, files and accounts are unchanged.
 - E3. The switch is turned on with its restart, and the fence holds against the real 0.9.11 updater.
-- E4. Power loss at the points of R1.
+- E4. Power loss at the points of R1 and at the post-adoption hold and checking points in B4. On real reboot, show that manually started services, automatic service starts and independently configured container starts cannot bypass the guard during recovery, including when the boot job fails to run.
 - E5. `ragon-rescue --rollback` with a broken launcher.
 
 **#198, watchdog:** R3, and an unknown time, a held lock, a missing previous version or a rollback that would load the model each only alert.
