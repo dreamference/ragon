@@ -22,14 +22,14 @@ LOCALES = [
     "ja",
     "mr",
     "pcm",
-    "pt-br",
+    "pt",
     "ru",
     "sw",
     "te",
     "tr",
     "ur",
     "vi",
-    "zh-cn",
+    "zh",
 ]
 CATALOGS = {"package.nls.json", *(f"package.nls.{locale}.json" for locale in LOCALES)}
 DOCS = {"README.md", "LICENSE", "CHANGELOG.md"}
