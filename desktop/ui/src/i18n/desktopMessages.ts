@@ -65,7 +65,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Fixar",
     unpin: "Desafixar",
     filesFromAnswers: "Ficheiros das respostas",
-    messageBoard: "Quadro de mensagens"
+    messageBoard: "Quadro de mensagens",
     workWelcome: "O que vamos criar?",
     askWithoutProject: "Numa pergunta sem projeto, o Ragon responde numa pasta própria e pesquisa na Web se for preciso.",
     askWithoutProjectOffline: "Numa pergunta sem projeto, o Ragon responde numa pasta própria. A pesquisa na Web está desativada porque o isolamento da rede está ativo.",
@@ -97,7 +97,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "置顶",
     unpin: "取消置顶",
     filesFromAnswers: "回答中的文件",
-    messageBoard: "留言板"
+    messageBoard: "留言板",
     workWelcome: "我们要做些什么？",
     askWithoutProject: "对于不属于项目的问题，Ragon 会在自己的文件夹中回答，并在需要时搜索网页。",
     askWithoutProjectOffline: "对于不属于项目的问题，Ragon 会在自己的文件夹中回答。网络隔离已启用，无法搜索网页。",
@@ -129,7 +129,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "पिन करें",
     unpin: "पिन हटाएँ",
     filesFromAnswers: "जवाबों की फ़ाइलें",
-    messageBoard: "संदेश पटल"
+    messageBoard: "संदेश पटल",
     workWelcome: "हम क्या बनाएँ?",
     askWithoutProject: "बिना प्रोजेक्ट वाले सवाल का जवाब Ragon अपने फ़ोल्डर में देता है और ज़रूरत पड़ने पर वेब पर खोजता है।",
     askWithoutProjectOffline: "बिना प्रोजेक्ट वाले सवाल का जवाब Ragon अपने फ़ोल्डर में देता है। नेटवर्क अलगाव चालू है, इसलिए वेब खोज बंद है।",
@@ -161,7 +161,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Fijar",
     unpin: "Desfijar",
     filesFromAnswers: "Archivos de las respuestas",
-    messageBoard: "Tablón de mensajes"
+    messageBoard: "Tablón de mensajes",
     workWelcome: "¿Qué vamos a crear?",
     askWithoutProject: "Cuando una pregunta no pertenece a un proyecto, Ragon responde en su propia carpeta y busca en la web si hace falta.",
     askWithoutProjectOffline: "Cuando una pregunta no pertenece a un proyecto, Ragon responde en su propia carpeta. La búsqueda web está desactivada porque el aislamiento de red está activado.",
@@ -193,7 +193,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "تثبيت",
     unpin: "إلغاء التثبيت",
     filesFromAnswers: "ملفات من الإجابات",
-    messageBoard: "لوحة الرسائل"
+    messageBoard: "لوحة الرسائل",
     workWelcome: "ماذا سنبني؟",
     askWithoutProject: "يجيب Ragon عن الأسئلة خارج المشروعات في مجلد خاص به، ويبحث في الويب عند الحاجة.",
     askWithoutProjectOffline: "يجيب Ragon عن الأسئلة خارج المشروعات في مجلد خاص به. البحث في الويب معطّل لأن عزل الشبكة مفعّل.",
@@ -225,7 +225,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Épingler",
     unpin: "Désépingler",
     filesFromAnswers: "Fichiers des réponses",
-    messageBoard: "Tableau des messages"
+    messageBoard: "Tableau des messages",
     workWelcome: "Qu’allons-nous créer ?",
     askWithoutProject: "Pour une question sans projet, Ragon répond dans son propre dossier et effectue une recherche sur le Web si nécessaire.",
     askWithoutProjectOffline: "Pour une question sans projet, Ragon répond dans son propre dossier. La recherche sur le Web est désactivée car l’isolation réseau est active.",
@@ -257,7 +257,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "পিন করুন",
     unpin: "পিন সরান",
     filesFromAnswers: "উত্তরের ফাইল",
-    messageBoard: "বার্তা ফলক"
+    messageBoard: "বার্তা ফলক",
     workWelcome: "আমরা কী বানাব?",
     askWithoutProject: "প্রকল্প ছাড়া কোনো প্রশ্নের উত্তর Ragon নিজের ফোল্ডারে দেয় এবং প্রয়োজনে ওয়েবে খোঁজে।",
     askWithoutProjectOffline: "প্রকল্প ছাড়া কোনো প্রশ্নের উত্তর Ragon নিজের ফোল্ডারে দেয়। নেটওয়ার্ক বিচ্ছিন্ন থাকায় ওয়েব অনুসন্ধান বন্ধ।",
@@ -289,7 +289,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Sematkan",
     unpin: "Lepas sematan",
     filesFromAnswers: "Berkas dari jawaban",
-    messageBoard: "Papan pesan"
+    messageBoard: "Papan pesan",
     workWelcome: "Apa yang akan kita buat?",
     askWithoutProject: "Untuk pertanyaan tanpa proyek, Ragon menjawab dalam foldernya sendiri dan menelusuri web bila perlu.",
     askWithoutProjectOffline: "Untuk pertanyaan tanpa proyek, Ragon menjawab dalam foldernya sendiri. Penelusuran web dinonaktifkan karena isolasi jaringan aktif.",
@@ -321,7 +321,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "پن کریں",
     unpin: "پن ہٹائیں",
     filesFromAnswers: "جوابات کی فائلیں",
-    messageBoard: "پیغامات کا تختہ"
+    messageBoard: "پیغامات کا تختہ",
     workWelcome: "ہم کیا بنائیں؟",
     askWithoutProject: "اگر سوال کسی منصوبے کا حصہ نہ ہو تو Ragon اپنے فولڈر میں جواب دیتا ہے اور ضرورت پڑنے پر ویب پر تلاش کرتا ہے۔",
     askWithoutProjectOffline: "اگر سوال کسی منصوبے کا حصہ نہ ہو تو Ragon اپنے فولڈر میں جواب دیتا ہے۔ نیٹ ورک کی علیحدگی فعال ہے، اس لیے ویب تلاش بند ہے۔",
@@ -353,7 +353,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Закрепить",
     unpin: "Открепить",
     filesFromAnswers: "Файлы из ответов",
-    messageBoard: "Доска сообщений"
+    messageBoard: "Доска сообщений",
     workWelcome: "Что будем создавать?",
     askWithoutProject: "Если вопрос не связан с проектом, Ragon отвечает в отдельной папке и при необходимости ищет в интернете.",
     askWithoutProjectOffline: "Если вопрос не связан с проектом, Ragon отвечает в отдельной папке. Поиск в интернете отключён из-за сетевой изоляции.",
@@ -385,7 +385,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Anheften",
     unpin: "Lösen",
     filesFromAnswers: "Dateien aus Antworten",
-    messageBoard: "Nachrichtenbrett"
+    messageBoard: "Nachrichtenbrett",
     workWelcome: "Was möchten wir erstellen?",
     askWithoutProject: "Bei einer Frage ohne Projekt antwortet Ragon in einem eigenen Ordner und sucht bei Bedarf im Web.",
     askWithoutProjectOffline: "Bei einer Frage ohne Projekt antwortet Ragon in einem eigenen Ordner. Die Websuche ist wegen der aktiven Netzwerkisolierung ausgeschaltet.",
@@ -417,7 +417,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "ピン留めする",
     unpin: "ピン留めを外す",
     filesFromAnswers: "回答のファイル",
-    messageBoard: "掲示板"
+    messageBoard: "掲示板",
     workWelcome: "何を作りましょうか？",
     askWithoutProject: "プロジェクトに属さない質問には、Ragon が専用フォルダーで回答し、必要に応じてウェブを検索します。",
     askWithoutProjectOffline: "プロジェクトに属さない質問には、Ragon が専用フォルダーで回答します。ネットワーク分離が有効なため、ウェブ検索は使えません。",
@@ -449,7 +449,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Pin am",
     unpin: "Comot di pin",
     filesFromAnswers: "File wey come from ansa",
-    messageBoard: "Mesaj board"
+    messageBoard: "Mesaj board",
     workWelcome: "Wetin we go build?",
     askWithoutProject: "If kwesion no get project, Ragon go ansa for im own folder and search web if e need am.",
     askWithoutProjectOffline: "If kwesion no get project, Ragon go ansa for im own folder. E no go search web because network isolation dey on.",
@@ -481,7 +481,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "पिन करा",
     unpin: "पिन काढा",
     filesFromAnswers: "उत्तरांमधील फाइल्स",
-    messageBoard: "संदेश फलक"
+    messageBoard: "संदेश फलक",
     workWelcome: "आपण काय बनवूया?",
     askWithoutProject: "प्रकल्प नसलेल्या प्रश्नाला Ragon स्वतःच्या फोल्डरमध्ये उत्तर देतो आणि गरज पडल्यास वेबवर शोधतो.",
     askWithoutProjectOffline: "प्रकल्प नसलेल्या प्रश्नाला Ragon स्वतःच्या फोल्डरमध्ये उत्तर देतो. नेटवर्क वेगळे केले असल्याने वेब शोध बंद आहे.",
@@ -513,7 +513,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Ghim",
     unpin: "Bỏ ghim",
     filesFromAnswers: "Tệp trong câu trả lời",
-    messageBoard: "Bảng tin"
+    messageBoard: "Bảng tin",
     workWelcome: "Chúng ta sẽ tạo gì?",
     askWithoutProject: "Với câu hỏi ngoài dự án, Ragon trả lời trong thư mục riêng và tìm kiếm trên web khi cần.",
     askWithoutProjectOffline: "Với câu hỏi ngoài dự án, Ragon trả lời trong thư mục riêng. Tìm kiếm trên web bị tắt vì tính năng cách ly mạng đang bật.",
@@ -545,7 +545,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "పిన్ చేయండి",
     unpin: "పిన్ తొలగించండి",
     filesFromAnswers: "సమాధానాల్లోని ఫైల్‌లు",
-    messageBoard: "సందేశ పలక"
+    messageBoard: "సందేశ పలక",
     workWelcome: "మనం ఏం తయారు చేద్దాం?",
     askWithoutProject: "ప్రాజెక్టు లేని ప్రశ్నకు Ragon తన సొంత ఫోల్డర్‌లో సమాధానం ఇస్తుంది. అవసరమైతే వెబ్‌లో వెతుకుతుంది.",
     askWithoutProjectOffline: "ప్రాజెక్టు లేని ప్రశ్నకు Ragon తన సొంత ఫోల్డర్‌లో సమాధానం ఇస్తుంది. నెట్‌వర్క్ వేరుచేయడం ప్రారంభించబడినందున వెబ్ శోధన ఆపివేయబడింది.",
@@ -577,7 +577,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Bandika",
     unpin: "Ondoa kibandiko",
     filesFromAnswers: "Faili kutoka kwenye majibu",
-    messageBoard: "Ubao wa ujumbe"
+    messageBoard: "Ubao wa ujumbe",
     workWelcome: "Tutengeneze nini?",
     askWithoutProject: "Kwa swali lisilo katika mradi, Ragon hujibu katika folda yake na hutafuta kwenye wavuti ikihitajika.",
     askWithoutProjectOffline: "Kwa swali lisilo katika mradi, Ragon hujibu katika folda yake. Utafutaji wa wavuti umezimwa kwa sababu mtandao umetengwa.",
@@ -609,7 +609,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Maƙala",
     unpin: "Cire maƙala",
     filesFromAnswers: "Fayilolin da ke cikin amsoshi",
-    messageBoard: "Allon saƙonni"
+    messageBoard: "Allon saƙonni",
     workWelcome: "Me za mu gina?",
     askWithoutProject: "Idan tambaya ba ta cikin wani aiki, Ragon yana amsawa a babban fayil nasa kuma yana binciken yanar gizo idan ya cancanta.",
     askWithoutProjectOffline: "Idan tambaya ba ta cikin wani aiki, Ragon yana amsawa a babban fayil nasa. An kashe binciken yanar gizo saboda an ware hanyar sadarwa.",
@@ -641,7 +641,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
     pin: "Sabitle",
     unpin: "Sabitlemeyi kaldır",
     filesFromAnswers: "Yanıtlardaki dosyalar",
-    messageBoard: "Mesaj panosu"
+    messageBoard: "Mesaj panosu",
     workWelcome: "Ne yapalım?",
     askWithoutProject: "Bir projeye bağlı olmayan soruları Ragon kendi klasöründe yanıtlar ve gerektiğinde web’de arama yapar.",
     askWithoutProjectOffline: "Bir projeye bağlı olmayan soruları Ragon kendi klasöründe yanıtlar. Ağ yalıtımı etkin olduğu için web araması kapalıdır.",
