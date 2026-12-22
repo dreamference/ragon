@@ -10,9 +10,22 @@ export interface MockPanel {
   dispose(): void;
 }
 
+interface ContentProvider {
+  provideTextDocumentContent(uri: Uri): string;
+  onDidChange?: (listener: (uri: Uri) => unknown) => { dispose(): void };
+}
+
 export const registered = {
   views: [] as { id: string; provider: unknown; options: unknown }[],
-  commands: new Map<string, () => void>(),
+  commands: new Map<string, () => unknown>(),
+  executions: [] as { id: string; args: unknown[] }[],
+  providers: new Map<string, ContentProvider>(),
+  editors: [] as TextEditor[],
+  edits: [] as WorkspaceEdit[],
+  warnings: [] as string[],
+  quickPick: 0,
+  confirm: true,
+  beforeConfirm: undefined as (() => Promise<void>) | undefined,
   panels: [] as MockPanel[],
   language: "en",
   configuration: new Map<string, unknown>(),
@@ -72,7 +85,11 @@ export class FakeWebviewView {
 }
 
 export class Uri {
-  constructor(readonly path: string) {}
+  constructor(readonly path: string, readonly scheme = "file", readonly query = "") {}
+  static file(file: string): Uri { return new Uri(file); }
+  static from(value: { path: string; scheme: string; query?: string }): Uri {
+    return new Uri(value.path, value.scheme, value.query);
+  }
   get fsPath(): string {
     return this.path;
   }
@@ -80,8 +97,55 @@ export class Uri {
     return new Uri([base.path, ...parts].join("/"));
   }
   toString(): string {
-    return this.path;
+    return this.scheme === "file" ? this.path : `${this.scheme}:${this.path}?${this.query}`;
   }
+}
+
+export class EventEmitter<T> {
+  private readonly listeners = new Set<(value: T) => unknown>();
+  readonly event = (listener: (value: T) => unknown) => {
+    this.listeners.add(listener);
+    return { dispose: () => { this.listeners.delete(listener); } };
+  };
+  fire(value: T): void { for (const listener of this.listeners) listener(value); }
+  dispose(): void { this.listeners.clear(); }
+}
+
+export class Range {
+  constructor(readonly startLine: number, readonly startCharacter: number,
+    readonly endLine: number, readonly endCharacter: number) {}
+}
+export class TextEditor {
+  readonly document: { uri: Uri; isDirty: boolean; version: number; getText(): string };
+  beforeApply?: () => void;
+
+  constructor(uri: Uri, private text: string) {
+    this.document = { uri, isDirty: false, version: 1, getText: () => this.text };
+  }
+
+  type(text: string): void {
+    this.text = text;
+    this.document.isDirty = true;
+    this.document.version += 1;
+  }
+
+  async edit(build: (edit: { replace(range: Range, text: string): void }) => void): Promise<boolean> {
+    const version = this.document.version;
+    let replacement: string | undefined;
+    build({ replace: (_range, text) => { replacement = text; } });
+    this.beforeApply?.();
+    if (version !== this.document.version || replacement === undefined) return false;
+    this.type(replacement);
+    return true;
+  }
+}
+
+export class WorkspaceEdit {
+  readonly operations: unknown[][] = [];
+  createFile(uri: Uri, options: unknown): void { this.operations.push(["create", uri, options]); }
+  deleteFile(uri: Uri, options: unknown): void { this.operations.push(["delete", uri, options]); }
+  renameFile(from: Uri, to: Uri, options: unknown): void { this.operations.push(["rename", from, to, options]); }
+  replace(uri: Uri, range: Range, text: string): void { this.operations.push(["replace", uri, range, text]); }
 }
 
 export const ViewColumn = { Beside: -2 } as const;
@@ -93,6 +157,15 @@ export const env = {
 };
 
 export const workspace = {
+  get textDocuments() { return registered.editors.map(({ document }) => document); },
+  registerTextDocumentContentProvider(scheme: string, provider: ContentProvider) {
+    registered.providers.set(scheme, provider);
+    return { dispose: () => { registered.providers.delete(scheme); } };
+  },
+  async applyEdit(edit: WorkspaceEdit): Promise<boolean> {
+    registered.edits.push(edit);
+    return true;
+  },
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },
@@ -112,6 +185,14 @@ export const workspace = {
 };
 
 export const window = {
+  get visibleTextEditors() { return registered.editors; },
+  async showQuickPick<T>(items: readonly T[]): Promise<T | undefined> { return items[registered.quickPick]; },
+  async showWarningMessage(message: string, _options?: unknown, choice?: string): Promise<string | undefined> {
+    registered.warnings.push(message);
+    if (choice) await registered.beforeConfirm?.();
+    return registered.confirm ? choice : undefined;
+  },
+  async showInformationMessage(message: string): Promise<void> { registered.warnings.push(message); },
   registerWebviewViewProvider(id: string, provider: unknown, options: unknown) {
     registered.views.push({ id, provider, options });
     return { dispose() {} };
@@ -142,15 +223,27 @@ export const window = {
 };
 
 export const commands = {
-  registerCommand(id: string, callback: () => void) {
+  async executeCommand(id: string, ...args: unknown[]): Promise<unknown> {
+    registered.executions.push({ id, args });
+    return registered.commands.get(id)?.();
+  },
+  registerCommand(id: string, callback: () => unknown) {
     registered.commands.set(id, callback);
-    return { dispose() {} };
+    return { dispose: () => { registered.commands.delete(id); } };
   },
 };
 
 export function reset(): void {
   registered.views.length = 0;
   registered.commands.clear();
+  registered.executions.length = 0;
+  registered.providers.clear();
+  registered.editors.length = 0;
+  registered.edits.length = 0;
+  registered.warnings.length = 0;
+  registered.quickPick = 0;
+  registered.confirm = true;
+  registered.beforeConfirm = undefined;
   registered.panels.length = 0;
   registered.language = "en";
   registered.configuration.clear();

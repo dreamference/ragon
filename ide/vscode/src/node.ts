@@ -250,6 +250,7 @@ export interface AppServerEvents {
   protocolError(line: string): void;
   stderr(line: string): void;
   exit(code: number | null): void;
+  replaced?(): void;
 }
 
 export type ChildHandle = Pick<ChildProcess, "start" | "stop" | "write" | "running">;
@@ -318,6 +319,7 @@ export class AppServer implements Requester {
       this.filter.reset();
       this.rejectOwn("the agent's server restarted");
       previous.stop();
+      this.events.replaced?.();
     }
     this.filter.reset();
     this.rejectOwn("the agent's server restarted");

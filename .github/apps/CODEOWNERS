@@ -740,6 +740,8 @@
 /tests/test_signin_area_addresses.py             @dreamference/quality
 /ragon-rs/src/signin_area_tests.rs               @dreamference/quality
 /ide/                                            @dreamference/desktop
+/ide/vscode/src/diff-patch.ts                    @dreamference/desktop
+/ide/vscode/src/diff.ts                          @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
 /tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security

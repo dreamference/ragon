@@ -57,8 +57,22 @@
       {
         "command": "ragon.openInTab",
         "title": "Ragon: Open in editor tab"
+      },
+      {
+        "command": "ragon.openNativeDiff",
+        "title": "Ragon: Open native diff"
+      },
+      {
+        "command": "ragon.undoTurnChanges",
+        "title": "Ragon: Undo turn’s changes"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        { "command": "ragon.openNativeDiff", "when": "ragon.nativeDiffs" },
+        { "command": "ragon.undoTurnChanges", "when": "ragon.nativeDiffs" }
+      ]
+    },
     "configuration": {
       "title": "Ragon",
       "properties": {

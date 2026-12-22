@@ -1,0 +1,548 @@
+/** Read-only native diffs and editor-mediated undo for the IDE's own app-server sessions. */
+
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { parse } from "smol-toml";
+import * as vscode from "vscode";
+import { codexHome } from "../../../desktop/electron/src/bridge";
+import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
+import { STRINGS } from "./strings";
+
+export const BEFORE_SCHEME = "ragon-before";
+export const PROPOSED_SCHEME = "ragon-proposed";
+export const OPEN_DIFF_COMMAND = "ragon.openNativeDiff";
+export const UNDO_TURN_COMMAND = "ragon.undoTurnChanges";
+
+const MAX_FILES = 32;
+const MAX_TURNS = 8;
+const MAX_TEXT = 256 * 1024;
+const MAX_OPEN_DOCUMENTS = 2 * MAX_FILES * 4;
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
+export function nativeDiffsEnabled(env: NodeJS.ProcessEnv): boolean {
+  const home = codexHome(env);
+  if (!home) return false;
+  try {
+    const features = record(parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features);
+    return features?.ide_native_diffs === true;
+  } catch {
+    return false;
+  }
+}
+
+interface Snapshot {
+  text: string;
+  identity: string;
+}
+type FileState = Snapshot | null; // undefined means an unsafe or unreadable path, never an absent file.
+
+function statIdentity(stat: fs.BigIntStats): string {
+  return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(":");
+}
+
+function directoryIdentity(dir: string): string | null {
+  try {
+    const stat = fs.lstatSync(dir, { bigint: true });
+    if (!stat.isDirectory() || fs.realpathSync.native(dir) !== dir) return null;
+    return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
+  } catch {
+    return null;
+  }
+}
+
+function snapshot(root: string, file: string): FileState | undefined {
+  try {
+    if (fs.realpathSync.native(root) !== root) return undefined;
+    let current = root;
+    const parts = path.relative(root, file).split(path.sep);
+    for (const part of parts) {
+      current = path.join(current, part);
+      let stat: fs.BigIntStats;
+      try {
+        stat = fs.lstatSync(current, { bigint: true });
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ENOENT" && current === file ? null : undefined;
+      }
+      if (fs.realpathSync.native(current) !== current || stat.isSymbolicLink()) return undefined;
+      if (current !== file) {
+        if (!stat.isDirectory()) return undefined;
+        continue;
+      }
+      if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(MAX_TEXT)) return undefined;
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      try {
+        if (statIdentity(fs.fstatSync(fd, { bigint: true })) !== statIdentity(stat)) return undefined;
+        const buffer = Buffer.alloc(Number(stat.size) + 1);
+        const size = fs.readSync(fd, buffer, 0, buffer.length, 0);
+        if (BigInt(size) !== stat.size || statIdentity(fs.fstatSync(fd, { bigint: true })) !== statIdentity(stat)) {
+          return undefined;
+        }
+        const bytes = buffer.subarray(0, size);
+        const text = bytes.toString("utf8");
+        const mixedEol = text.includes("\r\n") && /(?:^|[^\r])\n/.test(text);
+        if (mixedEol || /\r(?!\n)/.test(text) || text.startsWith("\uFEFF") ||
+            text.includes("\0") || !Buffer.from(text).equals(bytes)) return undefined;
+        return { text, identity: statIdentity(stat) };
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function relativeInside(root: string, file: string): string | null {
+  const relative = path.relative(root, file);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+  return relative;
+}
+
+function resolveFile(root: string, cwd: string, raw: string): string | null {
+  if (!raw || /[\x00-\x1f]/.test(raw)) return null;
+  // Reject traversal and editor/Windows aliases before path.resolve can erase them.
+  const parts = raw.split(/[\\/]/);
+  if (parts.some((part) => part === ".." || /^\.git[. ]*$/i.test(part))) return null;
+  if (process.platform === "win32") {
+    const tail = raw.slice(path.parse(raw).root.length);
+    if (raw.startsWith("\\\\") || tail.split(/[\\/]/).some((part) =>
+      /[:<>|?*"]|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) return null;
+  }
+  const file = path.resolve(cwd, raw);
+  return relativeInside(root, file) && !file.split(path.sep).some((part) => /^\.git[. ]*$/i.test(part)) ? file : null;
+}
+
+function parseChanges(raw: unknown): FileUpdateChange[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_FILES) return null;
+  const changes: FileUpdateChange[] = [];
+  for (const value of raw) {
+    const entry = record(value);
+    const kind = record(entry?.kind);
+    if (!entry || !kind || typeof entry.path !== "string" || entry.path.length > 4096 ||
+        typeof entry.diff !== "string" || entry.diff.length > MAX_TEXT || entry.diff.includes("\0")) return null;
+    if (kind.type === "add" || kind.type === "delete") {
+      changes.push({ path: entry.path, diff: entry.diff, kind: { type: kind.type } });
+    } else if (kind.type === "update") {
+      const move = kind.move_path ?? kind.movePath;
+      if (move != null && (typeof move !== "string" || !move || move.length > 4096)) return null;
+      changes.push({ path: entry.path, diff: entry.diff, kind: { type: "update", move_path: move ?? null } });
+    } else {
+      return null;
+    }
+  }
+  return changes;
+}
+
+interface ChangeItem {
+  changes: FileUpdateChange[];
+  done: boolean;
+}
+
+interface Turn {
+  id: string;
+  cwd: string;
+  items: Map<string, ChangeItem>;
+  invalid: boolean;
+}
+
+interface ReverseFile {
+  path: string;
+  after: FileState;
+  before: string | null;
+}
+
+interface ReverseGroup {
+  files: ReverseFile[];
+  snapshots: ReadonlyMap<string, FileState>;
+  hasMove: boolean;
+}
+
+interface Completed {
+  id: string;
+  groups: ReverseGroup[];
+  skipped: string[];
+}
+
+interface ResolvedChange {
+  source: string;
+  target: string;
+  change: FileUpdateChange;
+  order: number;
+}
+
+function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | null {
+  const after = new Map<string, FileState>();
+  const before = new Map<string, { text: string; origin: string | null } | null>();
+  for (const file of new Set(changes.flatMap(({ source, target }) => [source, target]))) {
+    const state = snapshot(root, file);
+    if (state === undefined) return null;
+    after.set(file, state);
+    before.set(file, state && { text: state.text, origin: file });
+  }
+  for (const { source, target, change } of [...changes].reverse()) {
+    const current = before.get(target) ?? null;
+    if (source !== target && before.get(source) !== null) return null;
+    const reversed = applyReverseChange(current?.text ?? null, change);
+    if (!reversed.ok || reversed.content.length > MAX_TEXT) return null;
+    if (source !== target) before.set(target, null);
+    before.set(source, change.kind.type === "add" ? null : {
+      text: reversed.content,
+      origin: current?.origin ?? null,
+    });
+  }
+  const files: ReverseFile[] = [];
+  for (const [file, initial] of before) {
+    const current = after.get(file) ?? null;
+    if ((current?.text ?? null) !== (initial?.text ?? null)) {
+      files.push({ path: file, after: current, before: initial?.text ?? null });
+    }
+    if (initial?.origin && initial.origin !== file) {
+      // Decline ambiguous rename chains whose original or final name would be overwritten.
+      if (current || before.get(initial.origin)) return null;
+    }
+  }
+  return { files, snapshots: after, hasMove: changes.some(({ source, target }) => source !== target) };
+}
+
+function captureCompleted(root: string, turn: Turn): Completed {
+  const groups: ResolvedChange[][] = [];
+  const skipped: string[] = [];
+  const badPaths = new Set<string>();
+  let order = 0;
+  for (const { changes, done } of turn.items.values()) {
+    for (const change of changes) {
+      const source = resolveFile(root, turn.cwd, change.path);
+      const target = resolveFile(root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
+      if (!done || !source || !target) {
+        skipped.push(change.path);
+        if (source) badPaths.add(source);
+        if (target) badPaths.add(target);
+        continue;
+      }
+      // Merge the file histories linked by a rename so a stale endpoint skips the entire move.
+      const linked = groups.filter((group) => group.some((member) =>
+        [member.source, member.target].some((file) => file === source || file === target)));
+      if (linked.length === 0) groups.push([{ source, target, change, order: order++ }]);
+      else {
+        for (const group of linked.slice(1)) {
+          linked[0].push(...group);
+          groups.splice(groups.indexOf(group), 1);
+        }
+        linked[0].push({ source, target, change, order: order++ });
+      }
+    }
+  }
+  const reversible: ReverseGroup[] = [];
+  for (const group of groups) {
+    const plan = group.some(({ source, target }) => badPaths.has(source) || badPaths.has(target))
+      ? null : reverseGroup(root, group.sort((a, b) => a.order - b.order));
+    if (plan) reversible.push(plan);
+    else skipped.push(...group.map(({ change }) => change.path));
+  }
+  return { id: turn.id, groups: reversible, skipped };
+}
+
+interface View {
+  label: string;
+  file: string;
+  before: string;
+  after: string;
+  turn: string;
+  proposal?: string;
+}
+
+export class DiffSession {
+  private readonly turns = new Map<string, Turn>();
+  private completed: Completed | null = null;
+  private readonly rootIdentity: string | null;
+  private sessionGeneration = 0;
+
+  constructor(
+    private readonly root: string,
+    private readonly isEditorRoot: () => boolean,
+    private readonly placeOf: (thread: string) => string | null,
+    private readonly documents: DiffDocuments,
+  ) {
+    this.rootIdentity = directoryIdentity(root);
+  }
+
+  get generation(): number {
+    return this.sessionGeneration;
+  }
+
+  private activeRoot(): boolean {
+    return this.rootIdentity !== null && this.isEditorRoot() && directoryIdentity(this.root) === this.rootIdentity;
+  }
+
+  receive(payload: unknown): void {
+    const frame = record(payload);
+    const params = record(frame?.params);
+    if (!frame || "id" in frame || !params || typeof params.threadId !== "string" || !this.activeRoot()) return;
+    const thread = params.threadId;
+    const info = record(params.turn);
+    const id = typeof params.turnId === "string" ? params.turnId : info?.id;
+    if (typeof id !== "string") return;
+    const key = JSON.stringify([thread, id]);
+    if (frame.method === "turn/started") {
+      const cwd = this.placeOf(thread);
+      if (!cwd || !path.isAbsolute(cwd) || relativeInside(this.root, path.resolve(cwd)) === null) return;
+      if (this.turns.size >= MAX_TURNS) return;
+      this.turns.set(key, { id, cwd, items: new Map(), invalid: false });
+      return;
+    }
+    const turn = this.turns.get(key);
+    if (!turn) return;
+    if (frame.method === "turn/completed") {
+      this.turns.delete(key);
+      this.documents.detach(key, this);
+      if (info?.status === "completed" && !turn.invalid && turn.items.size) {
+        this.completed = captureCompleted(this.root, turn);
+      }
+      return;
+    }
+    const item = record(params.item);
+    const patch = frame.method === "item/fileChange/patchUpdated";
+    const done = frame.method === "item/completed";
+    if (!patch && ((frame.method !== "item/started" && !done) || item?.type !== "fileChange")) return;
+    const itemId = patch ? params.itemId : item?.id;
+    const changes = parseChanges(patch ? params.changes : item?.changes);
+    if (typeof itemId !== "string" || !changes) {
+      if (done) turn.invalid = true;
+      return;
+    }
+    const previous = turn.items.get(itemId);
+    if (previous?.done || turn.invalid) return;
+    if (done && item?.status !== "completed") {
+      turn.invalid = true;
+      this.documents.detach(key, this);
+      return;
+    }
+    turn.items.set(itemId, { changes, done });
+    if (turn.items.size > MAX_FILES || [...turn.items.values()].reduce((count, item) => count + item.changes.length, 0) > MAX_FILES) {
+      turn.items.clear();
+      turn.invalid = true;
+    }
+    this.documents.update(this, key);
+  }
+
+  views(turnKey?: string): View[] {
+    if (!this.activeRoot()) return [];
+    const views: View[] = [];
+    for (const [key, turn] of this.turns) {
+      if (turn.invalid || (turnKey !== undefined && key !== turnKey)) continue;
+      for (const [id, item] of turn.items) {
+        if (item.done) continue;
+        for (const change of item.changes) {
+          const file = resolveFile(this.root, turn.cwd, change.path);
+          const target = resolveFile(this.root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
+          if (!file || !target || (target !== file && snapshot(this.root, target) !== null)) continue;
+          const state = snapshot(this.root, file);
+          if (state === undefined || (change.kind.type === "add" && state !== null)) continue;
+          const after = applyForwardChange(state?.text ?? null, change);
+          if (after.ok && after.content.length <= MAX_TEXT) views.push({
+            label: path.relative(this.root, target), file,
+            before: state?.text ?? "", after: after.content, turn: key, proposal: JSON.stringify([key, id, file]),
+          });
+        }
+      }
+    }
+    if (turnKey !== undefined) return views;
+    for (const group of this.completed?.groups ?? []) {
+      for (const file of group.files) {
+        if (!this.matches(file.path, file.after)) continue;
+        views.push({
+          label: path.relative(this.root, file.path), file: file.path,
+          before: file.before ?? "", after: file.after?.text ?? "", turn: this.completed!.id,
+        });
+      }
+    }
+    return views;
+  }
+
+  undoChoice(): Completed | null {
+    return this.activeRoot() && !this.turns.size ? this.completed : null;
+  }
+
+  async undo(turn: Completed): Promise<void> {
+    if (this.undoChoice() !== turn) return;
+    const skipped = [...turn.skipped];
+    const editors = new Map(vscode.window.visibleTextEditors
+      .filter(({ document }) => document.uri.scheme === "file")
+      .map((editor) => [editor.document.uri.fsPath, editor] as const));
+    const pending: Promise<boolean>[] = [];
+    for (const group of turn.groups) {
+      // Only TextEditor.edit binds the operation to an existing editor and model version.
+      // Resource operations and writes to unopened files would resolve mutable paths.
+      if (group.hasMove) {
+        skipped.push(...[...group.snapshots.keys()].map((file) => path.relative(this.root, file)));
+        continue;
+      }
+      for (const file of group.files) {
+        const editor = editors.get(file.path);
+        const doc = editor?.document;
+        if (!editor || !doc || file.before === null || file.after === null || doc.isDirty ||
+            doc.getText() !== file.after.text ||
+            vscode.workspace.getConfiguration("files", doc).get("autoSave") !== "off" ||
+            !this.activeRoot() || !this.matches(file.path, file.after)) {
+          skipped.push(path.relative(this.root, file.path));
+          continue;
+        }
+        const { before, after } = file;
+        pending.push(Promise.resolve(editor.edit((edit) => {
+          edit.replace(fullTextRange(after.text), before);
+        })).catch(() => false));
+      }
+    }
+    if (pending.length) {
+      this.completed = null;
+      if ((await Promise.all(pending)).some((applied) => !applied)) {
+        await vscode.window.showWarningMessage(STRINGS.nativeUndoFailed);
+      }
+    }
+    if (skipped.length) await vscode.window.showWarningMessage(STRINGS.nativeUndoSkipped([...new Set(skipped)]));
+  }
+
+  reset(): void {
+    this.sessionGeneration += 1;
+    const keys = [...this.turns.keys()];
+    this.turns.clear();
+    this.completed = null;
+    for (const key of keys) {
+      this.documents.update(this, key);
+      this.documents.detach(key, this);
+    }
+  }
+
+  private matches(file: string, after: FileState): boolean {
+    const now = snapshot(this.root, file);
+    return now !== undefined && now?.identity === after?.identity && now?.text === after?.text;
+  }
+}
+
+type DiffScheme = typeof BEFORE_SCHEME | typeof PROPOSED_SCHEME;
+
+interface VirtualDocument {
+  scheme: DiffScheme;
+  uri: vscode.Uri;
+  text: string;
+}
+
+export class DiffDocuments implements vscode.Disposable {
+  private readonly emitters = {
+    [BEFORE_SCHEME]: new vscode.EventEmitter<vscode.Uri>(),
+    [PROPOSED_SCHEME]: new vscode.EventEmitter<vscode.Uri>(),
+  };
+  private readonly contents = new Map<string, VirtualDocument>();
+  private readonly opened = new Map<DiffSession, Map<string, [VirtualDocument, VirtualDocument]>>();
+  readonly sessions = new Set<DiffSession>();
+  private readonly registrations: vscode.Disposable[];
+
+  constructor() {
+    this.registrations = ([BEFORE_SCHEME, PROPOSED_SCHEME] as const).map((scheme) =>
+      vscode.workspace.registerTextDocumentContentProvider(scheme, {
+        onDidChange: this.emitters[scheme].event,
+        provideTextDocumentContent: (uri) => {
+          const doc = this.contents.get(uri.toString());
+          if (!doc || uri.scheme !== scheme) throw new Error(STRINGS.nativeDiffUnavailable);
+          return doc.text;
+        },
+      }));
+  }
+
+  async open(sessions: ReadonlySet<DiffSession>): Promise<void> {
+    const choices = [...sessions].flatMap((session) => {
+      const byTurn = new Map<string, View[]>();
+      for (const view of session.views()) {
+        const list = byTurn.get(view.turn) ?? [];
+        list.push(view);
+        byTurn.set(view.turn, list);
+      }
+      return [...byTurn.values()].flatMap((views) => {
+        const description = views[0].proposal ? STRINGS.nativeDiffProposed : STRINGS.nativeDiffCompleted;
+        return [
+          ...(views.length > 1 ? [{ label: STRINGS.nativeDiffAll, description, session, generation: session.generation, views }] : []),
+          ...views.map((view) => ({ label: view.label, description, session, generation: session.generation, views: [view] })),
+        ];
+      });
+    });
+    if (!choices.length) {
+      await vscode.window.showInformationMessage(STRINGS.nativeDiffUnavailable);
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(choices);
+    if (!picked || !sessions.has(picked.session) || picked.generation !== picked.session.generation) return;
+    const { session } = picked;
+    const currentViews = session.views();
+    const resources: [vscode.Uri, vscode.Uri, vscode.Uri][] = [];
+    for (const choice of picked.views) {
+      const view = currentViews.find((candidate) => candidate.file === choice.file && candidate.turn === choice.turn &&
+        candidate.proposal === choice.proposal && candidate.before === choice.before && candidate.after === choice.after);
+      if (!view) continue;
+      const left = this.allocate(BEFORE_SCHEME, view.file, view.before);
+      const right = this.allocate(PROPOSED_SCHEME, view.file, view.after);
+      if (view.proposal) {
+        const byProposal = this.opened.get(session) ?? new Map<string, [VirtualDocument, VirtualDocument]>();
+        byProposal.set(view.proposal, [left, right]);
+        this.opened.set(session, byProposal);
+      }
+      resources.push([left.uri, left.uri, right.uri]);
+      if (resources.length === MAX_FILES) break;
+    }
+    if (resources.length === 1) {
+      await vscode.commands.executeCommand("vscode.diff", resources[0][1], resources[0][2], picked.label);
+    } else if (resources.length) {
+      await vscode.commands.executeCommand("vscode.changes", STRINGS.nativeDiffAll, resources);
+    }
+  }
+
+  update(session: DiffSession, turnKey: string): void {
+    const entries = this.opened.get(session);
+    if (!entries?.size) return;
+    const views = new Map(session.views(turnKey).map((view) => [view.proposal, view]));
+    for (const [key, pair] of entries) {
+      if (JSON.parse(key)[0] !== turnKey) continue;
+      const view = views.get(key);
+      for (const [index, doc] of pair.entries()) {
+        const text = view ? (index ? view.after : view.before) : STRINGS.nativeDiffUnavailable;
+        if (doc.text !== text) {
+          doc.text = text;
+          this.emitters[doc.scheme].fire(doc.uri);
+        }
+      }
+    }
+  }
+
+  detach(turnKey: string, session: DiffSession): void {
+    const entries = this.opened.get(session);
+    if (!entries) return;
+    for (const key of entries.keys()) {
+      if (JSON.parse(key)[0] === turnKey) entries.delete(key);
+    }
+    if (!entries.size) this.opened.delete(session);
+  }
+
+  dispose(): void {
+    for (const registration of this.registrations) registration.dispose();
+    for (const emitter of Object.values(this.emitters)) emitter.dispose();
+    this.contents.clear();
+    this.opened.clear();
+    this.sessions.clear();
+  }
+
+  private allocate(scheme: DiffScheme, file: string, text: string): VirtualDocument {
+    const uri = vscode.Uri.from({ scheme, path: `/${path.basename(file)}`, query: randomUUID() });
+    const doc = { scheme, uri, text };
+    if (this.contents.size >= MAX_OPEN_DOCUMENTS) {
+      const oldest = this.contents.keys().next().value;
+      if (oldest !== undefined) this.contents.delete(oldest);
+    }
+    this.contents.set(uri.toString(), doc);
+    return doc;
+  }
+}

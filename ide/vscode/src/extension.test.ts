@@ -4,7 +4,8 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
-import { FakeWebview, FakeWebviewView, registered, reset, Uri, workspace } from "../test/mocks/vscode";
+import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, workspace } from "../test/mocks/vscode";
+import { BEFORE_SCHEME, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND } from "./diff";
 import type { Watch } from "./account";
 import {
   ACCOUNT_UPDATED_FRAME,
@@ -73,11 +74,15 @@ test("the manifest names the extension and its floor", () => {
 test("the manifest declares the view and the command that activation registers", () => {
   const views = Object.values(manifest.contributes.views).flat() as { id: string; type: string }[];
   expect(views).toEqual([expect.objectContaining({ id: VIEW_ID, type: "webview" })]);
-  expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([OPEN_TAB_COMMAND]);
+  expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([OPEN_TAB_COMMAND, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND]);
+  expect(manifest.contributes.menus.commandPalette).toEqual([
+    { command: OPEN_DIFF_COMMAND, when: "ragon.nativeDiffs" },
+    { command: UNDO_TURN_COMMAND, when: "ragon.nativeDiffs" },
+  ]);
 });
 
 test("activation registers the panel view and the editor-tab command", () => {
-  activate(context);
+  activate(context, { env: {} });
   expect(registered.views.map((v) => v.id)).toEqual([VIEW_ID]);
   expect([...registered.commands.keys()]).toEqual([OPEN_TAB_COMMAND]);
   expect(subscriptions).toHaveLength(2);
@@ -719,11 +724,357 @@ test("with a workspace folder open the context socket starts and is disposed wit
   const dispose = vi.spyOn(ContextSocket.prototype, "dispose");
   try {
     workspace.workspaceFolders = [{ uri: { fsPath: "/w" } }];
-    activate(context);
+    activate(context, { env: {} });
     expect(start).toHaveBeenCalledOnce();
     for (const sub of subscriptions) (sub as { dispose(): void }).dispose();
     expect(dispose.mock.instances).toEqual(start.mock.instances);
   } finally {
     vi.restoreAllMocks();
   }
+});
+
+describe("native IDE diffs and undo", () => {
+  function withSurface(setting: string | null) {
+    const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-native-diff-")));
+    const root = path.join(temp, "workspace");
+    const home = path.join(temp, "config");
+    fs.mkdirSync(root);
+    fs.mkdirSync(home);
+    if (setting !== null) fs.writeFileSync(path.join(home, "config.toml"), setting);
+    const harness = createHarness({ codexHome: home });
+    const socket = vi.spyOn(ContextSocket.prototype, "start").mockResolvedValue();
+    registered.workspaceFolders = [{ uri: Uri.file(root) }];
+    registered.configuration.set("files.autoSave", "off");
+    let executable = "/test/first/ragon";
+    activate(context, {
+      ...harness.options,
+      workspaceFolder: () => root,
+      findRagon: () => ({ path: executable, via: "path" }),
+    });
+    const view = new FakeWebviewView();
+    (registered.views[0].provider as { resolveWebviewView(v: FakeWebviewView): void }).resolveWebviewView(view);
+    const { bridge } = connectPreload(view.webview);
+    void bridge.sendMessageFromView({ type: "work/start" });
+    const child = harness.children[0];
+    const emit = (method: string, params: object) => child.emit({ method, params });
+    return {
+      root, temp, child, view, emit,
+      children: harness.children,
+      restart(replace: boolean) {
+        if (replace) executable = "/test/replacement/ragon";
+        return bridge.sendMessageFromView({ type: "work/start" });
+      },
+      open(file: string, text: string): TextEditor {
+        const editor = new TextEditor(Uri.file(path.join(root, file)), text);
+        registered.editors.push(editor);
+        return editor;
+      },
+      start(threadId = "thread", turnId = "turn", cwd = root) {
+        emit("thread/started", { thread: { id: threadId, cwd } });
+        emit("turn/started", { threadId, turn: { id: turnId } });
+      },
+      item(changes: object[], done: boolean, threadId = "thread", turnId = "turn") {
+        emit(done ? "item/completed" : "item/started", {
+          threadId, turnId, item: { id: "patch", type: "fileChange", status: done ? "completed" : "inProgress", changes },
+        });
+      },
+      finish(status = "completed", threadId = "thread", turnId = "turn") {
+        emit("turn/completed", { threadId, turn: { id: turnId, status } });
+      },
+      dispose() {
+        for (const sub of subscriptions) sub.dispose();
+        socket.mockRestore();
+        fs.rmSync(temp, { recursive: true, force: true });
+      },
+    };
+  }
+  const enabled = "[features]\nide_native_diffs = true\n";
+  const update = (file: string, oldText = "before", newText = "after") => ({
+    path: file, kind: { type: "update", move_path: null }, diff: `@@ -1 +1 @@\n-${oldText}\n+${newText}\n`,
+  });
+
+  test.each([null, "[features]\nide_native_diffs = false", "[features]\nide_native_diffs = \"true\""])(
+    "default-off or invalid config leaves the current host path alone (%s)", (setting) => {
+      const fixture = withSurface(setting);
+      try {
+        fixture.start();
+        fixture.item([update("file.txt")], true);
+        fixture.finish();
+        expect(registered.providers.size).toBe(0);
+        expect(registered.commands.has(OPEN_DIFF_COMMAND)).toBe(false);
+        expect(registered.commands.has(UNDO_TURN_COMMAND)).toBe(false);
+        expect(fixture.view.webview.posted).toContainEqual(expect.objectContaining({
+          payload: expect.objectContaining({ method: "item/completed" }),
+        }));
+        expect(registered.edits).toEqual([]);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  test("opens two read-only proposed sides, refreshes the stream, and rejects unissued URIs", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      fs.writeFileSync(path.join(fixture.root, "file.txt"), "before\n");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      const opened = registered.executions.find(({ id }) => id === "vscode.diff");
+      expect(opened).toBeDefined();
+      const [left, right] = opened!.args as Uri[];
+      expect([left.scheme, right.scheme]).toEqual([BEFORE_SCHEME, PROPOSED_SCHEME]);
+      const provider = registered.providers.get(PROPOSED_SCHEME)!;
+      expect(registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(left)).toBe("before\n");
+      expect(provider.provideTextDocumentContent(right)).toBe("after\n");
+      expect(() => provider.provideTextDocumentContent(Uri.from({
+        path: "/different.txt", scheme: PROPOSED_SCHEME, query: right.query,
+      }))).toThrow();
+      const changed = vi.fn();
+      const changedBefore = vi.fn();
+      provider.onDidChange?.(changed);
+      registered.providers.get(BEFORE_SCHEME)?.onDidChange?.(changedBefore);
+      fixture.emit("item/fileChange/patchUpdated", {
+        threadId: "thread", turnId: "turn", itemId: "patch", changes: [update("file.txt", "before", "new proposal")],
+      });
+      expect(provider.provideTextDocumentContent(right)).toBe("new proposal\n");
+      expect(changed).toHaveBeenCalledExactlyOnceWith(right);
+      expect(changedBefore).not.toHaveBeenCalled();
+      expect(registered.edits).toEqual([]);
+      expect(fs.readFileSync(path.join(fixture.root, "file.txt"), "utf8")).toBe("before\n");
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("only a completed turn can undo in the open editor after confirmation", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const file = path.join(fixture.root, "file.txt");
+      fs.writeFileSync(file, "after\n");
+      const editor = fixture.open("file.txt", "after\n");
+      fixture.start();
+      fixture.item([update("file.txt")], true);
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("after\n");
+      fixture.finish("failed");
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("after\n");
+      fixture.start("thread", "success");
+      fixture.item([update("file.txt")], true, "thread", "success");
+      fixture.finish("completed", "thread", "success");
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      const opened = registered.executions.find(({ id }) => id === "vscode.diff");
+      expect(opened).toBeDefined();
+      const [left, right] = opened!.args as Uri[];
+      expect(registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(left)).toBe("before\n");
+      expect(registered.providers.get(PROPOSED_SCHEME)?.provideTextDocumentContent(right)).toBe("after\n");
+      registered.confirm = false;
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("after\n");
+      registered.confirm = true;
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("before\n");
+      expect(editor.document.isDirty).toBe(true);
+      expect(fs.readFileSync(file, "utf8")).toBe("after\n");
+      expect(registered.edits).toEqual([]);
+      const version = editor.document.version;
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.version).toBe(version);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("undo skips unsafe paths, unopened files and resource operations", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const local = (file: string) => path.join(fixture.root, file);
+      const outside = path.join(fixture.temp, "outside.txt");
+      for (const file of [outside, ...["ok", "closed", "dirty", "changed", "added", "moved"].map((name) => local(name + ".txt"))]) {
+        fs.writeFileSync(file, "after\n");
+      }
+      fs.symlinkSync(outside, local("link.txt"));
+      const ok = fixture.open("ok.txt", "after\n");
+      const dirty = fixture.open("dirty.txt", "after\n");
+      dirty.type("unsaved");
+      const changed = fixture.open("changed.txt", "after\n");
+      const moved = fixture.open("moved.txt", "after\n");
+      fixture.start();
+      fixture.item([
+        update(outside), update("../outside.txt"), update("link.txt"), update("ok.txt"), update("closed.txt"),
+        update("dirty.txt"), update("changed.txt"),
+        { path: "added.txt", kind: { type: "add" }, diff: "after\n" },
+        { path: "deleted.txt", kind: { type: "delete" }, diff: "deleted contents\r\n" },
+        { ...update("old.txt"), kind: { type: "update", move_path: "moved.txt" } },
+      ], true);
+      fixture.finish();
+      fs.writeFileSync(local("changed.txt"), "after\nadditional edit\n");
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(ok.document.getText()).toBe("before\n");
+      expect(dirty.document.getText()).toBe("unsaved");
+      expect(changed.document.getText()).toBe("after\n");
+      expect(moved.document.getText()).toBe("after\n");
+      expect(registered.edits).toEqual([]);
+      expect(fs.readFileSync(outside, "utf8")).toBe("after\n");
+      expect(fs.readFileSync(local("added.txt"), "utf8")).toBe("after\n");
+      expect(fs.existsSync(local("old.txt"))).toBe(false);
+      expect(fs.existsSync(local("deleted.txt"))).toBe(false);
+      for (const name of ["outside", "link", "closed", "dirty", "changed", "added", "deleted", "old", "moved"]) {
+        expect(registered.warnings.at(-1)).toContain(name + ".txt");
+      }
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("undo skips Auto Save and respects the editor model version at application", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const file = path.join(fixture.root, "file.txt");
+      fs.writeFileSync(file, "after\n");
+      const editor = fixture.open("file.txt", "after\n");
+      fixture.start();
+      fixture.item([update("file.txt")], true);
+      fixture.finish();
+      registered.configuration.set("files.autoSave", "afterDelay");
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("after\n");
+      expect(registered.warnings.at(-1)).toContain("file.txt");
+      registered.configuration.set("files.autoSave", "off");
+      editor.beforeApply = () => editor.type("new editor text\n");
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("new editor text\n");
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoFailed);
+      expect(registered.edits).toEqual([]);
+      expect(fs.readFileSync(file, "utf8")).toBe("after\n");
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("preserves literal patch-shaped add and delete payloads in host diffs", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const added = "diff --git a/other b/other\n@@ -0,0 +1 @@\n+literal\n";
+      const deleted = "@@ -1 +0,0 @@\r\n-literal\r\n";
+      const add = { path: "added.patch", kind: { type: "add" }, diff: added };
+      const remove = { path: "deleted.patch", kind: { type: "delete" }, diff: deleted };
+      const sides = async () => {
+        await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+        const opened = registered.executions.at(-1);
+        expect(opened?.id).toBe("vscode.changes");
+        const resources = opened!.args[1] as [Uri, Uri, Uri][];
+        return resources.map(([, left, right]) => [
+          registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(left),
+          registered.providers.get(PROPOSED_SCHEME)?.provideTextDocumentContent(right),
+        ]);
+      };
+      fs.writeFileSync(path.join(fixture.root, "deleted.patch"), deleted);
+      fixture.start();
+      fixture.item([add, remove], false);
+      expect(await sides()).toEqual([["", added], [deleted, ""]]);
+      fs.unlinkSync(path.join(fixture.root, "deleted.patch"));
+      fs.writeFileSync(path.join(fixture.root, "added.patch"), added);
+      fixture.item([add, remove], true);
+      fixture.finish();
+      expect(await sides()).toEqual([["", added], [deleted, ""]]);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("the multi-file diff groups a turn and reverses repeated edits to a file in order", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const first = path.join(fixture.root, "first.txt");
+      fs.writeFileSync(first, "final\n");
+      fs.writeFileSync(path.join(fixture.root, "second.txt"), "after\n");
+      const editor = fixture.open("first.txt", "final\n");
+      fixture.start();
+      fixture.item([update("first.txt", "before", "middle"), update("second.txt")], true);
+      fixture.emit("item/completed", {
+        threadId: "thread", turnId: "turn",
+        item: { id: "another-patch", type: "fileChange", status: "completed", changes: [update("first.txt", "middle", "final")] },
+      });
+      fixture.finish();
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      const opened = registered.executions.find(({ id }) => id === "vscode.changes");
+      expect(opened).toBeDefined();
+      const resources = opened!.args[1] as [Uri, Uri, Uri][];
+      expect(resources).toHaveLength(2);
+      expect(registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(resources[0][1])).toBe("before\n");
+      expect(registered.providers.get(PROPOSED_SCHEME)?.provideTextDocumentContent(resources[0][2])).toBe("final\n");
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("before\n");
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("work/start replacement invalidates pending Undo confirmation and the completed turn", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      fs.writeFileSync(path.join(fixture.root, "file.txt"), "after\n");
+      const editor = fixture.open("file.txt", "after\n");
+      fixture.start();
+      fixture.item([update("file.txt")], true);
+      fixture.finish();
+      expect(await fixture.restart(false)).toMatchObject({ started: false });
+      registered.beforeConfirm = async () => {
+        expect(await fixture.restart(true)).toMatchObject({ started: true });
+      };
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(fixture.children).toHaveLength(2);
+      expect(fixture.child.stopped()).toBe(1);
+      expect(editor.document.getText()).toBe("after\n");
+      registered.beforeConfirm = undefined;
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoUnavailable);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("work/start replacement invalidates open proposals and ignores the retired child", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      fs.writeFileSync(path.join(fixture.root, "file.txt"), "before\n");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      const [, right] = registered.executions.at(-1)!.args as Uri[];
+      const provider = registered.providers.get(PROPOSED_SCHEME)!;
+      expect(provider.provideTextDocumentContent(right)).toBe("after\n");
+      expect(await fixture.restart(true)).toMatchObject({ started: true });
+      fixture.emit("item/fileChange/patchUpdated", {
+        threadId: "thread", turnId: "turn", itemId: "patch", changes: [update("file.txt")],
+      });
+      expect(provider.provideTextDocumentContent(right)).toBe(STRINGS.nativeDiffUnavailable);
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeDiffUnavailable);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("a child exit clears the turn and a forged webview event cannot repopulate it", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      fs.writeFileSync(path.join(fixture.root, "file.txt"), "after\n");
+      const editor = fixture.open("file.txt", "after\n");
+      fixture.start();
+      fixture.item([update("file.txt")], true);
+      fixture.finish();
+      fixture.child.exit(1);
+      fixture.view.webview.receive({
+        ragonRequest: 2, message: { method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } } },
+      });
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("after\n");
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoUnavailable);
+    } finally {
+      fixture.dispose();
+    }
+  });
 });

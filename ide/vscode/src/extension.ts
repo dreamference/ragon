@@ -18,6 +18,7 @@ import {
   type FinderInput,
   type Found,
 } from "./node";
+import { DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { STRINGS } from "./strings";
@@ -93,6 +94,7 @@ function attachSurface(
   surface: WebviewSurface,
   extensionUri: vscode.Uri,
   options: ExtensionOptions,
+  documents: DiffDocuments | null,
   onDisposed?: () => void,
 ): vscode.Disposable {
   fill(surface.webview, extensionUri);
@@ -143,10 +145,18 @@ function attachSurface(
     locateRagon({ setting: executableSetting(), env, platform });
 
   const filter = new PolicyFilter();
+  const cwd = workspaceFolder();
+  const isEditorRoot = () => cwd !== null && (vscode.workspace.workspaceFolders ?? [])
+    .some((folder) => folder.uri.scheme === "file" && folder.uri.fsPath === cwd);
+  const diffs = documents && cwd && isEditorRoot()
+    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents)
+    : null;
+  if (diffs) documents?.sessions.add(diffs);
   const server = new AppServer(
     {
       message: (payload) => {
         ensureAuthWatch();
+        diffs?.receive(payload);
         post({ channel: "work://message", payload });
       },
       protocolError: (line) => post({ channel: "work://protocol-error", payload: line }),
@@ -154,11 +164,15 @@ function attachSurface(
         ensureAuthWatch();
         post({ channel: "work://stderr", payload: line });
       },
-      exit: (code) => post({ channel: "work://exit", payload: code }),
+      replaced: () => diffs?.reset(),
+      exit: (code) => {
+        diffs?.reset();
+        post({ channel: "work://exit", payload: code });
+      },
     },
     {
       env,
-      cwd: workspaceFolder() ?? undefined,
+      cwd: cwd ?? undefined,
       restart: options.restart,
       filter,
       spawn: options.spawnServer,
@@ -324,6 +338,10 @@ function attachSurface(
         authWatch.handle.close();
         authWatch = null;
       }
+      if (diffs) {
+        documents?.sessions.delete(diffs);
+        diffs.reset();
+      }
       server.stop();
       messageSub?.dispose();
       disposeSub?.dispose();
@@ -337,13 +355,41 @@ function attachSurface(
 
 /** Activates the extension: the side-bar view and the command that opens the same page as an editor tab. */
 export function activate(context: vscode.ExtensionContext, options: ExtensionOptions = {}): void {
+  const documents = nativeDiffsEnabled(options.env ?? process.env) ? new DiffDocuments() : null;
+  if (documents) {
+    const setContext = (enabled: boolean) => vscode.commands.executeCommand("setContext", "ragon.nativeDiffs", enabled);
+    void setContext(true);
+    context.subscriptions.push(
+      documents,
+      vscode.commands.registerCommand(OPEN_DIFF_COMMAND, () => documents.open(documents.sessions)),
+      vscode.commands.registerCommand(UNDO_TURN_COMMAND, async () => {
+        const choices = [...documents.sessions].flatMap((session) => {
+          const turn = session.undoChoice();
+          return turn ? [{ label: STRINGS.nativeUndoTurn(turn.id), session, turn }] : [];
+        });
+        if (!choices.length) {
+          await vscode.window.showInformationMessage(STRINGS.nativeUndoUnavailable);
+          return;
+        }
+        const picked = choices.length === 1 ? choices[0] : await vscode.window.showQuickPick(choices);
+        if (!picked) return;
+        const confirmed = await vscode.window.showWarningMessage(
+          STRINGS.nativeUndoTurn(picked.turn.id), { modal: true, detail: STRINGS.nativeUndoDetail }, STRINGS.nativeUndoConfirm,
+        );
+        if (confirmed === STRINGS.nativeUndoConfirm && documents.sessions.has(picked.session)) {
+          await picked.session.undo(picked.turn);
+        }
+      }),
+      { dispose() { void setContext(false); } },
+    );
+  }
   let viewSession: vscode.Disposable | null = null;
   const tabSessions = new Set<vscode.Disposable>();
 
   const provider: vscode.WebviewViewProvider = {
     resolveWebviewView(view) {
       viewSession?.dispose();
-      viewSession = attachSurface(view, context.extensionUri, options, () => {
+      viewSession = attachSurface(view, context.extensionUri, options, documents, () => {
         viewSession = null;
       });
     },
@@ -357,7 +403,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       enableScripts: true,
       retainContextWhenHidden: true,
     });
-    const tabSession = attachSurface(panel, context.extensionUri, options, () => {
+    const tabSession = attachSurface(panel, context.extensionUri, options, documents, () => {
       tabSessions.delete(tabSession);
     });
     tabSessions.add(tabSession);
