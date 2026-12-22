@@ -129,7 +129,7 @@ async fn start_forge_fixture(web_port: u16) -> String {
                 (header::SET_COOKIE, "session=pending; Path=/forge/; SameSite=Lax; HttpOnly"),
             ]).into_response()
         }))
-        .route("/consent", get(move || async move { Html(format!("<a href="{callback}">Allow</a>")) }))
+        .route("/consent", get(move || async move { Html(format!(r#"<a href="{callback}">Allow</a>"#)) }))
         .route("/user/oauth2/ragon/callback", get(|headers: HeaderMap, uri: axum::http::Uri| async move {
             if headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) != Some("session=pending")
                 || uri.query() != Some("state=fixture&code=sample")
