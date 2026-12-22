@@ -120,7 +120,7 @@ def _options(text: str, heading: str) -> str:
         if line == heading:
             inside = True
         elif inside and line and not line[:1].isspace():
-            break
+            break  # clap's long help puts blank lines between options; only the next heading ends them.
         elif inside:
             spelling = re.split(r"\s{2,}", line.strip(), maxsplit=1)[0]
             if spelling.startswith("-"):
@@ -151,7 +151,7 @@ def _takes_args(synopsis: str) -> bool:
     return re.search(r"<[A-Za-z_.|-]+>|\[[A-Z_.]{2,}\]|\b[A-Z]{3,}\b", synopsis) is not None
 
 
-def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
+def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, list[str]]:
     """The synopsis split into its alternatives, keyed by the word each starts with, prefix cut.
 
     A family usage ("ragon web start [--lan] | stop | open [--no-browser | --print-url]") lists
@@ -169,7 +169,7 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
             else:
                 current += ch
         parts.append(current)
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     for part in parts:
         part = re.sub(r"^[^\w\[]*(usage:)?\s*(ragon(-docs)?\s+)?", "", part.strip(), flags=re.I)
         for word in prefix:
@@ -179,8 +179,8 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
         if opened and part.endswith("]" * opened):
             part = part[opened:-opened]
         key = re.match(r"[a-z][a-z-]*", part)
-        if key and key.group(0) not in found:
-            found[key.group(0)] = part
+        if key:  # `telegram serve | telegram setup`: every form of a word is kept.
+            found.setdefault(key.group(0), []).append(part)
     return found
 
 
@@ -219,7 +219,11 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
         word = path[depth]
         shown = f"ragon {' '.join(path[:depth])}"
         if word in alternatives or word in listed:
-            scope = alternatives.get(word, "")
+            # Of the forms that start with this word, the one the rest of the command fits best.
+            scope = min(
+                alternatives.get(word, [""]),
+                key=lambda form: len(_extra_gaps(_tail(form), path[depth + 1 :])),
+            )
             child_help = usage(binary, path[: depth + 1]) or ""
             deeper = _synopsis(child_help)
             if deeper and deeper != syn:
@@ -241,7 +245,7 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
         if _takes_args(syn):
             # A placeholder positional (`[TARGET]`, `<COMMAND>`): the word is its argument.
             break
-        scope = next(iter(alternatives.values()), syn)
+        scope = next((forms[0] for forms in alternatives.values()), syn)
         tail = (
             _tail(scope)
             if alternatives
@@ -378,6 +382,22 @@ def test_usage_must_name_the_whole_command_path_and_only_the_synopsis_counts(
     ]
     bad = refusals("ragon", commands)
     assert sorted(b.split(":")[1] for b in bad) == ["2", "3", "5", "6"], bad
+
+
+def test_every_form_of_a_word_and_every_long_help_option_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    family = "usage: ragon chat serve | telegram serve [--port <port>] | telegram setup"
+    resume = "Usage: ragon resume [OPTIONS]\n\nOptions:\n  -c <v>\n          Set.\n\n      --last\n"
+
+    def fake(_binary: str, words: list[str]) -> str:
+        return resume if words[0] == "resume" else family
+
+    monkeypatch.setitem(globals(), "usage", fake)
+    for argv in (["chat", "telegram", "setup"], ["resume", "--last"]):
+        assert refusals("ragon", [("page.md", 1, argv)]) == []
+    for argv in (["chat", "telegram", "erase"], ["resume", "--first"]):
+        assert len(refusals("ragon", [("page.md", 1, argv)])) == 1, argv
 
 
 def test_clap_style_usage_lists_and_placeholders_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
