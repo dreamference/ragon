@@ -141,6 +141,11 @@ export type FromServer = { deliver: JsonObject } | { protocolError: string };
 /** What the panel sent, after the filter: a frame for the child, or the refusal the panel gets instead. */
 export type FromPanel = { send: JsonObject } | { refuse: Refusal };
 
+/** Bounds on what a child's output can make the host remember. */
+export const MAX_PLACES = 4096;
+export const MAX_PENDING = 256;
+export const STATE_LIMIT = "app-server state limit exceeded";
+
 /**
  * The filter of one `ragon app-server` child: the server's requests still waiting on an answer and
  * the folder of each thread the server named. A new child starts with a new filter (`reset`).
@@ -181,6 +186,12 @@ export class PolicyFilter {
     const hasId = "id" in value;
     if (method === undefined && !(hasId && ("result" in value || "error" in value))) return { protocolError: line };
     const place = threadPlace(value);
+    if (
+      (place && !this.places.has(place.thread) && this.places.size >= MAX_PLACES) ||
+      (method !== undefined && hasId && this.pending.size >= MAX_PENDING)
+    ) {
+      return { protocolError: STATE_LIMIT };
+    }
     if (place) this.places.set(place.thread, place.cwd);
     if (method !== undefined && hasId) this.pending.add(JSON.stringify(value.id));
     if (method === "serverRequest/resolved" && !hasId && isObject(value.params) && "requestId" in value.params) {

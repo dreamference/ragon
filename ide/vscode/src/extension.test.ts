@@ -16,6 +16,7 @@ import {
   VIEW_ID,
   type ExtensionOptions,
 } from "./extension";
+import { INSTALL_COMMAND } from "./container";
 import { HOST_ID_PREFIX } from "./node";
 import { ContextSocket } from "./ipc";
 import { STRINGS } from "./strings";
@@ -1186,5 +1187,59 @@ describe("native IDE diffs and undo", () => {
     } finally {
       fixture.dispose();
     }
+  });
+});
+
+describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
+  let home = "";
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-devc-ext-"));
+  });
+  afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  const open = (on: boolean, remote: string | undefined, ragonPath: () => string | null) => {
+    fs.writeFileSync(path.join(home, "config.toml"), `[features]\nide_dev_containers = ${on}\n`);
+    const harness = createHarness({ codexHome: home });
+    activate(context, {
+      ...harness.options,
+      remoteName: () => remote,
+      findRagon: () => {
+        const found = ragonPath();
+        return found === null ? null : { path: found, via: "path" };
+      },
+    });
+    const view = new FakeWebviewView();
+    (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+    return { harness, view };
+  };
+
+  test("on: a container without ragon offers the install command and starts nothing, until ragon appears", async () => {
+    let installed: string | null = null;
+    const { harness, view } = open(true, "dev-container", () => installed);
+    await vi.waitFor(() => expect(registered.clipboard).toEqual([INSTALL_COMMAND]));
+    expect(registered.messages).toEqual([{ message: STRINGS.containerNoRagon, actions: [STRINGS.copyInstallCommand] }]);
+    expect(view.webview.html).toContain("preload.js");
+    expect(harness.children).toHaveLength(0);
+    expect(harness.runs).toHaveLength(0);
+
+    installed = "/usr/bin/ragon";
+    (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+    const { bridge } = connectPreload(view.webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    expect(harness.children).toHaveLength(1);
+  });
+
+  test("off: the same container gets no offer and the panel is connected as before", async () => {
+    const { view } = open(false, "dev-container", () => null);
+    const { bridge } = connectPreload(view.webview);
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).rejects.toThrow(STRINGS.notInstalled);
+    expect(registered.messages).toEqual([]);
+  });
+
+  test("on: a local machine, or a container that has ragon, gets no offer", () => {
+    open(true, undefined, () => null);
+    open(true, "ssh-remote", () => null);
+    open(true, "attached-container", () => "/usr/bin/ragon");
+    expect(registered.messages).toEqual([]);
   });
 });

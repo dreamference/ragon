@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { FAILED as DESKTOP_FAILED } from "../../../desktop/electron/src/api";
 import type { PromptSource, WorkspaceSandbox } from "../../../desktop/shared/policy";
 import { automationsEnabledByRequirements, requirementsFiles } from "../../../desktop/electron/src/ask";
-import { EditorPrompts, FAILED, POLICY, PolicyFilter, TEXT, isRefusal, promptToCompose, type FromPanel } from "./policy";
+import { EditorPrompts, FAILED, MAX_PLACES, POLICY, PolicyFilter, STATE_LIMIT, TEXT, isRefusal, promptToCompose, type FromPanel } from "./policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
 const NO_EXTRAS: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
@@ -292,4 +292,12 @@ describe("the extension's policy", () => {
     expect(filter.placeOf("t2")).toBe("/work/other");
     expect(filter.pendingRequests()).toEqual([]);
   });
+});
+
+it("stops remembering thread folders at the bound, and still follows the threads it knows", () => {
+  const filter = new PolicyFilter();
+  const line = (thread: string) => JSON.stringify({ method: "thread/started", params: { thread: { id: thread, cwd: "/w" } } });
+  for (let i = 0; i < MAX_PLACES; i++) expect(filter.fromServer(line(`t${i}`))).toHaveProperty("deliver");
+  expect(filter.fromServer(line("t0"))).toHaveProperty("deliver");
+  expect(filter.fromServer(line("one-more"))).toEqual({ protocolError: STATE_LIMIT });
 });

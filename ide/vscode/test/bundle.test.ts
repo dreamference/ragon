@@ -25,6 +25,7 @@ const ROOT = join(__dirname, "..");
 const URL_ALLOWLIST: ReadonlySet<string> = new Set([
   "https://github.com/dreamference/ragon/releases",
   "https://github.com/dreamference/ragon/releases/latest",
+  "https://github.com/dreamference/ragon/releases/latest/download/install.sh",
   "http://www.w3.org/2000/svg",
   "http://schemas.openxmlformats.org/package/2006/content-types",
   "http://schemas.microsoft.com/developer/vsx-schema/2011",

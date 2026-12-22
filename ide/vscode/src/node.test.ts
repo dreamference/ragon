@@ -19,6 +19,7 @@ import {
   installLocations,
   notInstalled,
 } from "./node";
+import { MAX_PENDING, STATE_LIMIT } from "./policy";
 import { STRINGS } from "./strings";
 
 const files = (...present: string[]) => (candidate: string) => present.includes(candidate);
@@ -379,6 +380,70 @@ describe("AppServer (Requester + PolicyFilter)", () => {
       },
     };
   }
+
+  /** A started server over the stand-in child, and what it reported. */
+  function started(options: Record<string, unknown> = {}) {
+    const errors: string[] = [];
+    const child = fakeSpawn();
+    const server = new AppServer(
+      { message: () => undefined, protocolError: (l) => errors.push(l), stderr: () => undefined, exit: () => undefined },
+      { spawn: child.spawn as never, env: { CODEX_HOME: "/tmp/no-home" }, ...options },
+    );
+    server.start({ path: "/opt/ragon/bin/ragon", via: "path" });
+    return { server, child, errors };
+  }
+
+  it("ends the session when the child passes a state limit, not on another unreadable line", () => {
+    const { server, child, errors } = started();
+    child.emitLine("not json");
+    expect(server.running).toBe(true);
+    for (let i = 0; i <= MAX_PENDING; i++) child.emitLine({ id: i, method: "item/tool/call", params: {} });
+    expect(errors.at(-1)).toBe(STATE_LIMIT);
+    expect(server.running).toBe(false);
+  });
+
+  it("refuses a host request beyond 256 unanswered ones", async () => {
+    const { server, child } = started();
+    const waiting = Array.from({ length: 256 }, () => server.request("account/logout", undefined).catch(() => undefined));
+    await expect(server.request("account/logout", undefined)).rejects.toThrow("too many pending requests");
+    expect(child.written).toHaveLength(256);
+    server.stop();
+    await Promise.all(waiting);
+  });
+
+  it("does not hand a message to a child that replaced the one it was checked for", async () => {
+    let release: (on: boolean) => void = () => undefined;
+    const { server, child } = started({ airgappedOn: () => new Promise<boolean>((resolve) => (release = resolve)) });
+    const sending = server.send({ id: 1, method: "thread/start", params: {} });
+    server.stop();
+    server.start({ path: "/opt/ragon/bin/ragon", via: "path" });
+    release(false);
+    await expect(sending).rejects.toThrow("the session changed");
+    expect(child.written).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("counts a workspace folder that is gone as airgapped on", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-gone-"));
+    try {
+      const ragon = path.join(root, "ragon");
+      fs.writeFileSync(ragon, '#!/bin/sh\necho \'{"level":"off","source":"test"}\'\n', { mode: 0o755 });
+      const sent = async (cwd: string) => {
+        const child = fakeSpawn();
+        const server = new AppServer(
+          { message: () => undefined, protocolError: () => undefined, stderr: () => undefined, exit: () => undefined },
+          { spawn: child.spawn as never, env: { CODEX_HOME: root }, cwd },
+        );
+        server.start({ path: ragon, via: "path" });
+        await server.send({ id: 1, method: "thread/start", params: {} });
+        server.stop();
+        return JSON.stringify(child.written[0]);
+      };
+      const present = await sent(root);
+      expect(await sent(path.join(root, "gone"))).not.toBe(present);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("correlates host requests without delivering their answers to the panel, and rejects when stopped", async () => {
     const delivered: unknown[] = [];

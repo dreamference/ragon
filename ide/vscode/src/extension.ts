@@ -19,10 +19,11 @@ import {
   type Found,
 } from "./node";
 import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
+import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { STRINGS } from "./strings";
-import { MEDIA_DIR, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
+import { MEDIA_DIR, PRELOAD_FILE, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
 export const VIEW_ID = "ragon.panel";
 export const OPEN_TAB_COMMAND = "ragon.openInTab";
@@ -47,6 +48,7 @@ export interface ExtensionOptions {
   watch?: Watch;
   authSettleMs?: number;
   dirExists?: (dir: string) => boolean;
+  remoteName?: () => string | undefined;
   composePrompt?: AppServerOptions["composePrompt"];
   airgapped?: (ragon: string, thread: string | null, env: NodeJS.ProcessEnv, cwd: string | null) => Promise<AirgapStatus>;
   airgappedOn?: AppServerOptions["airgappedOn"];
@@ -86,7 +88,8 @@ function fill(webview: vscode.Webview, extensionUri: vscode.Uri): void {
   webview.options = { enableScripts: true, localResourceRoots: [media] };
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, SCRIPT_FILE)).toString();
   const style = webview.asWebviewUri(vscode.Uri.joinPath(media, STYLE_FILE)).toString();
-  webview.html = webviewHtml(webview.cspSource, script, style);
+  const preload = webview.asWebviewUri(vscode.Uri.joinPath(media, PRELOAD_FILE)).toString();
+  webview.html = webviewHtml(webview.cspSource, script, style, preload);
 }
 
 /** Attaches one panel or editor-tab window: its `AppServer`, `PolicyFilter`, `AccountGate`, and `watchAuth`. */
@@ -386,9 +389,36 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
   let viewSession: vscode.Disposable | null = null;
   const tabSessions = new Set<vscode.Disposable>();
 
+  // IE-3: a container with no `ragon` gets the install offer and no session. Looked up again for
+  // every surface, so a `ragon` installed since is used without another offer.
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const remoteName = options.remoteName ? options.remoteName() : vscode.env?.remoteName;
+  const offering = placement(remoteName) === "container" && devContainersEnabled(codexHome(env), platform);
+  const executableSetting =
+    options.executableSetting ??
+    (() => vscode.workspace?.getConfiguration("ragon").get<string>("executable"));
+  const missingInContainer = (): boolean =>
+    offering && !(options.findRagon ?? findRagon)({ setting: executableSetting(), env, platform });
+  if (missingInContainer()) {
+    void offerInstall(
+      {
+        offer: (message, action) => vscode.window.showInformationMessage(message, action),
+        copy: (text) => vscode.env.clipboard.writeText(text),
+      },
+      STRINGS.containerNoRagon,
+      STRINGS.copyInstallCommand,
+    );
+  }
+
   const provider: vscode.WebviewViewProvider = {
     resolveWebviewView(view) {
       viewSession?.dispose();
+      if (missingInContainer()) {
+        viewSession = null;
+        fill(view.webview, context.extensionUri);
+        return;
+      }
       viewSession = attachSurface(view, context.extensionUri, options, documents, () => {
         viewSession = null;
       });
@@ -403,6 +433,10 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       enableScripts: true,
       retainContextWhenHidden: true,
     });
+    if (missingInContainer()) {
+      fill(panel.webview, context.extensionUri);
+      return;
+    }
     const tabSession = attachSurface(panel, context.extensionUri, options, documents, () => {
       tabSessions.delete(tabSession);
     });
