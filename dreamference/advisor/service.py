@@ -1,5 +1,6 @@
 """Advisor setup, status, remove and the text-only switch."""
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -8,7 +9,8 @@ from typing import Final
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.model_hash_error import ModelHashError
-from dreamference.advisor.state import PEER_RE, AdvisorState
+from dreamference.advisor.process_engine import KEY_NAME, PEERS_NAME
+from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
 
@@ -71,6 +73,11 @@ class AdvisorService:
         except ModelHashError as error:
             self.say(f"❌ Model download refused: {error}. Nothing was kept.")
             return 1
+        try:
+            self._write_link_files(peer)
+        except RuntimeError as error:
+            self.say(f"❌ The pair link keys could not be set up: {error}. Nothing was switched.")
+            return 1
         what = f"fetched {len(fetched)} file(s)" if fetched else "already here, hashes match"
         self.say(f"Model half {half}: {what}.")
         state.half, state.peer, state.link = half, peer, link
@@ -87,60 +94,21 @@ class AdvisorService:
         self.say(PREVIEW_NOTE)
         return 0
 
-    def _windows_setup_executable(
-        self, half: int, peer: str, executable: Path | None
-    ) -> Path | None:
-        manager = self.env.windows_service
-        if not self.env.windows_pair_enabled or manager is None:
-            raise ValueError(WINDOWS_DISABLED)
-        if not PEER_RE.fullmatch(peer):
-            raise ValueError("Invalid Advisor peer name.")
-        if manager.exists():
-            if manager.configuration() != (half, peer, self.store.dir.resolve()):
-                raise ValueError(
-                    "Remove the current Advisor stage before changing its half, peer, or model directory."
-                )
-            return None
-        if executable is None:
-            raise ValueError("Supply the provisioned Advisor stage host with --service-executable.")
-        return executable
+    def _write_link_files(self, peer: str) -> None:
+        """Writes `link.key` (this box's pairing key) and `link.peers` (the peer's public key).
 
-    def _start_windows_setup(
-        self, state: AdvisorState, executable: Path | None, half: int, peer: str
-    ) -> int:
-        manager = self.env.windows_service
-        assert manager is not None
-        try:
-            # Fetching can take a while. Check the registration again before changing it.
-            install = self._windows_setup_executable(half, peer, executable)
-            if install is not None:
-                manager.install(install, self.store.dir, half, peer)
-            manager.grant_model_access(self.store.dir.resolve())
-            state.installed = True
-            state.write(self.env.root)
-        except (OSError, ValueError) as error:
-            self.say(f"❌ {error} {WITHOUT_ADVICE}")
-            return 1
-        return self.windows_control("start")
-
-    def windows_control(self, operation: str) -> int:
-        """Run a local Windows service action, allowing stop with the preview disabled."""
-        manager = self.env.windows_service
-        if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
-            self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
-            return 1
-        state = AdvisorState.read(self.env.root)
-        actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
-        try:
-            if not manager.exists() or (operation != _STOP and not state.installed):
-                self.say(f"Set up the Windows Advisor stage first. {WITHOUT_ADVICE}")
-                return 1
-            actions[operation]()
-        except OSError as error:
-            self.say(f"❌ {error} {WITHOUT_ADVICE}")
-            return 1
-        self.say(f"Windows Advisor stage: {operation} complete.")
-        return 0
+        Both are replaced on every setup, so a re-paired peer is pinned afresh. The private key
+        file is private to the owner.
+        """
+        own = self.env.keys.private_key()
+        peer_key = self.env.keys.peer_public(peer)
+        self.env.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        key = self.env.root / KEY_NAME
+        key.unlink(missing_ok=True)
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(own.read_bytes())
+        (self.env.root / PEERS_NAME).write_text(peer_key + "\n", encoding="utf-8")
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system
@@ -230,13 +198,10 @@ class AdvisorService:
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
         state = AdvisorState.read(self.env.root)
-        if self.env.windows:
-            manager = self.env.windows_service
-            assert manager is not None
-            manager.uninstall(self.store.dir.resolve())
-        else:
-            self.env.engine.unload()
-        if not self.env.windows and state.previous_target:
+        self.env.engine.unload()
+        for name in (KEY_NAME, PEERS_NAME):
+            (self.env.root / name).unlink(missing_ok=True)
+        if state.previous_target:
             self._text_only(state, on=False)
         state.installed = False
         state.half = None
