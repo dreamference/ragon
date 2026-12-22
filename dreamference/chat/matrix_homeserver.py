@@ -418,13 +418,9 @@ class MatrixHomeserver:
     @classmethod
     def container_exists(cls) -> bool:
         """True if the homeserver's container exists, running or not."""
-        # The private network and the container share a name.
-        return (
-            cls._run(
-                ["docker", "inspect", "--type", "container", MATRIX_CONTAINER], timeout=30
-            ).returncode
-            == 0
-        )
+        # Without --type, the network of the same name answers for a container that is not there.
+        command = ["docker", "inspect", "--type", "container", MATRIX_CONTAINER]
+        return cls._run(command, timeout=30).returncode == 0
 
     @classmethod
     def container_running(cls) -> bool:
