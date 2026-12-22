@@ -390,7 +390,7 @@ jobs:
       - name: Install the builder
         run: |
           pip install --no-deps -e .
-          pip install requests rich
+          pip install requests rich "cryptography>=42.0"  # cryptography: dreamference.remote imports it
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -411,21 +411,24 @@ jobs:
         shell: bash
         run: |
           python - <<'PY'
-          import json, os, shlex, subprocess, sys, tempfile
+          import os, shlex, subprocess, sys, tempfile
           from pathlib import Path
-          from dreamference.remote.remote_windows_service import RemoteWindowsService as S
+          from dreamference.remote.remote_windows_service import SSH_DEFAULT, RemoteWindowsService as S
           from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR
           ragon = str(Path(BUILD_CACHE_DIR, "target", "release", "ragon.exe"))
-          state = tempfile.mkdtemp()
+          # Not TEMP: its short form (RUNNER~1) has a `~`, which the generator refuses.
+          state = tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"])
           config = Path(state, "service.json")
-          config.write_text(S.service_config("relay.example.org", "tunnel", state, "ssh.exe"))
+          config.write_text(S.service_config("relay.example.org", "tunnel", state, SSH_DEFAULT))
           line = S.command_line(ragon, state)
           # Everything after the quoted program is what the service manager passes.
           words = [w.strip('"') for w in shlex.split(line.split('" ', 1)[1], posix=False)]
           argv = [ragon, *words, "--check"]
           done = subprocess.run(argv, capture_output=True, text=True)
           print(done.returncode, done.stdout, done.stderr)
-          sys.exit(done.returncode)
+          # --check prints the tunnel program of the configuration it read.
+          if done.returncode or done.stdout.strip() != SSH_DEFAULT:
+              sys.exit(f"ragon.exe did not accept the service's command line (exit {done.returncode})")
           PY
       - name: Launcher test environment
         run: |
