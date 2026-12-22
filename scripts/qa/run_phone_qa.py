@@ -641,6 +641,8 @@ def build_scheduled_overlay_argv(
     ]
     if args.notify:
         cmd.append("--notify")
+    if args.account_host != "local":
+        cmd += ["--account-host", args.account_host]
     nodes = args.node or (["spark=spark-node"] if not args.overlay_fixture else [])
     for node in nodes:
         cmd += ["--node", node]
@@ -650,7 +652,6 @@ def build_scheduled_overlay_argv(
         ("--staging-root-ca", str(args.staging_root_ca) if args.staging_root_ca else ""),
         ("--netbird-apk", str(args.netbird_apk) if args.netbird_apk else ""),
         ("--netbird-apk-sha256", args.netbird_apk_sha256),
-        ("--ragon-bin", args.ragon_bin),
         ("--ragon-admin-bin", args.ragon_admin_bin),
         ("--remote-dir", str(args.remote_dir) if args.remote_dir else ""),
         ("--android-sdk-root", str(args.android_sdk_root) if args.android_sdk_root else ""),
@@ -839,8 +840,17 @@ def _validate_staging_cert_pillar(
         return ["stagingCertTrust: missing evidence block"]
     if not _is_true_bool(cert.get("ok")):
         errors.append("stagingCertTrust: driver reported failure")
+    for field, what in (
+        ("systemStoreScanned", "the system certificate store was not scanned"),
+        ("userStoreScanned", "the user certificate store was not scanned"),
+        ("logcatRead", "logcat could not be read"),
+    ):
+        if not _is_true_bool(cert.get(field)):
+            errors.append(f"stagingCertTrust: {what}")
     if not _is_false_bool(cert.get("chromeIgnoreCertErrors")):
-        errors.append("stagingCertTrust: Chrome ran with certificate-error bypass or unverified flags")
+        errors.append(
+            "stagingCertTrust: Chrome ran with certificate-error bypass or unverified flags"
+        )
     store_path = str(cert.get("systemStoreCertPath") or "")
     valid_store = (
         store_path.startswith("/system/etc/security/cacerts/")
@@ -853,7 +863,9 @@ def _validate_staging_cert_pillar(
         errors.append("stagingCertTrust: missing 64-hex stagingRootSha256")
     else:
         if expected_staging_root_sha256 and root_sha != expected_staging_root_sha256.lower():
-            errors.append("stagingCertTrust: stagingRootSha256 does not match expected staging root")
+            errors.append(
+                "stagingCertTrust: stagingRootSha256 does not match expected staging root"
+            )
         if forbidden_node_ca_sha256 and root_sha == forbidden_node_ca_sha256.lower():
             errors.append("stagingCertTrust: staging root matches forbidden private node CA")
     if not _is_true_bool(cert.get("privateNodeCaAbsent")):
@@ -885,17 +897,15 @@ def _validate_page_load_pillar(
         errors.append("pageLoad: driver reported failure")
     if not _is_exact_int(page.get("httpStatus"), 200):
         errors.append("pageLoad: overlay node page did not return HTTP 200")
-    if not _is_exact_int(page.get("unpairedLockStatus"), 401):
-        errors.append("pageLoad: overlay unpaired lock screen did not verify HTTP 401 first")
+    if not _is_exact_int(page.get("signedOutLockStatus"), 401):
+        errors.append("pageLoad: overlay signed-out lock screen did not verify HTTP 401 first")
     raw_url = str(page.get("url") or "")
     parsed = urllib.parse.urlsplit(raw_url)
     url_host = (parsed.hostname or "").lower()
     final_host = str(page.get("finalHost") or "").strip().lower()
     final_scheme = str(page.get("finalScheme") or "")
     ov = evidence.get("overlayPath")
-    overlay_host = (
-        str(ov.get("overlayHost") or "").strip().lower() if isinstance(ov, dict) else ""
-    )
+    overlay_host = str(ov.get("overlayHost") or "").strip().lower() if isinstance(ov, dict) else ""
     target_host = expected_overlay_host.strip().lower() or overlay_host
     if parsed.scheme != "https" or final_scheme != "https:":
         errors.append("pageLoad: node page was not loaded over https://")
@@ -905,10 +915,10 @@ def _validate_page_load_pillar(
         errors.append("pageLoad: final page host did not match the node overlay hostname")
     if page.get("referrerPolicy") != "no-referrer":
         errors.append("pageLoad: missing Referrer-Policy: no-referrer on node page")
-    if not _is_true_bool(page.get("pairedUnlocked")):
-        errors.append("pageLoad: node page remained locked/unpaired")
-    if page.get("pairMethod") != "real-form-submit(/pair.js)":
-        errors.append("pageLoad: pairing did not use real /pair form submission")
+    if not _is_true_bool(page.get("signedInUnlocked")):
+        errors.append("pageLoad: node page remained signed out")
+    if page.get("signInMethod") != "real-form-submit(/login.js)":
+        errors.append("pageLoad: sign-in did not use real /signin form submission")
     if not str(page.get("domMarker") or "").strip():
         errors.append("pageLoad: missing rendered Ragon web UI DOM marker")
     return errors
@@ -950,9 +960,8 @@ def format_overlay_result_line(
     iphone_record: dict[str, Any],
 ) -> str:
     """Build the single-line summary recording Android proof pillars and iPhone separately."""
-    iphone_unconfirmed = (
-        iphone_record.get("status") == "unconfirmed"
-        and _is_false_bool(iphone_record.get("confirmed"))
+    iphone_unconfirmed = iphone_record.get("status") == "unconfirmed" and _is_false_bool(
+        iphone_record.get("confirmed")
     )
     parts: list[str] = []
     all_ok = bool(results) and iphone_unconfirmed
@@ -966,10 +975,11 @@ def format_overlay_result_line(
         p_cert = "pass" if (pillars.get("stagingCertTrust") or {}).get("ok") else "FAIL"
         p_page = "pass" if (pillars.get("pageLoad") or {}).get("ok") else "FAIL"
         parts.append(
-            f"{item['node']}/android:app={p_app},overlay={p_ov},"
-            f"staging-cert={p_cert},page={p_page}"
+            f"{item['node']}/android:app={p_app},overlay={p_ov},staging-cert={p_cert},page={p_page}"
         )
-    iphone_label = "unconfirmed" if iphone_unconfirmed else "INVALID(claimed-confirmed-without-device)"
+    iphone_label = (
+        "unconfirmed" if iphone_unconfirmed else "INVALID(claimed-confirmed-without-device)"
+    )
     verdict = "PASS" if all_ok else "FAIL"
     body = "; ".join(parts) if parts else "no-nodes:FAIL"
     return f"PHONE-OVERLAY-QA {verdict}: {body}; iphone={iphone_label}"
@@ -996,7 +1006,9 @@ if (-not $ragon -or -not (Test-Path $ragon)) { [Console]::Error.WriteLine('ragon
 $home2 = Join-Path $root 'h'
 """
 
-WIN_SERVE_PS: Final[str] = WIN_PRELUDE_PS + r"""
+WIN_SERVE_PS: Final[str] = (
+    WIN_PRELUDE_PS
+    + r"""
 if (Test-Path $root) { Remove-Item -Recurse -Force $root }
 $codex = Join-Path $home2 '.ragon'
 $cfg = Join-Path $home2 '.config\dreamference'
@@ -1031,8 +1043,11 @@ while (-not (Test-Path $stop) -and (Get-Date) -lt $deadline -and -not $p.HasExit
 if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F | Out-Null }
 Write-Output 'STOPPED'
 """
+)
 
-WIN_WEBCMD_PS: Final[str] = WIN_PRELUDE_PS + r"""
+WIN_WEBCMD_PS: Final[str] = (
+    WIN_PRELUDE_PS
+    + r"""
 $env:HOME = $home2; $env:USERPROFILE = $home2; $env:CODEX_HOME = (Join-Path $home2 '.ragon')
 if ('__MODE__' -eq 'pair') {
   $out = (& $ragon web pair 2>&1 | Out-String)
@@ -1057,6 +1072,7 @@ if ('__MODE__' -eq 'pair') {
   Write-Output (@{ removed = -not (Test-Path $root) } | ConvertTo-Json -Compress)
 }
 """
+)
 
 
 def win_script(template: str, run_name: str, ragon_bin: str, **extra: str) -> str:
@@ -1074,15 +1090,22 @@ def win_ssh_argv(host: str, script: str, forward_accounts: bool = False) -> list
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
     if forward_accounts:
-        argv += ["-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
-                 "-R", "127.0.0.1:18100:127.0.0.1:18100"]
+        argv += [
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-R",
+            "127.0.0.1:18100:127.0.0.1:18100",
+        ]
     return argv + [host, f"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}"]
 
 
 def win_run(host: str, script: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
     """Runs one PowerShell script on a Windows node."""
-    return subprocess.run(win_ssh_argv(host, script), capture_output=True, text=True,
-                          timeout=timeout, check=False)
+    return subprocess.run(
+        win_ssh_argv(host, script), capture_output=True, text=True, timeout=timeout, check=False
+    )
 
 
 def ssh_run(
@@ -1175,6 +1198,7 @@ def run_browser_engine(
 
     `node_call(mode)` runs the node-side `pair` / `revoke` step (default: the POSIX helper)."""
     if node_call is None:
+
         def node_call(mode: str) -> subprocess.CompletedProcess[str]:
             return ssh_run(
                 node_host,
@@ -1455,26 +1479,38 @@ def check_one_node_windows(
     account_created = False
 
     def node_call(mode: str) -> subprocess.CompletedProcess[str]:
-        return win_run(node_host, win_script(WIN_WEBCMD_PS, run_name, ragon_bin, MODE=mode), timeout=60)
+        return win_run(
+            node_host, win_script(WIN_WEBCMD_PS, run_name, ragon_bin, MODE=mode), timeout=60
+        )
 
     try:
         create_test_account(account_host, username, password)
         account_created = True
-        serve = win_script(WIN_SERVE_PS, run_name, ragon_bin, OPEN_PORT="$true" if open_port else "$false",
-                           PORTS=str(port) if port else "3140..3199")
+        serve = win_script(
+            WIN_SERVE_PS,
+            run_name,
+            ragon_bin,
+            OPEN_PORT="$true" if open_port else "$false",
+            PORTS=str(port) if port else "3140..3199",
+        )
         session = subprocess.Popen(
             win_ssh_argv(node_host, serve, forward_accounts=True),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
         assert session.stdout is not None and session.stderr is not None
         state: dict[str, Any] | None = None
         for line in session.stdout:
             if line.startswith("STATE "):
-                state = json.loads(line[len("STATE "):])
+                state = json.loads(line[len("STATE ") :])
                 break
         if state is None:
-            raise RuntimeError(f"could not start scratch ragon web on {node_label}: "
-                               f"{mask(session.stderr.read())[-400:]}")
+            raise RuntimeError(
+                f"could not start scratch ragon web on {node_label}: "
+                f"{mask(session.stderr.read())[-400:]}"
+            )
         reach = ssh_run(
             desktop,
             f"curl -s -o /dev/null -m 8 -w '%{{http_code}}' http://{state['lan_ip']}:{state['port']}/pair",
@@ -1487,16 +1523,29 @@ def check_one_node_windows(
             )
         for engine in engines:
             try:
-                results.append(run_browser_engine(
-                    desktop=desktop, node_host=node_host, run_dir=run_name, node_label=node_label,
-                    engine=engine, state=state, username=username, password=password,
-                    node_call=node_call,
-                ))
+                results.append(
+                    run_browser_engine(
+                        desktop=desktop,
+                        node_host=node_host,
+                        run_dir=run_name,
+                        node_label=node_label,
+                        engine=engine,
+                        state=state,
+                        username=username,
+                        password=password,
+                        node_call=node_call,
+                    )
+                )
             except Exception as exc:
-                results.append({
-                    "node": node_label, "engine": engine, "ok": False, "error": mask(str(exc)),
-                    "byName": {"ok": False, "detail": "skipped-or-failed"},
-                })
+                results.append(
+                    {
+                        "node": node_label,
+                        "engine": engine,
+                        "ok": False,
+                        "error": mask(str(exc)),
+                        "byName": {"ok": False, "detail": "skipped-or-failed"},
+                    }
+                )
     finally:
         if session is not None:
             node_call("stop")
@@ -1576,23 +1625,7 @@ def list_peers(admin_bin):
     return peers
 
 
-def revoke_runner_peers(admin_bin):
-    revoked = []
-    for name, label in list_peers(admin_bin):
-        if RUNNER_RE.match(name):
-            subprocess.run(
-                [admin_bin, "remote", "revoke", label],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            revoked.append(label)
-    remaining = [name for name, _ in list_peers(admin_bin) if RUNNER_RE.match(name)]
-    return revoked, remaining
-
-
-def preflight(remote_dir_arg, ragon_override, admin_override):
-    ragon_bin = find_exec(ragon_override, "ragon")
+def preflight(remote_dir_arg, admin_override):
     admin_bin = find_exec(admin_override, "ragon-admin")
     remote_dir = (
         pathlib.Path(remote_dir_arg).expanduser()
@@ -1609,10 +1642,8 @@ def preflight(remote_dir_arg, ragon_override, admin_override):
     if not overlay_name:
         raise RuntimeError("remote.json is missing overlay_name")
 
-    _, stale = revoke_runner_peers(admin_bin)
-    if stale:
-        raise RuntimeError("stale Android emulator peer could not be revoked before run")
-    before_names = sorted({name for name, _ in list_peers(admin_bin)})
+    # Peers that exist now are not this run's: finish() never revokes one of them.
+    before_labels = sorted({label for _, label in list_peers(admin_bin)})
 
     fd, bundle_tmp = tempfile.mkstemp(prefix="phone-overlay-bundle-", suffix=".json")
     os.close(fd)
@@ -1637,17 +1668,6 @@ def preflight(remote_dir_arg, ragon_override, admin_override):
             relay_port = int(remote_cfg.get("relay_port") or 33080)
             relay_url = f"rels://{relay_host}:{relay_port}"
 
-    pair_proc = subprocess.run(
-        [ragon_bin, "web", "pair"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    match = re.search(r"Pairing code:\s*(\d{4})\s*(\d{4})", pair_proc.stdout)
-    if not match:
-        raise RuntimeError("could not parse 8-digit pairing code from ragon web pair")
-    pair_code = match.group(1) + match.group(2)
-
     node_ca_pem = str(bundle.get("ca") or "")
     node_ca_path = remote_dir / "ca" / "ca.crt"
     if node_ca_path.is_file():
@@ -1665,8 +1685,7 @@ def preflight(remote_dir_arg, ragon_override, admin_override):
                 "setup_key": str(bundle["setup_key"]).strip(),
                 "relay_url": relay_url,
                 "node_overlay_ip": str(remote_cfg.get("node_overlay_ip") or "").strip(),
-                "pair_code": pair_code,
-                "peers_before": before_names,
+                "peers_before": before_labels,
                 "node_ca_pem": node_ca_pem,
                 "staging_ca_pem": staging_ca_pem,
             }
@@ -1674,55 +1693,33 @@ def preflight(remote_dir_arg, ragon_override, admin_override):
     )
 
 
-def finish(ragon_override, admin_override, before_json):
-    ragon_bin = find_exec(ragon_override, "ragon")
+def finish(admin_override, before_json):
     admin_bin = find_exec(admin_override, "ragon-admin")
     before_set = set(json.loads(before_json))
-    current = list_peers(admin_bin)
-    runner_peers = [(n, lbl) for n, lbl in current if RUNNER_RE.match(n)]
-    node_peer_seen = len(runner_peers) > 0
-    revoked_labels = []
-    for _, lbl in runner_peers:
+    new = [(n, lbl) for n, lbl in list_peers(admin_bin) if lbl not in before_set]
+    owned = [lbl for n, lbl in new if RUNNER_RE.match(n)]
+    # Two new emulator peers cannot be told apart, so neither is revoked.
+    ambiguous = sorted(owned) if len(owned) > 1 else []
+    revoked = 0
+    if len(owned) == 1:
         proc = subprocess.run(
-            [admin_bin, "remote", "revoke", lbl],
+            [admin_bin, "remote", "revoke", owned[0]],
             capture_output=True,
             text=True,
             check=False,
         )
-        if proc.returncode == 0:
-            revoked_labels.append(lbl)
+        revoked = int(proc.returncode == 0)
     after = list_peers(admin_bin)
-    remaining_runners = [n for n, _ in after if RUNNER_RE.match(n)]
-    unexpected = sorted({n for n, _ in after if not RUNNER_RE.match(n)} - before_set)
-    peer_revoked = bool(node_peer_seen and not remaining_runners and not unexpected)
-
-    dev_proc = subprocess.run(
-        [ragon_bin, "web", "devices"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    web_revoked = 0
-    if dev_proc.returncode == 0:
-        for line in dev_proc.stdout.splitlines():
-            parts = line.strip().split()
-            if parts and re.fullmatch(r"[0-9a-f]{8,64}", parts[0]):
-                rproc = subprocess.run(
-                    [ragon_bin, "web", "revoke", parts[0]],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                if rproc.returncode == 0:
-                    web_revoked += 1
+    remaining = {lbl for _, lbl in after} & set(owned)
+    unexpected = sorted({n for n, lbl in after if lbl not in before_set and not RUNNER_RE.match(n)})
     print(
         json.dumps(
             {
-                "nodePeerSeen": node_peer_seen,
-                "peerRevoked": peer_revoked,
-                "revokedPeers": len(revoked_labels),
+                "nodePeerSeen": bool(owned),
+                "peerRevoked": bool(revoked and not remaining and not unexpected),
+                "revokedPeers": revoked,
                 "unexpectedPeers": unexpected,
-                "webDevicesRevoked": web_revoked,
+                "ambiguousPeers": ambiguous,
             }
         )
     )
@@ -1731,9 +1728,9 @@ def finish(ragon_override, admin_override, before_json):
 if __name__ == "__main__":
     mode = sys.argv[1]
     if mode == "preflight":
-        preflight(sys.argv[2], sys.argv[3], sys.argv[4])
+        preflight(sys.argv[2], sys.argv[3])
     elif mode == "finish":
-        finish(sys.argv[2], sys.argv[3], sys.argv[4])
+        finish(sys.argv[2], sys.argv[3])
 """
 
 
@@ -1743,13 +1740,30 @@ def check_one_node_overlay(
     node_host: str,
     args: argparse.Namespace,
 ) -> dict[str, Any]:
+    """Run the overlay proof with a sign-in account that exists only for this run."""
+    tag = secrets.token_hex(5)
+    username, password = f"phone-qa-{tag}", secrets.token_hex(18)
+    create_test_account(args.account_host, username, password)
+    try:
+        return _run_overlay_proof(desktop, node_label, node_host, args, username, password)
+    finally:
+        remove_test_account(args.account_host, username)
+
+
+def _run_overlay_proof(
+    desktop: str,
+    node_label: str,
+    node_host: str,
+    args: argparse.Namespace,
+    username: str,
+    password: str,
+) -> dict[str, Any]:
     """Run the Android emulator NetBird overlay proof against one staging node."""
     started = time.monotonic()
     remote_dir_str = str(args.remote_dir) if args.remote_dir else ""
     pre_cmd = (
         f"python3 -c {shlex.quote(OVERLAY_NODE_HELPER_PY)} preflight "
-        f"{shlex.quote(remote_dir_str)} {shlex.quote(args.ragon_bin)} "
-        f"{shlex.quote(args.ragon_admin_bin)}"
+        f"{shlex.quote(remote_dir_str)} {shlex.quote(args.ragon_admin_bin)}"
     )
     pre_proc = ssh_run(node_host, pre_cmd, timeout=60)
     if pre_proc.returncode != 0:
@@ -1834,8 +1848,7 @@ def check_one_node_overlay(
     peers_before_json = json.dumps(node_info.get("peers_before") or [])
     finish_cmd = (
         f"python3 -c {shlex.quote(OVERLAY_NODE_HELPER_PY)} finish "
-        f"{shlex.quote(args.ragon_bin)} {shlex.quote(args.ragon_admin_bin)} "
-        f"{shlex.quote(peers_before_json)}"
+        f"{shlex.quote(args.ragon_admin_bin)} {shlex.quote(peers_before_json)}"
     )
     cleaned_up_peers = False
     try:
@@ -1848,7 +1861,8 @@ def check_one_node_overlay(
             "managementUrl": node_info["management_url"],
             "relayUrl": node_info.get("relay_url", ""),
             "setupKey": node_info["setup_key"],
-            "pairCode": node_info["pair_code"],
+            "username": username,
+            "password": password,
             "deviceName": f"qa-overlay-{node_label}-android",
             "stagingRootCaPem": staging_root_pem,
             "expectedStagingRootSha256": expected_staging_sha,
@@ -1939,7 +1953,9 @@ def check_one_node_overlay(
             proc.wait(timeout=5)
 
 
-def evaluate_overlay_fixture_file(fixture_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def evaluate_overlay_fixture_file(
+    fixture_path: Path,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Evaluate an offline overlay evidence fixture bundle without touching any machine."""
     raw = json.loads(fixture_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
@@ -1995,15 +2011,23 @@ def write_overlay_reports(
     scheduled: bool,
     ledgers: list[str],
     notify: bool,
+    source: str = "live-run",
 ) -> int:
-    """Persist Android overlay proof JSON/Markdown reports separately from unconfirmed iPhone."""
+    """Persist Android overlay proof JSON/Markdown reports separately from unconfirmed iPhone.
+
+    Only a `live-run` report confirms Android. An offline fixture is named, labelled and filed
+    apart, so nothing that reads `overlay-latest.json` can take it for a box run.
+    """
     now = datetime.datetime.now(datetime.timezone.utc)
     iso_stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     day_stamp = now.strftime("%Y-%m-%d")
+    live = source == "live-run"
+    stem = "overlay" if live else "overlay-fixture"
     summary = format_overlay_result_line(results, iphone_record)
-    iphone_ok = (
-        iphone_record.get("status") == "unconfirmed"
-        and _is_false_bool(iphone_record.get("confirmed"))
+    if not live:
+        summary = summary.replace("PHONE-OVERLAY-QA", "PHONE-OVERLAY-FIXTURE", 1)
+    iphone_ok = iphone_record.get("status") == "unconfirmed" and _is_false_bool(
+        iphone_record.get("confirmed")
     )
     android_ok = bool(results) and all(_is_true_bool(item.get("ok")) for item in results)
     all_ok = android_ok and iphone_ok
@@ -2012,25 +2036,28 @@ def write_overlay_reports(
     payload = {
         "timestamp": iso_stamp,
         "scheduled": scheduled,
+        "source": source,
         "summary": summary,
         "ok": all_ok,
         "platforms": {
             "android": {
-                "status": "pass" if android_ok else "fail",
-                "confirmed": android_ok,
+                "status": ("" if live else "fixture-") + ("pass" if android_ok else "fail"),
+                "confirmed": live and android_ok,
                 "results": results,
             },
             "iphone": iphone_record,
         },
     }
     json_text = json.dumps(payload, indent=2) + "\n"
-    (report_dir / f"overlay-{day_stamp}.json").write_text(json_text, encoding="utf-8")
-    (report_dir / "overlay-latest.json").write_text(json_text, encoding="utf-8")
+    (report_dir / f"{stem}-{day_stamp}.json").write_text(json_text, encoding="utf-8")
+    (report_dir / f"{stem}-latest.json").write_text(json_text, encoding="utf-8")
 
     md_lines = [
         f"# Phone Remote-Access Overlay Proof Report ({iso_stamp})",
         "",
         f"`{summary}`",
+        "",
+        f"Source: `{source}`" + ("" if live else " (not a box run; Android stays unconfirmed)"),
         "",
         "## Platform Status",
         f"- **Android (emulator + NetBird app + staging public certificates):** "
@@ -2052,8 +2079,8 @@ def write_overlay_reports(
             f"{item.get('browserVersion', '-')} |"
         )
     md_text = "\n".join(md_lines) + "\n"
-    (report_dir / f"overlay-{day_stamp}.md").write_text(md_text, encoding="utf-8")
-    (report_dir / "overlay-latest.md").write_text(md_text, encoding="utf-8")
+    (report_dir / f"{stem}-{day_stamp}.md").write_text(md_text, encoding="utf-8")
+    (report_dir / f"{stem}-latest.md").write_text(md_text, encoding="utf-8")
 
     for ledger in ledgers:
         append_ledger_line(Path(ledger), iso_stamp, summary)
@@ -2109,9 +2136,11 @@ def run_overlay_subcommand(args: argparse.Namespace) -> int:
         )
 
     # subcommand == "overlay"
-    if args.engines and any(
-        e.strip() != "android" for e in args.engines.split(",") if e.strip()
-    ) and args.engines != "android,webkit":
+    if (
+        args.engines
+        and any(e.strip() != "android" for e in args.engines.split(",") if e.strip())
+        and args.engines != "android,webkit"
+    ):
         sys.stderr.write(
             "Overlay proof runs on Android only; iPhone remains unconfirmed on physical hardware.\n"
         )
@@ -2144,6 +2173,7 @@ def run_overlay_subcommand(args: argparse.Namespace) -> int:
             scheduled=bool(args.scheduled),
             ledgers=args.ledger,
             notify=bool(args.notify),
+            source="offline-fixture",
         )
 
     nodes = [parse_node_spec(item) for item in args.node]
@@ -2447,16 +2477,18 @@ def main(argv: list[str] | None = None) -> int:
     for label, host in nodes:
         try:
             if label in args.windows_node:
-                all_results.extend(check_one_node_windows(
-                    desktop=args.desktop,
-                    node_label=label,
-                    node_host=host,
-                    account_host=args.account_host,
-                    engines=engines,
-                    ragon_bin=args.ragon_bin,
-                    open_port=args.windows_open_port,
-                    port=args.windows_port,
-                ))
+                all_results.extend(
+                    check_one_node_windows(
+                        desktop=args.desktop,
+                        node_label=label,
+                        node_host=host,
+                        account_host=args.account_host,
+                        engines=engines,
+                        ragon_bin=args.ragon_bin,
+                        open_port=args.windows_open_port,
+                        port=args.windows_port,
+                    )
+                )
                 continue
             node_res = check_one_node(
                 desktop=args.desktop,
