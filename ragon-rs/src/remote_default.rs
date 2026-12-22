@@ -239,7 +239,7 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// The primary as this client finds it by its id: the remembered node, else a node on the network.
-fn find_primary(id: &str) -> Option<ragon_node_locator::Node> {
+pub(crate) fn find_primary(id: &str) -> Option<ragon_node_locator::Node> {
     use crate::node::Browser;
     if let Some(node) = ragon_node_locator::remembered().filter(|node| node.node == id) {
         return Some(node);
