@@ -96,6 +96,7 @@ jobs:
       # the release's defaults.
       build_clients: true
       build_desk: true
+      check_no_codex_signin: true
       test_release_notes: true
       build_ide_extension: true
       sign: false
