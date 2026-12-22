@@ -37,6 +37,41 @@
       "accept": true
     },
     {
+      "name": "password replacement carries both secrets",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary", "newPassword": "fixture-new"},
+      "accept": true
+    },
+    {
+      "name": "password replacement needs a text replacement",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary", "newPassword": ["fixture-new"]},
+      "accept": false
+    },
+    {
+      "name": "password replacement needs the current password",
+      "message": {"type": "account/replacePassword", "username": "ada", "newPassword": "fixture-new"},
+      "accept": false
+    },
+    {
+      "name": "password replacement needs the replacement password",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary"},
+      "accept": false
+    },
+    {
+      "name": "password replacement needs the username",
+      "message": {"type": "account/replacePassword", "password": "fixture-temporary", "newPassword": "fixture-new"},
+      "accept": false
+    },
+    {
+      "name": "password replacement refuses control characters in the username",
+      "message": {"type": "account/replacePassword", "username": "bad\nname", "password": "fixture-temporary", "newPassword": "fixture-new"},
+      "accept": false
+    },
+    {
+      "name": "password replacement refuses a replacement longer than 1024 characters",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary", "newPassword": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},
+      "accept": false
+    },
+    {
       "name": "a sign-in names its mode, user name and password",
       "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": "correct horse"},
       "accept": true
