@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -151,7 +153,10 @@ def test_signal_status_and_choices_from_isolated_root(
 ) -> None:
     root = _seed_signal_root(tmp_path)
     monkeypatch.setattr(AdminSignalServerActions, "SIGNAL_ROOT", root)
-    out = AdminRunner.run({"action": "signal.status", "inputs": {}}, platform="linux")
+    with patch.object(
+        subprocess, "run", side_effect=AssertionError("unexpected status subprocess")
+    ):
+        out = AdminRunner.run({"action": "signal.status", "inputs": {}}, platform="linux")
     assert out["ok"] is True
     rows = {row["name"]: row for row in out["fields"]["instances"]}
     assert list(rows) == ["default", "work"]
@@ -163,58 +168,112 @@ def test_signal_status_and_choices_from_isolated_root(
     assert AdminLocalReads.choices("signal.untrusted") == ["owner-aci-1"]
 
 
+def _signal_argv_parser(tmp_path: Path) -> Path:
+    rustc = shutil.which("rustc")
+    if (
+        rustc is None
+        or subprocess.run([rustc, "--version"], capture_output=True, timeout=30).returncode
+    ):
+        pytest.skip("Rust toolchain unavailable for Signal CLI argument validation")
+
+    parser = Path(__file__).resolve().parents[1] / "ragon-rs/signal/src/cli/arguments.rs"
+    shutil.copyfile(parser, tmp_path / "arguments.rs")
+    harness = tmp_path / "parse_signal.rs"
+    harness.write_text(
+        """
+mod arguments;
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Err(error) = arguments::validate_arguments(&args[0], &args[1..]) {
+        match error {
+            arguments::ArgumentError::UnknownCommand => eprintln!("unknown command: {}", args[0]),
+            arguments::ArgumentError::Invalid(problem) => eprintln!("{problem}"),
+        }
+        std::process::exit(2);
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    binary = tmp_path / "parse_signal.exe"
+    build = subprocess.run(
+        [rustc, "--edition", "2024", str(harness), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert build.returncode == 0, build.stderr
+    return binary
+
+
+@pytest.mark.parametrize("check_parser", [False, True], ids=["argv", "rust-parser"])
 def test_signal_setup_start_stop_trust_remove_and_delivery(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, check_parser: bool
 ) -> None:
+    parser = _signal_argv_parser(tmp_path) if check_parser else None
     root = _seed_signal_root(tmp_path)
     monkeypatch.setattr(AdminSignalServerActions, "SIGNAL_ROOT", root)
     monkeypatch.setattr(
         AdminSignalServerActions, "_ragon_executable", staticmethod(lambda: "/bin/ragon-stub")
     )
-    calls: list[tuple[list[str], bytes | None]] = []
 
-    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        calls.append((list(cmd), kwargs.get("input")))
-        stdout = (
-            b"Scan QR: sgnl://linkdevice?uuid=dev-1&pub_key=SECRETKEY99\nLinked.\n"
-            if "setup" in cmd
-            else b"Signal command ok.\n"
-        )
-        return subprocess.CompletedProcess(cmd, returncode=0, stdout=stdout, stderr=b"")
+    def run_action(
+        action: str,
+        inputs: dict[str, Any],
+        args: list[str],
+        reply: bytes = b"Signal command ok.\n",
+        *,
+        stdin: bytes | None = None,
+    ) -> dict[str, Any]:
+        with patch.object(subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess(args, 0, stdout=reply, stderr=b"")
+            out = AdminRunner.run(
+                {"action": action, "inputs": inputs}, platform="linux", airgapped=False
+            )
+        assert run.call_count == 1, action
+        (command,) = run.call_args.args
+        if parser is not None:
+            parsed = subprocess.run(
+                [str(parser), *command[2:]], capture_output=True, text=True, timeout=5
+            )
+            assert parsed.returncode == 0, f"{action}: {parsed.stderr}"
+        assert command == ["/bin/ragon-stub", "signal", *args], action
+        assert run.call_args.kwargs["input"] == stdin, action
+        assert out["ok"] is True, action
+        return out
 
-    monkeypatch.setattr("dreamference.admin.signal_server_actions.subprocess.run", _fake_run)
-
-    setup_out = AdminRunner.run(
-        {"action": "signal.setup", "inputs": {"name": "work", "dryRun": True}},
-        platform="linux",
-        airgapped=False,
+    setup_out = run_action(
+        "signal.setup",
+        {"name": "work", "dryRun": True},
+        ["setup", "--name", "work", "--dry-run"],
+        b"Scan QR: sgnl://linkdevice?uuid=dev-1&pub_key=SECRETKEY99\nLinked.\n",
     )
-    assert setup_out["ok"] is True
     assert setup_out["once"]["qr"] == "sgnl://linkdevice?uuid=dev-1&pub_key=SECRETKEY99"
     assert "SECRETKEY99" not in json.dumps({k: v for k, v in setup_out.items() if k != "once"})
-
-    for action in ("signal.start", "signal.stop", "signal.remove"):
-        ans = AdminRunner.run(
-            {"action": action, "inputs": {"name": "work"}},
-            platform="linux",
-        )
-        assert ans["ok"] is True
-        assert ans["fields"]["instance"] == "work"
-
-    trust_ans = AdminRunner.run(
-        {"action": "signal.trust", "inputs": {"name": "default", "identity": "owner-aci-1"}},
-        platform="linux",
+    run_action(
+        "signal.setup",
+        {"name": "work", "refresh": True, "dryRun": True},
+        ["setup", "--refresh", "--name", "work", "--dry-run"],
     )
-    assert trust_ans["ok"] is True
-    assert calls[-1][1] == b"y\n"
-
-    deliv_ans = AdminRunner.run(
-        {"action": "signal.delivery", "inputs": {"name": "work", "mode": "edit"}},
-        platform="linux",
+    run_action(
+        "signal.setup",
+        {"name": "work", "number": "+12025550123", "voice": True, "dryRun": True},
+        ["setup", "--name", "work", "--number", "+12025550123", "--voice", "--dry-run"],
     )
-    assert deliv_ans["ok"] is True
-    assert deliv_ans["fields"]["mode"] == "edit"
-    assert calls[-1][0] == ["/bin/ragon-stub", "signal", "delivery", "edit", "--name", "work"]
+    for command in ("start", "stop", "remove"):
+        out = run_action(f"signal.{command}", {"name": "work"}, [command, "--name", "work"])
+        assert out["fields"]["instance"] == "work"
+    run_action(
+        "signal.trust",
+        {"name": "default", "identity": "owner-aci-1"},
+        ["trust", "--name", "default"],
+        stdin=b"y\n",
+    )
+    out = run_action(
+        "signal.delivery", {"name": "work", "mode": "edit"}, ["delivery", "edit", "--name", "work"]
+    )
+    assert out["fields"]["mode"] == "edit"
 
 
 def test_signal_trust_with_a_padded_instance_name_checks_the_instance_it_trusts(
