@@ -390,12 +390,25 @@ class NodeServe:
         Returns:
             bool: True if a line was removed.
         """
-        path = cls.authorized_keys()
         if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
             return False
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+        from dreamference.advisor.process_engine import PEERS_NAME
+
+        root = Path.home() / STATE_REL
+        with LinkAuthorization.lock(root):
+            try:
+                fields = (root / PEERS_NAME).read_text(encoding="utf-8").split()
+            except FileNotFoundError:
+                fields = []
+            if len(fields) >= MIN_KEY_FIELDS and cls.key_tag(" ".join(fields[:2])) == tag:
+                LinkAuthorization.revoke(root)
+            return cls._drop_authorized_key(tag)
+
+    @classmethod
+    def _drop_authorized_key(cls, tag: str) -> bool:
+        path = cls.authorized_keys()
+        if not path.is_file():
             return False
         kept = [
             entry
