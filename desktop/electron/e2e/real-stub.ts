@@ -14,7 +14,8 @@ export interface Stub {
 
 const sse = (events: { type: string }[]): string => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-export async function startStub(answer: string | ((body: Record<string, unknown>) => string)): Promise<Stub> {
+export async function startStub(answer: string | ((body: Record<string, unknown>) => string | Record<string, unknown>)): Promise<Stub> {
+  const message = (text: string, id: number) => ({ type: "message", role: "assistant", id: `msg-${id}`, content: [{ type: "output_text", text }] });
   const requests: Record<string, unknown>[] = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -32,14 +33,16 @@ export async function startStub(answer: string | ((body: Record<string, unknown>
           // Kept as an empty body: the spec sees that a request came.
         }
         requests.push(body);
-        const text = typeof answer === "string" ? answer : answer(body);
         const id = requests.length;
         const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
+        // A spec that needs more than a message (a tool call) answers with the whole output item.
+        const reply = typeof answer === "string" ? answer : answer(body);
+        const item = typeof reply === "string" ? message(reply, id) : reply;
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         res.end(
           sse([
             { type: "response.created", response: { id: `resp-${id}` } } as never,
-            { type: "response.output_item.done", item: { type: "message", role: "assistant", id: `msg-${id}`, content: [{ type: "output_text", text }] } } as never,
+            { type: "response.output_item.done", item } as never,
             { type: "response.completed", response: { id: `resp-${id}`, usage } } as never,
           ]),
         );
