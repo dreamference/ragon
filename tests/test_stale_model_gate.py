@@ -23,7 +23,9 @@ def test_the_release_build_runs_the_stale_model_test_against_the_ragon_it_built(
         for line in step.get("run", "").splitlines()
         if E2E in line and not line.strip().startswith("#")
     ]
-    assert lines == [f'RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest {E2E} -q -rs']
+    assert lines == [
+        f'RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest {E2E} -q -rs'
+    ]
 
 
 def run_e2e_without_a_binary(gate: bool) -> subprocess.CompletedProcess[str]:
