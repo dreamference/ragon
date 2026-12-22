@@ -135,11 +135,11 @@ def control_preview_html() -> str:
 
 @contextlib.contextmanager
 def _preview_page_for_mode(mode: str) -> Iterator[None]:
-    """Patch `PreviewPage`'s HTML only during `fetch` mode."""
+    """Serve the control page only during `fetch` mode; it makes no frames, so none are awaited."""
     if mode != FETCH_MODE:
         yield
         return
-    with mock.patch.object(preview_page_mod, "PAGE", control_preview_html()):
+    with mock.patch.multiple(preview_page_mod, PAGE=control_preview_html(), FRAMES=()):
         yield
 
 
