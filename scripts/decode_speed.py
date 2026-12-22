@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import statistics
 import sys
@@ -239,6 +240,7 @@ BAR_TTFT: Final[str] = "ttft_long_s"
 BAR_STEADY: Final[str] = "steady_tok_s"
 BAR_CONCURRENT: Final[str] = "concurrent_tok_s"
 SESSIONS_KEY: Final[str] = "sessions"
+DECODE_ROWS: Final[str] = "decode"
 BARS: Final[dict[str, bool]] = {BAR_TTFT: False, BAR_STEADY: True, BAR_CONCURRENT: True}
 # The record fields both arms must agree on.
 SAME_FIELDS: Final[tuple[str, ...]] = ("machine_id", "prompts_sha256")
@@ -251,19 +253,29 @@ def _median(values: list[float]) -> float:
 def bars_from_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
     """Fold bench rows (one JSON object per request, as bench.py writes them) into the three bars.
 
-    Long-prompt first word: median `ttft` of the `cold-<n>-*` rows per prompt length n. Steady
-    writing: tokens after the first over decode seconds on the `code-*` decode rows. Concurrent:
-    per session count, completion tokens over the wall time of the group, median over repeats.
+    Same selection and aggregation as the recorded `analyze.py`. Long-prompt first word: median
+    `ttft` of the `cold-<n>-*` rows per prompt length n. Steady writing: on the `code-*` rows of the
+    `decode` row set (not the smoke or one-off sets, not session rows), tokens after the first over
+    decode seconds pooled within each repeat, then the median over repeats. Concurrent: per session
+    count, completion tokens over the wall time of the group, median over repeats.
     """
     ttft: dict[str, float] = {}
     for n in sorted({r["id"].split("-")[1] for r in rows if r["id"].startswith("cold-")}, key=int):
         ttft[n] = _median([r["ttft"] for r in rows if r["id"].startswith(f"cold-{n}-")])
-    code = [r for r in rows if r["id"].startswith("code-") and SESSIONS_KEY not in r]
+    code = [
+        r
+        for r in rows
+        if r["id"].startswith("code-") and SESSIONS_KEY not in r and r.get("rows") == DECODE_ROWS
+    ]
     steady: dict[str, float] = {}
     if code:
-        steady["all"] = sum(r["usage"]["completion_tokens"] - 1 for r in code) / sum(
-            r["decode_s"] for r in code
-        )
+        per_rep = []
+        for rep in sorted({r.get("rep") for r in code}, key=lambda v: (v is None, v)):
+            g = [r for r in code if r.get("rep") == rep]
+            per_rep.append(
+                sum(r["usage"]["completion_tokens"] - 1 for r in g) / sum(r["decode_s"] for r in g)
+            )
+        steady["all"] = _median(per_rep)
     concurrent: dict[str, float] = {}
     group = [r for r in rows if r.get(SESSIONS_KEY)]
     for n in sorted({r[SESSIONS_KEY] for r in group}):
@@ -276,77 +288,127 @@ def bars_from_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
     return {BAR_TTFT: ttft, BAR_STEADY: steady, BAR_CONCURRENT: concurrent}
 
 
+def _text(arm: dict[str, Any], key: str) -> str:
+    value = arm.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} missing: both arms must record it")
+    return value
+
+
 def _refuse_unproven(ours: dict[str, Any], other: dict[str, Any]) -> None:
-    """Refuse a pair without the same passed quality check on both arms."""
+    """Refuse a pair without the same named quality check, passed, on both arms."""
+    checks = []
     for arm in (ours, other):
-        quality = arm.get("quality") or {}
-        if quality.get("passed") is not True:
+        quality = arm.get("quality")
+        if not isinstance(quality, dict) or quality.get("passed") is not True:
             raise ValueError(f"quality proof missing or failed for {arm.get('engine', '?')}")
-    if (ours.get("quality") or {}).get("check") != (other.get("quality") or {}).get("check"):
+        checks.append(_text(quality, "check"))
+    if checks[0] != checks[1]:
         raise ValueError("quality check differs: both arms must pass the same check")
 
 
 def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
     """Refuse a comparison whose two arms are not like for like.
 
-    Each record carries `machine_id`, `prompts_sha256`, `model` (weights file sha256 or name),
-    `precision`, an optional `precision_reason`, `quality` ({"passed": bool, "check": str}, the
-    same check on both arms) and `bars`.
+    Each record carries `machine_id`, `prompts_sha256`, `model` (the model identity, always the
+    same), `weights` (the weight file's sha256 or name), `precision`, an optional
+    `precision_reason`, `quality` ({"passed": true, "check": "<name>"}, the same check on both
+    arms) and `bars`. Different weight files or precision of the same model need a recorded reason
+    (the other engine cannot load the same file); a different model is never allowed.
 
     Raises:
         ValueError: Naming the first mismatch or missing proof.
     """
-    for name in SAME_FIELDS:
-        if not ours.get(name) or not other.get(name):
-            raise ValueError(f"{name} missing: both arms must record it")
-        if ours[name] != other[name]:
-            raise ValueError(f"{name} differs: {ours[name]!r} v {other[name]!r}")
-    for arm in (ours, other):
-        if not arm.get("model"):
-            raise ValueError("model missing: both arms must record it")
+    for name in (*SAME_FIELDS, "model"):
+        a, b = _text(ours, name), _text(other, name)
+        if a != b:
+            raise ValueError(f"{name} differs: {a!r} v {b!r}")
     reason = ours.get("precision_reason") or other.get("precision_reason")
-    if ours["model"] != other["model"] and not reason:
+    if _text(ours, "weights") != _text(other, "weights") and not reason:
         raise ValueError(
-            f"model differs: {ours['model']!r} v {other['model']!r} with no recorded reason"
+            f"weights differ: {ours['weights']!r} v {other['weights']!r} with no recorded reason"
         )
     _refuse_unproven(ours, other)
-    if ours.get("precision") != other.get("precision") and not reason:
+    if _text(ours, "precision") != _text(other, "precision") and not reason:
         raise ValueError(
-            f"precision differs ({ours.get('precision')} v {other.get('precision')}) "
+            f"precision differs ({ours['precision']} v {other['precision']}) "
             "with no recorded reason"
         )
+
+
+def _bar_map(arm: dict[str, Any], bar: str) -> dict[str, float]:
+    bars = arm.get("bars")
+    rows = bars.get(bar) if isinstance(bars, dict) else None
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError(f"{bar}: missing or empty in {arm.get('engine', '?')}")
+    for key, value in rows.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{bar}[{key}] is not a number")
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{bar}[{key}] is not a positive finite number")
+    return rows
 
 
 def compare_bars(ours: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
     """The three bars of `ours` against `other`, after refusing an unmatched pair.
 
     Per row the `ratio` is above 1 when ours is better: other/ours for the first word (lower is
-    better), ours/other for speeds. A bar is met when no row of it is below 1.
+    better), ours/other for speeds. A bar is met when no row of it is below 1, decided on the
+    exact ratio before it is rounded for display. Both arms must cover the same rows.
 
     Raises:
-        ValueError: From `refuse_unmatched`, or when a bar has no row shared by both arms.
+        ValueError: From `refuse_unmatched`, on a missing, malformed or non-finite bar, or when
+            the two arms do not cover the same rows.
     """
+    for arm in (ours, other):
+        if not isinstance(arm, dict):
+            raise ValueError("a record is not a JSON object")
     refuse_unmatched(ours, other)
     bars: dict[str, Any] = {}
     for bar, higher_better in BARS.items():
-        mine, theirs = ours["bars"].get(bar) or {}, other["bars"].get(bar) or {}
+        mine, theirs = _bar_map(ours, bar), _bar_map(other, bar)
+        if set(mine) != set(theirs):
+            raise ValueError(
+                f"{bar}: rows differ ({sorted(mine)} v {sorted(theirs)}): unmeasured, not compared"
+            )
         rows = {}
-        for key in sorted(set(mine) & set(theirs)):
+        for key in sorted(mine):
             a, b = float(mine[key]), float(theirs[key])
-            if a <= 0 or b <= 0:
-                raise ValueError(f"{bar}[{key}] is not positive")
-            rows[key] = {
-                "ours": a,
-                "other": b,
-                "ratio": round(a / b if higher_better else b / a, 4),
-            }
-        if not rows:
-            raise ValueError(f"{bar}: no row in common")
-        bars[bar] = {"rows": rows, "met": all(r["ratio"] >= 1 for r in rows.values())}
+            exact = a / b if higher_better else b / a
+            rows[key] = {"ours": a, "other": b, "ratio": round(exact, 4), "met": exact >= 1}
+        bars[bar] = {"rows": rows, "met": all(r["met"] for r in rows.values())}
     return {
+        "machine_id": ours["machine_id"],
+        "prompts_sha256": ours["prompts_sha256"],
+        "model": ours["model"],
         "bars": bars,
         "all_met": all(b["met"] for b in bars.values()),
         "precision_reason": ours.get("precision_reason") or other.get("precision_reason") or "",
+    }
+
+
+def digest_report(arm: dict[str, Any], prompt_tokens: str, sessions: str) -> dict[str, Any]:
+    """One arm as the scalar report the nightly digest (scripts/qa/windows_speed_digest.py) reads.
+
+    Picks the named long-prompt length and session count out of the arm's bar maps: `box` is the
+    machine id, `prompt_set` the prompts hash, and `first_word_s`, `writing_tps`, `sessions_tps`
+    the three bars.
+
+    Raises:
+        ValueError: When the arm lacks the identity fields, the date, or a chosen row.
+    """
+    picks = ((BAR_TTFT, prompt_tokens), (BAR_STEADY, "all"), (BAR_CONCURRENT, sessions))
+    values = []
+    for bar, key in picks:
+        rows = _bar_map(arm, bar)
+        if key not in rows:
+            raise ValueError(f"{bar}: no row {key!r} (have {sorted(rows)})")
+        values.append(rows[key])
+    return {
+        "box": _text(arm, "machine_id"),
+        "prompt_set": _text(arm, "prompts_sha256"),
+        "date": _text(arm, "date"),
+        "bars": dict(zip(("first_word_s", "writing_tps", "sessions_tps"), values, strict=True)),
     }
 
 
@@ -416,6 +478,24 @@ def result_json(
     }
 
 
+def _recorded_mode(args: argparse.Namespace) -> int:
+    """The two offline modes: --compare (exit 0 all met, 1 a bar lost, 2 refused) and --digest."""
+    try:
+        paths = args.compare or [args.digest]
+        records = [json.loads(Path(p).read_text(encoding="utf-8")) for p in paths]
+        if args.compare:
+            outcome = compare_bars(*records)
+        else:
+            if not isinstance(records[0], dict):
+                raise ValueError("a record is not a JSON object")
+            outcome = digest_report(records[0], args.prompt_tokens, args.sessions)
+    except (ValueError, OSError) as err:  # JSONDecodeError is a ValueError
+        print(f"refused: {err}", file=sys.stderr)  # noqa: T201
+        return 2
+    print(json.dumps(outcome, indent=2, allow_nan=False))  # noqa: T201
+    return 0 if args.digest or outcome["all_met"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the three prompts and the prefill probe, report to stdout, exit 1 on any wrong answer."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -427,20 +507,21 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("OURS", "OTHER"),
         help="compare two recorded bar records (no server needed) and print the result",
     )
+    parser.add_argument(
+        "--digest",
+        metavar="ARM",
+        default=None,
+        help="print one recorded arm as the scalar report of the nightly digest (see --prompt-tokens)",
+    )
+    parser.add_argument("--prompt-tokens", default="32768", help="long-prompt row for --digest")
+    parser.add_argument("--sessions", default="4", help="session-count row for --digest")
     parser.add_argument("--out", default=None, help="write the full result as JSON here")
     parser.add_argument(
         "--no-prefill", action="store_true", help="skip the 13K-token prefill probe"
     )
     args = parser.parse_args(argv)
-    if args.compare:
-        records = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.compare]
-        try:
-            outcome = compare_bars(*records)
-        except ValueError as err:
-            print(f"refused: {err}", file=sys.stderr)  # noqa: T201
-            return 2
-        print(json.dumps(outcome, indent=2))  # noqa: T201
-        return 0 if outcome["all_met"] else 1
+    if args.compare or args.digest:
+        return _recorded_mode(args)
     if args.out and args.runs < PUBLISH_MIN_RUNS:
         parser.error(f"--out writes a publishable row: --runs must be at least {PUBLISH_MIN_RUNS}")
     model, context = served_model(args.host)
