@@ -3515,6 +3515,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
+            nextPrompt: contextCount,
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
           })} />
         </SidebarFoot>

@@ -215,7 +215,7 @@ export const advise = (question: string, cwd: string | null) => send<AdvisorAnsw
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */
 /** The node monitor's chip: its state and the items that are not ok (MONITORING §5.1). */
-export interface MonitorChip { state: "ok" | "degraded" | "down" | "off" | "unknown"; lines: string[] }
+export interface MonitorChip { state: "ok" | "degraded" | "down" | "off" | "unknown"; lines: string[]; requests?: { running?: number; queue?: number } }
 export const monitorStatus = () => send<MonitorChip>({ type: "monitor/status" });
 
 export const airgappedDefault = (level: "off" | "on") => send<string>({ type: "work/airgapped-default", level });

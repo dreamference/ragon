@@ -4,6 +4,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { StatusButton, statusLines, type StatusLine } from "./StatusButton";
+import { ContextRing } from "./ComposerView";
+import { usePromptEstimate } from "./contextRing";
+import type { ThreadTokenUsage } from "./protocol/v2/ThreadTokenUsage";
+import { ServerPage } from "./admin/pages/server/ServerPage";
+import { mockPrimary, type Session } from "./admin/transport";
+
+const switches = vi.hoisted(() => ({ estimate: false, requests: false }));
+vi.mock("./releaseSwitches", () => ({
+  get NEXT_PROMPT_IN_STATUS() { return switches.estimate; },
+  get SERVER_REQUEST_COUNTS() { return switches.requests; },
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -11,6 +22,8 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  switches.estimate = false;
+  switches.requests = false;
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -120,5 +133,80 @@ describe("StatusButton", () => {
     act(() => { reopened.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(host.querySelector('[role="menu"]')).toBeNull();
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
+
+describe("0.9.12 status switches", () => {
+  const snapshot = { working: 0, monitor: null, airgap: null, usage: null, onCompress: null };
+  const n = (value: number) => value.toLocaleString();
+
+  it("ships both additions off", async () => {
+    const shipped = await vi.importActual<typeof import("./releaseSwitches")>("./releaseSwitches");
+    expect([shipped.NEXT_PROMPT_IN_STATUS, shipped.SERVER_REQUEST_COUNTS]).toEqual([false, false]);
+  });
+
+  it.each([true, false])("shares the Work composer estimate with the open status popover when enabled = %s", enabled => {
+    switches.estimate = enabled;
+    const tokens = { totalTokens: 240, inputTokens: 240, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
+    const usage: ThreadTokenUsage = { last: tokens, total: tokens, modelContextWindow: 8192 };
+    function WorkStatus() {
+      const { count } = usePromptEstimate(usage, "read", [
+        { kind: "file", text: "note ".repeat(120) },
+        { kind: "image" },
+      ], "minimal", true);
+      return <><ContextRing count={count} />
+        <StatusButton lines={statusLines({ ...snapshot, usage: { used: 240, window: 8192, percent: 3 }, nextPrompt: count })} />
+      </>;
+    }
+    act(() => root.render(<WorkStatus />));
+    act(() => host.querySelector<HTMLButtonElement>(".status-button")!.click());
+    const menu = host.querySelector('[role="menu"]')!;
+    expect(menu.textContent).toContain("Context 3%");
+    const tip = host.querySelector(".context-ring")!.getAttribute("title")!;
+    expect(tip).toContain("Images 1,500");
+    expect(tip).toContain("Draft 210");
+    if (enabled) {
+      expect(menu.textContent).toContain("Next prompt estimate");
+      expect(menu.textContent).toContain(`${n(1950)} of ${n(8192)} tokens (history 240 + draft 210 + images ${n(1500)} + effort reserve 0)`);
+      expect(tip).toContain("Context: 1,950 of 8,192 tokens");
+    } else {
+      expect(menu.textContent).not.toContain("Next prompt estimate");
+    }
+  });
+
+  it.each([true, false])("shows the engine counters in the sidebar when enabled = %s", enabled => {
+    switches.requests = enabled;
+    const monitor = { state: "ok", lines: [], requests: { running: 2, queue: 4 } };
+    renderStatus(statusLines({ ...snapshot, working: 5, monitor }));
+    const trigger = host.querySelector<HTMLButtonElement>(".status-button")!;
+    act(() => trigger.click());
+    expect(host.querySelector('[role="menu"]')!.textContent).toContain("5 working");
+    const counts = Array.from(host.querySelectorAll(".status-line")).find(line => line.textContent === "2 active, 4 queued");
+    expect(counts?.classList.contains("warn") ?? false).toBe(enabled);
+    const idle = { ...monitor, requests: { running: 0, queue: 0 } };
+    expect(statusLines({ ...snapshot, monitor: idle }).map(line => line.key)).toEqual(["node"]);
+  });
+
+  it.each([true, false])("separates resident sessions and active requests in Admin when enabled = %s", async enabled => {
+    switches.requests = enabled;
+    const preview = mockPrimary();
+    const transport = {
+      ...preview,
+      read: async (_node: string, action: string) => action === "status"
+        ? { port: 4200, health: "ok", sessions: 7, running: 2, queue: 4 }
+        : { events: [] },
+    };
+    const session: Session = { reachable: true, accounts: true, local: true, signedIn: true, user: "sample", role: "admin", apiKey: false };
+    await act(async () => root.render(<ServerPage node={transport.nodes[0]} session={session} transport={transport} openJob={() => {}} />));
+    const values = Object.fromEntries(Array.from(host.querySelectorAll("dt"), dt => [dt.textContent, dt.nextElementSibling?.textContent]));
+    expect(values["Queue depth"]).toBe("4");
+    if (enabled) {
+      expect(values["Resident sessions"]).toBe("7");
+      expect(values["Active requests"]).toBe("2");
+    } else {
+      expect(values["Sessions in use"]).toBe("7");
+      expect(values["Active requests"]).toBeUndefined();
+    }
   });
 });

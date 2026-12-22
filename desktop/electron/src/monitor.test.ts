@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { chipFrom, monitorChip, monitorUrl } from "./monitor";
+import { chipFrom, maxMonitorBytes, monitorChip, monitorUrl } from "./monitor";
 
 const DOWN = { node: { state: "down" }, items: [{ name: "engine", state: "ok", detail: "healthy" }, { name: "disk", state: "down", detail: "2% free" }] };
 
@@ -35,6 +35,33 @@ describe("the monitor chip", () => {
     expect(chip.state).toBe("down");
     expect(fresh).toEqual([false, true]);
   });
+  it("takes only aggregate counters even after the tooltip has filled up", () => {
+    const report = {
+      node: { state: "ok" },
+      items: [
+        ...Array.from({ length: 8 }, () => ({ name: "test", state: "degraded" })),
+        { name: "engine_counters", state: "ok", values: { num_running_reqs: 2, num_queue_reqs: 0, requests: ["sample-private"] } },
+      ],
+    };
+    const chip = chipFrom(report);
+    expect(chip.requests).toEqual({ running: 2, queue: 0 });
+    expect(chip.lines).toHaveLength(8);
+    expect(chipFrom({ ...report, items: [
+      { name: "engine_counters", state: "ok", values: { num_running_reqs: "2", num_queue_reqs: -1 } },
+      { name: "engine_counters", state: "down", values: { num_running_reqs: 2 } },
+    ] }).requests).toBeUndefined();
+    expect(chipFrom({ ...report, items: Array.from({ length: 129 }, () => report.items[0]) })).toEqual({ state: "unknown", lines: [] });
+  });
+
+  it("discards monitor responses above the byte cap with or without a length header", async () => {
+    const session = async () => ({ port: 3100, cookie: "ragon_session=sample" });
+    const text = JSON.stringify({ ...DOWN, padding: "x".repeat(maxMonitorBytes) });
+    for (const [body, headers] of [["{}", { "content-length": String(maxMonitorBytes + 1) }], [text, {}]] as const) {
+      const fetcher: typeof fetch = async () => new Response(body, { headers });
+      expect(await monitorChip(fetcher, session)).toEqual({ state: "unknown", lines: [] });
+    }
+  });
+
   it("says why when ragon web gives the app no session", async () => {
     const never = (async () => { throw new Error("must not be asked"); }) as unknown as typeof fetch;
     const chip = await monitorChip(never, async () => { throw new Error("Sign in to the app"); });

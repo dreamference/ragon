@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { CheckStatus, useCheck, type CheckedValue, type CheckMode } from "../../CheckStatus";
 import { ActionForm } from "../../ActionForm";
+import { SERVER_REQUEST_COUNTS } from "../../../releaseSwitches";
 import { formatAdminNumber } from "../../../i18n";
 import { en } from "../../english";
 import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
@@ -98,7 +99,8 @@ export function ServerPage({ node, session, transport, openJob }: {
       <dl>
         <dt>{en.serverHealth}</dt><dd>{status?.health === "ok" ? en.online : status?.health === "degraded"
           ? en.serverDegraded : status?.health === "down" ? en.offline : en.serverUnavailable}</dd>
-        <dt>{en.serverSessions}</dt><dd>{count(status?.sessions)}</dd>
+        <dt>{SERVER_REQUEST_COUNTS ? en.serverResidentSessions : en.serverSessions}</dt><dd>{count(status?.sessions)}</dd>
+        {SERVER_REQUEST_COUNTS && <><dt>{en.serverActiveRequests}</dt><dd>{count(status?.running)}</dd></>}
         <dt>{en.serverHolders}</dt><dd>{holders ? holders.join(", ") || en.serverNone : en.serverUnavailable}</dd>
         <dt>{en.serverThroughput}</dt><dd>{count(status?.tokens_per_sec)}</dd>
         <dt>{en.serverMemory}</dt><dd>{gib(status?.mem_available_bytes)}</dd>
