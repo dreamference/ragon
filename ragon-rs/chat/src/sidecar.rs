@@ -26,7 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::{AgentHandle, WebTarget};
 use crate::bindings::Bindings;
-use crate::cli::{Environment, SupervisedDirs, chat_flag, hub_config_in, mode_line};
+use crate::cli::{Environment, SupervisedDirs, chat_flag, browser_hub_config, mode_line};
 use crate::hub::Hub;
 use crate::store::TelegramConfig;
 use crate::telegram::{self, RuntimeState, SupervisedTelegram};
@@ -663,7 +663,7 @@ async fn start_session(
     let hub_airgap = airgapped_fn.clone();
     let user_config_path = dirs.user_config_for(environment);
     let mut hub = Hub::new(
-        hub_config_in(&user_config_path, data_dir),
+        browser_hub_config(&user_config_path, data_dir, &environment.codex_home),
         agent,
         Box::new(move || (hub_airgap)()),
     );

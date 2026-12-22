@@ -249,13 +249,23 @@ pub fn chat_flag(text: &str, key: &str) -> Option<bool> {
 
 /// The hub's settings: the defaults, with the user's `[chat]` values over them.
 pub fn hub_config(environment: &Environment) -> HubConfig {
-    hub_config_in(&environment.user_config(), &environment.dir())
+    browser_hub_config(&environment.user_config(), &environment.dir(), &environment.codex_home)
+}
+
+pub(crate) fn browser_hub_config(user_config: &Path, dir: &Path, codex_home: &Path) -> HubConfig {
+    use ragon_browser::config::{BrowserConfig, system_requirements_file};
+    let mut config = hub_config_in(user_config, dir);
+    config.remote_browser_approvals = BrowserConfig::load(codex_home, &system_requirements_file())
+        .is_ok_and(|config| config.remote_browser_approvals());
+    config
 }
 
 /// [`hub_config`] reading `[chat]` settings from `user_config_path` and storing thread/cursor state in `dir`.
 pub fn hub_config_in(user_config_path: &Path, dir: &Path) -> HubConfig {
     let mut config = HubConfig::new(dir.to_path_buf());
     config.pair_interval = Duration::from_secs(2);
+    // The running bridge marks its threads where the browser server reads them (BR-8).
+    config.bridge_marks = None;
     let text = std::fs::read_to_string(user_config_path).unwrap_or_default();
     if let Some(seconds) = chat_setting(&text, "approval_timeout_s") {
         config.approval_timeout = Duration::from_secs(seconds.max(30));
@@ -548,7 +558,7 @@ pub async fn serve_with_dirs(
     let state_for_users = web_state.clone();
     let ragon_for_users = web_program.clone();
     let events_for_users = events_tx.clone();
-    let settings = hub_config_in(&user_config, &dir);
+    let settings = browser_hub_config(&user_config, &dir, &web_home);
     let airgapped_fn: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = if supervised_node {
         let watch = crate::sidecar::AirgapWatch::new(dirs.node_dir.as_deref(), &environment.home);
         std::sync::Arc::new(move || watch.is_airgapped())

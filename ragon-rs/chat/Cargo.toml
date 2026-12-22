@@ -23,6 +23,7 @@ tempfile = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 md-5 = "0.10"
 ragon-airgapped = { path = "../airgapped" }
+ragon-browser = { path = "../browser" }
 ragon-node-locator = { path = "../node-locator" }
 ragon-web-server = { path = "../web" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
