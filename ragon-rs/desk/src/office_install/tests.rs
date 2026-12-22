@@ -404,7 +404,7 @@ fn install_over_an_app(home: &Path, ditto: fn(&Path) -> Result<(), String>) -> (
 fn macos_replaces_an_earlier_app_only_with_a_complete_one() {
     let home = tempfile::tempdir().unwrap();
     let (code, apps) = install_over_an_app(home.path(), |new| {
-        touch(&new.join("Contents/MacOS/soffice"));
+        write_mac_executable(&new.join("Contents/MacOS/soffice"), b"x");
         Ok(())
     });
     assert_eq!(code, 0);
@@ -413,7 +413,7 @@ fn macos_replaces_an_earlier_app_only_with_a_complete_one() {
 
     // The copy stops half way, and an image without the program.
     let half: fn(&Path) -> Result<(), String> = |new| {
-        touch(&new.join("Contents/MacOS/soffice"));
+        write_mac_executable(&new.join("Contents/MacOS/soffice"), b"x");
         Err("ditto failed".into())
     };
     let empty: fn(&Path) -> Result<(), String> = |new| {
