@@ -303,7 +303,7 @@ function Test-NodeProofRecord($Record) {
     if ($ProofMode -notin @("fixture", "run")) { $Errors.Add("proof mode must be fixture or run") }
     $VersionTag = [string](Get-FieldValue $Record "version")
     $CleanVer = $VersionTag.TrimStart("v")
-    if ($CleanVer -notmatch '^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?$') {
+    if ($CleanVer -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?$') {
         $Errors.Add("missing or invalid release version '$VersionTag'")
     }
     $Target = [string](Get-FieldValue $Record "target")
