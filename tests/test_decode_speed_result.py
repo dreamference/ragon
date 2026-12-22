@@ -406,6 +406,34 @@ def test_the_producers_bars_come_out_of_request_rows():
     assert bars["concurrent_tok_s"] == {"2": 80.0, "4": 80.0}
 
 
+@pytest.mark.parametrize(
+    ("omission", "bar", "required"),
+    [({"long_row": False}, "ttft_long_s", "32768"), ({"four": False}, "concurrent_tok_s", "4")],
+)
+def test_compare_cli_refuses_required_row_missing_on_both_arms(tmp_path, omission, bar, required):
+    figures = {"first_word": 10.0, "writing": 80.0, "sessions": 90.0, **omission}
+    ours = raw_arm(tmp_path, "ours", **figures)
+    other = raw_arm(tmp_path, "other", **figures)
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "decode_speed.py"), "--compare", ours, other],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert f"{bar}: required row {required} missing" in result.stderr
+
+
+def test_an_alternate_steady_row_cannot_replace_the_pooled_rate(tmp_path, capsys):
+    ours, other = arm("ours"), arm("other")
+    for record in (ours, other):
+        record["bars"]["steady_tok_s"] = {"one-repeat": 80.0}
+    code, output = _cli(tmp_path, capsys, json.dumps(ours), json.dumps(other))
+    assert code == 2
+    assert "steady_tok_s: required row all missing" in output.err
+
+
 @pytest.mark.skipif(not CONSUMER.exists(), reason="the #314 digest script is not on this branch")
 def test_producer_arms_run_through_compare_and_the_real_nightly_digest_cli(tmp_path, capsys):
     """Producer output -> `--compare` and the #314 CLI on the same files, bar by bar."""
