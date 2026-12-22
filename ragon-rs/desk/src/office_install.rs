@@ -118,7 +118,7 @@ impl Platform {
             os,
             arch,
             home: var("HOME").or_else(|| var("USERPROFILE"))?,
-            local_app_data: var("LOCALAPPDATA"),
+            local_app_data: var("LOCALAPPDATA").filter(|base| base.is_absolute()),
         })
     }
 }
@@ -279,8 +279,10 @@ impl OfficeInstaller {
         }
     }
 
-    /// Takes `--from <file>`: checks its digest, refuses a mismatch, and returns its kind.
-    fn local(&self, file: &Path, sha256: Option<&str>) -> Result<(PathBuf, Kind), String> {
+    /// Takes `--from <file>`: copies it into the private `dir`, checks the copy's digest, refuses a
+    /// mismatch, and returns the copy and its kind. What is installed is what was checked, even if
+    /// the file the user named changes meanwhile.
+    fn local(&self, file: &Path, sha256: Option<&str>, dir: &Path) -> Result<(PathBuf, Kind), String> {
         if !file.is_file() {
             return Err(format!("{} is not a file", file.display()));
         }
@@ -295,11 +297,16 @@ impl OfficeInstaller {
             (None, Some(found)) => found,
             (None, None) => return Err(format!("no checksum for {name}: pass --sha256 <hex>")),
         };
-        let actual = fetch::sha256_file(file).map_err(|error| format!("{}: {error}", file.display()))?;
+        bundle::create_private_dir_all(dir).map_err(|error| error.to_string())?;
+        let copy = dir.join(&name);
+        let actual = fs::File::open(file)
+            .and_then(|mut source| std::io::copy(&mut source, &mut fs::File::create(&copy)?))
+            .and_then(|_| fetch::sha256_file(&copy))
+            .map_err(|error| format!("{}: {error}", file.display()))?;
         if actual != expected {
             return Err(format!("{} does not match its checksum; nothing was installed", file.display()));
         }
-        Ok((file.to_path_buf(), kind))
+        Ok((copy, kind))
     }
 
     /// Downloads the pinned file into `dir` (consent first) and returns it.
@@ -349,7 +356,13 @@ impl OfficeInstaller {
                         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())?;
                     }
                 }
-                _ => self.unpack_debs(file, &staging)?,
+                _ => {
+                    self.unpack_debs(file, &staging)?;
+                    // Checked and written before the swap: a bad archive leaves an earlier suite alone.
+                    let real = find_soffice(&staging.join("tree")).ok_or("the archive holds no soffice")?;
+                    let real = real.strip_prefix(&staging).map_err(|error| error.to_string())?;
+                    write_launcher(&staging, &office_dir.join(real))?;
+                }
             }
             Ok::<(), String>(())
         })();
@@ -360,12 +373,11 @@ impl OfficeInstaller {
         if office_dir.exists() {
             fs::rename(&office_dir, &old).map_err(|error| format!("could not replace {}: {error}", office_dir.display()))?;
         }
-        fs::rename(&staging, &office_dir).map_err(|error| format!("could not put {} in place: {error}", office_dir.display()))?;
-        let _ = fs::remove_dir_all(&old);
-        if kind == Kind::DebTarball {
-            let real = find_soffice(&office_dir.join("tree")).ok_or("the archive holds no soffice")?;
-            write_launcher(&office_dir, &real)?;
+        if let Err(error) = fs::rename(&staging, &office_dir) {
+            let _ = fs::rename(&old, &office_dir);
+            return Err(format!("could not put {} in place: {error}", office_dir.display()));
         }
+        let _ = fs::remove_dir_all(&old);
         Ok(())
     }
 
@@ -407,16 +419,46 @@ impl OfficeInstaller {
             return Err(format!("{} is a link; remove it first", dest.display()));
         }
         self.commands.run("hdiutil", &mac_attach_args(dmg, &mount))?;
-        let copied = (|| {
-            if dest.exists() {
-                fs::remove_dir_all(&dest).map_err(|error| format!("could not replace {}: {error}", dest.display()))?;
-            }
-            self.commands.run("ditto", &[mount.join("LibreOffice.app").into(), (&dest).into()])
-        })();
+        let staging = apps.join(format!(".ragon-office-{}", std::process::id()));
+        let copied = self.copy_app(&mount.join("LibreOffice.app"), &staging, &dest);
+        let _ = fs::remove_dir_all(&staging);
         let detached = self.commands.run("hdiutil", &mac_detach_args(&mount));
         let _ = fs::remove_dir(&mount);
         copied?;
         detached
+    }
+
+    /// Copies the image's application into `staging`, then puts it at `dest`. An application that is
+    /// already at `dest` stays there unless the new one is complete.
+    fn copy_app(&self, app: &Path, staging: &Path, dest: &Path) -> Result<(), String> {
+        let _ = fs::remove_dir_all(staging);
+        bundle::create_private_dir_all(staging).map_err(|error| error.to_string())?;
+        let (new, old) = (staging.join("LibreOffice.app"), staging.join("old.app"));
+        self.commands.run("ditto", &[app.into(), (&new).into()])?;
+        let inside = fs::symlink_metadata(&new).is_ok_and(|meta| meta.is_dir())
+            && fs::canonicalize(new.join("Contents/MacOS/soffice"))
+                .and_then(|program| Ok(program.is_file() && program.starts_with(fs::canonicalize(&new)?)))
+                .unwrap_or(false);
+        if !inside {
+            return Err("the disk image holds no usable LibreOffice.app; nothing was installed".to_string());
+        }
+        let replacing = dest.exists();
+        if replacing {
+            if !dest.is_dir() {
+                return Err(format!("{} is not an application; remove it first", dest.display()));
+            }
+            fs::rename(dest, &old).map_err(|error| format!("could not replace {}: {error}", dest.display()))?;
+        }
+        if let Err(error) = fs::rename(&new, dest) {
+            if replacing && let Err(back) = fs::rename(&old, dest) {
+                // The caller removes `staging`: keep the earlier application out of it.
+                let kept = dest.with_extension("app.previous");
+                let _ = fs::rename(&old, &kept);
+                return Err(format!("could not put {} in place: {error}; the earlier one is at {} ({back})", dest.display(), kept.display()));
+            }
+            return Err(format!("could not put {} in place: {error}", dest.display()));
+        }
+        Ok(())
     }
 
     fn install_windows(&self, msi: &Path) -> Result<(), String> {
@@ -435,7 +477,7 @@ impl OfficeSource for OfficeInstaller {
         let _ = fs::remove_dir_all(&download_dir);
         let outcome = (|| {
             let (file, kind) = match &request.from {
-                Some(from) => self.local(from, request.sha256.as_deref())?,
+                Some(from) => self.local(from, request.sha256.as_deref(), &download_dir)?,
                 None => self.download(env, request, &download_dir)?,
             };
             fs::create_dir_all(desk_root).map_err(|error| error.to_string())?;

@@ -51,7 +51,7 @@ pub fn host_candidates() -> Vec<PathBuf> {
     if let Some(home) = var("HOME").or_else(|| var("USERPROFILE")) {
         paths.push(home.join("Applications/LibreOffice.app/Contents/MacOS/soffice"));
     }
-    if let Some(local) = var("LOCALAPPDATA") {
+    if let Some(local) = var("LOCALAPPDATA").filter(|base| base.is_absolute()) {
         paths.push(local.join("LibreOffice/program/soffice.exe"));
     }
     paths

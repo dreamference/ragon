@@ -185,7 +185,7 @@ def office_command() -> Path | None:
         )
     elif WINDOWS:
         for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-            if base := os.environ.get(folder):
+            if (base := os.environ.get(folder)) and Path(base).is_absolute():
                 candidates.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")
     return next(
         (path for path in candidates if path.is_file() and os.access(path, os.X_OK)), None
