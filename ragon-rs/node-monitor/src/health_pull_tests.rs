@@ -201,7 +201,7 @@ fn started(nodes: &[&str], store: &Store) -> HealthPuller {
 #[test]
 fn mixed_versions_a_cut_pull_and_a_hung_peer_do_not_stall_the_others() {
     let nodes = ["cut", "hung", "legacy", "newer", "same"];
-    let children = Children::new(&["127.0.0.2"]);
+    let children = Children::new(&["fd00::2"]);
     children.reply("cut", Reply::Cut(r#"{"node":{"state":"down"},"it"#));
     children.reply("hung", Reply::Hang);
     children.reply("legacy", Reply::Text(LEGACY.into()));
@@ -234,7 +234,7 @@ fn mixed_versions_a_cut_pull_and_a_hung_peer_do_not_stall_the_others() {
 fn many_hung_peers_leave_slots_to_the_answering_ones() {
     let names: Vec<String> = (0..16).map(|n| format!("n{n:02}")).collect();
     let nodes: Vec<&str> = names.iter().map(String::as_str).collect();
-    let children = Children::new(&["127.0.0.2"]);
+    let children = Children::new(&["fd00::2"]);
     for (index, node) in nodes.iter().enumerate() {
         children.reply(node, if index < 8 { Reply::Hang } else { versioned(1) });
     }
@@ -275,7 +275,7 @@ fn many_hung_peers_leave_slots_to_the_answering_ones() {
 
 #[test]
 fn a_later_miss_keeps_the_last_whole_snapshot_and_recovery_clears_it() {
-    let children = Children::new(&["127.0.0.2"]);
+    let children = Children::new(&["fd00::2"]);
     children.reply("a", versioned(1));
     let mut store = Store::in_memory().unwrap();
     let mut puller = started(&["a"], &store);
@@ -310,7 +310,7 @@ fn a_later_miss_keeps_the_last_whole_snapshot_and_recovery_clears_it() {
 
 #[test]
 fn the_only_request_is_the_fixed_form() {
-    let children = Children::new(&["127.0.0.2"]);
+    let children = Children::new(&["fd00::2"]);
     children.reply("a", versioned(1));
     let mut store = Store::in_memory().unwrap();
     children.run(&mut started(&["a"], &store), &mut store, 60);
@@ -319,7 +319,7 @@ fn the_only_request_is_the_fixed_form() {
     for (_, _, args) in pulls.iter() {
         assert_eq!(
             args[args.len() - 3..],
-            ["--", "peer@127.0.0.2", "monitor-status"]
+            ["--", "peer@fd00::2", "monitor-status"]
         );
         assert!(args.contains(&"HostKeyAlias=ragon-node-a".to_string()));
         assert!(args.contains(&"ControlPath=none".to_string()));
@@ -329,7 +329,7 @@ fn the_only_request_is_the_fixed_form() {
 #[test]
 fn switched_off_nothing_is_scheduled_and_running_pulls_stop() {
     assert_eq!(inventory("[monitor.fleet]\nenabled = true\n", &["a"]), None);
-    let children = Children::new(&["127.0.0.2"]);
+    let children = Children::new(&["fd00::2"]);
     children.reply("a", Reply::Hang);
     let mut store = Store::in_memory().unwrap();
     let mut puller = HealthPuller::default();
@@ -365,7 +365,7 @@ fn a_node_with_a_primary_never_pulls() {
 
 #[test]
 fn a_lost_node_is_looked_for_once_an_hour_also_across_a_restart() {
-    let children = Children::new(&["127.0.0.2"]);
+    let children = Children::new(&["fd00::2"]);
     children.reply("a", Reply::Exit(255, ""));
     let mut store = Store::in_memory().unwrap();
     children.run(&mut started(&["a"], &store), &mut store, 1800);
@@ -382,12 +382,12 @@ fn a_lost_node_is_looked_for_once_an_hour_also_across_a_restart() {
 
 #[test]
 fn with_the_fleet_round_on_its_addresses_are_used_and_no_lookup_is_made() {
-    let children = Children::new(&["127.0.0.9"]);
+    let children = Children::new(&["fd00::9"]);
     children.reply("a", versioned(1));
     let mut store = Store::in_memory().unwrap();
     store
         .save_fleet_reach(
-            r#"{"a":{"last_good":"127.0.0.3:8000","last_answered":null,"candidates":["127.0.0.2:8000",null],"last_lookup":null}}"#,
+            r#"{"a":{"last_good":"[fd00::3]:8000","last_answered":null,"candidates":["[fd00::2]:8000",null],"last_lookup":null}}"#,
             STORE_WAIT,
         )
         .unwrap();
@@ -400,13 +400,13 @@ fn with_the_fleet_round_on_its_addresses_are_used_and_no_lookup_is_made() {
     assert!(
         children.pulls.borrow()[0]
             .2
-            .contains(&"peer@127.0.0.3".to_string())
+            .contains(&"peer@fd00::3".to_string())
     );
 }
 
 #[test]
 fn an_address_that_could_be_an_option_or_a_command_is_dropped() {
-    for good in ["127.0.0.2", "fd00::2", "fe80::1%eth0"] {
+    for good in ["127.0.0.1", "fd00::2", "fe80::1%eth0"] {
         assert!(plain_host(good), "{good}");
     }
     for bad in ["", "-oProxyCommand=x", "a b", "h;id", "x@y"] {
