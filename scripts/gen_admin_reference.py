@@ -22,17 +22,16 @@ OUTPUT: Final[str] = str(
 HEADER: Final[str] = (
     "# `ragon-admin` reference\n"
     "\n"
-    # l3 is split so the source line stays under 120 chars
-    "`ragon-admin` runs everything around the agent: the model server, the sidecars "
-    "(search, images, voice, Google), the desktop app,\n"
-    "models, and the mail commands the agent calls (`gmail`). The agent itself is "
-    "`ragon`, and its web\n"
-    "commands are programs of their own, `ragon-search` and `ragon-fetch`; "
-    "see [Terminal agent](../terminal/overview.md).\n"
+    "Use `ragon-admin` on your node to check its health and look up the commands "
+    "for managing its model server and services.\n"
     "\n"
-    '!!! note "Generated from the CLI"\n'
-    "    This page is generated from `ragon-admin`'s own argument parser by\n"
-    "    `scripts/gen_admin_reference.py`. Run `ragon-admin <command> --help` for the same text locally.\n"
+    "```bash\n"
+    "ragon-admin status\n"
+    "ragon-admin --help\n"
+    "```\n"
+    "\n"
+    "The tables follow the command-line parser. Run `ragon-admin <command> --help` for the "
+    "options on your installation. For coding sessions, see [Terminal agent](../terminal/overview.md).\n"
     "\n"
 )
 

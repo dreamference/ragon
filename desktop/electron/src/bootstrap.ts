@@ -10,9 +10,15 @@ import { applySessionRules } from "./egress";
 import { main } from "./main";
 
 export async function bootstrap(): Promise<void> {
+  const audit = auditSeconds();
   // A second `ragon-app` hands its arguments to the running one, which shows the window asked for.
   if (!app.requestSingleInstanceLock({ argv: process.argv.slice(1) })) {
-    app.quit();
+    if (audit !== null) {
+      console.error("ragon-app: audit: could not claim the single-instance lock");
+      app.exit(1);
+    } else {
+      app.quit();
+    }
     return;
   }
   app.setAsDefaultProtocolClient(appConfig.scheme);
@@ -20,5 +26,5 @@ export async function bootstrap(): Promise<void> {
   claimAppIdentity();
   applySessionRules();
 
-  await main({ work: workTarget(process.argv.slice(1)), audit: auditSeconds() });
+  await main({ work: workTarget(process.argv.slice(1)), audit });
 }

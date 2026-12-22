@@ -41,6 +41,9 @@ struct RequirementsDocument {
 #[derive(Default, Deserialize)]
 struct Features {
     browser_use: Option<bool>,
+    browser_idle_close: Option<bool>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    browser_user_rules: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_summaries: Option<bool>,
 }
@@ -159,6 +162,23 @@ impl BrowserConfig {
                 .browser_use
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
+    }
+
+    /// Enables the BU29 memory scope, host-safety checks and idle close.
+    pub(crate) fn idle_close_enabled(&self) -> bool {
+        self.enabled()
+            && self.managed.features.browser_idle_close != Some(false)
+            && self.user.features.browser_idle_close == Some(true)
+    }
+
+    /// Enable the additional rules for the user's browser when explicitly configured.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn browser_user_rules_enabled(&self) -> bool {
+        self.managed
+            .features
+            .browser_user_rules
+            .or(self.user.features.browser_user_rules)
+            .unwrap_or(false)
     }
 
     /// Whether tool results carry the terminal summary lines (`BU25`): off unless configured,

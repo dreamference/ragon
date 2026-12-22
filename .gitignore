@@ -96,3 +96,7 @@ GEMINI.md
 # coverage.py data file (pytest --cov writes it into the checkout)
 .coverage
 .coverage.*
+
+# vitest coverage output (npm test -- --coverage)
+/desktop/ui/coverage/
+/desktop/electron/coverage/

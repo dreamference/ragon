@@ -1,18 +1,21 @@
-//! Minimal HTTP/1.1 client for `/api/automations` (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §3.3,
+//! Minimal HTTP(S)/1.1 client for `/api/automations` (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §3.3,
 //! §4.1, §4.10).
 //!
 //! Connects only to loopback, private LAN or NetBird CGNAT (`100.64.0.0/10`) addresses, never to
 //! public internet hosts (§4.10). On loopback it can mint a one-time login code in
 //! `<codex_home>/web/logins/` (matching `ragon_web_server::auth::issue_login_code`) and trade it
 //! for a `ragon_session` cookie; on a paired client it uses `RAGON_AUTOMATIONS_COOKIE` or
-//! `<codex_home>/web/device-cookie`.
+//! `<codex_home>/web/device-cookie`. Non-loopback primaries require HTTPS and a PEM CA
+//! provisioned at `<codex_home>/web/primary-ca.pem`. HTTPS always uses this pin, even on loopback.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rand::Rng;
+use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -21,6 +24,7 @@ use crate::Environment;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CA_FILE_BYTES: u64 = 128 * 1024;
 const LOGIN_CODE_LIFETIME_SECS: u64 = 120;
 
 #[derive(Clone, Debug)]
@@ -31,6 +35,7 @@ pub struct HttpReply {
 
 #[derive(Clone, Debug)]
 struct Endpoint {
+    https: bool,
     host: String,
     port: u16,
     authority: String,
@@ -55,6 +60,7 @@ impl Credential {
 }
 
 pub struct ApiClient {
+    tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>,
     authority: String,
     addr: SocketAddr,
     credential: Option<Credential>,
@@ -73,7 +79,16 @@ impl ApiClient {
         let addr = resolve_allowed_addr(&endpoint.host, endpoint.port)?;
         let credential = load_credential(env)?;
         verify_target_addr(is_loopback_target, credential.as_ref(), addr)?;
+        if !endpoint.https && !is_loopback_ip(addr.ip()) {
+            return Err("non-loopback primary API requires HTTPS".into());
+        }
+        let tls = if endpoint.https {
+            Some(pinned_tls(&env.codex_home, endpoint.host)?)
+        } else {
+            None
+        };
         Ok(Some(Self {
+            tls,
             authority: endpoint.authority,
             addr,
             credential,
@@ -89,6 +104,7 @@ impl ApiClient {
         let credential = load_credential(env)?;
         verify_target_addr(true, credential.as_ref(), addr)?;
         Ok(Self {
+            tls: None,
             addr,
             authority: format!("{}:{port}", Ipv4Addr::LOCALHOST),
             credential,
@@ -170,7 +186,7 @@ impl ApiClient {
     pub fn request(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<HttpReply, String> {
         let addr = self.addr;
         verify_target_addr(self.is_loopback_target, self.credential.as_ref(), addr)?;
-        if self.credential.is_none() && self.is_loopback_target {
+        if self.credential.is_none() && self.is_loopback_target && self.tls.is_none() {
             let web_state = self.codex_home.join("web");
             if web_state.is_dir() {
                 self.credential = Some(loopback_sign_in(&web_state, addr, &self.authority)?);
@@ -194,8 +210,17 @@ impl ApiClient {
                 format!("{err}; delivery unconfirmed, check the owner before retrying")
             }
         };
-        stream.write_all(&wire).map_err(|err| delivery_error(err.to_string()))?;
-        let raw = read_bounded(&mut stream).map_err(&delivery_error)?;
+        let raw = if let Some((config, name)) = &self.tls {
+            let mut connection = rustls::ClientConnection::new(config.clone(), name.clone())
+                .map_err(|err| format!("could not initialize primary TLS: {err}"))?;
+            while connection.is_handshaking() {
+                connection.complete_io(&mut stream)
+                    .map_err(|err| format!("primary TLS handshake failed: {err}"))?;
+            }
+            exchange(&mut rustls::StreamOwned::new(connection, stream), &wire)
+        } else {
+            exchange(&mut stream, &wire)
+        }.map_err(&delivery_error)?;
         let (status, _headers, body_bytes) = split_http_response(&raw).map_err(&delivery_error)?;
         let parsed = match serde_json::from_slice(&body_bytes) {
             Ok(value) => value,
@@ -216,8 +241,9 @@ impl ApiClient {
     ) -> Result<Vec<u8>, String> {
         verify_connected_peer(self.is_loopback_target, self.credential.as_ref(), peer)?;
         let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nOrigin: http://{authority}\r\nAccept: application/json\r\nConnection: close\r\n",
-            authority = self.authority
+            "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nOrigin: {scheme}://{authority}\r\nAccept: application/json\r\nConnection: close\r\n",
+            authority = self.authority,
+            scheme = if self.tls.is_some() { "https" } else { "http" },
         );
         if let Some(credential) = &self.credential {
             req.push_str(&format!("Cookie: {}\r\n", credential.header_value()));
@@ -312,13 +338,48 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+fn pinned_tls(
+    codex_home: &Path,
+    host: String,
+) -> Result<(Arc<rustls::ClientConfig>, ServerName<'static>), String> {
+    let name = ServerName::try_from(host).map_err(|_| "invalid HTTPS primary host")?;
+    let file = std::fs::File::open(codex_home.join("web/primary-ca.pem"))
+        .map_err(|_| "HTTPS primary requires a readable web/primary-ca.pem")?;
+    let mut pem = Vec::new();
+    file.take(MAX_CA_FILE_BYTES + 1).read_to_end(&mut pem)
+        .map_err(|_| "could not read the pinned primary CA")?;
+    if pem.len() as u64 > MAX_CA_FILE_BYTES {
+        return Err("pinned primary CA exceeds the size limit".into());
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(&pem) {
+        roots.add(cert.map_err(|_| "invalid pinned primary CA PEM")?)
+            .map_err(|_| "invalid pinned primary CA certificate")?;
+    }
+    if roots.is_empty() {
+        return Err("no certificates in the pinned primary CA".into());
+    }
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|err| format!("could not configure primary TLS: {err}"))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok((Arc::new(config), name))
+}
+
 fn parse_http_url(raw: &str) -> Result<Endpoint, String> {
     let trimmed = raw.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("http://")
-        .ok_or_else(|| "primary API URL must start with http://".to_string())?;
+    let (https, rest, default_port) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        (true, rest, 443)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        (false, rest, 3100)
+    } else {
+        return Err("primary API URL must start with http:// or https://".into());
+    };
     if rest.contains('@') || rest.contains('/') || rest.contains('?') || rest.contains('#') {
-        return Err("primary API URL must be http://host[:port] without path or credentials".to_string());
+        return Err("primary API URL must specify only a scheme and authority".to_string());
     }
     let (host, port) = if let Some(after_bracket) = rest.strip_prefix('[') {
         let (v6, tail) = after_bracket
@@ -326,7 +387,7 @@ fn parse_http_url(raw: &str) -> Result<Endpoint, String> {
             .ok_or_else(|| "unclosed IPv6 bracket in primary API URL".to_string())?;
         let port = match tail.strip_prefix(':') {
             Some(p) => p.parse::<u16>().map_err(|_| "invalid port in primary API URL".to_string())?,
-            None if tail.is_empty() => 3100,
+            None if tail.is_empty() => default_port,
             None => return Err("invalid host/port in primary API URL".to_string()),
         };
         (v6.to_string(), port)
@@ -334,7 +395,7 @@ fn parse_http_url(raw: &str) -> Result<Endpoint, String> {
         let port = p.parse::<u16>().map_err(|_| "invalid port in primary API URL".to_string())?;
         (h.to_string(), port)
     } else {
-        (rest.to_string(), 3100)
+        (rest.to_string(), default_port)
     };
     if host.trim().is_empty() || host.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("invalid host in primary API URL".to_string());
@@ -344,7 +405,7 @@ fn parse_http_url(raw: &str) -> Result<Endpoint, String> {
     } else {
         format!("{host}:{port}")
     };
-    Ok(Endpoint { host, port, authority })
+    Ok(Endpoint { https, host, port, authority })
 }
 
 fn resolve_allowed_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
@@ -497,7 +558,12 @@ pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> std::io::Resul
     Ok(())
 }
 
-fn read_bounded(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+fn exchange(stream: &mut (impl Read + Write), wire: &[u8]) -> Result<Vec<u8>, String> {
+    stream.write_all(wire).and_then(|()| stream.flush()).map_err(|err| err.to_string())?;
+    read_bounded(stream)
+}
+
+fn read_bounded(stream: &mut impl Read) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -669,6 +735,7 @@ mod tests {
 
         for is_loopback_target in [true, false] {
             let mut client = ApiClient {
+                tls: None,
                 authority: "10.0.0.1:3100".into(),
                 addr,
                 credential: Some(Credential::Session("ragon_session=fixture".into())),
@@ -696,25 +763,20 @@ mod tests {
         std::fs::write(web_dir.join("device-cookie"), "ragon_session=disk-fixture\n").unwrap();
         assert!(ApiClient::primary(&env).err().unwrap().contains("loopback"));
 
-        // Device cookies (configured, preformatted on disk, or bare token on disk) remain allowed on LAN.
+        // Device credentials cannot be sent over plaintext to a LAN primary.
         for disk_value in ["ragon_device=paired-disk", "paired-disk"] {
             std::fs::write(web_dir.join("device-cookie"), format!("{disk_value}\n")).unwrap();
-            let client = ApiClient::primary(&env).unwrap().unwrap();
-            assert!(!client.is_loopback_target);
-            let wire = client.prepare_wire_for_peer("GET", "/api/automations", b"", addr).unwrap();
-            assert!(String::from_utf8(wire).unwrap().contains("Cookie: ragon_device=paired-disk\r\n"));
+            assert!(ApiClient::primary(&env).err().unwrap().contains("requires HTTPS"));
         }
         env.api_cookie = Some("ragon_device=paired-env".into());
-        let client = ApiClient::primary(&env).unwrap().unwrap();
-        let wire = client.prepare_wire_for_peer("GET", "/api/automations", b"", addr).unwrap();
-        assert!(String::from_utf8(wire).unwrap().contains("Cookie: ragon_device=paired-env\r\n"));
+        assert!(ApiClient::primary(&env).err().unwrap().contains("requires HTTPS"));
     }
 
     #[test]
     fn rejected_authorities_and_cookies_do_not_echo_the_input() {
         for url in [
             "http://device:private-fixture@localhost",
-            "https://private-fixture",
+            "ftp://private-fixture",
             "http://localhost:private-fixture",
             "http://[private-fixture",
         ] {

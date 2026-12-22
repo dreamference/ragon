@@ -688,10 +688,8 @@ pub async fn serve_with_dirs(
     };
 
     if let Some(config) = wechat_config {
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
         let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
-        let bot = wechat_ilink::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts, chat_language(&text));
-        hub.add_adapter("wechat", out_tx);
+        let bot = wechat_ilink::start(&config, dir.clone(), &mut hub, inbound_tx.clone(), accounts, chat_language(&text));
         adapters += 1;
         eprintln!("ragon chat: WeChat: answering as bot {bot}");
     }

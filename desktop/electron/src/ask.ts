@@ -217,6 +217,17 @@ export function requirementsFiles(codexHome: string, platform: NodeJS.Platform =
   return [...(codexHome ? [path.join(codexHome, "requirements.toml")] : []), machine];
 }
 
+/** One `[features]` value of a config or requirements file; undefined when the file is missing or unreadable. */
+export function featureInFile(file: string, name: string): unknown {
+  try {
+    const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
+    return features?.[name];
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Whether the requirements files (`requirementsFiles`) leave `in_app_local_automation` enabled. A
  * missing or unreadable file leaves the default, on.
@@ -233,6 +244,19 @@ export function automationsEnabledByRequirements(codexHome: string, platform: No
     }
   }
   return true;
+}
+
+/**
+ * `[features] ide_version_check` in the home's `config.toml`, for the editor extension: off unless it
+ * says `true`, and off when the file is missing or unreadable.
+ */
+export function ideVersionCheckEnabled(codexHome: string): boolean {
+  try {
+    const parsed = parseToml(fs.readFileSync(path.join(codexHome, "config.toml"), "utf8")) as Record<string, unknown>;
+    return (parsed.features as Record<string, unknown> | undefined)?.ide_version_check === true;
+  } catch {
+    return false;
+  }
 }
 
 /**

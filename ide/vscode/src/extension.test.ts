@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
-import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, workspace } from "../test/mocks/vscode";
+import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, window as editorWindow, workspace } from "../test/mocks/vscode";
 import { BEFORE_SCHEME, diffPathKey, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND } from "./diff";
 import type { Watch } from "./account";
 import {
@@ -16,9 +17,10 @@ import {
   VIEW_ID,
   type ExtensionOptions,
 } from "./extension";
+import { INSTALL_COMMAND } from "./container";
 import { HOST_ID_PREFIX } from "./node";
 import { ContextSocket } from "./ipc";
-import { STRINGS } from "./strings";
+import { NATIVE_STRINGS, STRINGS, stringsFor } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -125,11 +127,49 @@ test("the bundle is empty and the page has no inline script or handler", () => {
   }
 });
 
-test("the manifest's titles are the strings module's", () => {
-  expect(manifest.contributes.viewsContainers.activitybar[0].title).toBe(STRINGS.viewContainerTitle);
-  expect(Object.values(manifest.contributes.views).flat()[0]).toMatchObject({ name: STRINGS.panelTitle });
-  expect(manifest.contributes.commands[0].title).toBe(STRINGS.openInTabTitle);
+const nls = JSON.parse(readFileSync(new URL("../package.nls.json", import.meta.url), "utf8"));
+const lookup = (text: string) => nls[text.replace(/^%|%$/g, "")];
+
+test("the manifest's titles are the strings module's, through package.nls.json", () => {
+  expect(lookup(manifest.contributes.viewsContainers.activitybar[0].title)).toBe(STRINGS.viewContainerTitle);
+  expect(lookup((Object.values(manifest.contributes.views).flat()[0] as { name: string }).name)).toBe(STRINGS.panelTitle);
+  expect(lookup(manifest.contributes.commands[0].title)).toBe(STRINGS.openInTabTitle);
   expect(manifest.displayName).toBe(STRINGS.panelTitle);
+});
+
+test("the editor tab, the page and the panel's refusals follow the editor's language", async () => {
+  registered.language = "de";
+  activate(context);
+  (registered.commands.get(OPEN_TAB_COMMAND) as () => void)();
+  expect(registered.panels[0].title).toBe(STRINGS.tabTitle);
+  const view = { webview: new FakeWebview() };
+  (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+  expect(view.webview.html).toContain('<html lang="de">');
+  expect(view.webview.html).toContain("Ragon wird geladen.");
+  registered.language = "ar";
+  (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+  expect(view.webview.html).toContain('<html lang="ar" dir="rtl">');
+  view.webview.receive({ ragonRequest: 1, message: { type: "made/up" } });
+  await vi.waitFor(() => expect(view.webview.posted).toContainEqual({ ragonReply: 1, error: stringsFor("ar").unsupportedMessage.replace("{type}", "made/up") }));
+});
+
+test("the host's missing-executable refusals follow the editor's language on every route", async () => {
+  registered.language = "de";
+  activate(context, { env: {}, platform: "linux", executableSetting: () => "/gone/ragon" });
+  const view = { webview: new FakeWebview() };
+  (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+  const text = `${stringsFor("de").executableNotRunnable}: /gone/ragon`;
+  view.webview.receive({ ragonRequest: 1, message: { type: "work/start" } });
+  view.webview.receive({ ragonRequest: 2, message: { type: "work/airgapped" } });
+  view.webview.receive({ ragonRequest: 3, message: { type: "work/airgapped-default", level: "on" } });
+  await vi.waitFor(() => expect(view.webview.posted).toHaveLength(3));
+  expect(view.webview.posted).toEqual(
+    expect.arrayContaining([
+      { ragonReply: 1, error: text },
+      { ragonReply: 2, result: { level: "off", source: text } },
+      { ragonReply: 3, error: text },
+    ]),
+  );
 });
 
 /** Connects the real `media/preload.js` bridge inside a VM context to a `FakeWebview`. */
@@ -933,9 +973,9 @@ describe("native IDE diffs and undo", () => {
       const warning = registered.warnings.at(-1);
       expect(warning).not.toContain("closed.txt");
       expect(warning).not.toContain("background.txt");
-      expect(warning).toContain(`dirty.txt (${STRINGS.nativeUndoDirty})`);
-      expect(warning).toContain(`changed.txt (${STRINGS.nativeUndoChanged})`);
-      expect(warning).toContain(`moved.txt (${STRINGS.nativeUndoResource})`);
+      expect(warning).toContain(`dirty.txt (${NATIVE_STRINGS.nativeUndoDirty})`);
+      expect(warning).toContain(`changed.txt (${NATIVE_STRINGS.nativeUndoChanged})`);
+      expect(warning).toContain(`moved.txt (${NATIVE_STRINGS.nativeUndoResource})`);
     } finally {
       fixture.dispose();
     }
@@ -953,12 +993,12 @@ describe("native IDE diffs and undo", () => {
       registered.configuration.set("files.autoSave", "afterDelay");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("after\n");
-      expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoAutoSave})`);
+      expect(registered.warnings.at(-1)).toContain(`file.txt (${NATIVE_STRINGS.nativeUndoAutoSave})`);
       registered.configuration.set("files.autoSave", "off");
       editor.beforeApply = () => editor.type("new editor text\n");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("new editor text\n");
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoFailed);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoFailed);
       expect(registered.edits).toEqual([]);
       expect(fs.readFileSync(file, "utf8")).toBe("after\n");
     } finally {
@@ -987,9 +1027,9 @@ describe("native IDE diffs and undo", () => {
         expect(registered.editors[0].document.getText()).toBe("after\n");
         expect(registered.editors[0].document.isDirty).toBe(false);
         const reason = {
-          "disk changed": STRINGS.nativeUndoChanged,
-          "child replaced": STRINGS.nativeUndoInterrupted,
-          "Auto Save enabled": STRINGS.nativeUndoAutoSave,
+          "disk changed": NATIVE_STRINGS.nativeUndoChanged,
+          "child replaced": NATIVE_STRINGS.nativeUndoInterrupted,
+          "Auto Save enabled": NATIVE_STRINGS.nativeUndoAutoSave,
         }[change];
         expect(registered.warnings.at(-1)).toContain(`file.txt (${reason})`);
       } finally {
@@ -1011,14 +1051,14 @@ describe("native IDE diffs and undo", () => {
       fixture.start();
       fixture.item([change], false);
       await registered.commands.get(OPEN_DIFF_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeDiffUnavailable);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
       expect(registered.executions.some(({ id }) => id === "vscode.diff")).toBe(false);
       fs.writeFileSync(file, after);
       const editor = fixture.open("file.txt", after);
       fixture.item([change], true);
       fixture.finish();
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoLineEndings})`);
+      expect(registered.warnings.at(-1)).toContain(`file.txt (${NATIVE_STRINGS.nativeUndoLineEndings})`);
       expect(editor.document.getText()).toBe(after);
       expect(editor.document.isDirty).toBe(false);
       expect(fs.readFileSync(file, "utf8")).toBe(after);
@@ -1140,7 +1180,7 @@ describe("native IDE diffs and undo", () => {
       expect(editor.document.getText()).toBe("after\n");
       registered.beforeConfirm = undefined;
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoUnavailable);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoUnavailable);
     } finally {
       fixture.dispose();
     }
@@ -1160,9 +1200,9 @@ describe("native IDE diffs and undo", () => {
       fixture.emit("item/fileChange/patchUpdated", {
         threadId: "thread", turnId: "turn", itemId: "patch", changes: [update("file.txt")],
       });
-      expect(provider.provideTextDocumentContent(right)).toBe(STRINGS.nativeDiffUnavailable);
+      expect(provider.provideTextDocumentContent(right)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
       await registered.commands.get(OPEN_DIFF_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeDiffUnavailable);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
     } finally {
       fixture.dispose();
     }
@@ -1182,9 +1222,228 @@ describe("native IDE diffs and undo", () => {
       });
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("after\n");
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoUnavailable);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoUnavailable);
     } finally {
       fixture.dispose();
     }
+  });
+});
+
+function openContainerTab() {
+  registered.commands.get(OPEN_TAB_COMMAND)!();
+  return registered.panels.at(-1)!;
+}
+
+describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
+  let home = "";
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-devc-ext-"));
+  });
+  afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  const open = (on: boolean, remote: string | undefined, ragonPath: () => string | null) => {
+    fs.writeFileSync(path.join(home, "config.toml"), `[features]\nide_dev_containers = ${on}\n`);
+    const harness = createHarness({ codexHome: home });
+    activate(context, {
+      ...harness.options,
+      remoteName: () => remote,
+      findRagon: () => {
+        const found = ragonPath();
+        return found === null ? null : { path: found, via: "path" };
+      },
+    });
+    const view = new FakeWebviewView();
+    (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+    return { harness, view };
+  };
+
+  test.each([false, true])("a missing container binary is inert until installed (tab=%s)", async (tab) => {
+    let installed: string | null = null;
+    const { harness, view } = open(true, "dev-container", () => installed);
+    await vi.waitFor(() => expect(registered.clipboard).toEqual([INSTALL_COMMAND]));
+    expect(registered.messages).toEqual([{ message: stringsFor("fr").containerNoRagon, actions: [stringsFor("fr").copyInstallCommand] }]);
+    const surface = tab ? openContainerTab() : view;
+    expect(surface.webview.html).not.toContain("preload.js");
+    expect(surface.webview.options.enableScripts).toBe(false);
+    surface.webview.receive({ ragonRequest: 1, message: { type: "work/start" } });
+    expect(harness.children).toHaveLength(0);
+    expect(harness.runs).toHaveLength(0);
+
+    installed = "/usr/bin/ragon";
+    if (!tab) (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+    const ready = tab ? openContainerTab() : view;
+    const { bridge } = connectPreload(ready.webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    expect(harness.children).toHaveLength(1);
+  });
+
+  test("off: the same container gets no offer and the panel is connected as before", async () => {
+    const { view } = open(false, "dev-container", () => null);
+    const { bridge } = connectPreload(view.webview);
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).rejects.toThrow(stringsFor("fr").notInstalled);
+    expect(registered.messages).toEqual([]);
+  });
+
+  test("on: a local machine, or a container that has ragon, gets no offer", () => {
+    open(true, undefined, () => null);
+    open(true, "ssh-remote", () => null);
+    open(true, "attached-container", () => "/usr/bin/ragon");
+    expect(registered.messages).toEqual([]);
+  });
+});
+
+test.skipIf(process.platform === "win32").each([false, true])("container request and applied diff cross the session transport (tab=%s)", async tab => {
+  const fs = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = fs.mkdtempSync(join(tmpdir(), "container-session-"));
+  const file = join(dir, "note.txt");
+  const patch = "@@ -1 +1 @@\n-before\n+after\n";
+  try {
+    fs.writeFileSync(file, "before\n", { flag: "wx" });
+    const decoy = join(dir, "decoy");
+    fs.mkdirSync(join(decoy, "ragon"), { recursive: true });
+    const binary = join(dir, "ragon");
+    fs.writeFileSync(binary, [
+      `#!${process.execPath}`,
+      'const fs = require("node:fs");',
+      'let ready = false;',
+      'const send = frame => console.log(JSON.stringify(frame));',
+      'require("node:readline").createInterface({input: process.stdin}).on("line", line => {',
+      '  const f = JSON.parse(line);',
+      '  if (f.method === "initialize") { send({id:f.id,result:{userAgent:"fixture"}}); return; }',
+      '  if (f.method === "initialized") { ready = true; return; }',
+      '  if (!ready) return;',
+      '  if (f.method === "thread/start") { send({id:f.id,result:{thread:{id:"fixture-thread"}}}); return; }',
+      '  if (f.method !== "turn/start" || f.params.threadId !== "fixture-thread" || f.params.input[0].text !== "update note") return;',
+      '  if (fs.readFileSync("note.txt","utf8") !== "before\\n") process.exit(1);',
+      '  fs.writeFileSync("note.txt", "after\\n");',
+      '  send({id:f.id,result:{turn:{id:"t"}}});',
+      `  send({method:"item/completed",params:{item:{type:"fileChange",changes:[{path:"note.txt",kind:{type:"update"},diff:${JSON.stringify(patch)}}]}}});`,
+      '});',
+    ].join("\n"), { flag: "wx", mode: 0o700 });
+    fs.writeFileSync(join(dir, "config.toml"), "[features]\nide_dev_containers = true\n");
+    const { appServer } = await import("./node");
+    const spawnServer = vi.fn(appServer);
+    activate(context, { env: { PATH: [decoy, dir].join(":"), HOME: dir, CODEX_HOME: dir }, platform: "linux", spawnServer, restart: null,
+      remoteName: () => "dev-container", executableSetting: () => undefined, workspaceFolder: () => dir, airgappedOn: async () => false });
+    const surface = tab ? openContainerTab() : new FakeWebviewView();
+    if (!tab) (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(surface);
+    const webview = surface.webview;
+    const listeners: Array<(event: { data: unknown }) => void> = [];
+    const window = {
+      addEventListener(_type: string, handler: typeof listeners[number]) { listeners.push(handler); },
+      electronBridge: undefined as unknown as { sendMessageFromView(message: unknown): Promise<void> },
+    };
+    runInNewContext(readFileSync(new URL("../media/preload.js", import.meta.url), "utf8"), {
+      window, acquireVsCodeApi: () => ({ postMessage: (frame: unknown) => webview.receive(frame) }),
+    });
+    const bridge = window.electronBridge;
+    const rpc = new RpcClient({ send: message => bridge.sendMessageFromView({ type: "work/send", message }) });
+    const completed = vi.fn();
+    rpc.onNotification = completed;
+    const post = webview.postMessage.bind(webview);
+    webview.postMessage = async (frame: unknown) => {
+      for (const listener of listeners) listener({ data: frame });
+      const event = frame as { channel?: string; payload?: unknown };
+      if (event.channel === "work://message") rpc.receive(event.payload);
+      return post(frame);
+    };
+    await bridge.sendMessageFromView({ type: "work/start" });
+    expect(spawnServer.mock.calls[0][0].path).toBe(binary);
+    await rpc.request("initialize", { clientInfo: { name: "ragon_vscode", version: "1", title: null }, capabilities: null });
+    await rpc.initialized();
+    const { thread } = await rpc.request("thread/start", {});
+    await rpc.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "update note", text_elements: [] }] });
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledWith({ method: "item/completed", params: {
+      item: { type: "fileChange", changes: [{ path: "note.txt", kind: { type: "update" }, diff: patch }] },
+    } }));
+    expect(fs.readFileSync(file, "utf8")).toBe("after\n");
+    surface.dispose();
+  } finally {
+    deactivate();
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
+});
+
+describe("IE-5: [features] ide_version_check gates work/start", () => {
+  const homes: string[] = [];
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  /** A home whose config.toml holds `config` (none when null), and a harness that probes with `probe`. */
+  function gated(config: string | null, probe: NonNullable<ExtensionOptions["compatibility"]>) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ix5-"));
+    homes.push(home);
+    if (config !== null) fs.writeFileSync(path.join(home, "config.toml"), config);
+    const harness = createHarness({ codexHome: home });
+    const compatibility = vi.fn(probe);
+    harness.options.compatibility = compatibility;
+    return { ...harness, compatibility };
+  }
+  const ON = "[features]\nide_version_check = true\n";
+  const connect = () => connectPreload(openSidebarView().webview).bridge;
+
+  test.each([null, "", "[features]\nide_version_check = false\n", "[features]\nide_version_check = \"true\"\n", "not toml ["])(
+    "off (config %j): the session starts without asking for a version",
+    async (config) => {
+      const warning = vi.spyOn(editorWindow, "showWarningMessage");
+      const harness = gated(config, async () => ({ level: "refuse", message: "no." }));
+      activate(context, harness.options);
+      await expect(connect().sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: true });
+      expect(harness.compatibility).not.toHaveBeenCalled();
+      expect(warning).not.toHaveBeenCalled();
+      expect(harness.children).toHaveLength(1);
+    },
+  );
+
+  test("on: a refusal starts no child and reaches the panel", async () => {
+    const harness = gated(ON, async () => ({ level: "refuse", message: "Update ragon." }));
+    activate(context, harness.options);
+    await expect(connect().sendMessageFromView({ type: "work/start" })).rejects.toThrow("Update ragon.");
+    expect(harness.children).toHaveLength(0);
+  });
+
+  test("on: a warning is shown once and the session starts; the packaged version is the one compared", async () => {
+    const warning = vi.spyOn(editorWindow, "showWarningMessage");
+    const harness = gated(ON, async () => ({ level: "warn", message: "Versions differ." }));
+    activate({ ...(context as object), extension: { packageJSON: { version: "7.8.9" } } } as never, harness.options);
+    const bridge = connect();
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: true });
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: false });
+    expect(warning.mock.calls).toEqual([["Versions differ."]]);
+    expect(harness.compatibility.mock.calls[0][0]).toBe("/opt/ragon/bin/ragon");
+    expect(harness.compatibility.mock.calls[0][2]).toBe("7.8.9");
+    expect(harness.children).toHaveLength(1);
+  });
+
+  test("on: a second start joins the probe in flight, and a stop cancels both", async () => {
+    let answer!: (result: { level: "ok"; message: null }) => void;
+    const harness = gated(ON, () => new Promise((resolve) => { answer = resolve; }));
+    activate(context, harness.options);
+    const bridge = connect();
+    const first = expect(bridge.sendMessageFromView({ type: "work/start" })).rejects.toThrow("cancelled");
+    const second = expect(bridge.sendMessageFromView({ type: "work/start" })).rejects.toThrow("cancelled");
+    await bridge.sendMessageFromView({ type: "work/stop" });
+    answer({ level: "ok", message: null });
+    await Promise.all([first, second]);
+    expect(harness.compatibility).toHaveBeenCalledOnce();
+    expect(harness.children).toHaveLength(0);
+  });
+
+  test("on: a window closed during the probe starts nothing", async () => {
+    let answer!: (result: { level: "ok"; message: null }) => void;
+    const harness = gated(ON, () => new Promise((resolve) => { answer = resolve; }));
+    activate(context, harness.options);
+    const view = openSidebarView();
+    const { bridge } = connectPreload(view.webview);
+    void bridge.sendMessageFromView({ type: "work/start" });
+    await vi.waitFor(() => expect(harness.compatibility).toHaveBeenCalled());
+    view.dispose();
+    answer({ level: "ok", message: null });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(harness.children).toHaveLength(0);
   });
 });

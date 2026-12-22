@@ -1,9 +1,13 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs, { readFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
@@ -19,7 +23,8 @@ import {
   installLocations,
   notInstalled,
 } from "./node";
-import { STRINGS } from "./strings";
+import { MAX_PENDING, STATE_LIMIT } from "./policy";
+import { STRINGS, stringsFor } from "./strings";
 
 const files = (...present: string[]) => (candidate: string) => present.includes(candidate);
 
@@ -380,6 +385,113 @@ describe("AppServer (Requester + PolicyFilter)", () => {
     };
   }
 
+  /** A started server over the stand-in child, and what it reported. */
+  function started(options: Record<string, unknown> = {}) {
+    const errors: string[] = [];
+    const child = fakeSpawn();
+    const server = new AppServer(
+      { message: () => undefined, protocolError: (l) => errors.push(l), stderr: () => undefined, exit: () => undefined },
+      { spawn: child.spawn as never, env: { CODEX_HOME: "/tmp/no-home" }, ...options },
+    );
+    server.start({ path: "/opt/ragon/bin/ragon", via: "path" });
+    return { server, child, errors };
+  }
+
+  it("ends the session when the child passes a state limit, not on another unreadable line", () => {
+    const { server, child, errors } = started();
+    child.emitLine(STATE_LIMIT);
+    expect(errors).toEqual([STATE_LIMIT]);
+    expect(server.running).toBe(true);
+    for (let i = 0; i <= MAX_PENDING; i++) child.emitLine({ id: i, method: "item/tool/call", params: {} });
+    expect(errors.at(-1)).toBe(STATE_LIMIT);
+    expect(server.running).toBe(false);
+  });
+
+  it("refuses a host request beyond 256 unanswered ones", async () => {
+    const { server, child } = started();
+    const waiting = Array.from({ length: 256 }, () => server.request("account/logout", undefined).catch(() => undefined));
+    await expect(server.request("account/logout", undefined)).rejects.toThrow("too many pending requests");
+    expect(child.written).toHaveLength(256);
+    server.stop();
+    await Promise.all(waiting);
+  });
+
+  it("does not hand a message to a child that replaced the one it was checked for", async () => {
+    let release: (on: boolean) => void = () => undefined;
+    const { server, child } = started({ airgappedOn: () => new Promise<boolean>((resolve) => (release = resolve)) });
+    const sending = server.send({ id: 1, method: "thread/start", params: {} });
+    server.stop();
+    server.start({ path: "/opt/ragon/bin/ragon", via: "path" });
+    release(false);
+    await expect(sending).rejects.toThrow("the session changed");
+    expect(child.written).toEqual([]);
+  });
+
+  it("does not deliver a checked send across an automatic child restart", async () => {
+    const procs = [0, 1].map(() => Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true,
+    }));
+    const replacementWrites: Buffer[] = [];
+    procs[1]!.stdin.on("data", (chunk: Buffer) => replacementWrites.push(chunk));
+    let spawned = 0;
+    let didRestart!: () => void;
+    const restarted = new Promise<void>((resolve) => { didRestart = resolve; });
+    let checked!: (enabled: boolean) => void;
+    const waiting = new Promise<boolean>((resolve) => { checked = resolve; });
+    const server = new AppServer(
+      { message: () => undefined, protocolError: () => undefined, stderr: () => undefined, exit: () => undefined },
+      {
+        airgappedOn: () => waiting,
+        spawn: (found, events) => new ChildProcess({ file: found.path, args: [] }, events, {
+          restart: { max: 1, delayMs: 1 },
+          spawn: (() => {
+            const proc = procs[spawned++]!;
+            if (spawned === 2) didRestart();
+            return proc;
+          }) as unknown as typeof import("node:child_process").spawn,
+        }),
+      },
+    );
+    try {
+      server.start({ path: "/opt/ragon/bin/ragon", via: "path" });
+      const sending = server.send({ id: 1, method: "thread/start", params: {} });
+      procs[0]!.emit("exit", 1, null);
+      await restarted;
+      checked(false);
+      await expect(sending).rejects.toThrow("the session changed");
+      expect(replacementWrites).toEqual([]);
+    } finally {
+      server.stop();
+      for (const proc of procs) {
+        proc.stdout.end();
+        proc.stderr.end();
+      }
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("counts a workspace folder that is gone as airgapped on", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-gone-"));
+    try {
+      const ragon = path.join(root, "ragon");
+      fs.writeFileSync(ragon, '#!/bin/sh\necho \'{"level":"off","source":"test"}\'\n', { mode: 0o755 });
+      const sent = async (cwd: string) => {
+        const child = fakeSpawn();
+        const server = new AppServer(
+          { message: () => undefined, protocolError: () => undefined, stderr: () => undefined, exit: () => undefined },
+          { spawn: child.spawn as never, env: { CODEX_HOME: root }, cwd },
+        );
+        server.start({ path: ragon, via: "path" });
+        await server.send({ id: 1, method: "thread/start", params: {} });
+        server.stop();
+        return JSON.stringify(child.written[0]);
+      };
+      const present = await sent(root);
+      expect(await sent(path.join(root, "gone"))).not.toBe(present);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("correlates host requests without delivering their answers to the panel, and rejects when stopped", async () => {
     const delivered: unknown[] = [];
     const exits: (number | null)[] = [];
@@ -523,4 +635,381 @@ describe("AppServer (Requester + PolicyFilter)", () => {
     expect(stderrLines).toEqual(["post-exit-flushed"]);
     expect(delivered).toHaveLength(0);
   });
+});
+
+it("the finder's refusals follow the language handed to it", () => {
+  expect(notInstalled(undefined, "linux", "de").message).toBe(stringsFor("de").notInstalled);
+  expect(notInstalled("rel/ragon", "linux", "de").message).toBe(`${stringsFor("de").executableMustBeAbsolute}: rel/ragon`);
+  expect(notInstalled("/gone/ragon", "linux", "de").message).toBe(`${stringsFor("de").executableNotRunnable}: /gone/ragon`);
+  expect(stringsFor("de").executableNotRunnable).not.toBe(STRINGS.executableNotRunnable);
+});
+
+const REAL_RAGON = (process.env.RAGON_REAL_BIN ?? process.env.RAGON_BIN ?? "").trim();
+const REAL_GATE = process.env.RAGON_RELEASE_GATE === "1";
+const realDescribe = REAL_RAGON !== "" || REAL_GATE ? describe : describe.skip;
+
+function freeLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+async function waitHttp200(url: string, timeoutMs = 15_000): Promise<void> {
+  const stop = Date.now() + timeoutMs;
+  while (Date.now() < stop) {
+    const ok = await new Promise<boolean>((resolve) => {
+      const req = http.get(url, (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      });
+      req.on("error", () => resolve(false));
+      req.setTimeout(1_000, () => {
+        req.destroy();
+        resolve(false);
+      });
+    });
+    if (ok) return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw new Error(`stub model server did not answer 200 at ${url}`);
+}
+
+function makeScratchEnv(root: string, vllmUrl: string): {
+  workspace: string;
+  codexHome: string;
+  env: NodeJS.ProcessEnv;
+} {
+  const userHome = path.join(root, "user-home");
+  const codexHome = path.join(root, "codex-home");
+  const workspace = path.join(root, "workspace");
+  const runtimeDir = path.join(root, "runtime");
+  fs.mkdirSync(path.join(userHome, ".config"), { recursive: true });
+  fs.mkdirSync(path.join(userHome, ".local", "share"), { recursive: true });
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(workspace, { recursive: true });
+  fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: userHome,
+    USERPROFILE: userHome,
+    CODEX_HOME: codexHome,
+    XDG_CONFIG_HOME: path.join(userHome, ".config"),
+    XDG_DATA_HOME: path.join(userHome, ".local", "share"),
+    XDG_RUNTIME_DIR: runtimeDir,
+    DREAMFERENCE_VLLM_HOST: vllmUrl,
+    RAGON_API_KEY: "fixture",
+  };
+  delete env.DREAMFERENCE_RAGON_AIRGAPPED;
+  delete env.DREAMFERENCE_CONFIG_PATH;
+  return { workspace, codexHome, env };
+}
+
+realDescribe("real ragon app-server + CI mock model through extension host (tracker #152 / b-ide-02)", () => {
+  const repoRoot = path.resolve(__dirname, "../../..");
+  const stubScript = path.join(repoRoot, ".github", "scripts", "stub_model_server.py");
+  const preloadSource = readFileSync(path.resolve(__dirname, "../media/preload.js"), "utf8");
+  const pythonBin = process.env.PYTHON && fs.existsSync(process.env.PYTHON)
+    ? process.env.PYTHON
+    : process.platform === "win32"
+      ? "python"
+      : "python3";
+
+  it(
+    "sends a message, renders the CI mock model answer, and toggles air-gap through the built ragon launcher",
+    async () => {
+      expect(REAL_RAGON, "RAGON_REAL_BIN or RAGON_BIN must name the built ragon binary").not.toBe("");
+      expect(fs.existsSync(REAL_RAGON), `missing built ragon at ${REAL_RAGON}`).toBe(true);
+      expect(fs.existsSync(stubScript), `missing stub_model_server.py at ${stubScript}`).toBe(true);
+
+      const { FakeWebviewView, Uri, registered, reset } = await import("../test/mocks/vscode");
+      const { activate, deactivate } = await import("./extension");
+      const { RpcClient } = await import("../../../desktop/ui/src/rpc");
+      const { SERVER_EXITED, initialState, reduce } = await import("../../../desktop/ui/src/store");
+      const { readAirgapped } = await import("./node");
+
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-real-node-")));
+      const recordFile = path.join(root, "stub-requests.jsonl");
+      const port = await freeLoopbackPort();
+      const stubUrl = `http://127.0.0.1:${port}`;
+      const stub = spawn(pythonBin, [stubScript, String(port), "--record", recordFile], {
+        cwd: repoRoot,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      const subscriptions: { dispose(): void }[] = [];
+
+      try {
+        await waitHttp200(`${stubUrl}/v1/models`);
+        reset();
+        const { workspace, env } = makeScratchEnv(root, stubUrl);
+        activate(
+          { extensionUri: new Uri("/ext"), subscriptions } as never,
+          {
+            env,
+            workspaceFolder: () => workspace,
+            executableSetting: () => REAL_RAGON,
+            restart: null,
+          },
+        );
+
+        const view = new FakeWebviewView();
+        (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+
+        // Wire the shipped media/preload.js + desktop/ui RpcClient and Work reducer to the extension surface.
+        const listeners: ((event: { data: unknown }) => void)[] = [];
+        const windowObj: Record<string, unknown> = {
+          addEventListener: (_name: string, listener: (event: { data: unknown }) => void) => {
+            listeners.push(listener);
+          },
+        };
+        let seen = view.webview.posted.length;
+        const origPost = view.webview.postMessage.bind(view.webview);
+        let state = initialState;
+        let serverExits = 0;
+        const client = new RpcClient({
+          send: (message: object) =>
+            (windowObj.electronBridge as { sendMessageFromView(m: unknown): Promise<unknown> })
+              .sendMessageFromView({ type: "work/send", message })
+              .then(() => undefined),
+        });
+        client.onNotification = (notification) => {
+          state = reduce(state, { type: "notification", notification });
+        };
+        client.onServerRequest = (request) => {
+          state = reduce(state, { type: "serverRequest", request });
+        };
+
+        view.webview.postMessage = (data: unknown) => {
+          const p = origPost(data);
+          while (seen < view.webview.posted.length) {
+            const next = view.webview.posted[seen++];
+            if (next && typeof next === "object" && "channel" in (next as Record<string, unknown>)) {
+              const evt = next as { channel: string; payload: unknown };
+              if (evt.channel === "work://message") client.receive(evt.payload);
+              else if (evt.channel === "work://exit") {
+                serverExits += 1;
+                client.fail(SERVER_EXITED);
+                state = reduce(state, { type: "server", status: "exited", error: SERVER_EXITED });
+              }
+            }
+            for (const listener of listeners) listener({ data: next });
+          }
+          return p;
+        };
+
+        runInNewContext(preloadSource, {
+          window: windowObj,
+          acquireVsCodeApi: () => ({ postMessage: (msg: unknown) => view.webview.receive(msg) }),
+        });
+        const bridge = windowObj.electronBridge as { sendMessageFromView(msg: unknown): Promise<unknown> };
+
+        const started = (await bridge.sendMessageFromView({ type: "work/start" })) as {
+          started: boolean;
+          served_model: string | null;
+        };
+        expect(started.started).toBe(true);
+
+        await client.request("initialize", {
+          clientInfo: { name: "ragon_vscode", title: "Ragon for VS Code", version: "0.9.10" },
+          capabilities: { experimentalApi: true, requestAttestation: false },
+        });
+        await client.initialized();
+        state = reduce(state, { type: "server", status: "ready" });
+
+        const opened = await client.request("thread/start", {
+          cwd: workspace,
+          model: started.served_model,
+        } as never);
+        const threadId = opened.thread.id;
+        state = reduce(state, { type: "opened", thread: opened.thread });
+
+        const prompt = `Real extension turn ${randomUUID()}`;
+        await client.request("turn/start", {
+          threadId,
+          input: [{ type: "text", text: prompt, text_elements: [] }],
+        });
+
+        const stopWait = Date.now() + 25_000;
+        while (Date.now() < stopWait) {
+          expect(serverExits, "app-server disconnected unexpectedly during turn").toBe(0);
+          const turns = state.threads[threadId]?.turns ?? [];
+          if (turns.length > 0 && turns[turns.length - 1].status === "completed") break;
+          await new Promise((r) => setTimeout(r, 40));
+        }
+
+        const turns = state.threads[threadId]?.turns ?? [];
+        expect(turns.length).toBeGreaterThan(0);
+        expect(turns[turns.length - 1].status).toBe("completed");
+        const renderedAnswers = turns[turns.length - 1].items
+          .filter((item) => item.type === "agentMessage")
+          .map((item) => (item.type === "agentMessage" ? item.text : ""));
+        expect(renderedAnswers).toContain("pong");
+
+        const recorded = fs.readFileSync(recordFile, "utf8");
+        expect(recorded).toContain(prompt);
+
+        // Air-gap toggle reaches the built `ragon airgapped` launcher and gates PolicyFilter.
+        const initialAirgap = (await bridge.sendMessageFromView({
+          type: "work/airgapped",
+          thread: threadId,
+        })) as { level: string };
+        expect(initialAirgap.level).toBe("off");
+        expect((await readAirgapped(REAL_RAGON, threadId, env, workspace)).level).toBe("off");
+
+        await bridge.sendMessageFromView({ type: "work/airgapped-default", level: "on" });
+        const afterOn = (await bridge.sendMessageFromView({
+          type: "work/airgapped",
+          thread: threadId,
+        })) as { level: string };
+        expect(afterOn.level).toBe("on");
+        expect((await readAirgapped(REAL_RAGON, threadId, env, workspace)).level).toBe("on");
+        const cliOn = JSON.parse(
+          execFileSync(REAL_RAGON, ["airgapped", "--json"], { cwd: workspace, env, encoding: "utf8" }).trim(),
+        ) as { level: string };
+        expect(cliOn.level).toBe("on");
+
+        await expect(
+          bridge.sendMessageFromView({
+            type: "work/send",
+            message: { id: 404, method: "thread/shellCommand", params: { threadId, command: "echo no" } },
+          }),
+        ).rejects.toThrow(/airgapped|refused|not allowed|shell/i);
+
+        await bridge.sendMessageFromView({ type: "work/airgapped-default", level: "off" });
+        const afterOff = (await bridge.sendMessageFromView({
+          type: "work/airgapped",
+          thread: threadId,
+        })) as { level: string };
+        expect(afterOff.level).toBe("off");
+        expect((await readAirgapped(REAL_RAGON, threadId, env, workspace)).level).toBe("off");
+      } finally {
+        for (const sub of subscriptions) sub.dispose();
+        deactivate();
+        stub.kill("SIGKILL");
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
+
+  it(
+    "fails an in-flight turn when the real ragon app-server disconnects mid-turn",
+    async () => {
+      expect(REAL_RAGON, "RAGON_REAL_BIN or RAGON_BIN must name the built ragon binary").not.toBe("");
+      expect(fs.existsSync(REAL_RAGON), `missing built ragon at ${REAL_RAGON}`).toBe(true);
+
+      const { RpcClient } = await import("../../../desktop/ui/src/rpc");
+      const { SERVER_EXITED, initialState, reduce } = await import("../../../desktop/ui/src/store");
+
+      // Model server that answers /v1/models and holds /v1/responses open while app-server is killed.
+      let resolveTurnHit: (() => void) | null = null;
+      const turnHit = new Promise<void>((resolve) => {
+        resolveTurnHit = resolve;
+      });
+      const openResponses: http.ServerResponse[] = [];
+      const hangModel = http.createServer((req, res) => {
+        if (req.method === "GET" && req.url?.startsWith("/v1/models")) {
+          const body = JSON.stringify({
+            object: "list",
+            data: [{ id: "stub-model", object: "model", owned_by: "ci", max_model_len: 32768 }],
+          });
+          res.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+          res.end(body);
+          return;
+        }
+        if (req.method === "POST" && req.url?.startsWith("/v1/responses")) {
+          req.resume();
+          req.on("end", () => {
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            openResponses.push(res);
+            resolveTurnHit?.();
+          });
+          return;
+        }
+        res.writeHead(404).end();
+      });
+      await new Promise<void>((resolve, reject) => hangModel.once("error", reject).listen(0, "127.0.0.1", resolve));
+      const addr = hangModel.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-disconnect-")));
+      const { workspace, env } = makeScratchEnv(root, `http://127.0.0.1:${port}`);
+
+      let spawnedChild: ChildProcess | null = null;
+      let state = initialState;
+      const exits: (number | null)[] = [];
+      const client = new RpcClient({
+        send: (msg: object) => server.send(msg),
+      });
+      client.onNotification = (notification) => {
+        state = reduce(state, { type: "notification", notification });
+      };
+
+      const server = new AppServer(
+        {
+          message: (payload) => client.receive(payload),
+          protocolError: () => undefined,
+          stderr: () => undefined,
+          exit: (code) => {
+            exits.push(code);
+            client.fail(SERVER_EXITED);
+            state = reduce(state, { type: "server", status: "exited", error: SERVER_EXITED });
+          },
+        },
+        {
+          env,
+          cwd: workspace,
+          restart: null,
+          spawn: (found, events, opts) => {
+            const proc = new ChildProcess(
+              { file: found.path, args: APP_SERVER_ARGS, env: childEnvironment(opts.env), cwd: opts.cwd },
+              events,
+            );
+            spawnedChild = proc;
+            return proc;
+          },
+        },
+      );
+
+      try {
+        server.start({ path: REAL_RAGON, via: "setting" });
+        await client.request("initialize", {
+          clientInfo: { name: "ragon_vscode", title: "Ragon for VS Code", version: "0.9.10" },
+          capabilities: { experimentalApi: true, requestAttestation: false },
+        });
+        await client.initialized();
+        state = reduce(state, { type: "server", status: "ready" });
+
+        const opened = await client.request("thread/start", { cwd: workspace } as never);
+        state = reduce(state, { type: "opened", thread: opened.thread });
+        await client.request("turn/start", {
+          threadId: opened.thread.id,
+          input: [{ type: "text", text: "hold until disconnect", text_elements: [] }],
+        });
+
+        await turnHit;
+        const pid = (spawnedChild as ChildProcess | null)?.pid;
+        expect(typeof pid === "number" && pid > 0).toBe(true);
+        process.kill(pid!, "SIGKILL");
+
+        for (let i = 0; i < 100 && exits.length === 0; i++) {
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        expect(exits.length).toBe(1);
+        expect(state.server).toBe("exited");
+        await expect(client.request("thread/list", { limit: 5 })).rejects.toThrow(/not running|exited/i);
+      } finally {
+        server.stop();
+        for (const res of openResponses) res.destroy();
+        hangModel.closeAllConnections();
+        await new Promise<void>((resolve) => hangModel.close(() => resolve()));
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });

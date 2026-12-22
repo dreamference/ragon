@@ -129,13 +129,26 @@ const isFile = (file: string) => {
   }
 };
 
+export interface FindRagonOptions {
+  /** Require a bundled binary under `resourcesPath` unless `RAGON_BIN` is explicitly set. */
+  bundledOnly?: boolean;
+}
+
 /**
  * The `ragon` executable: `$RAGON_BIN`, then the one bundled beside the app (`resourcesPath`,
- * then the unpacked asar), then `ragon` on PATH, then `~/.local/bin/ragon`. Never a bare `codex`: the
- * launcher is what brings Ragon's model server, prompt and home (§4.3).
+ * then the unpacked asar), then (unless `options.bundledOnly`) `ragon` on PATH, then `~/.local/bin/ragon`.
+ * Never a bare `codex`: the launcher is what brings Ragon's model server, prompt and home (§4.3).
  */
-export function findRagon(resourcesPath: string | null, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
-  if (env.RAGON_BIN && isFile(env.RAGON_BIN)) return env.RAGON_BIN;
+export function findRagon(
+  resourcesPath: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  options: FindRagonOptions = {},
+): string | null {
+  if (env.RAGON_BIN) {
+    if (isFile(env.RAGON_BIN)) return env.RAGON_BIN;
+    if (options.bundledOnly) return null;
+  }
   // On Windows `ragon.exe`, and where install.ps1 puts it rather than ~/.local/bin (DESKTOP_PARITY Phase 3 item 12).
   const windows = platform === "win32";
   const name = windows ? "ragon.exe" : "ragon";
@@ -144,6 +157,7 @@ export function findRagon(resourcesPath: string | null, env: NodeJS.ProcessEnv =
       if (isFile(candidate)) return candidate;
     }
   }
+  if (options.bundledOnly) return null;
   for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : path.delimiter).filter(Boolean)) {
     const candidate = path.join(dir, name);
     if (isFile(candidate)) return candidate;

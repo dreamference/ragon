@@ -19,8 +19,8 @@ import { codexHome, servedModel } from "../../../desktop/electron/src/bridge";
 import { command } from "../../../desktop/electron/src/platform";
 import type { Requester } from "../../../desktop/shared/login";
 import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy } from "../../../desktop/shared/server";
-import { EditorPrompts, FAILED, PolicyFilter, airgapThread, levelMatters, promptToCompose } from "./policy";
-import { STRINGS } from "./strings";
+import { EditorPrompts, FAILED, PolicyFilter, airgapThread, levelMatters, promptToCompose, STATE_LIMIT } from "./policy";
+import { INSTALL_COMMANDS, stringsFor } from "./strings";
 
 /** Which step of the finder answered: the panel shows it. */
 export type FoundVia = "setting" | "path" | "install";
@@ -28,8 +28,8 @@ export type Found = { path: string; via: FoundVia };
 
 /** The release page: the only link the panel offers when nothing is found (§3.2 step 4). */
 export const RELEASE_PAGE = "https://github.com/dreamference/ragon/releases";
-export const INSTALL_COMMAND = STRINGS.installCommandPosix;
-export const WINDOWS_INSTALL_COMMAND = STRINGS.installCommandWindows;
+export const INSTALL_COMMAND = INSTALL_COMMANDS.posix;
+export const WINDOWS_INSTALL_COMMAND = INSTALL_COMMANDS.windows;
 
 export interface FinderInput {
   /** The value of `ragon.executable`, "" or undefined when unset. */
@@ -108,14 +108,16 @@ export function findRagon(input: FinderInput = {}): Found | null {
 export function notInstalled(
   setting?: string,
   platform: NodeJS.Platform = process.platform,
+  language?: string,
 ): { message: string; command: string; link: string } {
   const named = setting?.trim();
   const absolute = platform === "win32" ? path.win32.isAbsolute : path.posix.isAbsolute;
-  let message: string = STRINGS.notInstalled;
+  const text = stringsFor(language);
+  let message: string = text.notInstalled;
   if (named) {
     message = absolute(named)
-      ? `${STRINGS.executableNotRunnable}: ${named}`
-      : `${STRINGS.executableMustBeAbsolute}: ${named}`;
+      ? `${text.executableNotRunnable}: ${named}`
+      : `${text.executableMustBeAbsolute}: ${named}`;
   }
   return {
     message,
@@ -216,7 +218,9 @@ async function checkAirgappedOn(
 ): Promise<boolean> {
   const args = airgapThreadArgs(thread);
   const places: (string | null)[] = [null];
-  if (cwd && fs.existsSync(cwd)) places.push(cwd);
+  // A folder that is gone cannot be asked for its level, so it counts as on.
+  if (cwd && !fs.existsSync(cwd)) return true;
+  if (cwd) places.push(cwd);
   const answers = (await Promise.all(places.map((place) => runAirgapStatus(ragon, args, place, env)))).map(
     (answer): AirgapStatus => answer ?? UNKNOWN_AIRGAP,
   );
@@ -288,6 +292,7 @@ export class AppServer implements Requester {
   private readonly filter: PolicyFilter;
   private readonly instanceTag = randomBytes(8).toString("hex");
   private ownCount = 0;
+  private sessionGeneration = 0;
   private readonly own = new Map<string, { resolve: (answer: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(
@@ -354,6 +359,7 @@ export class AppServer implements Requester {
   request(method: string, params: unknown, timeoutMs = this.options.requestTimeoutMs ?? 30_000): Promise<unknown> {
     const child = this.child;
     if (!child || !child.running) return Promise.reject(new Error("the agent's server is not running"));
+    if (this.own.size >= 256) return Promise.reject(new Error("too many pending requests"));
     const id = `${HOST_ID_PREFIX}${this.instanceTag}\u241f${++this.ownCount}`;
     const key = JSON.stringify(id);
     return new Promise((resolve, reject) => {
@@ -376,6 +382,10 @@ export class AppServer implements Requester {
     if (isRecord(message) && typeof message.id === "string" && message.id.startsWith(HOST_ID_PREFIX)) {
       throw new Error("request id reserved for the extension host");
     }
+    // The checks below await: a session stopped or replaced meanwhile must not get the message.
+    const active = this.child;
+    const generation = this.sessionGeneration;
+    if (!active?.running) throw new Error("the agent's server is not running");
     const env = this.launch?.env ?? this.options.env ?? process.env;
     const ragon = this.launch?.found.path ?? null;
     const home = codexHome(env);
@@ -396,6 +406,7 @@ export class AppServer implements Requester {
       const check = this.options.airgappedOn ?? checkAirgappedOn;
       on = await check(ragon, thread, thread !== null ? this.filter.placeOf(thread) : (this.options.cwd ?? null), env);
     }
+    if (this.child !== active || this.sessionGeneration !== generation) throw new Error("the session changed");
     const vetted = this.filter.fromPanel(message, new EditorPrompts({ prompt, airgapped: on, askRoot: root }));
     if ("refuse" in vetted) throw new Error(vetted.refuse[FAILED]);
     const child = this.child;
@@ -441,10 +452,17 @@ export class AppServer implements Requester {
       this.events.protocolError(filtered.protocolError);
       return;
     }
+    // A child past the state limit would have its requests dropped unanswered.
+    if ("stateLimit" in filtered) {
+      this.events.protocolError(STATE_LIMIT);
+      this.stop();
+      return;
+    }
     this.events.message(filtered.deliver);
   }
 
   private exited(code: number | null): void {
+    this.sessionGeneration += 1;
     this.filter.reset();
     this.rejectOwn("the agent's server exited");
     this.events.exit(code);

@@ -1,0 +1,17 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: ایڈیٹر ٹیب میں کھولیں",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon لوڈ ہو رہا ہے۔",
+  "notInstalled": "اس آلے پر Ragon انسٹال نہیں ہے",
+  "noAskThreads": "Ask میں گفتگو شروع کرنے کے لیے Ragon ایپ میں Ask کھولیں۔",
+  "noPrompt": "پرامپٹ {name} تیار نہیں کیا جا سکا۔",
+  "unsupportedMessage": "Ragon پینل {type} نہیں بھیج سکتا۔",
+  "description": "اپنے ایڈیٹر میں مقامی پروگرامنگ ساتھی Ragon کے ساتھ کوڈ لکھیں۔",
+  "executableMustBeAbsolute": "ragon.executable ایک مطلق راستہ ہونا چاہیے (~ کو پھیلایا نہیں جاتا)",
+  "executableNotRunnable": "ragon.executable قابلِ اجرا فائل نہیں ہے",
+  "executableSetting": "`ragon` قابلِ اجرا فائل کا مطلق راستہ (`~` کو پھیلایا نہیں جاتا)۔ PATH یا انسٹالر کے فولڈرز میں تلاش کے لیے خالی چھوڑیں۔ مشین اسکوپ: کوئی ورک اسپیس اسے مقرر نہیں کر سکتا۔",
+  "containerNoRagon": "اس کنٹینر میں Ragon انسٹال نہیں ہے۔ نیچے دی گئی کمانڈ سے اسے یہاں انسٹال کریں، پھر ونڈو دوبارہ لوڈ کریں۔",
+  "copyInstallCommand": "انسٹال کمانڈ کاپی کریں"
+}
