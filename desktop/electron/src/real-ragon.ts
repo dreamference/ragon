@@ -1,5 +1,6 @@
-// The real `ragon` launcher for tests that must not use a stand-in: `RAGON_REAL_BIN`, else the
-// `ragon` on PATH. Where neither exists the test is skipped, except where `RAGON_REQUIRE_REAL=1`
+// The real `ragon` launcher for tests that must not use a stand-in: `RAGON_REAL_BIN`, optionally
+// `RAGON_BIN` for suites that use the bundled release launcher, then the `ragon` on PATH.
+// Where none exists the test is skipped, except where `RAGON_REQUIRE_REAL=1`
 // is set: there a missing launcher FAILS the run. The Linux desktop job of release-build.yml sets it
 // for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
 // elsewhere (windows, mac, windows-qa) these tests can still skip. Not a test itself.
@@ -13,8 +14,8 @@ import path from "node:path";
 export const requireReal = (): boolean => process.env.RAGON_REQUIRE_REAL === "1";
 
 /** The real launcher's path, or null when there is none and the run does not require one. */
-export function realRagon(): string | null {
-  const named = process.env.RAGON_REAL_BIN?.trim();
+export function realRagon({ allowRagonBin = false } = {}): string | null {
+  const named = process.env.RAGON_REAL_BIN?.trim() || (allowRagonBin ? process.env.RAGON_BIN?.trim() : undefined);
   let found: string | null = null;
   if (named && fs.existsSync(named)) found = named;
   else if (!named) {
@@ -27,7 +28,10 @@ export function realRagon(): string | null {
       }
     }
   }
-  if (!found && requireReal()) throw new Error("RAGON_REQUIRE_REAL=1 but no real ragon was found (RAGON_REAL_BIN or PATH)");
+  if (!found && requireReal()) {
+    const sources = allowRagonBin ? "RAGON_REAL_BIN, RAGON_BIN, or PATH" : "RAGON_REAL_BIN or PATH";
+    throw new Error(`RAGON_REQUIRE_REAL=1 but no real ragon was found (${sources})`);
+  }
   return found;
 }
 
