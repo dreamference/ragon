@@ -367,6 +367,7 @@ case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 faile
 [ -t 0 ] && echo "ragon-admin had a terminal on its standard input" >> "\$HOME/admin.log"
 exit 0
 ADMIN
+[ -z "\$FAKE_ADMIN_SCRIPT" ] || printf '%s\n' "\$FAKE_ADMIN_SCRIPT" > "$3/bin/ragon-admin"
 chmod +x "$3/bin/ragon-admin"
 EOF
     chmod +x "$3/bin/python"
