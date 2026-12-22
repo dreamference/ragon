@@ -20,6 +20,7 @@ files, and RAGON_CONFORM_CODEX an unmodified codex of the pinned tag; RAGON_SIDE
 live node's web port and forge ssh port; RAGON_VOICE_COOKIE is the paired cookie of the speech cases.
 RAGON_E2E_PLAYWRIGHT_DIR is a node-provided switch (the directory holding the browser test runner's node_modules).
 RAGON_KEYCLOAK_CONTAINER_TESTS and RAGON_FORGE_CONTAINER_TESTS are set here.
+The release build runs web-signin separately with its freshly built RAGON_WEB_SIGNIN_NODE example.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ class Suite:
     # to reach engines a runner cannot see (tests/sidecar_conformance.py `before`); the same cases
     # run, and are counted, against the fixture upstreams.
     allowed_skips: tuple[str, ...] = ()
+    explicit_only: bool = False
 
 
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
@@ -124,6 +126,22 @@ SUITES: tuple[Suite, ...] = (
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
     Suite("windows-installer", ("tests/test_windows_installer.py",), needs=("RAGON_TEST_MAKENSIS",)),
+    Suite(
+        "web-signin",
+        ("tests/test_web_signin_real.py",),
+        needs=("RAGON_WEB_SIGNIN_NODE",),
+        explicit_only=True,
+    ),
+)
+
+
+FILE_SWITCHES = (
+    "RAGON_CONFORM_CODEX",
+    "RAGON_CONFORM_RAGON",
+    "RAGON_T9_BINARY",
+    "RAGON_TEST_MAKENSIS",
+    "RAGON_E2E_RAGON",
+    "RAGON_WEB_SIGNIN_NODE",
 )
 
 
@@ -132,7 +150,7 @@ def unarmed(suite: Suite, environ: dict[str, str]) -> list[str]:
     missing = []
     for key in suite.needs:
         value = environ.get(key, "")
-        file_switch = key in ("RAGON_CONFORM_CODEX", "RAGON_CONFORM_RAGON", "RAGON_T9_BINARY", "RAGON_TEST_MAKENSIS", "RAGON_E2E_RAGON")
+        file_switch = key in FILE_SWITCHES
         if not value or (file_switch and not Path(value).is_file()):
             missing.append(key)
     return missing
@@ -210,6 +228,8 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         files = sorted(
             str(p) for t in suite.targets for p in ([Path(t)] if Path(t).is_absolute() else ROOT.glob(t))
         )
+        if not files:
+            return "no test files matched"
         cmd = [sys.executable, "-m", "pytest", *files, "-q", "-rs", "-p", "no:cacheprovider", f"--junitxml={report}"]
         proc = subprocess.run(cmd, cwd=ROOT, env={**environ, **suite.sets}, check=False)
         if not report.is_file():
@@ -219,7 +239,7 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--only", nargs="*", default=[], help="suite names to run (default: all)")
+    parser.add_argument("--only", nargs="*", default=[], help="suite names to run (default: node suites)")
     parser.add_argument("--list", action="store_true", help="print the suites and their switches")
     args = parser.parse_args(argv)
     if args.list:
@@ -230,7 +250,9 @@ def main(argv: list[str]) -> int:
     if unknown:
         print(f"unknown suite name(s): {' '.join(unknown)}; known: {' '.join(s.name for s in SUITES)}", file=sys.stderr)
         return 2
-    chosen = [s for s in SUITES if not args.only or s.name in args.only]
+    chosen = [
+        s for s in SUITES if (s.name in args.only if args.only else not s.explicit_only)
+    ]
     failed = 0
     for suite in chosen:
         reason = run(suite, dict(os.environ))

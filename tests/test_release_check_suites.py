@@ -194,6 +194,13 @@ def test_main_runs_each_suite_and_its_exit_follows_the_verdicts(
         tmp_path, monkeypatch, "import pytest\n\ndef test_a():\n    pytest.skip('no')\n", capsys
     )
     assert code == 1 and "FAIL (1 of 1 tests skipped)" in out
+    code, out = _suite_run(
+        tmp_path,
+        monkeypatch,
+        "import pytest\n\n@pytest.mark.xfail\ndef test_a():\n    assert False\n",
+        capsys,
+    )
+    assert code == 1 and "FAIL (1 of 1 tests skipped)" in out
     code, out = _suite_run(tmp_path, monkeypatch, "def test_a():\n    assert False\n", capsys)
     assert code == 1 and "FAIL (1 failed" in out
 
@@ -203,6 +210,27 @@ def test_only_refuses_names_that_are_not_suites(capsys) -> None:
     assert rcs.main(["--only", known, "typo"]) == 2
     err = capsys.readouterr()
     assert "typo" in err.err and "RELEASE_CHECK_SUITE" not in err.out
+
+
+def test_web_signin_gate_requires_the_example_from_the_release_build(tmp_path: Path) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "web-signin")
+    assert suite.targets == ("tests/test_web_signin_real.py",)
+    assert suite.explicit_only and not suite.allowed_skips
+    switch = "RAGON_WEB_SIGNIN_NODE"
+    assert rcs.unarmed(suite, {switch: str(tmp_path / "missing")}) == [switch]
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-build.yml").read_text())
+    step = next(
+        s for s in workflow["jobs"]["ragon"]["steps"] if "--only web-signin" in s.get("run", "")
+    )
+    build = "cargo build --release -p ragon-web-server --example signin_node"
+    export = 'export RAGON_WEB_SIGNIN_NODE="$CARGO_TARGET_DIR/release/examples/signin_node"'
+    assert (
+        step["run"].index(build)
+        < step["run"].index(export)
+        < step["run"].index("--only web-signin")
+    )
+    assert not step.get("continue-on-error")
 
 
 def test_main_fails_when_no_suite_is_chosen_and_the_entry_point_exits_with_it() -> None:
