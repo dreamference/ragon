@@ -360,7 +360,7 @@ class RelayHub:
         stream.kept_seq = seq
         try:
             message = json.loads(part["raw"])
-        except ValueError:
+        except (ValueError, RecursionError):
             message = None
         if not isinstance(message, dict) or len(part["raw"]) != size:
             await self.close_stream(stream, tell_host=True)
