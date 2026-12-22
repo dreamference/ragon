@@ -1171,15 +1171,16 @@ class EgressAudit:
         - Remote access (`ragon-admin remote setup`, REMOTE_ACCESS §6): the user unit
           `ragon-remote-tunnel.service` keeps an SSH tunnel to the box, and NetBird's client
           reaches the box's relay and the peers.
+        - Session placement (`placement.json` in the gate's state folder): the gate dials the other
+          nodes on the local network or the overlay.
 
         Returns:
             List[str]: One line per enabled exception; empty when there is none.
         """
         if shutil.which("systemctl") is None:
             # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
-            return (
-                [cls._telegram_line(supervised=True)] if cls.supervised_telegram_running() else []
-            )
+            telegram = cls.supervised_telegram_running()
+            return ([cls._telegram_line(supervised=True)] if telegram else []) + cls.node_lines()
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
@@ -1192,7 +1193,35 @@ class EgressAudit:
             )
         lines += cls._public_web_exceptions()
         lines += cls.forge_lines()
+        lines += cls.node_lines()
         return lines
+
+    @classmethod
+    def node_lines(cls) -> list[str]:
+        """Name the nodes the gate dials to place sessions (REMOTE_SESSIONS §7.2, owner answer 10).
+
+        A primary dials its secondaries and a secondary its primary, from the gate's own process,
+        so no traced session shows it. A file the gate cannot use places nothing and dials nobody.
+
+        Returns:
+            list[str]: One line per node dialled; empty without placement.
+        """
+        from dreamference.vllm_server.model_gate import GATE_DIR
+        from dreamference.vllm_server.model_gate_placement import GatePlacement
+
+        config = GatePlacement(str(GATE_DIR)).config()
+        if config is None:
+            return []
+        targets = [peer.target for peer in config.peers.values()]
+        if config.primary is not None:
+            targets.append(config.primary)
+        return [
+            f"Session placement enabled: the gate dials node {target.node_id} at "
+            f"{target.host}:{target.port} over TLS under that node's CA, at a local network or "
+            "overlay address only, outside this trace. Removing `placement.json` from the gate's "
+            "state folder turns it off."
+            for target in targets
+        ]
 
     @classmethod
     def forge_lines(cls) -> list[str]:
