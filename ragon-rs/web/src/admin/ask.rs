@@ -2320,7 +2320,7 @@ fn snapped_names(reference: &Reference, question: &Question, action: &str, mut i
 /// catalogue switch is needed until someone reviews it into this list. Never listed (`ASKED_WHEN_LEFT_OUT`):
 /// the states an action writes and the safeguards a benchmark job runs with.
 const OFF_WHEN_LEFT_OUT: &[(&str, &[&str])] = &[
-    ("server.start", &["noGate", "tensorize", "noDiffusion", "enableAutoToolChoice"]),
+    ("server.start", &["noGate", "noDraft", "tensorize", "noDiffusion", "enableAutoToolChoice"]),
     ("node.remove", &["wipe"]),
     ("node.reboot", &["force"]),
     ("node.shutdown", &["force"]),

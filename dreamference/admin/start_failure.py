@@ -30,6 +30,12 @@ _HOST_REFUSAL: Final[re.Pattern[str]] = re.compile(
     r"Refusing to load: \d+ host safety|starving the host with no OOM kill"
 )
 
+# A strix-halo node whose graphics memory holds no session: the same with or without the drafter and at
+# the smallest context, so only the firmware setting the refusal names helps, never a retry.
+_CAPACITY_REFUSAL: Final[re.Pattern[str]] = re.compile(
+    r"Not enough GPU memory for one ragon-serve session|graphics memory carve-out is too small"
+)
+
 _PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     (
         PORT,
@@ -72,7 +78,7 @@ def classify(text: str) -> str | None:
     memory while "all devices busy" does not. Echoed commands and arguments are not evidence.
     """
     tail = _ECHOES.sub(" ", text[-TAIL_BYTES:])
-    if _HOST_REFUSAL.search(tail):
+    if _HOST_REFUSAL.search(tail) or _CAPACITY_REFUSAL.search(tail):
         return None
     for cause, pattern in _PATTERNS:
         if pattern.search(tail):
