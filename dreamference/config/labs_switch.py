@@ -9,3 +9,4 @@ class LabsSwitch(NamedTuple):
     name: str
     effect: str
     rollback: str
+    table: str = "labs"
