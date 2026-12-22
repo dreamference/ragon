@@ -219,6 +219,20 @@ jobs:
           Set-Location $env:RAGON_EXPORT
           cargo test --release -p ragon-launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The desk PATH through a real Windows sandbox (tracker #277). The gate fails the test instead of
+      # skipping it when there is no ragon.
+      - name: Desk sandbox against the built ragon
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ragon = python -c "from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())"
+          if (-not (Test-Path $ragon)) { throw "no built ragon at $ragon" }
+          $env:RAGON_SANDBOX_TEST = $ragon
+          $env:RAGON_RELEASE_GATE = "1"
+          # desk is its own workspace in the export (not a member), so it is named by manifest.
+          $env:CARGO_TARGET_DIR = Join-Path $HOME ".cache/dreamference/ragon-codex/target-standalone"
+          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # install.ps1, the air gap and the egress audit, from the build the ragon job uploaded, on GitHub's
   # runners: they need an administrator (the sandbox's accounts, the firewall rule, ETW), which the
