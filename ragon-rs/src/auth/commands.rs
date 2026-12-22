@@ -504,14 +504,15 @@ fn machine_name() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// `(username, role)` from an entry's id token, without asking the gate.
+/// `(username, role)` from an entry's id token, without asking the gate. The account service signs the
+/// role as the plan type (accounts_jwt.py); there is no top-level `role` claim.
 pub fn claims_of(entry: &Value) -> Option<(String, String)> {
     let token = entry.pointer("/tokens/id_token")?.as_str()?;
     let payload = token.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     let claims: Value = serde_json::from_slice(&bytes).ok()?;
     let name = ["preferred_username", "username", "sub"].iter().find_map(|k| claims.get(*k)?.as_str())?;
-    let role = claims.get("role").and_then(Value::as_str).unwrap_or("user");
+    let role = claims.pointer("/https:~1~1api.openai.com~1auth/chatgpt_plan_type").and_then(Value::as_str).unwrap_or("user");
     Some((name.to_string(), role.to_string()))
 }
 

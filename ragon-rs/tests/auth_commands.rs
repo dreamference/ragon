@@ -32,7 +32,7 @@ fn tempdir(name: &str) -> PathBuf {
 
 fn jwt(user: &str, role: &str) -> String {
     let enc = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
-    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "role": role, "https://api.openai.com/auth": {"chatgpt_account_id": format!("uid-{user}")}})))
+    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "https://api.openai.com/auth": {"chatgpt_plan_type": role, "chatgpt_account_id": format!("uid-{user}")}})))
 }
 
 /// A stub primary: answers the routes the commands use and records `METHOD path body`.
