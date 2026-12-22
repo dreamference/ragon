@@ -125,7 +125,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         json!({ "user_id": users["ann"]["user_id"], "username": "ann" }).to_string(),
     )
     .unwrap();
-    let codes: Vec<String> = (0..6).map(|_| auth::issue_login_code(&served.config.state_dir).unwrap()).collect();
+    let codes: Vec<String> = (0..7).map(|_| auth::issue_login_code(&served.config.state_dir).unwrap()).collect();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", web_port)).await.unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(server::serve(served.clone(), vec![listener], async move {
@@ -134,6 +134,8 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
 
     let mut cat = users["cat"].clone();
     cat["new_password"] = json!("cat-replacement-password");
+    let mut dee = users["dee"].clone();
+    dee["new_password"] = json!("dee-replacement-password");
     let config = json!({
         "url": format!("http://127.0.0.1:{web_port}"),
         "accounts": format!("http://127.0.0.1:{accounts_port}"),
@@ -141,6 +143,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         "codes": codes,
         "ann": users["ann"],
         "cat": cat,
+        "dee": dee,
     });
     let state = served.clone();
     let users = users.clone();

@@ -299,6 +299,40 @@ const scenarios = {
     check("56 an unknown code is refused on the page", true, await message(page));
     await context.close();
   },
+
+  // The sign-in page keeps no password for the next person on the tab: not after the account name
+  // changes, not after a sign-in, not after Sign out.
+  async leftovers() {
+    const { context, page } = await owner();
+    const clear = async name => {
+      const now = await page.evaluate(() => ({
+        password: document.getElementById("password").value.length,
+        newPassword: document.getElementById("new-password").value.length,
+        rowShown: !document.getElementById("new-password-row").hidden,
+      }));
+      check(name, !now.password && !now.newPassword && !now.rowShown, JSON.stringify(now));
+    };
+    const askForNew = async () => {
+      await page.goto("/signin");
+      await page.waitForSelector("#signin:not([hidden])");
+      await signInPage(page, cfg.dee.name, cfg.dee.one_time);
+      await page.waitForSelector("#new-password-row:not([hidden])");
+      await page.fill("#new-password", cfg.dee.new_password);
+    };
+    await probe("serve:dee");
+    await askForNew();
+    await page.fill("#username", cfg.ann.name);
+    await clear("55 another account name clears both password fields and hides the new one");
+    await askForNew();
+    await page.click("#do-signin");
+    await page.waitForSelector("#done:not([hidden])");
+    await clear("55 a sign-in leaves no password in the form");
+    await page.click("#do-logout");
+    await page.waitForSelector("#signin:not([hidden])");
+    await clear("58 Sign out leaves no password in the form");
+    await probe("serve:ann");
+    await context.close();
+  },
 };
 
 const wanted = (process.argv.find(a => a.startsWith("--scenarios=")) || "").slice(12).split(",").filter(Boolean);
