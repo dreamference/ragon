@@ -9,8 +9,8 @@ from typing import Final
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LinkAuthorization
+from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
-from dreamference.advisor.process_engine import KEY_NAME, PEERS_NAME
 from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
@@ -58,6 +58,12 @@ class AdvisorService:
         """
         if self.env.windows:
             return self._windows_setup(half, peer, service_executable)
+        missing = self.env.engine.unavailable()
+        if missing:
+            self.say(
+                f"❌ The Advisor is not available on this box: {missing}. Nothing was changed."
+            )
+            return 1
         reading = self.env.probe.measure(peer)
         refusal = LinkMeasure.refusal(reading)
         if refusal:
@@ -90,6 +96,12 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(self.env.root)  # the engine reads the peer from here
         self.env.engine.load(self.store.dir, half)
+        state.url, state.ca_file = self.env.engine.endpoint()
+        try:
+            LinkBinding.write(self.env.root, peer, state.url, state.ca_file)
+        except OSError as error:
+            self.say(f"❌ The endpoint could not be bound to the pairing: {error}.")
+            return 1
         state.installed = True
         state.write(self.env.root)
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
@@ -158,7 +170,7 @@ class AdvisorService:
         if self.env.windows:
             return self._windows_status(state)
         if not state.installed:
-            return self._not_set_up()
+            return self._not_set_up(self.env.engine.unavailable())
         healthy = self.env.engine.healthy()
         try:
             text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
@@ -174,9 +186,11 @@ class AdvisorService:
         )
         return 0 if healthy else 1
 
-    def _not_set_up(self) -> int:
+    def _not_set_up(self, missing: str = "") -> int:
         self.say(
-            "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+            f"Advisor (Preview): not available on this box: {missing}."
+            if missing
+            else "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
         )
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
@@ -192,7 +206,7 @@ class AdvisorService:
         if self.env.windows:
             return self._windows_remove(state, purge)
         self.env.engine.unload()
-        for name in (KEY_NAME, PEERS_NAME):
+        for name in LINK_FILES:
             (self.env.root / name).unlink(missing_ok=True)
         if state.previous_target:
             self._text_only(state, on=False)
@@ -202,6 +216,7 @@ class AdvisorService:
         """Records that nothing is set up here; deletes the model with `purge`."""
         state.installed = False
         state.half = None
+        state.url = state.ca_file = ""
         state.write(self.env.root)
         if purge:
             self.store.purge()

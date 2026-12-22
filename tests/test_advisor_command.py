@@ -415,6 +415,231 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
         assert set(seen) == {0o600}
 
 
+# ---- the link files, the recorded endpoint and its binding ---------------------------------
+
+
+def test_setup_writes_the_link_files_remove_deletes_them_and_setup_again_renews(env, capsys):
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    key, peers = env.root / "link.key", env.root / "link.peers"
+    assert key.read_text() == "PRIVATE-OWN" and key.stat().st_mode & 0o777 == 0o600
+    assert peers.read_text() == "ssh-ed25519 AAAApeer\n"
+    assert run(env, "remove") == 0
+    assert not key.exists() and not peers.exists()
+    env.keys.peer_key = "ssh-ed25519 AAAArepaired"
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert peers.read_text() == "ssh-ed25519 AAAArepaired\n"
+    assert key.stat().st_mode & 0o777 == 0o600
+
+
+def test_setup_again_over_existing_files_replaces_them(env):
+    run(env, "setup", "--half", "1", "--peer", "p")
+    env.keys.path.write_text("PRIVATE-NEW")
+    assert run(env, "setup", "--half", "1", "--peer", "p") == 0
+    assert (env.root / "link.key").read_text() == "PRIVATE-NEW"
+
+
+def test_a_peer_without_a_key_fails_setup_before_the_switch(env, capsys):
+    env.keys.fail = True
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert "pair it again" in capsys.readouterr().out
+    assert env.system.sets == [] and env.engine.loaded_half is None
+    assert not (env.root / "link.key").exists()
+    assert not AdvisorState.read(env.root).installed
+
+
+class _EndpointEngine(StubAdvisorEngine):
+    def __init__(self) -> None:
+        super().__init__()
+        import tempfile
+
+        self.ca = str(Path(tempfile.mkdtemp()) / "ca.pem")
+        Path(self.ca).write_text("CA-PEM", encoding="utf-8")
+
+    def endpoint(self) -> tuple[str, str]:
+        return "https://advisor.test:8730", self.ca
+
+
+def _launcher_exports(root: Path) -> dict[str, str]:
+    """What the launcher exports from the state file (the same rule as ragon-rs/advise/src/setup.rs)."""
+    import json
+
+    try:
+        data = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if data.get("installed") is not True or not str(data.get("url", "")).strip():
+        return {}
+    # only with a recorded peer and the pairing's key files beside the state.
+    if not data.get("peer") or not all((root / n).is_file() for n in ("link.key", "link.peers")):
+        return {}
+    out = {"RAGON_ADVISOR_URL": data["url"], "RAGON_ADVISOR_PAIRED": "1"}
+    if str(data.get("ca_file", "")).strip():
+        out["RAGON_ADVISOR_CA"] = data["ca_file"]
+    return out
+
+
+def test_setup_records_the_address_and_the_ca_the_launcher_exports(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
+    )
+    assert AdvisorService(env, say=lambda _m: None).setup(0, "b") == 0
+    state = AdvisorState.read(env.root)
+    assert (state.url, state.ca_file) == ("https://advisor.test:8730", env.engine.ca)
+    assert _launcher_exports(env.root) == {
+        "RAGON_ADVISOR_URL": "https://advisor.test:8730",
+        "RAGON_ADVISOR_PAIRED": "1",
+        "RAGON_ADVISOR_CA": env.engine.ca,
+    }
+
+
+def test_not_set_up_exports_nothing_and_status_says_so(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    said: list[str] = []
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
+    )
+    assert AdvisorService(env, say=said.append).status() == 3
+    assert "not set up" in said[0]
+    assert _launcher_exports(env.root) == {}
+
+
+def test_remove_clears_the_address_so_nothing_is_exported(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
+    )
+    service = AdvisorService(env, say=lambda _m: None)
+    service.setup(0, "b")
+    assert _launcher_exports(env.root)
+    service.remove()
+    state = AdvisorState.read(env.root)
+    assert (state.installed, state.url, state.ca_file) == (False, "", "")
+    assert _launcher_exports(env.root) == {}
+
+
+def test_the_pinned_source_reads_the_listing_and_every_file_at_its_revision() -> None:
+    """No request goes to a moving branch."""
+    from dreamference.advisor.hf_model_source import HuggingFaceSource
+
+    urls: list[str] = []
+
+    class Response:
+        def __init__(self, body: bytes) -> None:
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self, _n: int = -1) -> bytes:
+            body, self.body = self.body, b""
+            return body
+
+    def get(url: str):
+        urls.append(url)
+        if "/api/" in url:
+            return Response(b'[{"type":"file","path":"config.json"}]')
+        return Response(b'{"weight_map":{}}')
+
+    revision = "a" * 40
+    source = HuggingFaceSource("r/m", get, revision=revision)
+    source.manifest()
+    b"".join(source.open("config.json"))
+    assert urls and all(revision in url and "/main" not in url for url in urls), urls
+
+
+def test_setup_refuses_a_source_whose_manifest_is_not_the_trusted_one(tmp_path: Path) -> None:
+    """Through setup, a missing or mismatched digest refuses before anything is kept or switched."""
+    from dreamference.advisor import AdvisorService
+    from dreamference.advisor.store import ModelStore
+
+    said: list[str] = []
+    for digest in ("0" * 64, "f" * 64):
+        env = AdvisorEnv(
+            root=tmp_path / f"adv{len(digest)}",
+            engine=_EndpointEngine(),
+            source=FakeSource(),
+            system=FakeSystem(),
+            probe=FakeProbe(),
+            keys=FakeKeys(tmp_path),
+            manifest_sha256=digest,
+        )
+        assert AdvisorService(env, say=said.append).setup(0, "b") == 1
+        assert not AdvisorState.read(env.root).installed
+        assert not (env.root / "model").exists() or not any((env.root / "model").iterdir())
+    assert any("pinned" in line for line in said)
+    good = ModelStore.manifest_digest(list(FakeSource().manifest()))
+    env = AdvisorEnv(
+        root=tmp_path / "adv-good",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=good,
+    )
+    assert AdvisorService(env, say=said.append).setup(0, "b") == 0
+
+
+def test_setup_records_the_endpoint_binding_and_remove_deletes_it(tmp_path: Path) -> None:
+    """`link.bind` binds the peer, address, CA and the pairing's key files; Rust verifies it."""
+    from dreamference.advisor import AdvisorService
+    from dreamference.advisor.link_binding import BIND_NAME, LinkBinding
+
+    # The vector tests/setup.rs (the Rust reader) also asserts.
+    vector = LinkBinding.digest(
+        "b", "https://advisor.test:8730", "/x/ca.pem", b"CA-PEM", b"KEY", b"ssh-ed25519 AAAA"
+    )
+    assert vector == "3478a37988a0a809df30f3abe7c37d3929fba8db10b347fa0af126ffb2fca6a4"
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+        manifest_sha256=pinned(),
+    )
+    service = AdvisorService(env, say=lambda _m: None)
+    assert service.setup(0, "b") == 0
+    state = AdvisorState.read(env.root)
+    expected = LinkBinding.digest(
+        "b",
+        state.url,
+        state.ca_file,
+        Path(state.ca_file).read_bytes() if state.ca_file else b"",
+        (env.root / "link.key").read_bytes(),
+        (env.root / "link.peers").read_bytes(),
+    )
+    assert (env.root / BIND_NAME).read_text().strip() == expected
+    assert service.remove() == 0
+    assert not (env.root / BIND_NAME).exists()
+
+
 class FakeWindowsSCM:
     """Track registration, running state and model ACLs without spawning processes."""
 

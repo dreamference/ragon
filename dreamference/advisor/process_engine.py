@@ -1,14 +1,20 @@
-"""The real advisor engine: one detached `ragon-glm53-pair` stage process per box."""
+"""The real advisor engine: one detached process per box over the `ragon-glm53-pair` program."""
 
+import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
+from dreamference.advisor.link_binding import KEY_NAME, PEERS_NAME
 from dreamference.advisor.state import AdvisorState
 
 ENGINE_BINARY: Final[str] = "ragon-glm53-pair"
@@ -19,20 +25,22 @@ STOP_WAIT_S: Final[float] = 10.0
 ZOMBIE: Final[str] = "Z"
 PID_NAME: Final[str] = "engine.pid"
 LOG_NAME: Final[str] = "engine.log"
-KEY_NAME: Final[str] = "link.key"
-PEERS_NAME: Final[str] = "link.peers"
 IDENTITY_FIELD: Final[int] = 19  # starttime, counted from the field after the command name
 PS_TIMEOUT_S: Final[int] = 5
-PROBE_TIMEOUT_S: Final[float] = 1.0
+PROBE_TIMEOUT_S: Final[float] = 3.0  # above the front's own 2 s probe of the peer
+STATE_READY: Final[str] = "ready"
 TCP_ESTABLISHED: Final[str] = "01"
 TCP_LISTEN: Final[str] = "0A"
 
 
 class ProcessAdvisorEngine:
-    """Starts this box's stage as a detached process and finds it again by its pid file.
+    """Starts this box's half as a detached process and finds it again by its pid file.
+
+    Half 1 is the stage program itself, listening for the link. Half 0 is the loopback HTTP front
+    (`http_server`), which runs the stage-0 program once per question.
 
     Setup, status and remove are separate commands, so the engine's identity lives in
-    `<root>/engine.pid`, not in this object. Half 1 listens, half 0 dials the peer.
+    `<root>/engine.pid`, not in this object.
     """
 
     def __init__(
@@ -60,6 +68,14 @@ class ProcessAdvisorEngine:
         self._spawn = spawn or self._spawn_detached
         self._alive = alive or self._pid_alive
         self._identity = identity or self._start_identity
+        self.port = DEFAULT_PORT  # the loopback port of half 0's front; replaceable
+        self.link_port = LINK_PORT  # the port of the stage link; replaceable
+
+    def unavailable(self) -> str:
+        """Why this box has no engine to run, or "" when the stage program is installed."""
+        if shutil.which(self.binary):
+            return ""
+        return f"its engine program ({self.binary}) is not installed"
 
     @staticmethod
     def _spawn_detached(argv: list[str], log: Path) -> int:
@@ -118,12 +134,23 @@ class ProcessAdvisorEngine:
         base = [self.binary, "--ckpt", str(model_dir), "--stage", str(half)]
         if half == 1:
             layers = f"{FIRST_LAYER_OF_HALF_1}-{LAST_LAYER}"
-            return [*base, "--layers", layers, "--listen", str(LINK_PORT), *link]
+            return [*base, "--layers", layers, "--listen", str(self.link_port), *link]
         address = self.peer_address()
         if not address:
             raise RuntimeError("the peer is not on the network")
         layers = f"0-{FIRST_LAYER_OF_HALF_1 - 1}"
-        return [*base, "--layers", layers, "--peer", f"{address}:{LINK_PORT}", *link]
+        return [*base, "--layers", layers, "--peer", f"{address}:{self.link_port}", *link]
+
+    def command(self, stage_argv: list[str], model_dir: Path, half: int) -> list[str]:
+        """What is spawned: half 0 runs the HTTP front over the stage command, half 1 the stage itself."""
+        if half == 1:
+            return stage_argv
+        return [
+            sys.executable, "-m", "dreamference.advisor.http_server",
+            "--stage-argv", json.dumps(stage_argv),
+            "--ckpt", str(model_dir),
+            "--port", str(self.port),
+        ]  # fmt: skip
 
     def _pid(self) -> int | None:
         """The saved pid, only while it is still the process this engine started.
@@ -150,7 +177,7 @@ class ProcessAdvisorEngine:
         argv = self.argv(model_dir, half)
         self.unload()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        pid = self._spawn(argv, self.root / LOG_NAME)
+        pid = self._spawn(self.command(argv, model_dir, half), self.root / LOG_NAME)
         started = self._identity(pid) or ""
         (self.root / PID_NAME).write_text(f"{pid} {started}".strip(), encoding="utf-8")
         if not self._alive(pid):
@@ -168,9 +195,15 @@ class ProcessAdvisorEngine:
                 os.kill(pid, signal.SIGKILL)
         (self.root / PID_NAME).unlink(missing_ok=True)
 
+    def endpoint(self) -> tuple[str, str]:
+        """Half 0 serves HTTP on loopback (no CA); half 1 only listens for the link, so no address."""
+        if AdvisorState.read(self.root).half == 1:
+            return "", ""
+        return f"http://{HOST}:{self.port}", ""
+
     @staticmethod
-    def _link_sockets(pid: int, half: int) -> set[str]:
-        """Returns TCP states for this process's stage-link sockets on the node."""
+    def _tcp_states(pid: int, port: int) -> set[str]:
+        """The states of the TCP sockets process `pid` itself holds on local port `port`."""
         proc = Path(f"/proc/{pid}")
         sockets = set()
         for fd in (proc / "fd").iterdir():
@@ -180,40 +213,45 @@ class ProcessAdvisorEngine:
                 continue
             if target.startswith("socket:["):
                 sockets.add(target[8:-1])
-        if not sockets:
-            return set()
-        port_column = 1 if half == 1 else 2
-        return ProcessAdvisorEngine._tcp_states(proc, "tcp", sockets, port_column) | (
-            ProcessAdvisorEngine._tcp_states(proc, "tcp6", sockets, port_column)
-        )
+        states = set()
+        for table in ("tcp", "tcp6"):
+            try:
+                rows = (proc / "net" / table).read_text(encoding="ascii").splitlines()[1:]
+            except FileNotFoundError:
+                continue  # IPv6 may be disabled
+            for fields in map(str.split, rows):
+                if fields[9] in sockets and fields[1].endswith(f":{port:04X}"):
+                    states.add(fields[3])
+        return states
 
-    @staticmethod
-    def _tcp_states(proc: Path, table: str, sockets: set[str], port_column: int) -> set[str]:
-        port = f":{LINK_PORT:04X}"
+    def _ready(self) -> bool:
+        """Whether half 0's front answers `/v1/models` with a ready model (the peer's link is up)."""
         try:
-            with (proc / "net" / table).open(encoding="ascii") as rows:
-                next(rows, None)
-                return {
-                    fields[3]
-                    for row in rows
-                    if (fields := row.split())[9] in sockets and fields[port_column].endswith(port)
-                }
-        except FileNotFoundError:
-            return set()  # IPv6 may be disabled.
+            with urllib.request.urlopen(
+                f"http://{HOST}:{self.port}{MODELS_PATH}", timeout=PROBE_TIMEOUT_S
+            ) as response:
+                return json.load(response)["data"][0]["state"] == STATE_READY
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            return False
+
+    def _link_answers(self, states: set[str]) -> bool:
+        """Whether half 1's link serves its peer now, or accepts a connection."""
+        if TCP_ESTABLISHED in states:
+            return True
+        with socket.create_connection(("localhost", self.link_port), timeout=PROBE_TIMEOUT_S):
+            return True
 
     def healthy(self) -> bool:
-        """Requires a live stage and an established or answering stage-link endpoint."""
+        """Whether the process this engine started runs AND serves its half from its own socket."""
         pid = self._pid()
         half = AdvisorState.read(self.root).half
         if pid is None or half not in (0, 1) or not self._alive(pid):
             return False
         try:
-            states = self._link_sockets(pid, half)
-            if TCP_ESTABLISHED not in states:
-                if half != 1 or TCP_LISTEN not in states:
-                    return False
-                with socket.create_connection(("localhost", LINK_PORT), timeout=PROBE_TIMEOUT_S):
-                    pass
+            states = self._tcp_states(pid, self.port if half == 0 else self.link_port)
+            if not states & {TCP_LISTEN, TCP_ESTABLISHED}:
+                return False
+            answers = self._ready() if half == 0 else self._link_answers(states)
         except OSError:
             return False
-        return self._pid() == pid and self._alive(pid)
+        return answers and self._pid() == pid and self._alive(pid)
