@@ -62,6 +62,14 @@ async function signInPage(page, who, password) {
   await page.click("#do-signin");
 }
 
+// The sign-in page at "/": the one way a browser gets the UI (its cookie) besides the page's tokens.
+async function signInUi(page, who, password) {
+  await page.goto("/");
+  await page.waitForSelector("#signin-form", { state: "visible" });
+  await signInPage(page, who, password);
+  await page.waitForSelector("#signin-form", { state: "detached" });
+}
+
 const scenarios = {
   // Row 54: the Account page's own form, a wrong then the right password.
   async account() {
@@ -147,34 +155,90 @@ const scenarios = {
     await context.close();
   },
 
-  // Row 62 (needs the `signin` scenario's password replacement for cat): the Admin UI at "/" on the owner's browser, signed in through /signin. A stored
-  // bearer the accounts service no longer honours (expired, revoked) must lead to a renewed
-  // session or an explicit sign-in prompt, never to a page that silently has no Admin; a signed-in
-  // non-admin must not get Admin.
+  // Row 62 (needs the `signin` scenario's password replacement for cat): the Admin UI at "/" on the
+  // owner's browser, signed in through /signin. A stored token the accounts service no longer honours
+  // (expired, revoked) must give no Admin and no Admin data, no route may hand the browser the account
+  // session the server holds, and a new password sign-in must bring Admin back; a signed-in non-admin
+  // must not get Admin.
+  // Audit row 62 is REOPENED, a known gap for 0.9.12: the refused page shows no sign-in prompt either.
   async admin() {
-    const { context, page } = await owner();
     await probe("serve:ann");
-    await page.goto("/signin");
-    await page.waitForSelector("#signin:not([hidden])");
-    await signInPage(page, cfg.ann.name, cfg.ann.password);
-    await page.waitForSelector("#done:not([hidden])");
+    // Another browser signs in at /signin, which hands its session to the server: the account
+    // session the server holds, which the browser under test must never receive.
+    const holder = await owner();
+    await holder.page.goto("/signin");
+    await holder.page.waitForSelector("#signin:not([hidden])");
+    await signInPage(holder.page, cfg.ann.name, cfg.ann.password);
+    await holder.page.waitForSelector("#done:not([hidden])");
+    const held = JSON.parse(await stored(holder.page, "ragon.session"));
+    const { context, page } = await owner();
+    await signInUi(page, cfg.ann.name, cfg.ann.password);
     // The Admin shell lists its areas; Ask alone does not.
     const adminUp = (pg, ms) => pg.waitForFunction(() => /Dashboard/.test(document.body.innerText) && /Audit/.test(document.body.innerText), null, { timeout: ms }).then(() => true, () => false);
     await page.goto("/?admin=dashboard");
     check("62 the owner's browser, signed in, opens Admin", await adminUp(page, T));
-    // The page-held token is now one the accounts service refuses (expired or revoked).
-    await page.evaluate(() => { localStorage.setItem("ragon.account.token", "expired.token.value"); });
-    await page.goto("/?admin=dashboard");
-    check("62 after the stored token is refused, Admin comes back (renewed from the node's session)", await adminUp(page, 15_000), (await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 160))));
-    await context.close();
 
-    // A signed-in non-administrator: the node hands out the session it holds, and Admin stays closed.
+    // Each case leaves the browser its node cookie and dead tokens only, so any working account
+    // session it holds or receives afterwards came from the server.
+    const dead = "expired.token.value";
+    const cases = [
+      ["refused", "/ragon/v1/users/me", null],
+      ["expired", "/api/admin/v1/access/refresh", { access_token: dead, refresh_token: dead, at: 0, expires: 0, device: true }],
+    ];
+    for (const [what, refusal, session] of cases) {
+      // Leave Admin first, so that nothing of the signed-in page rewrites the storage.
+      await page.goto("/pair.css");
+      await page.evaluate(([token, saved]) => {
+        localStorage.clear();
+        localStorage.setItem("ragon.account.token", token);
+        if (saved) localStorage.setItem("ragon.session", JSON.stringify(saved));
+      }, [dead, session]);
+      const seen = [];
+      // A streamed answer never ends: its body is given up after a moment.
+      const text = r => Promise.race([r.text().catch(() => ""), new Promise(done => setTimeout(done, 5_000, ""))]);
+      const watch = r => seen.push({ path: new URL(r.url()).pathname, status: r.status(), body: text(r) });
+      context.on("response", watch);
+      const refused = page.waitForResponse(r => new URL(r.url()).pathname === refusal && r.status() >= 400).then(() => true, () => false);
+      await page.goto("/?admin=dashboard");
+      check(`62 the ${what} stored token is refused`, await refused, JSON.stringify(seen.map(r => [r.path, r.status])));
+      check(`62 with the ${what} stored token Admin stays closed`, !(await adminUp(page, 8_000)), await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 160)));
+      await page.waitForTimeout(3000); // an Admin that did open has asked for its data by now
+      context.off("response", watch);
+      const data = seen.filter(r => r.path.startsWith("/api/admin/") && r.status < 300);
+      check(`62 with the ${what} stored token no Admin data reaches the page`, data.length === 0, JSON.stringify(data.map(r => [r.path, r.status])));
+      // The server still holds the session (or there would be nothing to hand out).
+      check(`62 the server still holds its session (${what})`, (await probe("has_session")) === true);
+      // The route that used to answer it, asked as the page would, with the node cookie.
+      const old = await page.evaluate(() => fetch("/api/auth/browser-session", { cache: "no-store" }).then(async r => ({ status: r.status, body: await r.text() })));
+      const bodies = [old.body, ...await Promise.all(seen.map(r => r.body))];
+      const kept = await page.evaluate(() => Object.values(localStorage).join(" "));
+      const got = [...bodies, kept, ...(await context.cookies()).map(c => c.value)].join(" ");
+      // The held session's own tokens, and any other token-shaped value.
+      const tokens = [held.access_token, held.refresh_token].filter(t => got.includes(t)).length +
+        (got.match(/eyJ[\w-]+\.[\w-]+\.[\w-]+|"(?:access|refresh)_token"\s*:\s*"(?!expired\.token\.value)[^"]+/g) || []).length;
+      check(`62 no route hands the browser the server's account session (${what})`, old.status >= 400 && tokens === 0, `browser-session=${old.status} tokens_seen=${tokens}`);
+    }
+    process.stderr.write("KNOWN GAP (0.9.12, audit row 62 reopened): the Admin page with a refused or expired stored token shows no sign-in prompt\n");
+
+    // The way back without a prompt: the Account page's own password form ("/signin" does not
+    // replace the token the UI stored).
+    await page.goto("/account");
+    await page.waitForSelector("#signin:not([hidden])");
+    await page.fill("#username", cfg.ann.name);
+    await page.fill("#password", cfg.ann.password);
+    await page.click("#signin button[type=submit], #signin input[type=submit]");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    const seen = answers(page);
+    await page.goto("/?admin=dashboard");
+    const back = await adminUp(page, T);
+    check("62 after a new password sign-in Admin works again", back, `${JSON.stringify(seen)} ${await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 200))}`);
+    await context.close();
+    await holder.context.close();
+
+    // A signed-in non-administrator: the account is good, and Admin stays closed.
     const other = await owner();
     await probe("serve:cat");
-    await other.page.goto("/signin");
-    await other.page.waitForSelector("#signin:not([hidden])");
-    await signInPage(other.page, cfg.cat.name, cfg.cat.new_password);
-    await other.page.waitForSelector("#done:not([hidden])");
+    await signInUi(other.page, cfg.cat.name, cfg.cat.new_password);
     await other.page.goto("/?admin=dashboard");
     check("62 a signed-in non-administrator does not get Admin", !(await adminUp(other.page, 8_000)));
     await other.context.close();
