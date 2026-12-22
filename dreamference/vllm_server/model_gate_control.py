@@ -78,6 +78,7 @@ HOSTS_PATH: Final[str] = "/ragon/v1/control/hosts"
 ME_PATH: Final[str] = "/ragon/v1/users/me"
 WATCH_PATH: Final[str] = "/ragon/v1/control/watch"
 WATCH_HEADER: Final[bytes] = b"ragon-watch"
+PAIRED_CLIENT_HEADER: Final[bytes] = b"ragon-paired-client"
 WS_GUID: Final[bytes] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_BODY: Final[int] = 64 * 1024
 ACCOUNTS_TIMEOUT_S: Final[float] = 5.0
@@ -325,13 +326,21 @@ class ModelGateControl:
             bool: False when no relayed host applies (the gate places the attach as before).
         """
         target = self.header(headers, WATCH_HEADER)
-        if target is None and not self.hosts.hosts:
+        paired_client = self.header(headers, PAIRED_CLIENT_HEADER)
+        if target is None and paired_client is None and not self.hosts.hosts:
             return False  # no host linked here: the attach is placed exactly as before
         bearer = self.bearer(headers)
         try:
             account = await self.identify(bearer) if bearer else None
         except (OSError, ValueError):
             account = None
+        if paired_client is not None:
+            host = self.hosts.hosts.get(target or "")
+            if host is None or account is None or host.owner != account.sub or not paired_client:
+                await self.answer_json(writer, 403, {"detail": "This host is not available to you"})
+            else:
+                await self.drive(reader, writer, (headers, host, account), client_id=paired_client)
+            return True
         if target is None:
             host = self.hosts.linked_host(account.sub) if account else None
             if host is None or account is None:
@@ -345,11 +354,9 @@ class ModelGateControl:
         if access == REFUSE or host is None or account is None or bearer is None:
             self.log(f"watch refused host={target} from {context[1]}")
             await self.answer_json(writer, 403, {"detail": "Not allowed to watch this host"})
-            return True
-        if not host.connected:
+        elif not host.connected:
             await self.answer_json(writer, 503, {"detail": "This host is not linked right now"})
-            return True
-        if access == WATCH:
+        elif access == WATCH:
             await self.watch(reader, writer, (headers, host, account, bearer), context)
         else:
             await self.drive(reader, writer, (headers, host, account))
@@ -360,12 +367,14 @@ class ModelGateControl:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         target: tuple[list[tuple[bytes, bytes]], RelayHost, RelayAccount],
+        *,
+        client_id: str | None = None,
     ) -> None:
         """The owner's attach: one envelope stream to the host, bytes of JSON-RPC both ways."""
         headers, host, account = target
         access = ControlAccess.decide(self.hosts.owner_of(host.server_id), account.sub, watch=False)
         try:
-            link = self.hub.open_stream(host, account.sub, access)
+            link = self.hub.open_stream(host, account.sub, access, client_id)
         except (PermissionError, ConnectionError):
             await self.answer_json(writer, 403, {"detail": "This host is not available to you"})
             return
