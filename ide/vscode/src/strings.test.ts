@@ -7,7 +7,6 @@ const site = JSON.parse(readFileSync(new URL("../../../website/src/languages.jso
   dir: string;
 }[];
 const nlsOf = (suffix: string) => new URL(`../package.nls${suffix}.json`, import.meta.url);
-const NLS_SUFFIX: Record<string, string> = { zh: "zh-cn", pt: "pt-br" };
 const LIMIT: Record<string, number> = { panelTitle: 40, viewContainerTitle: 40, tabTitle: 40, openInTabTitle: 60, emptyBundle: 120, notInstalled: 120, noAskThreads: 180, noPrompt: 120, unsupportedMessage: 120, description: 180, executableMustBeAbsolute: 120, executableNotRunnable: 120, executableSetting: 320 };
 
 type Issue = { key: string; issue: "missing" | "unknown" | "invalid" | "empty" | "placeholders" | "too-long" | "untranslated" };
@@ -53,7 +52,7 @@ test("the manifest's translation files carry the same text as the language files
   expect(manifest.contributes.configuration.properties["ragon.executable"].markdownDescription).toBe("%ragon.executableSetting%");
   const keys = Object.keys(en).sort();
   for (const code of LANGUAGES) {
-    const path = nlsOf(code === "en" ? "" : `.${NLS_SUFFIX[code] ?? code}`);
+    const path = nlsOf(code === "en" ? "" : `.${code}`);
     expect(existsSync(path), code).toBe(true);
     const nls = JSON.parse(readFileSync(path, "utf8"));
     expect(Object.keys(nls).sort(), code).toEqual(keys);
@@ -64,6 +63,22 @@ test("the manifest's translation files carry the same text as the language files
       "ragon.openInTab": TABLES[code].openInTabTitle,
       "ragon.executableSetting": TABLES[code].executableSetting,
     });
+  }
+});
+
+/** VS Code's catalog lookup for a manifest: the exact id, then its base, then English. */
+function manifestCatalog(id: string): Record<string, string> {
+  const found = [`.${id}`, `.${id.split("-")[0]}`, ""].map(nlsOf).find((path) => existsSync(path));
+  return JSON.parse(readFileSync(found!, "utf8"));
+}
+
+test("a regional language id reads the same language in the manifest and in the panel", () => {
+  for (const [id, code] of [["zh-cn", "zh"], ["zh-tw", "zh"], ["pt-br", "pt"], ["pt-pt", "pt"], ["de", "de"], ["xx", "en"]] as const) {
+    expect(languageOf(id), id).toBe(code);
+    const nls = manifestCatalog(id);
+    expect(nls["ragon.openInTab"], id).toBe(stringsFor(id).openInTabTitle);
+    expect(nls["ragon.executableSetting"], id).toBe(stringsFor(id).executableSetting);
+    expect(nls["ragon.description"], id).toBe(stringsFor(id).description);
   }
 });
 

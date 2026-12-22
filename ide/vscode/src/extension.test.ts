@@ -153,6 +153,25 @@ test("the editor tab, the page and the panel's refusals follow the editor's lang
   await vi.waitFor(() => expect(view.webview.posted).toContainEqual({ ragonReply: 1, error: stringsFor("ar").unsupportedMessage.replace("{type}", "made/up") }));
 });
 
+test("the host's missing-executable refusals follow the editor's language on every route", async () => {
+  registered.language = "de";
+  activate(context, { env: {}, platform: "linux", executableSetting: () => "/gone/ragon" });
+  const view = { webview: new FakeWebview() };
+  (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+  const text = `${stringsFor("de").executableNotRunnable}: /gone/ragon`;
+  view.webview.receive({ ragonRequest: 1, message: { type: "work/start" } });
+  view.webview.receive({ ragonRequest: 2, message: { type: "work/airgapped" } });
+  view.webview.receive({ ragonRequest: 3, message: { type: "work/airgapped-default", level: "on" } });
+  await vi.waitFor(() => expect(view.webview.posted).toHaveLength(3));
+  expect(view.webview.posted).toEqual(
+    expect.arrayContaining([
+      { ragonReply: 1, error: text },
+      { ragonReply: 2, result: { level: "off", source: text } },
+      { ragonReply: 3, error: text },
+    ]),
+  );
+});
+
 /** Connects the real `media/preload.js` bridge inside a VM context to a `FakeWebview`. */
 function connectPreload(webview: FakeWebview) {
   const events: unknown[] = [];
