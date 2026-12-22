@@ -581,7 +581,7 @@ jobs:
           RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test admin_emergency -- --ignored --nocapture
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
       # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
       # binary test is a failure here.
