@@ -6,14 +6,10 @@ Covers `scripts/ci/linux_deb_app_smoke.py`, `.github/workflows/release-build.yml
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import importlib.util
 import json
 import os
 import re
-import socket
-import struct
 import subprocess
 import sys
 import textwrap
@@ -47,7 +43,7 @@ def _write_exec(path: Path, body: str) -> Path:
     return path
 
 
-def _build_synthetic_deb_rig(
+def _build_synthetic_deb_rig(  # noqa: PLR0913 - one knob per negative control
     tmp_path: Path,
     *,
     exit_at_bootstrap: bool = False,
@@ -121,10 +117,8 @@ def _build_synthetic_deb_rig(
     )
     server_exe = str(external_ragon.resolve() if use_external_ragon else bundled_ragon.resolve())
 
-    app_script = (
-        f"#!{sys.executable}\n"
-        + textwrap.dedent(
-            f"""\
+    app_script = f"#!{sys.executable}\n" + textwrap.dedent(
+        f"""\
             import base64
             import hashlib
             import json
@@ -333,7 +327,6 @@ def _build_synthetic_deb_rig(
             while True:
                 time.sleep(0.2)
             """
-        )
     )
     _write_exec(app_binary, app_script)
     _write_exec(
@@ -577,7 +570,7 @@ def test_release_build_workflow_launches_installed_deb_over_cdp_without_no_sandb
     )
 
 
-def _run_qa_app_leg(
+def _run_qa_app_leg(  # noqa: PLR0913 - one knob per QA-leg case
     tmp_path: Path,
     *,
     create_fresh: bool = False,
