@@ -143,11 +143,12 @@ export async function launchOverCdp(exe: string, extraEnv: Record<string, string
 export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Record<string, string>): Promise<DrivenApp> {
   await app.browser.close().catch(() => undefined);
   await stopApp(app.child);
-  for (const file of activePortFiles(app.home)) fs.rmSync(file, { force: true });
   return launchInHome(exe, extraEnv, app.home, 60_000);
 }
 
-async function launchInHome(exe: string, extraEnv: Record<string, string>, home: string, ms: number): Promise<DrivenApp> {
+/** Starts the packaged app on a profile that is already there; an earlier run's endpoint file is not this run's. */
+export async function launchInHome(exe: string, extraEnv: Record<string, string>, home: string, ms: number): Promise<DrivenApp> {
+  for (const file of activePortFiles(home)) fs.rmSync(file, { force: true });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...homeEnv(home),

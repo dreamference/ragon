@@ -1,4 +1,4 @@
-// What must survive a restart, through the window on the real `ragon app-server` (the other specs'
+// What must survive a restart, through the PACKAGED app's window on its bundled `ragon app-server` (the other specs'
 // stand-in.ts keeps projects and threads itself, so it would pass if the server lost them): a model
 // server of ours (real-stub.ts) is the only thing scripted.
 //   - tracker #654: each version of an edited message reopens with its own history;
@@ -12,23 +12,21 @@ import readline from "node:readline";
 import { expect, test } from "@playwright/test";
 import type { Page } from "playwright";
 
-import { realRagon } from "../src/real-ragon";
-import { closeApp, closeLeftovers, launch, mode } from "./apps";
+import { mode } from "./apps";
+import { launchInHome, stopApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
+import { appEnv, packagedExe } from "./real-app-session";
 import { startStub, type Stub } from "./real-stub";
 
-const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
-/** RAGON_REAL_BIN or PATH, else the `ragon` the release build put into resources/. */
-function findRagon(): string | null {
-  const bundled = path.join(__dirname, "..", "resources", process.platform === "win32" ? "ragon.exe" : "ragon");
-  return realRagon() ?? (fs.existsSync(bundled) ? bundled : null);
+test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
+
+/** The apps still open: a failed test ends its own before its model server and scratch home go. */
+const running = new Set<() => Promise<void>>();
+async function closeAll(): Promise<void> {
+  for (const close of running) await close();
 }
-const ragon = findRagon();
 
-test.skip((process.platform === "linux" && !process.env.DISPLAY && !process.env.RAGON_E2E_ELECTRON) || !fs.existsSync(main) || !ragon, "needs a display, the Vite build, and a real ragon binary");
-test.afterEach(closeLeftovers);
-
-/** The environment of the app and of an app-server: this scratch home, our model server, nothing of the machine's. */
+/** The environment of an app-server beside the app: this scratch home, our model server, nothing of the machine's. */
 function scratchEnv(home: string, url: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
@@ -47,11 +45,17 @@ function newHome(): string {
 }
 
 async function open(home: string, stub: Stub) {
-  const app = await launch({ args: [main], env: { ...scratchEnv(home, stub.url), RAGON_BIN: ragon!, RAGON_HIDDEN: "1" } });
-  const page = await app.firstWindow();
-  await page.waitForLoadState("domcontentloaded");
-  await expect(page.locator(".composer textarea")).toBeVisible({ timeout: 90_000 });
-  return { page, close: () => closeApp(app) };
+  const { DREAMFERENCE_VLLM_HOST, DREAMFERENCE_CONFIG_PATH, DREAMFERENCE_RAGON_MEMORIES } = scratchEnv(home, stub.url);
+  const app = await launchInHome(packagedExe(), { ...appEnv(stub.url), DREAMFERENCE_VLLM_HOST, DREAMFERENCE_CONFIG_PATH, DREAMFERENCE_RAGON_MEMORIES }, home, 90_000);
+  // The whole app ends, its app-server with it: what the next window shows was read from the disk.
+  const close = async () => {
+    running.delete(close);
+    await app.browser.close().catch(() => undefined);
+    await stopApp(app.child);
+  };
+  running.add(close);
+  await expect(app.page.locator(".composer textarea")).toBeVisible({ timeout: 90_000 });
+  return { page: app.page, close };
 }
 
 /** The text of the newest user message in a `/v1/responses` request. */
@@ -106,6 +110,7 @@ test("both versions of an edited message reopen with their own history after a r
     await shows(page, ["alpha question", "beta reworded"]);
     await close();
   } finally {
+    await closeAll();
     await stub.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -114,7 +119,7 @@ test("both versions of an edited message reopen with their own history after a r
 /** Makes a project through a real app-server of its own, then stops it: a project of two folders is
  * one made before each project got its own folder, and no dialog makes or changes its folders. */
 async function seedProject(home: string, url: string, params: Record<string, unknown>): Promise<void> {
-  const child = spawn(ragon!, ["app-server"], { cwd: home, env: scratchEnv(home, url), stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(path.join(path.dirname(packagedExe()), "resources", "ragon"), ["app-server"], { cwd: home, env: scratchEnv(home, url), stdio: ["pipe", "pipe", "ignore"] });
   const lines = readline.createInterface({ input: child.stdout });
   const waiting = new Map<number, (message: { result?: unknown; error?: unknown }) => void>();
   lines.on("line", (line) => {
@@ -185,6 +190,7 @@ test("a two-folder project's folders, their order and its edited instructions su
     expect(sent).toContain(JSON.stringify(alpha).slice(1, -1));
     await close();
   } finally {
+    await closeAll();
     await stub.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
