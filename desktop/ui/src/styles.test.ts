@@ -133,6 +133,22 @@ describe("the look", () => {
     for (const part of [/\.work \{[^}]*/, /\.work > \.page \{[^}]*/, /\.thread-pane \{ height[^}]*/]) expect(rules.match(part)?.[0], String(part)).toContain("calc(100dvh - var(--title-row, 0px))");
   });
 
+  it("keeps the model chip within 152px and cuts the model's name, never its effort (tracker #976)", () => {
+    expect(rules).toMatch(/\.model-chip \{ min-width: 0; max-width: min\(100%, 152px\); \}/);
+    expect(rules).toMatch(/\.model-chip \.model-name \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; \}/);
+    expect(rules).toMatch(/\.import-history \{ list-style: none;/);
+  });
+
+  it("draws every icon at one of the set's sizes and at one weight, but the ticks of a checklist, the microphone and the pictures (tracker #976)", () => {
+    const pages = import.meta.glob(["./*.tsx", "!./*.test.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    const icons = Object.values(pages).flatMap((text) => text.match(/<Icon [^>]*?\/>/g) ?? []);
+    expect(icons.length).toBeGreaterThan(100);
+    const drawn = icons.filter((icon) => !/size=\{(36|40)\}/.test(icon));
+    const values = (name: string) => [...new Set(drawn.flatMap((icon) => [...icon.matchAll(new RegExp(`${name}=\\{([\\d.]+)\\}`, "g"))].map((match) => Number(match[1]))))].sort((a, b) => a - b);
+    expect(values("size")).toEqual([12, 14, 16, 18, 20]);
+    expect(values("strokeWidth")).toEqual([2.25, 3]);
+  });
+
   it("loads nothing from outside the bundle, and every font it names is a bundled file", () => {
     expect(css).not.toMatch(/@import/);
     expect(css).not.toMatch(/https?:\/\//);

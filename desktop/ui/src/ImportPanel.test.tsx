@@ -121,6 +121,9 @@ describe("ImportPanel", () => {
     await mount(client);
     expect(host.querySelectorAll(".import-history li")).toHaveLength(10);
     expect(host.querySelector(".import-history li")?.textContent).toContain("1 imported, 1 failed");
+    const when = new Date(1700000000000);
+    expect(host.querySelector(".import-history time")?.textContent).toBe(when.toLocaleDateString(undefined, { dateStyle: "medium" }));
+    expect(host.querySelector(".import-history time")?.getAttribute("title")).toBe(when.toLocaleString());
     await act(async () => { button("Import the ticked items").click(); });
     expect(notice).toHaveBeenCalledTimes(1);
     expect(button("Look again").disabled).toBe(false);

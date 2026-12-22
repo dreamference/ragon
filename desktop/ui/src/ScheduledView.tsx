@@ -207,7 +207,7 @@ export function ScheduledView(props: {
       <section className="page scheduled-page" aria-label="Scheduled">
         <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
         <div className="page-hero">
-          <span className="page-hero-icon" aria-hidden="true"><Icon name="clock" size={36} strokeWidth={1.5} /></span>
+          <span className="page-hero-icon" aria-hidden="true"><Icon name="clock" size={36} /></span>
           <h2>Schedule a task</h2>
           <p>Night Shift works through your tasks at night, each in its own worktree and branch; nothing is merged or pushed.</p>
           <div className="page-hero-actions">
