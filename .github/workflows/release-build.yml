@@ -371,8 +371,7 @@ jobs:
           # is for this one file, the rest of the suite keeps its own skips (no Codex source in this job).
           RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts
           npm run make
-          # Again, now that the bundles exist: no credential string in the preload or Work's page.
-          npx vitest run src/credentials.test.ts
+          # Scan the bundles inside the packaged app.asar.
           npm run test:bundles
       # The account and local-index calls against the ragon this build bundles, not a stand-in script
       # (fake-tests audit rows 102, 104): a field renamed in `ragon login status --json` fails here.
