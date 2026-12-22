@@ -14,6 +14,10 @@
 
 # Docs & Specs
 /docs/                                          @dreamference/docs
+/docs/apps/ask.md                               @dreamference/docs
+/docs/apps/desktop/review.md                    @dreamference/docs
+/docs/apps/desktop/desk.md                      @dreamference/docs
+/docs/apps/desktop/browser.md                   @dreamference/docs
 /docs/get-started/system-requirements.md        @dreamference/docs
 /docs/get-started/will-it-run.md                @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
