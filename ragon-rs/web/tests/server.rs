@@ -2227,3 +2227,85 @@ async fn a_mini_app_page_checks_its_launch_over_real_http() {
     let _ = stop.send(());
     let _ = serving.await;
 }
+
+/// One HTTP/1.1 request over a real TCP connection to the listener `server::serve` opened; the
+/// answer is read to the end (`Connection: close`) and split into status, header block and body.
+async fn over_tcp(port: u16, method: &str, path: &str, extra: &[(&str, &str)]) -> (u16, String, String) {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n");
+    for (name, value) in extra {
+        raw.push_str(&format!("{name}: {value}\r\n"));
+    }
+    raw.push_str("\r\n");
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tcp.write_all(raw.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut answer)).await.unwrap().unwrap();
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    let (head, body) = answer.split_once("\r\n\r\n").expect("a complete HTTP answer");
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, head.to_ascii_lowercase(), body.to_string())
+}
+
+/// Tracker 57 (audit row 73): a signed-out browser that connects to the running listener gets the
+/// locked sign-in page (not the stock placeholder under a 401) and every sidecar route refuses it,
+/// each with its own signed-out answer. The Python conformance rows only check their own stand-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_out_browser_gets_the_locked_page_and_each_sidecar_route_refuses_it() {
+    let scratch = scratch("signed-out-live");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = Server::new(config(&scratch.dir, port, Vec::new())).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    // The front page: 401, an HTML document, the locked UI's markers, none of the app's.
+    let (status, head, page) = over_tcp(port, "GET", "/", &[("Accept", "text/html")]).await;
+    assert_eq!(status, 401, "{head}");
+    assert!(head.contains("content-type: text/html"), "{head}");
+    for header in ["x-content-type-options: nosniff", "x-frame-options: deny", "cache-control: no-store"] {
+        assert!(head.contains(header), "no {header}: {head}");
+    }
+    for marker in [
+        "<html lang=\"en\" data-unpaired=\"1\">",
+        "data-i18n=\"access.locked.pageTitle\"",
+        "data-i18n=\"access.locked.title\"",
+        "Sign in to Ragon",
+        "href=\"/pair.css\"",
+        "data-i18n=\"access.locked.noAccount\"",
+    ] {
+        assert!(page.contains(marker), "the locked page lacks {marker}: {page}");
+    }
+    for stock in ["<script", "/assets/", "<!-- password sign-in -->", "<!-- pairing replaced -->"] {
+        assert!(!page.contains(stock), "the signed-out page carries {stock}: {page}");
+    }
+    let (status, _, _) = over_tcp(port, "GET", "/index.html", &[]).await;
+    assert_eq!(status, 401);
+
+    // Each sidecar route signed out: the image store, the speech and search services, the forge.
+    for (method, path) in [
+        ("GET", "/images/x.png"),
+        ("GET", "/api/images/x"),
+        ("POST", "/api/transcribe"),
+        ("POST", "/api/search"),
+        ("GET", "/forge/"),
+        ("GET", "/forge/user/login"),
+    ] {
+        let (status, head, body) = over_tcp(port, method, path, &[]).await;
+        assert_eq!(status, 401, "{method} {path}: {head}");
+        assert!(head.contains("content-type: text/plain"), "{method} {path}: {head}");
+        assert_eq!(body.trim(), server::SIGN_IN_FIRST.trim(), "{method} {path}");
+    }
+    // From another site the same posts are refused before the sign-in is even asked.
+    for path in ["/api/transcribe", "/api/search"] {
+        let (status, _, body) = over_tcp(port, "POST", path, &[("Origin", "http://evil.example")]).await;
+        assert_eq!(status, 403, "{path}");
+        assert_eq!(body.trim(), "Requests from other sites are refused.", "{path}");
+    }
+
+    let _ = stop.send(());
+    let _ = serving.await;
+}
