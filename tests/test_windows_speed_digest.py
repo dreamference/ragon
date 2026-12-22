@@ -152,7 +152,7 @@ def _rec313(machine, ttft, steady, conc, rows=("4096", "32768"), sessions=("1", 
         }
     )
     # a decimal given as text is written into the JSON as the number it spells, digit for digit
-    return re.sub(r'"(\d+\.\d+)"', r"\1", text)
+    return re.sub(r'"(\d+\.\d+|\d+e\d+)"(?!:)', r"\1", text)
 
 
 def test_313_records_handoff(tmp_path, capsys):
@@ -229,3 +229,36 @@ def test_flat_scalar_rows_must_match_selection_on_both_nights(tmp_path, capsys):
     both = _write(tmp_path, "b.json", json.dumps(other))
     args = [prev, both, "--prompt-tokens", "1024", "--sessions", "1", "--check"]
     assert WINDOWS.main(args) == 0 and "UNMEASURED" not in capsys.readouterr().out
+
+
+def test_313_overflowing_bar_is_unmeasured_other_bars_visible(tmp_path, capsys):
+    prev = _write(tmp_path, "p.json", _rec313("m1", 20.0, 100.0, 200.0))
+    cur = _write(tmp_path, "c.json", _rec313("m1", 20.0, "1e309", 200.0))
+    assert WINDOWS.main([prev, cur, "--check"]) == 0
+    out = capsys.readouterr().out
+    assert "writing UNMEASURED (number out of range in the current report)" in out
+    assert "first word [row 32768] 20 -> 20" in out and "sessions [row 4]" in out
+
+
+def test_313_huge_integer_bar_is_unmeasured_not_a_crash(tmp_path, capsys):
+    prev = _write(tmp_path, "p.json", _rec313("m1", 20.0, 100.0, 200.0))
+    cur = _write(tmp_path, "c.json", _rec313("m1", 20.0, 10**310, 200.0))
+    assert WINDOWS.main([prev, cur]) == 0
+    assert "number out of range" in capsys.readouterr().out
+
+
+def test_unmatched_reports_ignore_overflowing_bars(tmp_path, capsys):
+    prev = _write(tmp_path, "p.json", _rec313("m1", 20.0, 100.0, 200.0))
+    cur = _write(tmp_path, "c.json", _rec313("m2", 20.0, 10**310, "1e309"))
+    assert WINDOWS.main([prev, cur, "--check"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("UNMEASURED") == 3 and "unmatched" in out and "out of range" not in out
+
+
+def test_exponent_beyond_decimal_range_prints_digest_and_exits_2(tmp_path, capsys):
+    prev = _write(tmp_path, "p.json", _rec313("m1", 20.0, 100.0, 200.0))
+    cur = _write(tmp_path, "c.json", _rec313("m1", 20.0, "1e9999999999999999999", 200.0))
+    assert WINDOWS.main([prev, cur, "--check"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out.count("UNMEASURED") == 3 and "number out of range" in captured.out
+    assert "out of range" in captured.err
