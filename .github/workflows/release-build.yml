@@ -325,7 +325,9 @@ jobs:
           mkdir -p desktop/electron/resources
           gunzip -c "dist/ragon-$target.gz" > desktop/electron/resources/ragon
           gunzip -c "dist/codex-code-mode-host-$target.gz" > desktop/electron/resources/codex-code-mode-host
-          chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host
+          gunzip -c "dist/ragon-automations-$target.gz" > "$RUNNER_TEMP/ragon-automations"
+          gunzip -c "dist/ragon-automation-run-one-$target.gz" > "$RUNNER_TEMP/ragon-automation-run-one"
+          chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host "$RUNNER_TEMP/ragon-automations" "$RUNNER_TEMP/ragon-automation-run-one"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -349,6 +351,8 @@ jobs:
         working-directory: desktop/electron
         env:
           RAGON_REAL_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
+          RAGON_AUTOMATIONS_BIN: ${{ runner.temp }}/ragon-automations
+          RAGON_AUTOMATION_RUNNER_BIN: ${{ runner.temp }}/ragon-automation-run-one
           # nodes.discovery.real.test.ts fails, never skips, without the binary.
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
           RAGON_RELEASE_GATE: "1"
@@ -361,9 +365,10 @@ jobs:
           npm run typecheck
           test -x "$RAGON_REAL_BIN"
           npm test
-          # The air-gap gate against the real launcher must run here, never skip (audit row 108); the flag
-          # is for this one file, the rest of the suite keeps its own skips (no Codex source in this job).
-          RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts
+          # The air-gap gate and automations bridge against the real launcher must run here, never skip
+          # (audit rows 108, 109 / tracker #27); the flag is for these files, the rest of the suite keeps
+          # its own skips (no Codex source in this job).
+          RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts src/automations.real.test.ts
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
           npx vitest run src/credentials.test.ts
