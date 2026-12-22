@@ -535,6 +535,9 @@
 /ragon-rs/signal/src/sidecar.rs                  @dreamference/messengers
 /ragon-rs/signal/windows/check_state.ps1         @dreamference/messengers
 /ragon-rs/signal/tests/setup_accounts.rs         @dreamference/messengers
+/ragon-rs/chat/tests/signal_seam.rs              @dreamference/messengers
+/ragon-rs/signal/tests/fixtures/admin_argv.json  @dreamference/messengers
+/ragon-rs/signal/tests/unit_verify.rs            @dreamference/messengers
 /ragon-rs/signal/tests/support/mod.rs            @dreamference/messengers
 /ragon-rs/signal/tests/support/signal_cli.py     @dreamference/messengers
 /ragon-rs/src/chat.rs                            @dreamference/messengers
