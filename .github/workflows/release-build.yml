@@ -822,6 +822,13 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           RAGON_TEST_CODE_BINARY="$bin/ragon-code" python -m pytest -q \
             tests/test_code_index.py::test_model_load_stops_a_running_code_index
+      - name: Test Linux node install and uninstall
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          export RAGON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_TEST_BINARY"
+          python -m pytest -q tests/test_node_uninstall.py
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       # The built ragon under strace against a loopback stand-in model: `ragon exec` and the
