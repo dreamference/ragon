@@ -79,7 +79,8 @@ EXEC_REGISTRY_SOURCES: Final[tuple[Path, ...]] = tuple(
 # Cloud tasks as node jobs (§7.5 of the remote-sessions spec), copied too.
 CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
 
-# Claude's Messages API (`[features] claude_api`) and the PDF reader it starts, copied too.
+# Claude's Messages API (`[features] claude_api`), the PDF reader it starts and the OpenAI routes'
+# gaps (`[features] openai_api_gaps`), copied too.
 CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
     Path(__file__).with_name(name)
     for name in (
@@ -88,6 +89,7 @@ CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
         "model_gate_claude_stream.py",
         "model_gate_claude_tools.py",
         "model_gate_pdf.py",
+        "model_gate_openai.py",
     )
 )
 # PDFium as `ragon-admin docs setup` installs it, under each system's name for it.
@@ -651,7 +653,7 @@ class ModelGate:
         Returns:
             dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name` and `issuer`, and
             `secondary` (a primary is pinned), which the gate's credential check reads, and
-            `claude_api` (the switch of the Claude routes); `/ragon/v1/info` serves neither.
+            `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of them.
         """
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
@@ -671,6 +673,7 @@ class ModelGate:
             "accounts": NodeSettings.accounts_enabled(),
             "secondary": NodeSettings.pinned_primary() is not None,
             **({"claude_api": True} if NodeSettings.claude_api() else {}),
+            **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),
         }
 
     @classmethod
