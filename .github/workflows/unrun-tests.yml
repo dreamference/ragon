@@ -64,12 +64,8 @@ jobs:
       # b-file-05, the copy-paste commands in the docs parse on the built launcher.
       - name: b-file-05 docs commands run on the built ragon
         continue-on-error: true
-        # The test reads RAGON_DOCS_BIN as "the launcher", but the launcher itself reads that variable as the
-        # path of ragon-docs, so the launcher handed to the test is a wrapper that points it at ragon-docs (finding on tracker 23).
         run: |
-          printf '#!/bin/sh\nRAGON_DOCS_BIN="%s"\nexport RAGON_DOCS_BIN\nexec "%s" "$@"\n' "$RAGON_DIR/ragon-docs" "$RAGON_BIN" > "$RUNNER_TEMP/ragon-docs-wrapper"
-          chmod +x "$RUNNER_TEMP/ragon-docs-wrapper"
-          RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs-wrapper" python -m pytest tests/test_docs_commands_run.py -q -rs
+          RAGON_LAUNCHER_UNDER_TEST="$RAGON_BIN" RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" python -m pytest tests/test_docs_commands_run.py -q -rs
       # b-auto-02, tracker #43: an automation run through the real app-server.
       - name: b-auto-02 automation run through the real app-server (tracker 43)
         continue-on-error: true
