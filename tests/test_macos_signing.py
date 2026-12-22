@@ -514,7 +514,9 @@ def _assess(tmp_path: Path, codesign: str, spctl: str) -> subprocess.CompletedPr
     stubs = tmp_path / "stubs"
     stubs.mkdir(exist_ok=True)
     for name, body in (("codesign", codesign), ("spctl", spctl)):
-        (stubs / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{tmp_path}/calls.log"\n{body}\n')
+        (stubs / name).write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "{tmp_path}/calls.log"\n{body}\n'
+        )
         (stubs / name).chmod(0o755)
     return subprocess.run(
         [str(MACOS / "assess_app.sh"), str(tmp_path / "Ragon.app")],
@@ -537,7 +539,9 @@ def test_the_app_assessment_needs_both_a_verified_signature_and_gatekeeper(tmp_p
     assert _assess(tmp_path, "exit 1", accept).returncode != 0
     refused = _assess(tmp_path, "exit 0", 'echo "Ragon.app: rejected" >&2; exit 3')
     assert refused.returncode != 0 and "rejected" in refused.stderr
-    off = _assess(tmp_path, "exit 0", 'echo "Ragon.app: accepted"; echo "override=security disabled"')
+    off = _assess(
+        tmp_path, "exit 0", 'echo "Ragon.app: accepted"; echo "override=security disabled"'
+    )
     assert off.returncode != 0 and "switched off" in off.stderr
 
 
