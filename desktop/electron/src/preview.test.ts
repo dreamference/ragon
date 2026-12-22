@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The preview session's request rules, as Electron would call them: one handler for every request.
 const proxies = vi.hoisted(() => ({ set: [] as Array<{ mode: string; pacScript?: string }>, closed: 0 }));
@@ -13,7 +13,19 @@ const cdp = vi.hoisted(() => ({
   hold: null as null | string,
   on: {} as Record<string, (...args: unknown[]) => void>,
 }));
-const page = vi.hoisted(() => ({ url: "", preferences: {} as Record<string, unknown>, events: {} as Record<string, (...args: unknown[]) => void>, log: [] as string[], ask: null as null | (() => unknown), cleared: 0, back: false, never: false }));
+const page = vi.hoisted(() => ({ url: "", preferences: {} as Record<string, unknown>, events: {} as Record<string, (...args: unknown[]) => void>, log: [] as string[], ask: null as null | (() => unknown), cleared: 0, back: false, never: false, ending: false, crashed: false, process: 4242 }));
+
+const RENDERER = 4242;
+/** A killed renderer is gone a moment later; a load before that ends the app. */
+function rendererGone() {
+  Object.assign(page, { ending: false, crashed: true });
+  page.log.push("gone");
+  page.events["render-process-gone"]?.({}, { reason: "killed" });
+}
+function alive() {
+  if (page.ending) page.log.push("the app crashed");
+  page.crashed = false;
+}
 
 vi.mock("electron", () => {
   const ses = {
@@ -52,12 +64,11 @@ vi.mock("electron", () => {
       },
       setWindowOpenHandler: () => {},
       isDestroyed: () => false,
-      isCrashed: () => false,
+      isCrashed: () => page.crashed,
+      getOSProcessId: () => page.process,
       close() { page.log.push("close"); },
-      crashes: 0,
-      forcefullyCrashRenderer() { this.crashes += 1; },
-      loadURL: async (url: string) => { page.log.push(`load ${url}`); page.url = url; if (page.never) await new Promise(() => {}); },
-      reload() { this.reloads += 1; page.log.push("reload"); },
+      loadURL: async (url: string) => { alive(); page.log.push(`load ${url}`); page.url = url; if (page.never) await new Promise(() => {}); },
+      reload() { alive(); this.reloads += 1; page.log.push("reload"); },
       getURL: () => page.url,
       getTitle: () => "",
       isLoading: () => false,
@@ -71,16 +82,28 @@ vi.mock("electron", () => {
 
 import { AIR_GAP_PAC, AIR_GAP_PROXY, Previews } from "./preview";
 
+beforeEach(() => {
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid !== RENDERER || signal !== "SIGKILL" || page.ending || page.crashed) throw new Error("not the open page's renderer");
+    page.ending = true;
+    page.log.push("end");
+    setTimeout(rendererGone, 0);
+    return true;
+  });
+});
+
 afterEach(() => {
+  expect(page.log).not.toContain("the app crashed");
+  vi.restoreAllMocks();
   Object.assign(cdp, { attached: false, silent: false, sent: [], waiting: [], hold: null, on: {} });
-  Object.assign(page, { url: "", events: {}, log: [], ask: null, cleared: 0, back: false, never: false });
+  Object.assign(page, { url: "", events: {}, log: [], ask: null, cleared: 0, back: false, never: false, ending: false, crashed: false, process: RENDERER });
   vi.useRealTimers();
 });
 
 /** A preview tab on its page, and what a test looks at: its view, what it told the window, and a level to change. */
 async function opened(level: { on: boolean }, url = "http://localhost:5173/") {
   const events: Array<{ kind: string; reason?: string; url?: string; canGoBack?: boolean }> = [];
-  let view: { webContents: { reloads: number; crashes: number } } | null = null;
+  let view: { webContents: { reloads: number } } | null = null;
   const previews = new Previews((_window, event) => events.push(event), () => ({ sites: { "example.com": "allow" }, devTools: false }), async () => level.on);
   const window = { contentView: { addChildView: (added: typeof view) => { view = added; }, removeChildView: () => {} }, on: () => {}, isDestroyed: () => false };
   const opening = previews.open(window as never, "tab", url, "thread-1");
@@ -168,7 +191,8 @@ describe("WebRTC in a preview page at /airgapped", () => {
     level.on = true;
     await previews.recheck();
     expect(scripts()).toHaveLength(1);
-    expect(page.log.at(-1)).toBe("reload");
+    // The open page is ended, with a connection it may have made, once the next one cannot make any.
+    expect(page.log.slice(-3)).toEqual(["end", "gone", "reload"]);
     expect(page.ask!()).toBe(true);
     // The page may not refuse to be left.
     const leave = { preventDefault: vi.fn() };
@@ -192,6 +216,7 @@ describe("WebRTC in a preview page at /airgapped", () => {
     expect(scripts()).toHaveLength(1);
     expect(page.log).not.toContain("load https://example.com/");
     expect(contents().reloads).toBe(1);
+    expect(page.log.slice(-3)).toEqual(["end", "gone", "reload"]);
   });
 
   it("goes at a project's own level, asked for the chat and its folder, on opening and on each navigation", async () => {
@@ -211,7 +236,7 @@ describe("WebRTC in a preview page at /airgapped", () => {
     const answers: Array<(on: boolean) => void> = [];
     const previews = new Previews(() => {}, () => ({ sites: { "example.com": "allow" }, devTools: false }), () => new Promise((resolve) => { answers.push(resolve); }));
     const window = { contentView: { addChildView: () => {}, removeChildView: () => {} }, on: () => {}, isDestroyed: () => false };
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
     /** Answers every question asked so far, the newest first, and the ones asked after them. */
     const answer = async (level: (question: number) => boolean) => {
       for (let done = 0; done < answers.length;) {
@@ -262,13 +287,40 @@ describe("WebRTC in a preview page at /airgapped", () => {
     page.never = true;
     void previews.navigate("tab", "https://example.com/", "thread-1");
     await settle();
-    await answer((question) => question >= 2);
+    await answer(() => false);
     const turned = previews.recheck();
     await settle();
     await answer((question) => question >= 2);
     await turned;
     expect(cdp.attached).toBe(true);
     expect(page.log.at(-1)).toBe("reload");
+  });
+
+  it("ends the open page before the next address loads when a navigation turns the level on, and only then", async () => {
+    const level = { on: false };
+    const { previews, opening } = await opened(level);
+    await opening;
+    await previews.navigate("tab", "http://localhost:5173/off", "thread-1");
+    expect(page.log.filter((line) => line === "end").length).toBe(0);
+    level.on = true;
+    page.never = true;
+    void previews.navigate("tab", "http://localhost:5173/slow", "thread-1");
+    await vi.waitFor(() => expect(page.log.at(-1)).toContain("slow"));
+    expect(page.log.slice(-3)).toEqual(["end", "gone", "load http://localhost:5173/slow"]);
+    page.never = false;
+    await previews.navigate("tab", "http://localhost:5173/on", "thread-1");
+    expect(page.log.filter((line) => line === "end").length).toBe(1);
+  });
+
+  it("signals no process when the page has none", async () => {
+    const level = { on: false };
+    const { previews, opening, contents } = await opened(level);
+    await opening;
+    page.process = 0;
+    level.on = true;
+    await previews.recheck();
+    expect(process.kill).not.toHaveBeenCalled();
+    expect(contents().reloads).toBe(1);
   });
 
   it("leaves nothing behind when the tab closes while its level is asked", async () => {
@@ -284,7 +336,7 @@ describe("WebRTC in a preview page at /airgapped", () => {
   it("keeps the page from loading when it cannot be taken away", async () => {
     vi.useFakeTimers();
     cdp.silent = true;
-    const { previews, events, opening, contents } = await opened({ on: true });
+    const { previews, events, opening } = await opened({ on: true });
     await vi.advanceTimersByTimeAsync(12_000);
     await opening;
     expect(page.log).not.toContain("load http://localhost:5173/");
@@ -296,7 +348,7 @@ describe("WebRTC in a preview page at /airgapped", () => {
     await previews.navigate("tab", "http://localhost:5173/", "thread-1");
     expect(page.log.at(-1)).toBe("load http://localhost:5173/");
     expect(await asked("http://localhost:5173/")).toBe(false);
-    expect(contents().crashes).toBeGreaterThan(0);
+    expect(page.log.filter((line) => line === "end").length).toBeGreaterThan(0);
   });
 
   it("is taken again, and the page loaded again, when the debugger is detached by something else", async () => {
@@ -304,9 +356,9 @@ describe("WebRTC in a preview page at /airgapped", () => {
     await opening;
     cdp.attached = false;
     cdp.on.detach({}, "target closed");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => expect(contents().reloads).toBe(1));
     expect(scripts()).toHaveLength(2);
-    expect(contents().reloads).toBe(1);
+    expect(page.log.slice(-3)).toEqual(["end", "gone", "reload"]);
   });
 
   it("leaves no empty page in the tab's history", async () => {
