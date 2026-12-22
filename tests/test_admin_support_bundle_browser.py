@@ -31,8 +31,16 @@ from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the 
     PLAYWRIGHT_DIR,
     RAGON,
     _free_port,
-    pytestmark,
 )
+from tests.test_accounts_page_browser import pytestmark as browser_marks
+
+pytestmark = [
+    *browser_marks,
+    pytest.mark.skipif(
+        sys.platform != "linux",
+        reason="stands in for the systemd user manager; Windows and macOS jobs have no unit",
+    ),
+]
 
 REPO = Path(__file__).resolve().parents[1]
 DRIVER = Path(__file__).with_name("admin_bundle_driver.js")
