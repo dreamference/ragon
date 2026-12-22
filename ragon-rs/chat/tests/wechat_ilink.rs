@@ -23,7 +23,6 @@ use ragon_chat::bindings::Bindings;
 use ragon_chat::cli::Environment;
 use ragon_chat::cli::SupervisedDirs;
 use ragon_chat::cli::run_cli_supervised;
-use ragon_chat::cli::serve_with_dirs;
 use ragon_chat::hub::Hub;
 use ragon_chat::hub::HubConfig;
 use ragon_chat::hub::Inbound;
@@ -1375,7 +1374,7 @@ async fn wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_
     assert_eq!(rig.poller.step().await, Step::Stop);
     assert_eq!(rig.stand.calls_to("/ilink/bot/getupdates").len(), polls, "no request after off");
     // Started again, the bridge finds no WeChat: with nothing else set up it refuses to run.
-    let restarted = tokio::time::timeout(Duration::from_secs(10), serve_with_dirs(&environment, &dirs, None, "http://127.0.0.1:1")).await;
+    let restarted = tokio::time::timeout(Duration::from_secs(10), run_cli_supervised(&["serve".to_string()], environment, dirs)).await;
     assert_eq!(restarted.expect("the bridge started a WeChat that was turned off"), 1);
     let _ = std::fs::remove_dir_all(&home);
 }
