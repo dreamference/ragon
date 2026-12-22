@@ -162,7 +162,7 @@ def run_smoke(home: Path) -> None:
             "/tls/cert.pem",
             "/tls/key.pem",
         )
-        cleanup.callback(google_service.GoogleService.stop)
+        cleanup.callback(docker, "rm", "-f", service, check=False)
         try:
             assert google_service.GoogleService.start(), google_service.GoogleService.problem
             # Docker internal bridges allow the host to reach the container directly.
@@ -179,7 +179,8 @@ def run_smoke(home: Path) -> None:
             for name in (service, imap):
                 print(docker("logs", "--tail", "20", name, check=False), file=sys.stderr)
             raise
-        assert google_service.GoogleService.stop(), "GoogleService.stop() left the container behind"
+        assert google_service.GoogleService.stop(), "GoogleService.stop() failed"
+        assert not docker("inspect", service, check=False).strip("[]"), "Container was left behind"
 
 
 def main() -> None:
