@@ -916,3 +916,5 @@
 /scripts/admin_style_shots.mjs                    @dreamference/quality
 /desktop/electron/e2e/admin-style-shots.e2e.ts    @dreamference/desktop
 /scripts/admin_style_app_shots.sh                 @dreamference/quality
+/ragon-rs/web/examples/sidecar_conformance.rs     @dreamference/web
+/tests/sidecar_conformance_live.py               @dreamference/quality
