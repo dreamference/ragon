@@ -518,6 +518,29 @@ jobs:
       - name: Test the local file index
         working-directory: ragon-docs-rs
         run: ~/.cargo/bin/cargo test --release --locked
+      - name: Install Chromium for the release tests
+        id: chromium
+        working-directory: desktop/electron
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          browser="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          browser="$(realpath -e "$browser")"
+          test -x "$browser"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow just this
+          # Chromium binary to create them so it can start its own sandbox.
+          userns=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -f "$userns" && "$(< "$userns")" == 1 ]]; then
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile ragon-release-chromium "$browser" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
+          "$browser" --version
+          echo "executable=$browser" >> "$GITHUB_OUTPUT"
       # Every ragon-rs member's tests (the web server first: 1,000+ tests, the whole web UI's backend), among
       # them the messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
@@ -525,6 +548,9 @@ jobs:
       # export the build above left, with its profile, so nothing is compiled twice. Their
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
       - name: Test every ragon-rs crate
+        env:
+          RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
+          RAGON_REQUIRE_CHROME: "1"
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
@@ -568,11 +594,6 @@ jobs:
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
       # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
       # public internet front over a staging certificate (ragon-rs/web/tests/public_browser.rs).
-      - name: Install the browser for the web page tests
-        working-directory: desktop/electron
-        run: |
-          npm ci
-          npx playwright install --with-deps chromium
       - name: Test the web pages in a real browser
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
