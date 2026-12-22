@@ -1,4 +1,4 @@
-"""The relay box's generated `haproxy.cfg`, checked by the real `haproxy -c` (audit row 138).
+"""The relay box's generated `haproxy.cfg`, checked by the real HAProxy (audit row 138).
 
 `StandInHaproxy` skips every line it does not model (`timeout`, `log`, `maxconn`, server options),
 so a directive the real haproxy rejects passed. Here the real binary parses the generated file.
@@ -8,8 +8,12 @@ package) a missing binary fails instead of skipping.
 
 import os
 import re
+import select
 import shutil
+import socket
+import ssl
 import subprocess
+from contextlib import ExitStack, suppress
 
 import pytest
 
@@ -58,3 +62,69 @@ def test_the_real_haproxy_rejects_a_garbled_directive_so_the_check_can_fail(tmp_
     assert any(
         "GARBAGE_HAPROXY_REJECTS" in line or "timeout" in line for line in _check(tmp_path, config)
     )
+
+
+def _client_hello(server_name: str) -> bytes:
+    outgoing = ssl.MemoryBIO()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client = context.wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname=server_name)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    return outgoing.read()
+
+
+def _loopback_config(tls: socket.socket, http: socket.socket, tunnel: socket.socket) -> str:
+    config = RemotePublicRoute.haproxy_config(
+        "relay.example.org", "home.example.net", box_log=False, route_secret=SECRET
+    )
+    # Inherit bound sockets so parallel tests need no fixed ports or startup probes.
+    return re.sub(
+        r"(?m)^(    server tunnel 127\.0\.0\.1:)\d+",
+        rf"\g<1>{tunnel.getsockname()[1]}",
+        config.replace("    user haproxy\n    group haproxy\n", "    nbthread 1\n")
+        .replace("    bind :443\n", f"    bind fd@{tls.fileno()}\n")
+        .replace("    bind :80\n", f"    bind fd@{http.fileno()}\n"),
+    )
+
+
+def _assert_shared_cap(
+    stack: ExitStack, tunnel: socket.socket, routes: tuple[tuple[tuple[str, int], bytes], ...]
+) -> None:
+    for number in range(1, 52):
+        address, request = routes[(number - 1) % len(routes)]
+        client = stack.enter_context(socket.create_connection(address, timeout=10))
+        with suppress(ConnectionResetError):
+            client.sendall(request)
+        ready, _, _ = select.select([tunnel, client], [], [], 10)
+        assert ready, f"connection {number} was neither forwarded nor closed"
+        if number <= 50:
+            assert tunnel in ready, f"connection {number} did not reach the tunnel"
+            upstream, _ = tunnel.accept()
+            stack.enter_context(upstream)
+        else:
+            assert tunnel not in ready, f"connection {number} reached the tunnel"
+            with suppress(ConnectionResetError):
+                assert client.recv(1) == b"", f"connection {number} was not closed"
+
+
+@pytest.mark.parametrize("http_first", [False, True], ids=["tls-overflow", "http-overflow"])
+def test_both_listeners_share_a_cap_of_fifty_connections(tmp_path, http_first: bool) -> None:
+    assert HAPROXY, "RAGON_REQUIRE_HAPROXY is set but haproxy is not on PATH"
+    with ExitStack() as stack:
+        tunnel, tls, http = (
+            stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)
+        )
+        path = tmp_path / "haproxy.cfg"
+        path.write_text(_loopback_config(tls, http, tunnel))
+        https = (tls.getsockname(), _client_hello("relay.example.org"))
+        challenge = (http.getsockname(), b"GET / HTTP/1.0\r\n\r\n")
+        routes = (challenge, https) if http_first else (https, challenge)
+        relay = stack.enter_context(
+            subprocess.Popen(
+                [HAPROXY, "-db", "-f", str(path)], pass_fds=(tls.fileno(), http.fileno())
+            )
+        )
+        stack.callback(relay.terminate)
+        tls.close()
+        http.close()
+        _assert_shared_cap(stack, tunnel, routes)
