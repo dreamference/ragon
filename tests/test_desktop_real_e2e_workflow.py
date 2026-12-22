@@ -48,8 +48,14 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     assert "install-sandbox-profile.sh" in script and "--no-sandbox" not in script
     # The bundled ragon is the one the build made (resources/ragon), checked before the specs start.
     assert "resources/ragon" in script
+    # The command review spec has its own opt-in (RAGON_REVIEW_E2E_APP), which this step does not set.
+    assert "RAGON_REVIEW_E2E_APP" not in script and "RAGON_REVIEW_E2E_APP" not in step.get(
+        "env", {}
+    )
     expected = sum(
-        len(re.findall(r"^\s*test\(", spec.read_text(), re.M)) for spec in E2E.glob("real-*.e2e.ts")
+        len(re.findall(r"^\s*test\(", spec.read_text(), re.M))
+        for spec in E2E.glob("real-*.e2e.ts")
+        if spec.name != "real-command-review.e2e.ts"
     )
     # The guard is a command, not the words of an echo: a grep that fails the step on a skip or a failure.
     assert re.search(
@@ -70,8 +76,8 @@ def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
     # Otherwise the earlier "Electron e2e specs" step reports them skipped and its skip guard fails the job.
     config = (E2E / "playwright.config.ts").read_text()
     assert re.search(
-        r'testIgnore:\s*process\.env\.RAGON_REAL_E2E === "1" \? \[\] : '
-        r"/real-\.\*\\\.e2e\\\.ts/",
+        r'testIgnore:\s*\[\s*\.\.\.\(process\.env\.RAGON_REAL_E2E === "1" \? \[\] : '
+        r"\[/real-\(\?!command-review\\\.\)\.\*\\\.e2e\\\.ts\$/\]",
         config,
     )
     step = next(s for s in desktop_steps() if s.get("name") == "Electron e2e specs")

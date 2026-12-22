@@ -116,7 +116,8 @@ def test_structured_output_and_pressure_gate_facts_are_stated() -> None:
     notes = (ROOT / "specs/DREAMFERENCE_RELEASE_0.9.10.md").read_text(encoding="utf-8")
     assert "tructured output is off by default on the Mac" in mac_page
     assert "tructured output is off by default on the Mac" in notes
-    assert "64 GB entry-tier" in mac_page and "dfa377f5" in mac_page
+    assert "64 GB entry-tier" in mac_page
+    assert "dfa377f5" in (ROOT / "docs/nodes/mac-speed.md").read_text(encoding="utf-8")
     assert "64 GB entry-tier" in notes and "dfa377f5" in notes
     assert "in final testing" not in mac_page.lower()
 
@@ -127,8 +128,10 @@ def test_owner_rulings_preserved_on_mac_page() -> None:
     assert "Macs below 36 GB" in mac_page
     assert "fit.sh | sh" in mac_page
     assert "install.sh | bash -s -- --role node" in mac_page
-    assert "ad hoc signed in 0.9.10, not notarised by Apple" in mac_page
-    assert "## What a Mac node does not do in 0.9.10" in mac_page
+    assert (
+        "Builds without an Apple Developer ID use ad hoc signing and skip notarisation" in mac_page
+    )
+    assert "## Mac node limitations\n" in mac_page
 
 
 def test_no_preview_label_on_mac_pages() -> None:

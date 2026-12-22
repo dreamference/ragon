@@ -5,6 +5,7 @@
 // of follow-ups waiting for the running turn, and the model and effort picker. The logic is in
 // composer.ts; this file is the component (named apart from it, for case-insensitive file systems).
 
+import { useDesktopText } from "./i18n/desktop";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { ringTooltip, type ContextCount } from "./contextRing";
@@ -104,6 +105,9 @@ export interface ComposerProps {
 const DOUBLE_ESCAPE_MS = 600;
 
 export function Composer(props: ComposerProps) {
+  const { text: desktopText, shared } = useDesktopText();
+  const send = shared("admin.ask.send");
+  const stop = shared("admin.sidecars.sidecarsText.stop");
   const text = useRef<HTMLTextAreaElement>(null);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [entries, setEntries] = useState<MenuEntry[]>([]);
@@ -327,7 +331,7 @@ export function Composer(props: ComposerProps) {
             ))}
           </div>
         ) : null}
-        <textarea ref={text} value={draft} rows={3} onPaste={props.onPaste} aria-label="Message"
+        <textarea ref={text} value={draft} rows={3} onPaste={props.onPaste} aria-label={desktopText("message")}
           placeholder={props.prediction && !draft ? `${props.prediction}   (Tab to use)` : props.placeholder}
           onChange={(event) => {
             props.history.reset();
@@ -344,7 +348,7 @@ export function Composer(props: ComposerProps) {
           <ContextRing count={props.contextCount ?? null} />
           <span className="spacer" />
           {props.trailing}
-          {props.running ? <button className="round stop" onClick={props.onStop} title="Stop (Esc)" aria-label="Stop"><Icon name="square" size={14} /></button> : null}
+          {props.running ? <button className="round stop" onClick={props.onStop} title={`${stop} (Esc)`} aria-label={stop}><Icon name="square" size={14} /></button> : null}
           {props.running ? (
             <>
               <button className="steer" disabled={props.sending} title={`${sendLabel} (${enterHint})`} onClick={() => props.onSend(draft, "default")}>{props.sending ? "Sending…" : sendLabel}</button>
@@ -352,7 +356,7 @@ export function Composer(props: ComposerProps) {
                 title={props.followUp === "queue" ? "Send into the running turn instead" : "Wait for the next turn instead"}>{props.followUp === "queue" ? "steer" : "queue"}</button>
             </>
           ) : (
-            <button className="round primary send" disabled={props.sending} onClick={() => props.onSend(draft, "default")} title={`Send (${enterHint})`} aria-label={props.sending ? "Sending…" : "Send"}><Icon name="arrowUp" size={18} /></button>
+            <button className="round primary send" disabled={props.sending} onClick={() => props.onSend(draft, "default")} title={`${send} (${enterHint})`} aria-label={props.sending ? "Sending…" : send}><Icon name="arrowUp" size={18} /></button>
           )}
         </div>
       </div>
