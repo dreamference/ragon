@@ -893,11 +893,17 @@ def test_the_nodes_a_placing_gate_dials_are_declared(monkeypatch, tmp_path, role
     (tmp_path / "placement.json").write_text(json.dumps(document), encoding="utf-8")
     [line] = EgressAudit.declared_exceptions()
     assert "node node-b at 192.168.1.20:8000" in line and pair["key"] not in line
-    assert "NOT on the local network" not in line
+    assert "NOT on the local network" not in line and "a local network or overlay address" in line
     away = json.dumps(document).replace("192.168.1.20", "8.8.8.8")
     (tmp_path / "placement.json").write_text(away, encoding="utf-8")
     [line] = EgressAudit.declared_exceptions()
     assert "node node-b at 8.8.8.8:8000" in line and "not an allowed exception" in line
+    assert "the gate dials" not in line
+    named = json.dumps(document).replace("192.168.1.20", "primary.example.com")
+    (tmp_path / "placement.json").write_text(named, encoding="utf-8")
+    [line] = EgressAudit.declared_exceptions()
+    assert "node node-b at primary.example.com:8000" in line
+    assert "did not look it up" in line and "allowed exception only while it resolves" in line
     (tmp_path / "placement.json").write_text("{", encoding="utf-8")
     assert EgressAudit.declared_exceptions() == [], "an unusable file places nothing"
 
