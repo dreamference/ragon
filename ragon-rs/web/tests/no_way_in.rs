@@ -168,9 +168,11 @@ const LOCAL: &str = "127.0.0.1";
 
 /// The home's `auth.json` as a new sign-in of the app leaves it; gives the access token.
 fn app_signed_in_as(server: &Server, user_id: &str) -> String {
-    static SIGN_INS: AtomicU32 = AtomicU32::new(0);
-    let sid = format!("s{}", SIGN_INS.fetch_add(1, Ordering::Relaxed));
-    let claims = serde_json::json!({ "sub": user_id, "https://ragon.dev/auth": { "org": "n", "sid": sid } });
+    static SIGN_INS: AtomicU32 = AtomicU32::new(1);
+    let vector: Value = serde_json::from_str(include_str!("../vectors/access-token.json")).unwrap();
+    let mut claims = vector["claims"].clone();
+    claims["sub"] = user_id.into();
+    claims["https://ragon.dev/auth"]["sid"] = SIGN_INS.fetch_add(1, Ordering::Relaxed).into();
     let token = format!("e30.{}.user-{user_id}", base64url(claims.to_string().as_bytes()));
     write_auth(server, user_id, &token);
     token
