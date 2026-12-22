@@ -18,6 +18,9 @@ def _load():
 WINDOWS = _load()
 
 
+ROWS = {"first_word_s": "32768", "writing_tps": "all", "sessions_tps": "4"}
+
+
 def rep(first, write, sess, box="b1", prompts="p1", date="d"):
     """Synthetic report dict for the three bars; a bar may be anything, to test invalid values."""
     bars = {}
@@ -27,7 +30,7 @@ def rep(first, write, sess, box="b1", prompts="p1", date="d"):
         bars["writing_tps"] = write
     if sess is not None:
         bars["sessions_tps"] = sess
-    report = {"prompt_set": prompts, "date": date, "bars": bars}
+    report = {"prompt_set": prompts, "date": date, "bars": bars, "rows": dict(ROWS)}
     if box is not None:
         report["box"] = box
     return report
@@ -101,7 +104,7 @@ def _write(tmp_path, name, text):
 
 def _flat(first, write, sess):
     return (
-        '{"box": "b1", "prompt_set": "p1", "date": "d", "bars": '
+        '{"box": "b1", "prompt_set": "p1", "date": "d", "rows": ' + json.dumps(ROWS) + ', "bars": '
         f'{{"first_word_s": {first}, "writing_tps": {write}, "sessions_tps": {sess}}}}}'
     )
 
@@ -200,3 +203,29 @@ def test_313_unmatched_machine_is_unmeasured(tmp_path, capsys):
     assert WINDOWS.main([prev, cur, "--check"]) == 0
     out = capsys.readouterr().out
     assert out.count("UNMEASURED") == 3 and "unmatched" in out
+
+
+def test_flat_scalar_without_row_provenance_is_unmeasured(tmp_path, capsys):
+    # the selector-free scalar output of decode_speed.py --digest: no rows map
+    for name in ("p.json", "c.json"):
+        report = json.loads(_flat(10, 100, 100))
+        del report["rows"]
+        (tmp_path / name).write_text(json.dumps(report), encoding="utf-8")
+    assert WINDOWS.main([str(tmp_path / "p.json"), str(tmp_path / "c.json"), "--check"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("UNMEASURED") == 3 and "no row provenance" in out and " ok" not in out
+
+
+def test_flat_scalar_rows_must_match_selection_on_both_nights(tmp_path, capsys):
+    other = json.loads(_flat(10, 100, 100))
+    other["rows"] = {"first_word_s": "1024", "writing_tps": "all", "sessions_tps": "1"}
+    prev = _write(tmp_path, "p.json", json.dumps(other))
+    cur = _write(tmp_path, "c.json", _flat(20, 100, 100))
+    assert WINDOWS.main([prev, cur, "--check"]) == 0  # 10 -> 20 is not compared across rows
+    out = capsys.readouterr().out
+    assert "previous report is row 1024, not the selected 32768" in out
+    assert "writing" in out and out.count("UNMEASURED") == 2
+    # named selectors on both nights compare the same rows
+    both = _write(tmp_path, "b.json", json.dumps(other))
+    args = [prev, both, "--prompt-tokens", "1024", "--sessions", "1", "--check"]
+    assert WINDOWS.main(args) == 0 and "UNMEASURED" not in capsys.readouterr().out
