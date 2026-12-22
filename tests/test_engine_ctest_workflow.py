@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -45,10 +46,25 @@ def step(script: str, directory: Path, **env: str) -> subprocess.CompletedProces
     )
 
 
-def test_required_engine_check_receives_every_push_and_pull_request() -> None:
+def select(tmp_path: Path, event: str, base: str, head: str) -> str:
+    output = tmp_path / f"{event}-output"
+    selector = workflow()["jobs"]["select"]["steps"][-1]
+    result = step(
+        selector["run"],
+        tmp_path,
+        BASE=base,
+        HEAD_SHA=head,
+        GITHUB_EVENT_NAME=event,
+        GITHUB_OUTPUT=str(output),
+    )
+    assert result.returncode == 0, result.stderr
+    return output.read_text().strip()
+
+
+def test_required_engine_check_receives_release_pushes_and_all_pull_requests() -> None:
     config = workflow()
-    for event in ("push", "pull_request"):
-        assert config[True][event] is None
+    assert config[True]["pull_request"] is None
+    assert config[True]["push"] == {"branches": ["main", "next/**"]}
     gate = config["jobs"]["engine-ctest"]
     assert gate["needs"] == "select"
     assert "needs.select.result != 'success'" in gate["if"]
@@ -72,18 +88,21 @@ def test_selector_uses_changed_paths(tmp_path: Path, path: str, expected: bool, 
     git(tmp_path, "init", "-q")
     base = commit(tmp_path, "base")
     head = commit(tmp_path, path)
-    output = tmp_path / "output"
-    selector = workflow()["jobs"]["select"]["steps"][-1]
-    result = step(
-        selector["run"],
-        tmp_path,
-        BASE=base,
-        HEAD_SHA=head,
-        GITHUB_EVENT_NAME=event,
-        GITHUB_OUTPUT=str(output),
-    )
-    assert result.returncode == 0, result.stderr
-    assert output.read_text().strip() == f"run={str(expected).lower()}"
+    assert select(tmp_path, event, base, head) == f"run={str(expected).lower()}"
+
+
+def test_pin_then_docs_push_reports_only_the_cumulative_pr_check(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    base = commit(tmp_path, "base")
+    previous = commit(tmp_path, WINDOWS)
+    head = commit(tmp_path, "docs/example.md")
+
+    # Both events would report the same check name for this head if a feature push were enabled.
+    checks = {"pull_request": select(tmp_path, "pull_request", base, head)}
+    push = workflow()[True]["push"] or {}
+    if any(fnmatchcase("feature/pin-update", pattern) for pattern in push.get("branches", ["**"])):
+        checks["push"] = select(tmp_path, "push", previous, head)
+    assert checks == {"pull_request": "run=true"}
 
 
 def test_each_distinct_pin_runs_once_and_unknown_platform_revisions_fail(tmp_path: Path) -> None:
