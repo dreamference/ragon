@@ -2216,6 +2216,10 @@ def test_sshd_container_is_explicit_opt_in_before_probing_docker(monkeypatch):
 def test_sshd_container_required_mode_treats_missing_prerequisites_as_failures(monkeypatch):
     monkeypatch.setenv(SSHD_CONTAINER_ENV, "1")
     monkeypatch.setenv(REQUIRE_SSHD_CONTAINER_ENV, "1")
+    # The programs count as present on every host: only the daemon answer is under test.
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr("shutil.which", lambda tool, *a, **kw: f"/usr/bin/{tool}")
+    monkeypatch.setattr("pathlib.Path.is_file", lambda self: True)
     monkeypatch.setattr(
         subprocess,
         "run",
