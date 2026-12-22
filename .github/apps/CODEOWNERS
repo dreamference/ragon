@@ -463,6 +463,7 @@
 /dreamference/advisor/link_binding.py             @dreamference/nodes
 /dreamference/advisor/link_keys.py                @dreamference/nodes
 /dreamference/advisor/process_engine.py           @dreamference/nodes
+/dreamference/advisor/setup_snapshot.py           @dreamference/nodes
 /dreamference/advisor/ssh_link_keys.py            @dreamference/nodes
 /dreamference/advisor/ssh_link_probe.py           @dreamference/nodes
 /dreamference/advisor/stage_generator.py          @dreamference/nodes
