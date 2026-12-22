@@ -1261,7 +1261,7 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
     let installed: string | null = null;
     const { harness, view } = open(true, "dev-container", () => installed);
     await vi.waitFor(() => expect(registered.clipboard).toEqual([INSTALL_COMMAND]));
-    expect(registered.messages).toEqual([{ message: STRINGS.containerNoRagon, actions: [STRINGS.copyInstallCommand] }]);
+    expect(registered.messages).toEqual([{ message: stringsFor("fr").containerNoRagon, actions: [stringsFor("fr").copyInstallCommand] }]);
     const surface = tab ? openContainerTab() : view;
     expect(surface.webview.html).not.toContain("preload.js");
     expect(surface.webview.options.enableScripts).toBe(false);
@@ -1280,7 +1280,7 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
   test("off: the same container gets no offer and the panel is connected as before", async () => {
     const { view } = open(false, "dev-container", () => null);
     const { bridge } = connectPreload(view.webview);
-    await expect(bridge.sendMessageFromView({ type: "work/start" })).rejects.toThrow(STRINGS.notInstalled);
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).rejects.toThrow(stringsFor("fr").notInstalled);
     expect(registered.messages).toEqual([]);
   });
 
