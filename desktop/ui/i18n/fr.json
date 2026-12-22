@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "Le chat personnel de la personne qui reçoit le lien. Laisser vide pour obtenir un lien de transfert.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "Ce que le nouveau compte peut faire. Administrateur permet à la personne de gérer ce nœud.",
   "admin.keys.keysText.mintLabel": "Créer une clé API d’administration",
-  "admin.keys.keysText.mintScope": "Portée",
   "admin.keys.keysText.mintActions": "Actions autorisées",
   "admin.keys.keysText.mintExpiry": "Expire après",
   "admin.keys.keysText.mintExpiryHint": "Saisissez une durée telle que 12h ou 7d, jusqu’à 90d.",

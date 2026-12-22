@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "व्यक्ति का अपना चैट जिसको लिंक प्राप्त होगा। हस्तान्तरण लिंक प्राप्त करने के लिए खाली छोड़ें।",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "नए खाते को क्या करने की अनुमति है। प्रशासन व्यक्ति को इस नोड का प्रबंधन करने देता है।",
   "admin.keys.keysText.mintLabel": "एडमिन API कुंजी बनाएँ",
-  "admin.keys.keysText.mintScope": "दायरा",
   "admin.keys.keysText.mintActions": "अनुमत कार्रवाइयाँ",
   "admin.keys.keysText.mintExpiry": "इसके बाद समाप्त होगी",
   "admin.keys.keysText.mintExpiryHint": "12h या 7d जैसी अवधि डालें, अधिकतम 90d।",

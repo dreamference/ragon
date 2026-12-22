@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "Sauti ya mtu mwenyewe inayopokea kiungo. Acha upo wazi ili kupata kiungo cha kuhandishiwa.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "Kile akaunti mpya inayoweza kufanya. Usimamizi huruhusu mtu kusimamia nodi hii.",
   "admin.keys.keysText.mintLabel": "Unda ufunguo wa API wa msimamizi",
-  "admin.keys.keysText.mintScope": "Wigo",
   "admin.keys.keysText.mintActions": "Vitendo vinavyoruhusiwa",
   "admin.keys.keysText.mintExpiry": "Muda wake unaisha baada ya",
   "admin.keys.keysText.mintExpiryHint": "Weka muda kama 12h au 7d, usiozidi 90d.",

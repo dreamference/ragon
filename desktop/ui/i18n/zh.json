@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "对方自己的聊天窗口，链接将发送到那里。留空则获取交接链接。",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "新账户可以执行的操作。管理员可管理此节点。",
   "admin.keys.keysText.mintLabel": "创建管理员 API 密钥",
-  "admin.keys.keysText.mintScope": "权限范围",
   "admin.keys.keysText.mintActions": "允许的操作",
   "admin.keys.keysText.mintExpiry": "有效期",
   "admin.keys.keysText.mintExpiryHint": "请输入 12h 或 7d 等时长，最长为 90d。",

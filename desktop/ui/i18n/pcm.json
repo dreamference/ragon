@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "The person's own chat wey go receive the link. Leave it empty for you go get a hand-over link.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "Wetin the new account go able do. Admin go make the person manage this node.",
   "admin.keys.keysText.mintLabel": "Make Admin API key",
-  "admin.keys.keysText.mintScope": "Wetin di key fit do",
   "admin.keys.keysText.mintActions": "Actions wey di key fit do",
   "admin.keys.keysText.mintExpiry": "E go expire after",
   "admin.keys.keysText.mintExpiryHint": "Put how long e go last, like 12h or 7d, up to 90d.",

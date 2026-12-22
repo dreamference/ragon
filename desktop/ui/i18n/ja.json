@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "リンクを受信する本人のチャット。空欄にすると引き継ぎ用のリンクを取得できます。",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "新しいアカウントに許可する権限。管理にすると、このノードの管理ができます。",
   "admin.keys.keysText.mintLabel": "管理 API キーを作成",
-  "admin.keys.keysText.mintScope": "スコープ",
   "admin.keys.keysText.mintActions": "許可する操作",
   "admin.keys.keysText.mintExpiry": "有効期間",
   "admin.keys.keysText.mintExpiryHint": "12h や 7d のように、90d 以内の期間を入力してください。",

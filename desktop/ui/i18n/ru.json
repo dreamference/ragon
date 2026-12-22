@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "Собственный чат пользователя, который получит ссылку. Оставьте пустым, чтобы получить ссылку для передачи.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "Что может делать новый аккаунт. Роль «Админ» позволяет пользователю управлять этим узлом.",
   "admin.keys.keysText.mintLabel": "Создать ключ API администратора",
-  "admin.keys.keysText.mintScope": "Область доступа",
   "admin.keys.keysText.mintActions": "Разрешённые действия",
   "admin.keys.keysText.mintExpiry": "Истекает через",
   "admin.keys.keysText.mintExpiryHint": "Введите срок действия, например 12h или 7d, не более 90d.",

@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "شخص کا اپنا چیٹ جسے لنک ملتا ہے۔ حوالگی لنک کے لیے خالی چھوڑیں۔",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "نئے اکاؤنٹ کو کیا کرنا جائز ہے۔ ایڈمن کے ذریعے شخص اس نوڈ کا انتظام کر سکتا ہے۔",
   "admin.keys.keysText.mintLabel": "منتظم کی API کلید بنائیں",
-  "admin.keys.keysText.mintScope": "دائرۂ اختیار",
   "admin.keys.keysText.mintActions": "مجاز کارروائیاں",
   "admin.keys.keysText.mintExpiry": "میعاد ختم ہونے کا وقت",
   "admin.keys.keysText.mintExpiryHint": "12h یا 7d جیسی مدت درج کریں، زیادہ سے زیادہ 90d۔",

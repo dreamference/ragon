@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "Kayan jayayyen magana na mutun, inda ake tura haɗin. Bari ya ƙunne don samun haɗin mayar da asusu.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "Abin da sabon asusu zai iya yi. Gudanarwa yana ba da damar mai shiga gudanarwar wannan node.",
   "admin.keys.keysText.mintLabel": "Ƙirƙiri maɓallin API na mai gudanarwa",
-  "admin.keys.keysText.mintScope": "Iyakar izini",
   "admin.keys.keysText.mintActions": "Ayyukan da aka yarda",
   "admin.keys.keysText.mintExpiry": "Zai ƙare bayan",
   "admin.keys.keysText.mintExpiryHint": "Shigar da tsawon lokaci kamar 12h ko 7d, har zuwa 90d.",
