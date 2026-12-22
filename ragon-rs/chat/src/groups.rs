@@ -454,7 +454,7 @@ where
     let folder = Folder { repo: repo.to_string(), path: answer["cwd"].as_str().unwrap_or_default().to_string() };
     let read_only = if answer["read_only"] == true { " The repository is read-only here: tasks can read it, not change it." } else { "" };
     match Groups::apply(dir, &Change::SetFolder { chat: &chat, folder: &folder }) {
-        Ok(true) => (0, format!("Tasks of the named members of {chat} now run in {}, a checkout of {repo}. Everyone in the group can read the answers.{read_only}", folder.path)),
+        Ok(true) => (0, format!("Tasks of the named members of {chat} now run in {}, a checkout of {repo}. Everyone in the group can read the answers and the changes.{read_only}", folder.path)),
         Ok(false) if Groups::load(dir).group(&chat).and_then(|group| group.folder.as_ref()) == Some(&folder) => (0, format!("{chat} has that folder already.{read_only}")),
         Ok(false) => (1, "The folder was not set: the group is no longer allowed, or Ragon's web server named no folder.".to_string()),
         Err(err) => (1, format!("The groups were not changed: {err}")),

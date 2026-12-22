@@ -74,6 +74,8 @@ pub enum Inbound {
     Group { chat: String, sender: String, tagged: bool, text: String },
     /// The stop control in a group: only the owner and named members may stop its turn.
     GroupStop { chat: String, sender: String },
+    /// A button pressed on an approval in a group: `sender` is who pressed it (GR-7).
+    GroupAnswer { chat: String, sender: String, approval: String, choice: usize },
 }
 
 /// What the hub asks an adapter to show.
@@ -277,6 +279,138 @@ struct Turn {
     role: Option<Role>,
     /// The group member whose message started it, for the group's history (GR-14).
     sender: Option<String>,
+    /// A group task's file changes, for the group to see (GR-6).
+    changes: Changes,
+}
+
+/// The file changes of a group's turn, as (item, path, diff): those proposed, so an approval can be
+/// checked against the group's folder, and those made.
+#[derive(Default)]
+struct Changes {
+    proposed: HashMap<String, Vec<String>>,
+    made: Vec<(String, String)>,
+    /// Over the caps: nothing of the turn's changes is shown.
+    overflow: bool,
+}
+
+/// Changes one turn shows, and the bytes of one change's diff.
+const CHANGES_MAX: usize = 32;
+const CHANGE_BYTES: usize = 16_384;
+/// Characters of a turn's changes a group is shown.
+const DIFF_CHARS: usize = 3_000;
+
+impl Changes {
+    fn proposed(&mut self, item: &Value) {
+        let Some(id) = item["id"].as_str().filter(|_| item["type"] == "fileChange") else { return };
+        // A list that cannot be read whole is not remembered, so its approval is declined.
+        let paths = item["changes"].as_array().and_then(|changes| changes.iter().map(changed_paths).collect::<Option<Vec<_>>>());
+        match paths {
+            Some(paths) if !paths.is_empty() => self.proposed.insert(id.to_string(), paths.concat()),
+            _ => self.proposed.remove(id),
+        };
+    }
+
+    fn made(&mut self, item: &Value) {
+        if item["type"] != "fileChange" || item["status"].as_str().is_some_and(|status| status != "completed") {
+            return;
+        }
+        for change in item["changes"].as_array().into_iter().flatten() {
+            let (path, diff) = (change["path"].as_str().unwrap_or_default(), change["diff"].as_str().unwrap_or_default());
+            if self.made.len() >= CHANGES_MAX || path.is_empty() || path.len() > 4096 || diff.len() > CHANGE_BYTES {
+                self.overflow = true;
+                return;
+            }
+            self.made.push((path.to_string(), diff.to_string()));
+        }
+    }
+
+    /// What the group is shown of the changes: paths relative to its folder, capped, fenced so a
+    /// change cannot be taken for the bot's own words. None when nothing changed.
+    fn shown(&self, folder: &str) -> Option<String> {
+        if self.overflow {
+            return Some("Ragon changed more files than fit here; see them in the group's folder at a computer.".to_string());
+        }
+        if self.made.is_empty() {
+            return None;
+        }
+        let mut body = String::new();
+        let mut outside = 0;
+        for (path, diff) in &self.made {
+            if inside_folder(folder, path) {
+                let shown = std::path::Path::new(path).strip_prefix(folder).map_or_else(|_| path.clone(), |rest| rest.display().to_string());
+                body.push_str(&format!("--- {}\n{}\n", crate::grouplog::plain(&shown), diff.trim_end()));
+            } else {
+                outside += 1;
+            }
+        }
+        let total = body.chars().count();
+        let body: String = body.chars().take(DIFF_CHARS).collect::<String>().replace("```", "` ` `");
+        let mut text = format!("Ragon changed {} file(s):", self.made.len());
+        if !body.is_empty() {
+            text.push_str(&format!("\n```diff\n{}\n```", body.trim_end()));
+        }
+        if total > DIFF_CHARS {
+            text.push_str(&format!("\n{} more characters are in the group's folder.", total - DIFF_CHARS));
+        }
+        if outside > 0 {
+            text.push_str(&format!("\n{outside} of them outside the group's folder, not shown here."));
+        }
+        Some(text)
+    }
+}
+
+/// The paths one change touches: its own, and where it moves the file. None when it names none.
+fn changed_paths(change: &Value) -> Option<Vec<String>> {
+    let path = change["path"].as_str().filter(|path| !path.is_empty())?;
+    let moved = change.pointer("/kind/move_path").or_else(|| change.pointer("/kind/movePath")).and_then(Value::as_str);
+    Some(std::iter::once(path).chain(moved).map(str::to_string).collect())
+}
+
+/// Whether `path` is the group's folder or under it: compared by path components (`/srv/projectX` is
+/// not inside `/srv/project`), with no `..` step, and again with every link followed, so a link in
+/// the folder does not lead out of it. A relative path is one in the folder.
+fn inside_folder(folder: &str, path: &str) -> bool {
+    use std::path::{Component, Path, PathBuf};
+    /// The real place of `path`, whose last parts need not exist yet; None at a link to nowhere.
+    fn real(path: &Path) -> Option<PathBuf> {
+        if let Ok(real) = path.canonicalize() {
+            return Some(real);
+        }
+        if path.symlink_metadata().is_ok_and(|data| data.file_type().is_symlink()) {
+            return None;
+        }
+        Some(real(path.parent()?)?.join(path.file_name()?))
+    }
+    let (folder, path) = (Path::new(folder), Path::new(folder).join(path));
+    folder.is_absolute()
+        && !path.components().any(|part| part == Component::ParentDir)
+        && path.starts_with(folder)
+        && real(folder).zip(real(&path)).is_some_and(|(folder, path)| path.starts_with(folder))
+}
+
+/// Whether every absolute path a permission request names is inside the group's folder. A named place
+/// (the whole disk, the temporary folder) is not.
+fn permissions_inside(folder: &str, asked: &Value) -> bool {
+    match asked {
+        Value::String(text) if text.starts_with('~') => false,
+        Value::String(text) => !(text.starts_with(['/', '\\']) || text.contains("..") || text.get(1..3) == Some(":\\")) || inside_folder(folder, text),
+        Value::Array(list) => list.iter().all(|asked| permissions_inside(folder, asked)),
+        Value::Object(map) => map.get("type").and_then(Value::as_str) != Some("special") && map.iter().all(|(key, asked)| permissions_inside(folder, &Value::String(key.clone())) && permissions_inside(folder, asked)),
+        _ => true,
+    }
+}
+
+/// The one line a group gives anyone who answers an approval they may not (GR-7).
+pub const WHO_MAY_APPROVE: &str = "Only the owner or a named member of this group can approve; your answer was ignored.";
+const ONLY_THE_OWNER: &str = "Only the owner can approve this; your answer was ignored.";
+
+/// What a typed word answers an approval of `replies` choices with, the last of which declines.
+fn text_choice(text: &str, replies: usize) -> Option<usize> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "yes" | "y" | "approve" | "ok" | "✅" if replies == 2 => Some(0),
+        "no" | "n" | "decline" | "❌" => replies.checked_sub(1),
+        number => ragon_web_server::ascii_uint::<usize>(number).and_then(|n| n.checked_sub(1)).filter(|n| *n < replies),
+    }
 }
 
 impl Turn {
@@ -619,6 +753,15 @@ struct Pending {
     seq: u64,
     /// The bridge's own question, answered here rather than by the agent: a file to send back.
     local: Option<Local>,
+    /// The folder of the group task that asks: answered only by who may there (GR-7).
+    group: Option<GroupAsk>,
+}
+
+#[derive(Clone, Debug)]
+struct GroupAsk {
+    folder: String,
+    /// It widens what the task may do: only the owner answers.
+    owner_only: bool,
 }
 
 /// What the bridge itself asks the user to confirm.
@@ -660,6 +803,8 @@ pub struct Hub {
     /// Strangers' group messages of the last hour, so a flood cannot grow the records (GR-11).
     limiter: crate::grouplog::Limiter,
     retention: crate::grouplog::Retention,
+    /// Who was told they may not answer an approval, as (approval, sender): once each.
+    refusal_told: HashSet<(String, String)>,
     /// Seconds since the epoch; a test replaces it (GR-14's 30 days).
     clock: Box<dyn Fn() -> u64 + Send>,
     /// The names the user's own attachments were saved under, per thread: never offered back.
@@ -757,6 +902,7 @@ impl Hub {
             group_queue: HashMap::new(),
             limiter: crate::grouplog::Limiter::default(),
             retention: crate::grouplog::Retention::default(),
+            refusal_told: HashSet::new(),
             clock: Box::new(crate::store::now_secs),
             approvals: HashMap::new(),
             ambiguous_autos: HashSet::new(),
@@ -851,6 +997,7 @@ impl Hub {
 
     /// An approval is over: the adapter shows the outcome, and its nonce is remembered as closed.
     fn close(&mut self, chat: String, id: String, outcome: &str) {
+        self.refusal_told.retain(|(approval, _)| *approval != id);
         self.closed.push_back(id.clone());
         while self.closed.len() > 200 {
             self.closed.pop_front();
@@ -935,7 +1082,7 @@ impl Hub {
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
             Inbound::WecomText { chat, .. } | Inbound::WecomAnswer { chat, .. } | Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
-            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } => None,
         };
         if let Some(chat) = named
             && (crate::wecom::group_of(chat).is_some() || Groups::load(&self.config.dir).is_allowed(chat))
@@ -999,6 +1146,7 @@ impl Hub {
                     self.refuse(&chat, &sender, "stop");
                 }
             }
+            Inbound::GroupAnswer { chat, sender, approval, choice } => self.group_answer(&chat, &sender, &approval, choice),
             Inbound::Group { chat, sender, tagged, text } => self.group_message(&chat, &sender, tagged, &text).await,
         }
     }
@@ -1040,6 +1188,10 @@ impl Hub {
         };
         let text = text.trim();
         if !tagged || text.is_empty() {
+            return;
+        }
+        // A typed yes or no while the group's task asks (GR-7).
+        if self.group_text_answer(chat, sender, text) {
             return;
         }
         // Size (GR-12): 8,000 characters reach the model.
@@ -1561,6 +1713,7 @@ impl Hub {
                 started_ms: now_ms(),
                 role: None,
                 sender: None,
+                changes: Changes::default(),
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
@@ -1617,6 +1770,9 @@ impl Hub {
                 }
             }
             "item/started" => {
+                if let Some(turn) = self.turns.get_mut(&thread).filter(|turn| turn.role.is_some()) {
+                    turn.changes.proposed(&params["item"]);
+                }
                 if let Some(turn) = self.turns.get_mut(&thread)
                     && let Some(kind) = params.pointer("/item/type").and_then(Value::as_str)
                     && limits::is_tool(kind)
@@ -1630,6 +1786,9 @@ impl Hub {
                 if let Some(turn) = self.turns.get_mut(&thread) {
                     if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") {
                         turn.completed_item(&params["item"]);
+                    }
+                    if turn.role.is_some() {
+                        turn.changes.made(&params["item"]);
                     }
                     turn.watch.tool_completed(params.pointer("/item/id").and_then(Value::as_str).unwrap_or_default());
                 }
@@ -1685,7 +1844,9 @@ impl Hub {
                 if let Some(next) = self.turns.get_mut(thread) {
                     next.watch = Watch::final_turn(now_ms());
                     (next.role, next.sender) = (turn.role, turn.sender.clone());
+                    next.changes = turn.changes;
                 } else {
+                    self.show_changes(&chat, thread, &turn.changes);
                     // The final turn could not start: nothing will end, so what waited starts now.
                     self.after_turn(&chat, thread).await;
                 }
@@ -1695,6 +1856,7 @@ impl Hub {
             if !answer.is_empty() {
                 self.send(Outbound::Message { chat: chat.clone(), markdown: answer });
             }
+            self.show_changes(&chat, thread, &turn.changes);
             self.notice(&chat, limits::GAVE_UP);
             self.after_turn(&chat, thread).await;
             return;
@@ -1719,11 +1881,23 @@ impl Hub {
             }
             _ => {}
         }
-        // Everyone in a group reads it: a file is never offered there.
+        self.show_changes(&chat, thread, &turn.changes);
+        // Everyone in a group reads it: a file is never offered there, its changes are shown instead.
         if status == "completed" && wrote && turn.role.is_none() {
             self.offer_files(&chat, thread, turn.started_ms, &answer).await;
         }
         self.after_turn(&chat, thread).await;
+    }
+
+    /// Shows a group what its task changed, while the group still has the folder it ran in (GR-6).
+    fn show_changes(&self, chat: &str, thread: &str, changes: &Changes) {
+        let Some(folder) = self.thread_folder(chat, thread) else { return };
+        if Groups::load(&self.config.dir).folder(chat) == Some(folder)
+            && !(off_node(adapter_of(chat)) && self.airgapped)
+            && let Some(markdown) = changes.shown(folder)
+        {
+            self.send(Outbound::Message { chat: chat.to_string(), markdown });
+        }
     }
 
     /// Files the agent made during the turn and named in its answer are offered, each sent only
@@ -1764,6 +1938,7 @@ impl Hub {
                     free_text: false,
                     deadline: Instant::now() + self.config.approval_timeout,
                     seq: self.next_approval,
+                    group: None,
                 },
             );
             self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec!["Send it".to_string(), "No".to_string()] });
@@ -1883,6 +2058,7 @@ impl Hub {
                 free_text: false,
                 deadline: Instant::now() + self.config.approval_timeout,
                 seq: self.next_approval,
+                group: None,
             },
         );
         self.send(Outbound::Approval { chat: chat.to_string(), id, text, options });
@@ -2217,6 +2393,7 @@ impl Hub {
                 free_text: false,
                 deadline: Instant::now() + self.config.approval_timeout.min(REPO_CONFIRM_TIMEOUT),
                 seq: self.next_approval,
+                group: None,
             },
         );
         self.send(Outbound::Approval { chat: chat.to_string(), id: nonce, text, options: vec![option.to_string(), "Cancel".to_string()] });
@@ -2329,6 +2506,7 @@ impl Hub {
                     free_text: false,
                     deadline: Instant::now() + self.config.approval_timeout,
                     seq: self.next_approval,
+                    group: None,
                 },
             );
             self.send(Outbound::Approval {
@@ -2529,9 +2707,11 @@ impl Hub {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
-        // A group's turn asks no one: approvals in groups are GR2's, and until then every request
-        // is declined, so a button in a group never runs anything for a stranger.
-        if self.turns.get(&thread).is_some_and(|t| t.role.is_some()) || Groups::load(&self.config.dir).is_allowed(&chat) {
+        // A group's task asks the owner and the named members, and only about its own folder (GR-7);
+        // every other request of a group's turn is declined.
+        let in_group = self.turns.get(&thread).is_some_and(|t| t.role.is_some()) || Groups::load(&self.config.dir).is_allowed(&chat);
+        let ask = if in_group { self.group_ask(&chat, &thread, method, &params) } else { None };
+        if in_group && ask.is_none() {
             let payload = match method {
                 "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
                 "item/tool/requestUserInput" => json!({ "answers": {} }),
@@ -2546,7 +2726,16 @@ impl Hub {
         }
         // An unguessable id: a callback naming one the hub never issued is ignored (MOONSHOT §3.2).
         let approval = ragon_web_server::auth::random_hex(8);
-        let (text, options, replies, free_text) = match method {
+        // A group is not shown where the folder is on the node.
+        let place = |path: &str| match &ask {
+            Some(ask) => match std::path::Path::new(path).strip_prefix(&ask.folder) {
+                Ok(rest) if rest.as_os_str().is_empty() => "the group's folder".to_string(),
+                Ok(rest) => rest.display().to_string(),
+                Err(_) => path.to_string(),
+            },
+            None => path.to_string(),
+        };
+        let (mut text, options, replies, free_text) = match method {
             "item/commandExecution/requestApproval" => {
                 let mut text = "Ragon wants to run a command".to_string();
                 if let Some(command) = params.get("command").and_then(Value::as_str) {
@@ -2556,7 +2745,7 @@ impl Hub {
                     text.push_str(&format!("\nWhy: {}", cut(reason, 300)));
                 }
                 if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
-                    text.push_str(&format!("\nIn: {cwd}"));
+                    text.push_str(&format!("\nIn: {}", place(cwd)));
                 }
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
@@ -2566,7 +2755,7 @@ impl Hub {
                     text.push_str(&format!(": {}", cut(reason, 500)));
                 }
                 if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
-                    text.push_str(&format!("\nUnder: {root}"));
+                    text.push_str(&format!("\nUnder: {}", place(root)));
                 }
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
@@ -2658,6 +2847,20 @@ impl Hub {
             }
             _ => return,
         };
+        if let Some(ask) = &ask {
+            if let Some(paths) = params["itemId"].as_str().and_then(|item| self.turns.get(&thread)?.changes.proposed.get(item)) {
+                let shown: Vec<String> = paths.iter().take(10).map(|path| crate::grouplog::plain(&place(path))).collect();
+                let more = if paths.len() > shown.len() { format!(" and {} more", paths.len() - shown.len()) } else { String::new() };
+                text.push_str(&format!("\nFiles: {}{more}", shown.join(", ")));
+            }
+            if let Some(host) = params.pointer("/networkApprovalContext/host").and_then(Value::as_str) {
+                text.push_str(&format!("\nTo reach: {}", crate::grouplog::plain(&cut(host, 200))));
+            }
+            if !params["additionalPermissions"].is_null() {
+                text.push_str(&format!("\nWith more permissions: {}", cut(&params["additionalPermissions"].to_string(), 600)));
+            }
+            text.push_str(if ask.owner_only { "\nOnly the owner can answer this." } else { "\nOnly the owner or a named member can answer this." });
+        }
         self.next_approval += 1;
         self.insert_approval(
             approval.clone(),
@@ -2672,9 +2875,107 @@ impl Hub {
                 free_text,
                 deadline: Instant::now() + self.config.approval_timeout,
                 seq: self.next_approval,
+                group: ask,
             },
         );
         self.send(Outbound::Approval { chat, id: approval, text, options });
+    }
+
+    /// What a group's task may ask the group (GR-7): a named member's running task, in the folder the
+    /// group still has, about nothing outside it. None: the request is declined.
+    fn group_ask(&self, chat: &str, thread: &str, method: &str, params: &Value) -> Option<GroupAsk> {
+        let turn = self.turns.get(thread)?;
+        let folder = self.thread_folder(chat, thread)?;
+        if turn.role != Some(Role::Member)
+            || self.group_role(chat, turn.sender.as_deref()?) != Role::Member
+            || Groups::load(&self.config.dir).folder(chat) != Some(folder)
+            || (off_node(adapter_of(chat)) && (self.airgap)())
+        {
+            return None;
+        }
+        let inside = |field: &str| params[field].is_null() || params[field].as_str().is_some_and(|path| inside_folder(folder, path));
+        if !inside("cwd") || !inside("grantRoot") || !permissions_inside(folder, &params["permissions"]) || !permissions_inside(folder, &params["additionalPermissions"]) {
+            return None;
+        }
+        let widens = !params["additionalPermissions"].is_null() || !params["networkApprovalContext"].is_null();
+        let owner_only = match method {
+            "item/commandExecution/requestApproval" if params["command"].is_string() || widens => widens,
+            // The request names only the item: what it changes came with the item itself.
+            "item/fileChange/requestApproval" => {
+                let paths = turn.changes.proposed.get(params["itemId"].as_str()?)?;
+                if !paths.iter().all(|path| inside_folder(folder, path)) {
+                    return None;
+                }
+                false
+            }
+            "item/permissions/requestApproval" => true,
+            _ => return None,
+        };
+        Some(GroupAsk { folder: folder.to_string(), owner_only })
+    }
+
+    /// Why `sender` may not answer `approval` in a group now (GR-7): the role and the folder are read
+    /// at the answer, not when it was asked.
+    fn may_answer(&self, chat: &str, sender: &str, approval: &str) -> Result<(), &'static str> {
+        if self.group_role(chat, sender) != Role::Member {
+            return Err(WHO_MAY_APPROVE);
+        }
+        let Some(ask) = self.approvals.get(approval).and_then(|pending| pending.group.as_ref()) else { return Err(WHO_MAY_APPROVE) };
+        if Groups::load(&self.config.dir).folder(chat) != Some(ask.folder.as_str()) {
+            return Err("This group's folder changed, so the request is not open any more.");
+        }
+        if ask.owner_only && !self.is_owner(chat, sender) {
+            return Err(ONLY_THE_OWNER);
+        }
+        Ok(())
+    }
+
+    fn group_reply(&mut self, chat: &str, sender: &str, approval: &str, reply: Reply) {
+        let Err(line) = self.may_answer(chat, sender, approval) else { return self.resolve(approval, reply) };
+        // One line per approval and person, and none in a flood (GR-11).
+        let told = (approval.to_string(), sender.to_string());
+        if !self.refusal_told.contains(&told) && self.refuse(chat, sender, "approval") {
+            self.refusal_told.insert(told);
+            self.notice(chat, line);
+        }
+    }
+
+    /// A button pressed on an approval in a group.
+    fn group_answer(&mut self, chat: &str, sender: &str, approval: &str, choice: usize) {
+        let Some(pending) = self.approvals.get(approval) else {
+            if self.group_role(chat, sender) == Role::Member && self.closed.iter().any(|closed| closed == approval) {
+                self.notice(chat, "That request is no longer open.");
+            }
+            return;
+        };
+        if pending.chat != chat || pending.group.is_none() {
+            return;
+        }
+        let Some(reply) = pending.replies.get(choice).cloned() else { return };
+        self.group_reply(chat, sender, approval, reply);
+    }
+
+    /// A typed `yes`, `no` or number in a group while its task asks. True when it was an answer,
+    /// counted or refused.
+    fn group_text_answer(&mut self, chat: &str, sender: &str, text: &str) -> bool {
+        let mut open: Vec<(&String, &Pending)> = self.approvals.iter().filter(|(_, p)| p.chat == chat && p.group.is_some()).collect();
+        open.sort_by_key(|(_, p)| p.seq);
+        let several = open.len() > 1;
+        let Some((approval, pending)) = open.pop() else { return false };
+        let Some(choice) = text_choice(text, pending.replies.len()) else { return false };
+        let (approval, reply) = (approval.clone(), pending.replies[choice].clone());
+        if several && matches!(reply, Reply::Approve) && self.may_answer(chat, sender, &approval).is_ok() {
+            self.notice(chat, "Several requests are open here: press the button of the one you mean.");
+            return true;
+        }
+        self.group_reply(chat, sender, &approval, reply);
+        true
+    }
+
+    /// The link a pending request is answered on: a group's is the node's own, also when the group
+    /// is no longer allowed.
+    fn agent_for_pending(&self, pending: &Pending) -> AgentHandle {
+        if pending.group.is_some() { self.agent.clone() } else { self.agent_for(&pending.chat) }
     }
 
     fn payload(pending: &Pending, reply: &Reply) -> Value {
@@ -2750,7 +3051,7 @@ impl Hub {
             } else {
                 Self::payload(&pending, &Reply::Decline)
             };
-            self.agent_for(&pending.chat).respond(pending.request.clone(), declined);
+            self.agent_for_pending(&pending).respond(pending.request.clone(), declined);
             self.close(pending.chat, approval.to_string(), "Not sent: the air gap is on.");
             return;
         }
@@ -2779,7 +3080,7 @@ impl Hub {
             return;
         }
         let payload = Self::payload(&pending, &reply);
-        self.agent_for(&pending.chat).respond(pending.request.clone(), payload);
+        self.agent_for_pending(&pending).respond(pending.request.clone(), payload);
         let outcome = match &reply {
             Reply::Approve => "Approved.".to_string(),
             Reply::Decline => "Declined.".to_string(),
@@ -2801,7 +3102,8 @@ impl Hub {
             Some(Local::LaunchPair { .. }) => base_of(&pending.chat) == base_of(chat),
             _ => pending.chat == chat,
         };
-        if !same_chat {
+        // A group's request is answered only with a sender, by `group_answer`.
+        if !same_chat || pending.group.is_some() {
             return;
         }
         let Some(reply) = pending.replies.get(choice).cloned() else { return };
@@ -2845,7 +3147,7 @@ impl Hub {
         let open: Vec<(String, &Pending)> = self
             .approvals
             .iter()
-            .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })))
+            .filter(|(_, p)| p.chat == chat && p.group.is_none() && !matches!(p.local, Some(Local::LaunchPair { .. })))
             .map(|(id, p)| (id.clone(), p))
             .collect();
         if open.is_empty() {
@@ -2927,7 +3229,10 @@ impl Hub {
         for draft in drafts {
             self.send(draft);
         }
-        let expired: Vec<String> = self.approvals.iter().filter(|(_, p)| p.deadline <= now).map(|(id, _)| id.clone()).collect();
+        // A group whose folder was changed, cleared or no longer allowed answers nothing any more.
+        let groups = self.approvals.values().any(|p| p.group.is_some()).then(|| Groups::load(&self.config.dir));
+        let moved = |p: &Pending| p.group.as_ref().is_some_and(|ask| groups.as_ref().and_then(|groups| groups.folder(&p.chat)) != Some(ask.folder.as_str()));
+        let expired: Vec<String> = self.approvals.iter().filter(|(_, p)| p.deadline <= now || moved(p)).map(|(id, _)| id.clone()).collect();
         for approval in expired {
             self.ambiguous_autos.remove(&approval);
             if let Some(pending) = self.approvals.remove(&approval) {
@@ -2944,8 +3249,9 @@ impl Hub {
                     self.close(pending.chat, approval, outcome);
                     continue;
                 }
-                self.agent_for(&pending.chat).respond(pending.request.clone(), Self::payload(&pending, &Reply::Decline));
-                self.close(pending.chat, approval, "Declined: no answer in time.");
+                self.agent_for_pending(&pending).respond(pending.request.clone(), Self::payload(&pending, &Reply::Decline));
+                let outcome = if pending.deadline <= now { "Declined: no answer in time." } else { "Declined: this group's folder changed." };
+                self.close(pending.chat, approval, outcome);
             }
         }
     }
@@ -2968,6 +3274,7 @@ mod tests {
             started_ms: 0,
             role: None,
             sender: None,
+            changes: Changes::default(),
         }
     }
 
@@ -2983,6 +3290,7 @@ mod tests {
             deadline: Instant::now(),
             seq: 0,
             local: None,
+            group: None,
         }
     }
 
