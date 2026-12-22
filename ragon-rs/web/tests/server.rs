@@ -1958,6 +1958,59 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     serving.await.unwrap().unwrap();
 }
 
+/// Whether a client that trusts only `root` completes a request to `name` on `port`.
+async fn answers_as(port: u16, name: &str, root: rustls::pki_types::CertificateDer<'static>) -> bool {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(root).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
+    let connecting = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(name, tcp);
+    match tokio::time::timeout(Duration::from_secs(10), connecting).await.unwrap() {
+        Ok(secure) => tokio::time::timeout(Duration::from_secs(10), status_line(secure)).await.unwrap().starts_with("HTTP/1.1 "),
+        Err(_) => false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_desktop_identity_answers_to_its_own_name_and_leaves_the_node_certificate_as_it_was() {
+    use ragon_web_server::tls;
+    use rustls::pki_types::pem::PemObject;
+    let scratch = scratch("desktop-tls");
+    let folder = scratch.dir.join("tls");
+    let ca = node_certificate(&folder);
+    for node in [None, tls::load(&folder).unwrap()] {
+        let has_node = node.is_some();
+        let (config_tls, published) = tls::with_desktop_identity(node).unwrap();
+        assert!(!published.contains("PRIVATE KEY"));
+        let desktop = rustls::pki_types::CertificateDer::from_pem_slice(published.as_bytes()).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Server::new(config(&scratch.dir, port, Vec::new())).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let serving = tokio::spawn(server::serve_with(server, vec![listener], Some(config_tls), async move {
+            let _ = stopped.await;
+        }));
+
+        assert!(answers_as(port, tls::DESKTOP_TLS_NAME, desktop.clone()).await);
+        assert_eq!(answers_as(port, "localhost", ca.clone()).await, has_node);
+        // Neither certificate stands in for the other.
+        assert!(!answers_as(port, tls::DESKTOP_TLS_NAME, ca.clone()).await);
+        assert!(!answers_as(port, "localhost", desktop).await);
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(10), status_line(tcp)).await.unwrap();
+        assert!(line.starts_with("HTTP/1.1 "), "plain HTTP: {line}");
+
+        let _ = stop.send(());
+        serving.await.unwrap().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_keep_plain_text() {
     let scratch = scratch("browser-refusals");
