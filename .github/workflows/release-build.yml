@@ -634,6 +634,7 @@ jobs:
       - name: Test every ragon-rs crate
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_TEST_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
