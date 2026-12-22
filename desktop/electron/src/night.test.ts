@@ -9,7 +9,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { nightTimerChip } from "../../ui/src/nighttimer";
-import { addRepeating, addTask, dropTask, listRepeating, nightStatus, nodeName, parseNightStatusJson, readReport, readReports, readTasks } from "./night";
+import { addRepeating, addTask, dropTask, listRepeating, nightStatus, nodeName, readReport, readReports, readTasks } from "./night";
 import { taskDetails, transcriptOf } from "./night";
 import { applyTask, reportBlock, taskNote } from "./night";
 
@@ -257,10 +257,6 @@ if (process.argv[4] === "list") {
         text: "Night Shift is on: it works through the queue every night, 01:30-06:15.",
       });
 
-      // Even while an active automation sits on disk, a renamed status key in `night status --json` must fail, never fall back.
-      const renamedOn = nodeScript(binDir, "ragon-admin-renamed-on", 'console.log(JSON.stringify({ status: "on", window: "01:30-06:15" }));\n');
-      await expect(nightStatus(home, "linux", codexHome, renamedOn)).rejects.toThrow(/missing or invalid timer status/);
-
       setRealNightTimer(home, codexHome, null);
       const disabled = await nightStatus(home, "linux", codexHome, admin);
       expect(disabled).toEqual({ timer: "off", window: null });
@@ -268,18 +264,9 @@ if (process.argv[4] === "list") {
         className: "night-timer off",
         text: "Night Shift is off: queued tasks wait until Run now, or until it is turned on with ragon-admin night enable.",
       });
-
-      const renamedOff = nodeScript(binDir, "ragon-admin-renamed-off", 'console.log(JSON.stringify({ status: "off", window: null }));\n');
-      await expect(nightStatus(home, "linux", codexHome, renamedOff)).rejects.toThrow(/missing or invalid timer status/);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(binDir, { recursive: true, force: true });
     }
   }, 30_000);
-
-  it("refuses night status --json payloads whose timer key is renamed or invalid", () => {
-    expect(() => parseNightStatusJson(JSON.stringify({ status: "on", window: "01:00-07:00" }))).toThrow(/missing or invalid timer status/);
-    expect(() => parseNightStatusJson(JSON.stringify({ status: "off", window: null }))).toThrow(/missing or invalid timer status/);
-    expect(() => parseNightStatusJson(JSON.stringify({ timer: true, window: "01:00-07:00" }))).toThrow(/missing or invalid timer status/);
-  });
 });

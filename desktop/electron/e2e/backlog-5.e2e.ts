@@ -57,7 +57,7 @@ function setRealNightTimer(home: string, window: string | null): void {
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
-test("B5: Scheduled says whether Night Shift is on and off via real ragon-admin and queues a task on a node or with a number of attempts", async () => {
+test("B5: Scheduled shows Night Shift timer changes from real ragon-admin", async () => {
   const binDir = process.platform === "linux" ? fs.mkdtempSync(path.join(os.tmpdir(), "ragon-b5-admin-")) : null;
   const realAdmin = binDir ? writeRealAdmin(binDir) : null;
   const { page, home, close } = await open({
@@ -68,7 +68,6 @@ test("B5: Scheduled says whether Night Shift is on and off via real ragon-admin 
   });
   try {
     await mode(page, "Work");
-    // From no thread: a task queued from a thread carries its latest messages (tonight.ts), not wanted here.
     await page.getByRole("button", { name: /Scheduled/ }).click();
     const view = page.getByRole("region", { name: "Scheduled" });
     // On Linux Scheduled reads `ragon-admin night status --json`; other systems say there is no timer (night.ts).
@@ -76,18 +75,33 @@ test("B5: Scheduled says whether Night Shift is on and off via real ragon-admin 
     await expect(view.getByRole("status")).toHaveText(
       process.platform === "linux" ? "Night Shift is on: it works through the queue every night, 01:00-07:00." : "Night Shift has no timer on this computer: queued tasks run on Run now, or on the node that takes them.",
     );
-    if (process.platform === "linux") setRealNightTimer(home, null);
-    // Best of 3, queued here (queuing refreshes Scheduled's status from ragon-admin).
-    await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Make the retry test table-driven");
-    await (await taskForm(page)).getByRole("combobox", { name: "Attempts" }).selectOption("3");
-    await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
-    await expect(view.locator(".notice")).toContainText("Queued");
     if (process.platform === "linux") {
+      setRealNightTimer(home, null);
+      await view.getByRole("button", { name: "Close", exact: true }).click();
+      await page.getByRole("button", { name: /Scheduled/ }).click();
       await expect(view.getByRole("status")).toHaveClass(/\boff\b/);
       await expect(view.getByRole("status")).toHaveText(
         "Night Shift is off: queued tasks wait until Run now, or until it is turned on with ragon-admin night enable.",
       );
     }
+    expect(appServers(home)).toBe(1);
+  } finally {
+    await close();
+    if (binDir) fs.rmSync(binDir, { recursive: true, force: true });
+  }
+});
+
+test("B5: Scheduled queues a task on a node or with a number of attempts", async () => {
+  const { page, home, close } = await open();
+  try {
+    await mode(page, "Work");
+    // Open from outside a thread so the task has no thread context.
+    await page.getByRole("button", { name: /Scheduled/ }).click();
+    const view = page.getByRole("region", { name: "Scheduled" });
+    await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Make the retry test table-driven");
+    await (await taskForm(page)).getByRole("combobox", { name: "Attempts" }).selectOption("3");
+    await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
+    await expect(view.locator(".notice")).toContainText("Queued");
     // On a node: the attempts are not offered, since a node works a task once.
     await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Bump the lock file");
     await (await taskForm(page)).getByRole("textbox", { name: "Node" }).fill("second-node");
@@ -100,11 +114,13 @@ test("B5: Scheduled says whether Night Shift is on and off via real ragon-admin 
     await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Anything");
     await (await taskForm(page)).getByRole("textbox", { name: "Node" }).fill("10.0.0.7");
     await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
-    await expect(page.getByText(/not an address/)).toBeVisible();
+    const rejection = page.getByText(/not an address/);
+    await expect(rejection).toBeAttached();
+    await (await taskForm(page)).getByRole("button", { name: "Cancel" }).click();
+    await expect(rejection).toBeVisible();
     expect(runs(home).filter((args) => args[0] === "night" && args[1] === "add")).toHaveLength(2);
     expect(appServers(home)).toBe(1);
   } finally {
     await close();
-    if (binDir) fs.rmSync(binDir, { recursive: true, force: true });
   }
 });

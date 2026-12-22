@@ -188,7 +188,7 @@ export interface NightStatusAnswer {
 }
 
 /** Parses one JSON object from `ragon-admin night status --json`; refuses a missing or renamed `timer` key. */
-export function parseNightStatusJson(raw: string): NightStatusAnswer {
+function parseNightStatusJson(raw: string): NightStatusAnswer {
   const line = raw.split("\n").map((entry) => entry.trim()).filter((entry) => entry.startsWith("{")).pop();
   if (!line) throw new Error("ragon-admin night status --json returned no JSON object");
   const parsed = JSON.parse(line) as Record<string, unknown>;
