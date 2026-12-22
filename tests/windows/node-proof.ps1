@@ -74,6 +74,39 @@ function Invoke-ProofCommand([string]$Tool, [string[]]$Arguments) {
     return @{ ExitCode = $LASTEXITCODE; Output = $Output.Trim() }
 }
 
+# Runs one step of the live proof. Its output goes to files, so a process it leaves behind (the
+# service, WSL) cannot hold a pipe open and stop the proof, and a step that never ends is an error.
+function Invoke-LiveStep([string]$Step, [string]$Tool, [string[]]$Arguments, [int]$Minutes = 5) {
+    $Base = Join-Path ([IO.Path]::GetTempPath()) ("ragon-tg99-step-" + [Guid]::NewGuid().ToString("N"))
+    $Quoted = @($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
+    $Clock = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "STEP $Step"
+    try {
+        $Process = Start-Process -FilePath $Tool -ArgumentList $Quoted -NoNewWindow -PassThru -RedirectStandardOutput "$Base.out" -RedirectStandardError "$Base.err"
+        # Windows PowerShell 5.1 gives the exit code only when the handle was read while it ran.
+        $null = $Process.Handle
+        $Ended = $Process.WaitForExit($Minutes * 60000)
+        if (-not $Ended) { & taskkill.exe /T /F /PID $Process.Id | Out-Null; Start-Sleep -Seconds 2 }
+        $Text = @{}
+        foreach ($Kind in @("out", "err")) {
+            # Shared for writing: a process the step left behind may still have the file open.
+            $Stream = [IO.File]::Open("$Base.$Kind", "Open", "Read", "ReadWrite, Delete")
+            $Reader = New-Object IO.StreamReader $Stream
+            try { $Text[$Kind] = $Reader.ReadToEnd().Trim() } finally { $Reader.Dispose() }
+        }
+        $Output = ($Text.out + "`n" + $Text.err).Trim()
+        if (-not $Ended) {
+            Write-Host (Hide-JobPassword $Output)
+            throw "the step '$Step' did not end within $Minutes minutes"
+        }
+        Write-Host "  exit $($Process.ExitCode) after $([int]$Clock.Elapsed.TotalSeconds) s"
+        return @{ ExitCode = $Process.ExitCode; Output = $Output; StdOut = $Text.out }
+    } finally { Remove-Item -Force "$Base.out", "$Base.err" -ErrorAction SilentlyContinue }
+}
+
+# The installer prints the job account's one-time password; no log may carry it.
+function Hide-JobPassword([string]$Text) { return ($Text -replace 'aA1-\S+', '[password]') }
+
 function Add-WslImportEvidence([string]$Source) {
     # Observe the file actually passed to wsl.exe, while the verified stage is still open.
     # Append only after --import exits successfully; the installer owns verification and cleanup.
@@ -882,7 +915,8 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
                 "New-NodeLink" = @'
 {
     if (-not $Paths.LinkRoot) { return }
-    if (Test-Path -LiteralPath $Paths.LinkBin) { Remove-Item -Force -LiteralPath $Paths.LinkBin }
+    # Not Remove-Item: on a junction it throws a null reference under Windows PowerShell 5.1.
+    if (Test-Path -LiteralPath $Paths.LinkBin) { [IO.Directory]::Delete($Paths.LinkBin) }
     Set-NodeTree $Paths.LinkRoot $Tools @("*S-1-5-18:(OI)(CI)(F)", "*S-1-5-32-544:(OI)(CI)(F)", "*S-1-5-32-545:(OI)(CI)(RX)")
     $LinkKind = if ($IsLinux -or $IsMacOS) { "SymbolicLink" } else { "Junction" }
     New-Item -ItemType $LinkKind -Path $Paths.LinkBin -Target $Paths.Bin | Out-Null
@@ -891,7 +925,8 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
                 "Remove-NodeLink" = @'
 {
     if (-not $Paths.LinkRoot -or -not (Test-Path -LiteralPath $Paths.LinkRoot)) { return }
-    if (Test-Path -LiteralPath $Paths.LinkBin) { Remove-Item -Force -LiteralPath $Paths.LinkBin }
+    # Not Remove-Item: on a junction it throws a null reference under Windows PowerShell 5.1.
+    if (Test-Path -LiteralPath $Paths.LinkBin) { [IO.Directory]::Delete($Paths.LinkBin) }
     if (-not (Get-ChildItem -Force -LiteralPath $Paths.LinkRoot)) { Remove-Item -Force -LiteralPath $Paths.LinkRoot }
 }
 '@
@@ -1802,19 +1837,19 @@ if ($MyInvocation.InvocationName -ne ".") {
                 New-ProofUserData $StateRoot $env:USERPROFILE
                 $BeforeRefusal = (Get-NodeProofInventory $LiveSpec).preserved_files
                 $env:RAGON_ENABLE_WSL = "0"
-                $Refused = Invoke-ProofCommand $WinPs $InstallArgs
+                $Refused = Invoke-LiveStep "install as the machine is" $WinPs $InstallArgs
                 $AfterRefusal = (Get-NodeProofInventory $LiveSpec).preserved_files
                 # Then with the recorded facts of a supported machine, for the fit check alone.
                 $env:RAGON_FIT_FIXTURES = (Resolve-Path -LiteralPath $FitFixtures).Path
             }
             $env:RAGON_ENABLE_WSL = "1"
-            $Positive = Invoke-ProofCommand $WinPs $InstallArgs
-            if ($Positive.ExitCode -ne 0 -and $Hosted) { Write-Host ($Positive.Output -replace 'aA1-\S+', '[password]') }
+            $Positive = Invoke-LiveStep "install" $WinPs $InstallArgs 7
+            if ($Positive.ExitCode -ne 0 -and $Hosted) { Write-Host (Hide-JobPassword $Positive.Output) }
             if ($Positive.ExitCode -ne 0) { throw "The positive signed release install failed before proof collection (exit $($Positive.ExitCode))" }
 
             $RagonBin = Join-Path $ProgramRoot "current\bin\ragon.exe"
             $NodeState = Join-Path $StateRoot "node"
-            $Status = Invoke-ProofCommand $RagonBin @("server", "status", "--name", "ragon-node", "--state-dir", $NodeState, "--port", "8000")
+            $Status = Invoke-LiveStep "server status" $RagonBin @("server", "status", "--name", "ragon-node", "--state-dir", $NodeState, "--port", "8000")
             $EnginePid = (ConvertTo-StatusFields $Status.Output)["engine_pid"]
             $InstalledSha = ""
             if ($EnginePid -match '^\d+$') {
@@ -1835,15 +1870,19 @@ if ($MyInvocation.InvocationName -ne ".") {
             $ImportEvidence = Get-WslImportEvidence $Positive.Output
             $WslTarSha = $ImportEvidence -replace '^TG99-1 WSL import staged SHA-256: ', ''
             $ObservedWslVersion = Get-RagonWslVersion
-            $WslProbe = Invoke-ProofCommand $WslExe @("-d", "Ragon", "--exec", "/bin/uname", "-s")
+            # WSL writes its own warnings (no network in the VM, for one) to stderr, in UTF-16 unless asked.
+            $SavedUtf8 = $env:WSL_UTF8
+            $env:WSL_UTF8 = "1"
+            try { $WslProbe = Invoke-LiveStep "WSL probe" $WslExe @("-d", "Ragon", "--exec", "/bin/uname", "-s") }
+            finally { $env:WSL_UTF8 = $SavedUtf8 }
             if ($ObservedWslVersion -gt 0) {
-                $Terminated = Invoke-ProofCommand $WslExe @("--terminate", "Ragon")
+                $Terminated = Invoke-LiveStep "WSL terminate" $WslExe @("--terminate", "Ragon")
                 if ($Terminated.ExitCode -ne 0) { throw "Could not terminate the proof distro before node uninstall" }
             }
 
             # Keep the imported distro and its files across the native-only failure phase.
-            $Removed = Invoke-ProofCommand $WinPs @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node", "-Uninstall")
-            if ($Removed.ExitCode -ne 0) { throw "The positive node uninstall failed (exit $($Removed.ExitCode))" }
+            $Removed = Invoke-LiveStep "uninstall" $WinPs @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node", "-Uninstall")
+            if ($Removed.ExitCode -ne 0) { Write-Host (Hide-JobPassword $Removed.Output); throw "The positive node uninstall failed (exit $($Removed.ExitCode))" }
             if ($Hosted) { $AfterUninstall = (Get-NodeProofInventory $LiveSpec).preserved_files }
             $env:RAGON_ENABLE_WSL = "0"
             $env:RAGON_NODE_SSHD_CONFIG = $FailureConfig
@@ -1855,7 +1894,7 @@ if ($MyInvocation.InvocationName -ne ".") {
                 $PreInv.job_user_present -or $PreInv.night_task_present -or $PreInv.firewall_rules.Count) {
                 throw "The positive uninstall left node resources in the rollback baseline"
             }
-            $FailureRun = Invoke-ProofCommand $WinPs $InstallArgs
+            $FailureRun = Invoke-LiveStep "install that fails at sshd -t" $WinPs $InstallArgs 7
             $PostInv = Get-NodeProofInventory $LiveSpec
         } finally {
             $env:RAGON_ENABLE_WSL = $SavedWsl
@@ -1900,7 +1939,7 @@ if ($MyInvocation.InvocationName -ne ".") {
                     tarball_sha256 = $WslTarSha
                     import_output = $ImportEvidence
                     exec_exit_code = $WslProbe.ExitCode
-                    exec_output = $WslProbe.Output
+                    exec_output = $WslProbe.StdOut
                 }
             }
             induced_failure = [ordered]@{

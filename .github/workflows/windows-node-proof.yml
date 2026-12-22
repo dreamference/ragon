@@ -128,6 +128,8 @@ jobs:
           name: node-proof-input
           path: proof
       - name: Install, record, break, compare
+        # Shorter than the job, so that a proof that hangs still uploads what it said.
+        timeout-minutes: 24
         shell: powershell
         env:
           VERSION: ${{ needs.artifacts.outputs.version }}
@@ -135,14 +137,14 @@ jobs:
           CONTROL: ${{ matrix.control }}
         run: |
           $ErrorActionPreference = "Continue"
-          $Lines = @(& powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\node-proof.ps1 -Mode hosted `
-            -Assets proof\assets -Installer proof\keys\install.ps1 -Version $env:VERSION `
-            "-WslStandIn:$env:STAND_IN" -Control $env:CONTROL -RecordPath report\node-proof.json 2>&1 | ForEach-Object { "$_" })
-          $Code = $LASTEXITCODE
-          $Lines
           New-Item -ItemType Directory -Force report | Out-Null
-          $Lines | Set-Content -Encoding UTF8 report\verdict.txt
           Copy-Item proof\keys\source.json report\
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\node-proof.ps1 -Mode hosted `
+            -Assets proof\assets -Installer proof\keys\install.ps1 -Version $env:VERSION `
+            "-WslStandIn:$env:STAND_IN" -Control $env:CONTROL -RecordPath report\node-proof.json 2>&1 |
+            ForEach-Object { "$_" } | Tee-Object -FilePath report\verdict.txt
+          $Code = $LASTEXITCODE
+          $Lines = @(Get-Content report\verdict.txt)
           if (-not (Test-Path report\node-proof.json)) { Write-Output "::error::the proof wrote no record"; exit 1 }
           $Text = $Lines -join "`n"
           # A control passes only when the proof failed for the reason the control planted.

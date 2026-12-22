@@ -85,3 +85,13 @@ def test_a_build_the_installer_would_give_no_wsl_is_never_taken_silently() -> No
     assert '[version]"0.9.11"' in installer
     assert 'sort -V | head -1)" != 0.9.11' in collect
     assert "its installer has no WSL part" in collect and "built_as: $built_as" in collect
+
+
+def test_a_live_step_that_hangs_ends_and_leaves_its_output() -> None:
+    live = HARNESS[HARNESS.index('if ($Mode -in @("run", "hosted"))') :]
+    assert "Invoke-ProofCommand" not in live
+    assert "did not end within" in HARNESS
+    steps = workflow()["jobs"]["proof"]["steps"]
+    step = next(s for s in steps if "Install, record" in s.get("name", ""))
+    assert step["timeout-minutes"] < workflow()["jobs"]["proof"]["timeout-minutes"]
+    assert "Tee-Object -FilePath report\\verdict.txt" in step["run"]
