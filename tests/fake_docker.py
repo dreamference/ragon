@@ -66,6 +66,17 @@ fail("fake docker: unhandled " + repr(argv))
 """
 
 
+def _through_python(real, script: pathlib.Path):
+    """`real` (a subprocess function), starting the stand-in where the argv says `docker`."""
+
+    def call(argv, *args, **kwargs):
+        if isinstance(argv, list) and argv and argv[0] == "docker":
+            argv = [sys.executable, str(script), *argv[1:]]
+        return real(argv, *args, **kwargs)
+
+    return call
+
+
 class FakeDocker:
     """The state directory of one installed fake `docker`."""
 
@@ -86,11 +97,20 @@ class FakeDocker:
         bin_dir = root / "bin"
         bin_dir.mkdir(parents=True)
         script = bin_dir / "docker"
-        script.write_text(_SCRIPT.format(python=sys.executable))
+        script.write_text(_SCRIPT.format(python=sys.executable), encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
-        monkeypatch.setenv("PATH", f"{bin_dir}:" + os.environ["PATH"])
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}" + os.environ["PATH"])
         monkeypatch.setenv("FAKE_DOCKER_DIR", str(root))
-        for name, original in _REAL.items():
+        originals = dict(_REAL)
+        # `os.name`, not `sys.platform`: a test may claim to be on Linux. Windows cannot start a
+        # `#!` script, so its interpreter is named in place of `docker`; the `.cmd` beside it is
+        # what `shutil.which("docker")` finds.
+        if os.name == "nt":
+            (bin_dir / "docker.cmd").write_text(
+                f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8"
+            )
+            originals = {name: _through_python(real, script) for name, real in _REAL.items()}
+        for name, original in originals.items():
             monkeypatch.setattr(subprocess, name, original)
         return cls(root)
 

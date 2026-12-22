@@ -22,6 +22,7 @@ def test_units_wire_service_alert_and_timer():
 
 def test_install_writes_units_and_enables_timer(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what `~` follows on Windows
     calls = []
 
     def run(argv):
@@ -40,6 +41,7 @@ def test_install_writes_units_and_enables_timer(tmp_path, monkeypatch):
 
 def test_install_false_and_stops_when_systemd_refuses(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what `~` follows on Windows
     calls = []
 
     def run(argv):

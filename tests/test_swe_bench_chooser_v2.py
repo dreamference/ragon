@@ -469,6 +469,10 @@ def test_the_fake_model_needs_no_server(v2, disk, docker):
     assert summary["server"] == "fake" and summary["per_task"]["acme__calc-2"]["kept_tests"] == 2
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the PATH is a folder of links to a Unix host's tools; Git's bash.exe cannot run from one",
+)
 def test_reproduction_tests_run_without_coreutils_timeout_or_python_alias(
     v2, disk, docker, server, tmp_path, monkeypatch
 ):

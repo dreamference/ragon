@@ -50,7 +50,7 @@ SHIPPED = (
 
 
 def test_d5_the_vsix_ignore_file_is_an_allowlist():
-    text = (VSCODE / ".vscodeignore").read_text()
+    text = (VSCODE / ".vscodeignore").read_text(encoding="utf-8")
     lines = [x.strip() for x in text.splitlines() if x.strip() and not x.startswith("#")]
     assert lines[0] == "**"
     assert set(lines[1:]) == {f"!{name}" for name in SHIPPED}
@@ -135,6 +135,7 @@ def test_d14_package_sh_refuses_versions_the_installer_and_open_vsx_refuse(bad, 
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert archive.is_file() and dist.is_dir()
@@ -146,10 +147,10 @@ def test_d14_package_sh_refuses_versions_the_installer_and_open_vsx_refuse(bad, 
 
 def test_d14_the_version_rule_is_the_installers():
     """package.sh and ide_install.rs's is_valid_release_version agree on the prerelease tail."""
-    script = (VSCODE / "scripts" / "package.sh").read_text()
+    script = (VSCODE / "scripts" / "package.sh").read_text(encoding="utf-8")
     assert "(-[0-9A-Za-z]+(\\.[0-9A-Za-z]+)*)?$" in script
     assert not re.search(r"\(-\[0-9A-Za-z\.\]\+\)", script)
-    rust = (ROOT / "ragon-rs" / "src" / "ide_install.rs").read_text()
+    rust = (ROOT / "ragon-rs" / "src" / "ide_install.rs").read_text(encoding="utf-8")
     assert "b.is_ascii_alphanumeric() || b == b'.'" in rust
 
 
@@ -158,7 +159,7 @@ def test_the_bundle_resolves_smol_toml_from_the_extension_install():
     # from the importing file, and desktop/electron has no node_modules in a clean checkout.
     import json
 
-    build = json.loads((VSCODE / "package.json").read_text())["scripts"]["build"]
+    build = json.loads((VSCODE / "package.json").read_text(encoding="utf-8"))["scripts"]["build"]
     assert "--alias:smol-toml=./node_modules/smol-toml" in build
 
 

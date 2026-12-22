@@ -22,8 +22,14 @@ from dreamference.runner.codex_branded_builder import (
 )
 from dreamference.runner.codex_installer import CodexInstaller
 
+# This runs at collection, before any test has its own home: a rustup `rustc` without a toolchain
+# home would create an empty `.rustup` in the real one, so it is not asked then.
 RUSTC_WORKS = (
     shutil.which("rustc") is not None
+    and (
+        shutil.which("rustup") is None
+        or Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup").is_dir()
+    )
     and subprocess.run(["rustc", "--version"], capture_output=True).returncode == 0
 )
 SUBMODULE_PRESENT = Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
