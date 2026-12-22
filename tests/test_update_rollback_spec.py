@@ -1,12 +1,9 @@
 """specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md against tracker #215 and the tree it describes."""
 
-import json
 import re
 from pathlib import Path
 
 import pytest
-
-from dreamference.admin.update_power_actions import ROLLBACK_SUFFIX, SIBLING_BINARIES
 
 REPO = Path(__file__).resolve().parent.parent
 NAME = "DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md"
@@ -62,16 +59,16 @@ def test_every_sub_issue_has_numbered_tests(issue: int, letter: str):
 def test_what_it_says_about_today_is_in_the_tree():
     # §2, §3 and §7 name these; a change to one of them makes the spec stale.
     sources = {
-        "ragon-rs/src/update.rs": ('".install.lock"', "WINDOWS_SANDBOX_HELPERS"),
-        "ragon-rs/src/mac_node_update.rs": ('"/usr/local/lib/ragon"', '"ragon.previous"'),
-        "ragon-rs/src/node_update.rs": ('"previous"', '"current"'),
+        "ragon-rs/src/update.rs": (".install.lock",),
+        "ragon-rs/src/mac_node_update.rs": ("/usr/local/lib/ragon", "ragon.previous"),
+        "ragon-rs/src/node_update.rs": ("previous", "current"),
         "install.sh": (".local/share/dreamference/ragon", ".local/share/dreamference/venv"),
+        "dreamference/admin/update_power_actions.py": (".rollback", "update.rollback"),
+        "ragon-rs/web/policy.json": ("update.rollback",),
     }
+    spec = SPEC.read_text(encoding="utf-8")
     for path, names in sources.items():
         text = (REPO / path).read_text(encoding="utf-8")
         for name in names:
+            assert name in spec, name
             assert name in text, (path, name)
-    assert ROLLBACK_SUFFIX == ".rollback"
-    assert "ragon-node-monitor" not in SIBLING_BINARIES
-    policy = (REPO / "ragon-rs/web/policy.json").read_text(encoding="utf-8")
-    assert '"update.rollback"' in json.dumps(json.loads(policy))

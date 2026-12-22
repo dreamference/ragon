@@ -15,7 +15,9 @@ A rollback returns an installation to the version it ran before the last update,
 | `ragon-rescue --resume` | finishes or reverses an interrupted update or rollback |
 | `ragon-rescue --release` | removes a fleet reservation at the node, when the primary is lost |
 
-**Switch:** `[features] update_rollback`, off by default. While it is off, updates work as today (including the automatic return of a failed Mac or Windows node update), no previous version is kept, and `--rollback` is refused with one clear line. One thing applies even when off: every updater and installer from 0.9.12 on takes the shared update lock and stops if an update or rollback is unfinished.
+**Switch:** `[features] update_rollback`, off by default. While it has never been on, updates work as today (including the automatic return of a failed Mac or Windows node update), no previous version is kept, and `--rollback` is refused with one clear line. One thing applies even when off: every updater and installer from 0.9.12 on takes the shared update lock and stops if an update or rollback is unfinished.
+
+**Turned off after it was on:** the generations and entries stay, and updates still go through the record of §7. The older generation is deleted after each commit, and `--rollback` is refused.
 
 **One step back only.** After a rollback there is no previous version left, so a second rollback is refused until the next update commits.
 
@@ -151,7 +153,7 @@ Fixtures use a stand-in for the fence and the restart; the real ones are proven 
 **#216 (59-B), Linux**
 - B1. Update N to N+1, roll back with no network: every program, the Python environment and the launch record are N, and the launcher starts.
 - B2. A volume without room stops the update before any file changes, and the message names both sizes.
-- B3. Switch off: nothing is kept, and `--rollback` is refused with a clear line.
+- B3. Switch off: nothing is kept, and `--rollback` is refused with a clear line. The same after the switch was on, and the next update still commits through the record.
 - B4. A stop before and after every record write, service stop, start and restore: no service of the wrong generation runs, and T takes no work before its commit.
 - B5. The real 0.9.11 updater and installer, as user and as root, from the same and a second client folder: no generation, entry or record changes.
 - B6. A running job, a missing image or model, a changed file in `previous`, and a store in an unknown format each refuse. The installed version keeps running.
