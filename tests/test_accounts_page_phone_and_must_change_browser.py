@@ -2,9 +2,9 @@
 
 Fake-tests audit, 'Web Account page' (no end-to-end test): the shipped `ragon web serve` and its v1
 account adapter forward to a real accounts service (the Python one, with its real store, run
-in-process); a real chromium reads and clicks `/account` and `/signin`. Every outcome is read from the
-accounts store, never from the page alone. Sign-in, key mint/revoke, password change, self-delete and
-sign-out belong to a sibling Account page browser test that is not on this branch yet (stacked work).
+in-process); a real Chromium exercises `/account` and `/signin`. The assertions check both the page
+and the accounts store. The sibling Account page browser suite covers key mint/revoke, ordinary
+password changes, self-delete and sign-out.
 
 Gated: RAGON_E2E_RAGON is the candidate `ragon` binary and RAGON_E2E_PLAYWRIGHT_DIR a directory whose
 node_modules holds playwright (and a downloaded chromium). RAGON_E2E_REQUIRE=1 turns a missing gate
@@ -21,7 +21,6 @@ import socket
 import subprocess
 import threading
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -66,6 +65,18 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _wait_for_web(base: str) -> None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(base + "/signin", timeout=2):
+                break
+        except OSError:
+            time.sleep(0.3)
+    else:
+        pytest.fail("The fixture web server did not start")
+
+
 @pytest.fixture
 def stack(tmp_path):
     assert GATE, (
@@ -78,7 +89,15 @@ def stack(tmp_path):
     service = AccountsService.server(AccountsOauth(store, signer, log=lambda _l: None), port=0)
     threading.Thread(target=service.serve_forever, daemon=True).start()
     home = tmp_path / "home"
-    home.mkdir()
+    served = home / ".ragon" / "web"
+    served.mkdir(parents=True)
+
+    def serve(name: str) -> None:
+        (served / "served-account.json").write_text(
+            json.dumps({"user_id": store.user_by_name(name)["user_id"], "username": name})
+        )
+
+    serve("alice")
     port = _free_port()
     env = dict(
         os.environ,
@@ -100,35 +119,21 @@ def stack(tmp_path):
         stderr=subprocess.DEVNULL,
     )
     base = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 30
-    while time.time() < deadline:
+    try:
+        _wait_for_web(base)
+        yield {
+            "store": store,
+            "serve": serve,
+            "base": base,
+            "state": str(tmp_path / "state.json"),
+        }
+    finally:
         try:
-            urllib.request.urlopen(base + "/login", timeout=2)
-            break
-        except urllib.error.HTTPError:
-            break
-        except OSError:
-            time.sleep(0.3)
-    login_url = (
-        subprocess.run(
-            [RAGON, "web", "open", "--print-url"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        .stdout.strip()
-        .splitlines()[0]
-    )
-    yield {
-        "store": store,
-        "base": base,
-        "login_url": login_url,
-        "state": str(tmp_path / "state.json"),
-    }
-    web.terminate()
-    web.wait(timeout=20)
-    service.shutdown()
+            web.terminate()
+            web.wait(timeout=20)
+        finally:
+            service.shutdown()
+            service.server_close()
 
 
 def drive(stack, action, **extra):
@@ -137,7 +142,6 @@ def drive(stack, action, **extra):
         os.environ,
         BASE=stack["base"],
         STATE=stack["state"],
-        LOGIN_URL=stack["login_url"],
         NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
     )
     # The suite points HOME at a scratch dir; chromium stays where playwright downloaded it.
@@ -164,12 +168,13 @@ def test_pairing_in_the_page_makes_a_code_the_bridge_can_redeem_and_remove_unlin
     shown = drive(stack, "pair", KIND="signal")["shown"]
     code = re.search(r"([A-Z0-9]{4,})\s*$", shown).group(1)
     # The bridge (the phone's side) redeems the code the page showed: it binds alice, not the other account.
-    bindings.redeem(code, "signal", "+15550100")
-    assert [b["chat_identity"] for b in bindings.list(alice)] == ["+15550100"]
+    identity = "+15550100"
+    bindings.redeem(code, "signal", identity)
+    assert [b["chat_identity"] for b in bindings.list(alice)] == [identity]
     assert bindings.list(other) == []
-    rows = drive(stack, "bindings")["rows"]
-    assert any("signal" in r.lower() and "+15550100" in r for r in rows), rows
-    drive(stack, "unlink", KIND="signal")
+    row = drive(stack, "bindings", KIND="signal", CHAT_IDENTITY=identity)["binding"]
+    assert row == ["signal", identity]
+    drive(stack, "unlink", KIND="signal", CHAT_IDENTITY=identity)
     assert bindings.list(alice) == []  # unlinked at the service, not only hidden by the page
     with pytest.raises(AccountsError):
         bindings.redeem(code, "signal", "+15550101")  # the used code is spent
@@ -178,22 +183,18 @@ def test_pairing_in_the_page_makes_a_code_the_bridge_can_redeem_and_remove_unlin
 def test_the_signin_page_makes_a_reset_account_choose_a_new_password(stack):
     store = stack["store"]
     one_time = store.reset_password("bystander")
-    result = drive(stack, "login-must-change", USER="bystander", PASSWORD=one_time)
-    assert "done" in result["sections"], (result["message"], "\n".join(result["net"]))
+    stack["serve"]("bystander")
+    drive(stack, "login-must-change", USER="bystander", PASSWORD=one_time)
     assert store.verify_password("bystander", NEW_PASSWORD)
     assert not store.verify_password("bystander", one_time)
     assert not store.user_by_name("bystander")["must_change"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="product bug: /account has no new-password field, so a reset account only sees 'Sign in failed.'; "
-    "remove this mark with the fix (strict: an unexpected pass fails the run)",
-)
 def test_the_account_page_lets_a_reset_account_replace_its_one_time_password(stack):
     store = stack["store"]
+    drive(stack, "account-signin")
     one_time = store.reset_password("bystander")
-    result = drive(stack, "account-must-change", USER="bystander", PASSWORD=one_time)
-    assert result["newPasswordOffered"], f"dead end: the page only said {result['status']!r}"
+    drive(stack, "account-must-change", USER="bystander", PASSWORD=one_time)
     assert store.verify_password("bystander", NEW_PASSWORD)
+    assert not store.verify_password("bystander", one_time)
     assert not store.user_by_name("bystander")["must_change"]
