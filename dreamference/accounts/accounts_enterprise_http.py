@@ -60,6 +60,15 @@ class EnterpriseHttp:
             )
         return addresses
 
+    @classmethod
+    def require_local_destination(cls, url: str) -> None:
+        """Check an approved browser destination against the air-gap address policy."""
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme != SCHEME or not parts.hostname:
+            raise EnterpriseError("bad-url", "Only HTTPS provider URLs are contacted.")
+        if not cls(lambda: True).resolve(parts.hostname, parts.port or DEFAULT_PORT):
+            raise EnterpriseError("provider-unreachable", "The provider's name does not resolve.")
+
     def __call__(
         self,
         method: str,
