@@ -117,11 +117,11 @@ class NodePairingAdmin:
         # The launcher uses this same exclusive-create lock for auth.json writes.
         lock = auth_file.with_suffix(".json.lock")
         try:
-            handle = lock.open("xb")
+            with lock.open("xb"):
+                pass
         except FileExistsError:
             return None
         try:
-            handle.close()
             document = cls._read_auth(auth_file)
             tokens = cls._auth_tokens(document, primary_id)
             if tokens.get("access_token") != rejected:
@@ -147,10 +147,12 @@ class NodePairingAdmin:
     @staticmethod
     def _write_auth(auth_file: Path, document: dict[str, object]) -> None:
         # Stage a private file alongside auth.json so replace is atomic.
-        staged = NamedTemporaryFile(mode="w", encoding="utf-8", dir=auth_file.parent, delete=False)
-        temp_path = Path(staged.name)
+        temp_path = None
         try:
-            with staged:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=auth_file.parent, delete=False
+            ) as staged:
+                temp_path = Path(staged.name)
                 set_windows_acl(temp_path)
                 json.dump(document, staged, indent=2)
                 staged.write("\n")
@@ -158,7 +160,8 @@ class NodePairingAdmin:
                 os.fsync(staged.fileno())
             temp_path.replace(auth_file)
         finally:
-            temp_path.unlink(missing_ok=True)
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
 
     @classmethod
     def _request(cls, token: str, request_id: str | None) -> tuple[int, dict[str, object]]:
