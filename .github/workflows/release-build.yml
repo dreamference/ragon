@@ -367,6 +367,18 @@ jobs:
           npm run typecheck
           test -x "$RAGON_REAL_BIN"
           npm test
+          # Browse a disposable LAN for the real launcher/desktop contract. The veth pair exists
+          # only inside this namespace and the tests run as the runner user with a clean environment.
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            ip link add ragon-fixture type veth peer name fixture-peer
+            ip addr add 192.0.2.1/24 dev ragon-fixture
+            ip link set ragon-fixture up
+            ip link set fixture-peer up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env -i \
+              PATH="$3" HOME="$4" RAGON_BIN="$5" RAGON_RELEASE_GATE=1 RAGON_NODE_TEST_ISOLATED=1 \
+              ./node_modules/.bin/vitest run src/nodes.discovery.real.test.ts
+          ' bash "$(id -u)" "$(id -g)" "$PATH" "$RUNNER_TEMP" "$RAGON_BIN"
           # The air-gap gate against the real launcher must run here, never skip (audit row 108); the flag
           # is for this one file, the rest of the suite keeps its own skips (no Codex source in this job).
           RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts
