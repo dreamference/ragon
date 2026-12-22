@@ -392,7 +392,7 @@ class ForgeService:
             ForgeRepositories.install_hooks(mirror_trigger=True)
             cls.ensure_phone()
             print(
-                f"✅ The forge of record runs: in a browser at http://{cls.host_name()}.local:{WEB_PORT}{WEB_PATH} "
+                f"✅ The forge of record runs: in a browser at https://{cls.host_name()}.local:{WEB_PORT}{WEB_PATH} "
                 f"through `ragon web`, signed in on paired devices; git and the API on {where}."
             )
         else:
@@ -487,7 +487,7 @@ class ForgeService:
         from dreamference.forge.forge_backup import ForgeBackup
         from dreamference.forge.forge_oauth_client import ForgeOauthClient
 
-        forge_url = f"http://{cls.host_name()}.local:{WEB_PORT}{WEB_PATH}"
+        forge_url = f"https://{cls.host_name()}.local:{WEB_PORT}{WEB_PATH}"
         restarted = False
         # A first source takes two restarts: one to trust the issuer's CA, one to load it.
         for _ in range(OAUTH_ROUNDS):

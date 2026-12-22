@@ -156,7 +156,7 @@ def test_app_ini_is_lan_only_private_and_never_push_mirrors(tmp_path):
         "DEFAULT_PRIVATE = private",
         "DB_TYPE = sqlite3",
         "DISABLE_NEW_PUSH = true",
-        "ROOT_URL = http://gx10-1a2b.local:3100/forge/",
+        "ROOT_URL = https://gx10-1a2b.local:3100/forge/",
         "SSH_PORT = 2222",
         "INSTALL_LOCK = true",
     ):
@@ -2204,7 +2204,7 @@ def test_status_names_the_role_the_last_backup_the_mirror_and_the_storage(monkey
     ForgeSettings.write_secret("owner-password", "p" * 24)
     lines = ForgeCommand.status_lines()
     assert lines[0].startswith(
-        "Forge: on, record, not running at http://gx10-1a2b.local:3100/forge/"
+        "Forge: on, record, not running at https://gx10-1a2b.local:3100/forge/"
     )
     assert "Last backup: never" in lines and "GitHub mirror: off" in lines
     assert any(line.startswith("Storage: 2.00 GB") for line in lines)

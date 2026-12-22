@@ -16,7 +16,7 @@ Every node runs Forgejo (pinned `codeberg.org/forgejo/forgejo:15.0.11-rootless` 
 
 `forge-admin` (administrator, used through its token by `ragon-admin` only) is created first, then `owner` (not an administrator), both with `forgejo admin user create --random-password`, so no password is ever on a command line. The owner's password is printed once at the end of `node enable` when stdout is a terminal, otherwise only its location; `forge password --show` prints it again on the node's own terminal. On the record a `mirror` account's read token is what mirrors pull with. Secrets live in `~/.config/dreamference/forge/` (0700, files 0600), `app.ini` (0600) keeps its own secrets across rewrites.
 
-`app.ini` (generated at every start, `ForgeAppIni`): SQLite, registration off, sign-in required to view anything, new repositories private, update checker, mail, federation, packages and Gravatar off. `ROOT_URL` is `http://<node>.local:3100/forge/` (`ragon web`'s path); Forgejo still serves at its own root, so git, the API and the mirrors use the direct port's root and only the pages' links carry `/forge/`. Reverse-proxy header sign-in stays off (below).
+`app.ini` (generated at every start, `ForgeAppIni`): SQLite, registration off, sign-in required to view anything, new repositories private, update checker, mail, federation, packages and Gravatar off. `ROOT_URL` is `https://<node>.local:3100/forge/` (`ragon web`'s path); Forgejo still serves at its own root, so git, the API and the mirrors use the direct port's root and only the pages' links carry `/forge/`. Reverse-proxy header sign-in stays off (below).
 
 ## `ragon web`'s `/forge/`
 

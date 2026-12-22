@@ -501,7 +501,7 @@ class ForgeCommand:
         lines = [
             f"Forge: {'on' if ForgeSettings.enabled() else 'off'}, {role}, "
             f"{'running' if running else 'not running'} at "
-            f"http://{ForgeService.host_name()}.local:{WEB_PORT}{WEB_PATH} "
+            f"https://{ForgeService.host_name()}.local:{WEB_PORT}{WEB_PATH} "
             f"(through `ragon web`; git and the API on port {HTTP_PORT})"
         ]
         if role == ROLE_MIRROR:

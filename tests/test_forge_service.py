@@ -324,7 +324,7 @@ def test_a_changed_source_restarts_the_forge_with_the_browser_url(oauth_step, mo
 
     monkeypatch.setattr(ForgeOauthClient, "ensure", classmethod(ensure))
     assert ForgeService.ensure_oauth() is True
-    assert oauth_step["ensure"] == [("n-1", "http://node-a.local:3100/forge/")] * 3
+    assert oauth_step["ensure"] == [("n-1", "https://node-a.local:3100/forge/")] * 3
     # One restart to trust the issuer's CA, one to load the source.
     assert oauth_step["restarts"] == 2
 
