@@ -1,12 +1,12 @@
-"""Audit row 47: the release build's desktop job runs the PACKAGED app against the REAL ragon.
+"""Audit rows 47 and 114: Release runs the packaged desktop app against the real ragon.
 
 The stand-in specs (desktop/electron/e2e/stand-in.ts) answer any unknown JSON-RPC method with an empty
-list and ignore unknown flags; `real-app.e2e.ts` is the part that cannot be fooled that way, so the
-workflow must run it on what `npm run make` built, with the sandbox profile and a display, and fail
-when it does not run in full.
+list and ignore unknown flags. The workflow must run the `real-*.e2e.ts` specs on what `npm run make`
+built, with the sandbox profile and a display, and fail when they do not run in full.
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -41,14 +41,30 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     step = next(s for s in desktop_steps() if s.get("name") == STEP)
     script = step["run"]
     assert step["working-directory"] == "desktop/electron"
-    assert "RAGON_REAL_E2E=1" in script and "xvfb-run" in script and "real-app" in script
+    assert (
+        r"RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-.*\.e2e\.ts$'"
+        in script
+    )
     # The package's own sandbox profile is installed, and the app is not run with --no-sandbox.
     assert "install-sandbox-profile.sh" in script and "--no-sandbox" not in script
     # The bundled ragon is the one the build made (resources/ragon), checked before the specs start.
     assert "resources/ragon" in script
-    # Every spec of every real-app*.e2e.ts file must pass, counted from the files; a skip is a failure.
-    assert "expected=$(cat e2e/real-app*.e2e.ts | grep -cE '^[[:space:]]*test\\(')" in script
-    assert list(E2E.glob("real-app*.e2e.ts"))
+    # Every spec of every real-*.e2e.ts file must pass, counted from the files; a skip is a failure.
+    # real-command-review.e2e.ts has its own opt-in and is not part of the count.
+    count = re.search(r"^\s*(expected=.*)$", script, re.M)
+    assert count, script
+    counted = subprocess.run(
+        ["bash", "-c", f'{count[1]}; echo "$expected"'],
+        cwd=E2E.parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    specs = [s for s in E2E.glob("real-*.e2e.ts") if s.name != "real-command-review.e2e.ts"]
+    assert E2E / "real-work-stop-revert.e2e.ts" in specs
+    assert int(counted) == sum(
+        len(re.findall(r"^\s*test\(", spec.read_text(), re.M)) for spec in specs
+    )
     # The guard is a command, not the words of an echo: a grep that fails the step on a skip or a failure.
     assert re.search(
         r"^\s*if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real\.log; then .*exit 1",
@@ -56,7 +72,7 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
         re.M,
     ), script
     assert re.search(
-        r'^\s*grep -Eq "\^ \+\$expected passed" e2e-real\.log \|\| .*exit 1',
+        r'^\s*grep -Eq "\^ \+\$expected passed\(\[\[:space:\]\]\|\$\)" e2e-real\.log \|\| .*exit 1',
         script,
         re.M,
     ), script
@@ -66,7 +82,9 @@ def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
     # Otherwise the earlier "Electron e2e specs" step reports them skipped and its skip guard fails the job.
     config = (E2E / "playwright.config.ts").read_text()
     assert re.search(
-        r'testIgnore:\s*process\.env\.RAGON_REAL_E2E === "1" \? \[\] : /real-app', config
+        r'testIgnore:\s*process\.env\.RAGON_REAL_E2E === "1" \? \[\] : '
+        r"/real-\.\*\\\.e2e\\\.ts/",
+        config,
     )
     step = next(s for s in desktop_steps() if s.get("name") == "Electron e2e specs")
     assert "RAGON_REAL_E2E" not in step.get("env", {}) and "RAGON_REAL_E2E" not in step["run"]
