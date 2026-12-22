@@ -25,6 +25,7 @@ class AdvisorState:
     peer: str = ""
     link: str = ""
     previous_target: str | None = None
+    peer_node: str = ""
 
     @staticmethod
     def _path(root: Path) -> Path:
@@ -63,6 +64,7 @@ class AdvisorState:
             and (half is None or (isinstance(half, int) and not isinstance(half, bool)))
             and isinstance(known.get("peer", ""), str)
             and isinstance(known.get("link", ""), str)
+            and isinstance(known.get("peer_node", ""), str)
             and (target is None or isinstance(target, str))
         )
 

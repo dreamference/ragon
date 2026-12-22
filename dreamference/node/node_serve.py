@@ -25,6 +25,7 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
     KEY_COMMENT,
+    MIN_KEY_FIELDS,
     WINDOWS_EXECUTABLE_SUFFIX,
     WIPE_TOKEN_PREFIX,
     NodePairing,
@@ -335,8 +336,25 @@ class NodeServe:
         Returns:
             bool: True if a line was removed.
         """
+        if not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
+            return False
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+        from dreamference.advisor.process_engine import PEERS_NAME
+
+        root = Path.home() / STATE_REL
+        with LinkAuthorization.lock(root):
+            try:
+                fields = (root / PEERS_NAME).read_text(encoding="utf-8").split()
+            except FileNotFoundError:
+                fields = []
+            if len(fields) >= MIN_KEY_FIELDS and cls.key_tag(" ".join(fields[:2])) == tag:
+                LinkAuthorization.revoke(root)
+            return cls._drop_authorized_key(tag)
+
+    @classmethod
+    def _drop_authorized_key(cls, tag: str) -> bool:
         path = cls.authorized_keys()
-        if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
+        if not path.is_file():
             return False
         lines = path.read_text(encoding="utf-8").splitlines()
         kept = [
