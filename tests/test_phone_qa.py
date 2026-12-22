@@ -74,7 +74,7 @@ def test_pairing_and_discovery_path_matching() -> None:
         "dreamference/node/node_browser.py",
         "dreamference/node/node_service_file.py",
         "dreamference/node/node_pairing.py",
-        "dreamference/node/join_code.py",
+        "dreamference/node/pairing_requests.py",
         "dreamference/accounts/accounts_bindings.py",
     )
     for path in must_match:

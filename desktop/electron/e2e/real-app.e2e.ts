@@ -444,6 +444,35 @@ test.describe("packaged desktop languages", () => {
     await expect(work.locator(".work")).toHaveAttribute("lang", "pt");
   });
 
+  test("labels the composer of a running turn in the chosen language", async () => {
+    let finish = () => {};
+    const held = new Promise<string>(resolve => { finish = () => resolve("pong"); });
+    await stub.close();
+    stub = await startStub(() => held);
+    try {
+      const { page } = await start(true);
+      await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+      await page.reload();
+      await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+      const box = page.getByRole("textbox", { name: "Mensagem", exact: true });
+      await box.fill("ping");
+      await box.press("Enter");
+      const steer = page.locator(".composer-actions .steer");
+      const other = page.locator(".composer-actions .other-follow-up");
+      // One of the two is the button and the other the link beside it, whichever the preference picks.
+      await expect(steer).toHaveText(/^(Pôr em fila|Orientar)$/, { timeout: 60_000 });
+      await expect(other).toHaveText(/^(pôr em fila|orientar)$/);
+      await expect(steer).toHaveAttribute("title", / para uma nova linha\)$/);
+      await expect(other).toHaveAttribute("title", /^(Enviar antes para o turno em curso|Esperar antes pelo próximo turno)$/);
+      await expect(box).toHaveAttribute("placeholder", /^(Coloque em fila uma mensagem para o próximo turno…|Oriente o turno em curso…)$/);
+      expect(await page.locator(".composer-card").innerText()).not.toMatch(/\b(queue|steer)\b/i);
+      finish();
+      await expect(steer).toHaveCount(0, { timeout: 60_000 });
+    } finally {
+      finish();
+    }
+  });
+
   test("keeps English and hides the picker with the switch omitted", async () => {
     const running = await start(false);
     const { page } = running;

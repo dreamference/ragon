@@ -169,3 +169,11 @@ export function startupLabel(server: { runtimeStatus: string | null; toolsError:
   if (server.runtimeStatus) return RUNTIME[server.runtimeStatus] ?? server.runtimeStatus;
   return server.toolsError ? "failed to start" : "starts";
 }
+
+/** What a saved sign-in means for a server: "Connected" while it runs, or, with no chat open to report its start, when it
+ * has listed its tools. A server that failed to start, or that refuses the token, is signed in and no more. */
+export function signInLabel(server: { runtimeStatus: string | null; toolsError: string | null; tools: Record<string, unknown> }, enabled: boolean, startup?: Startup): "Connected" | "Signed in" {
+  if (server.toolsError) return "Signed in";
+  const state = startupLabel(server, enabled, startup);
+  return state === "running" || (state === "starts" && Object.keys(server.tools).length > 0) ? "Connected" : "Signed in";
+}

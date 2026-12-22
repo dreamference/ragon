@@ -10,11 +10,15 @@ pinned Codex has, and the committed protocol types are the ones the pinned Codex
 """
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 from dreamference.chat import DesktopRunner
 from dreamference.chat.desktop_protocol_types import PROTOCOL_DIR, DesktopProtocolTypes
@@ -199,9 +203,194 @@ def test_no_npm_means_no_build():
 
 
 @pytest.mark.skipif(
-    not DesktopProtocolTypes.has_source(), reason="needs the Codex submodule and zstd"
+    not DesktopProtocolTypes.has_source(), reason="needs the protocol snapshot and zstd"
 )
 def test_the_committed_protocol_types_are_the_pinned_codexs():
-    # `ragon app-server generate-ts --experimental` writes exactly these: a Codex bump that moves
-    # the protocol must regenerate them (DesktopProtocolTypes.write()) and fix what stops compiling.
+    # The binary writes these from the snapshot the release gate checks against patched Rust.
     assert DesktopProtocolTypes.drift() == []
+
+
+REPO_ROOT = Path(UI_DIR).parent.parent
+DRIFT_SCRIPT = REPO_ROOT / "scripts" / "ci" / "desktop_protocol_drift.sh"
+RELEASE_BUILD_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-build.yml"
+
+
+def _built_ragon_for_protocol() -> str:
+    """Returns the built `ragon` binary from `RAGON_BIN`/`RAGON_E2E_RAGON`, or skips/fails."""
+    candidate = os.environ.get("RAGON_BIN") or os.environ.get("RAGON_E2E_RAGON") or ""
+    if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    message = "needs RAGON_BIN (a built ragon binary)"
+    if os.environ.get("RAGON_RELEASE_GATE") == "1":
+        pytest.fail(f"RAGON_RELEASE_GATE=1 but {message}")
+    pytest.skip(message)
+
+
+def _overwrite_line(path: Path, line_number: int, replacement: str) -> None:
+    """Replaces one 1-based line in `path`, preserving newline endings."""
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    assert len(lines) >= line_number, f"{path} has fewer than {line_number} lines"
+    lines[line_number - 1] = f"{replacement}\n"
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+def test_desktop_protocol_drift_script_passes_when_matching_and_fails_on_mutation(
+    tmp_path: Path,
+) -> None:
+    """`desktop_protocol_drift.sh` runs `generate-ts --experimental` hermetically and fails on drift."""
+    expected = tmp_path / "expected"
+    (expected / "v2").mkdir(parents=True)
+    header_lines = [f"// synthetic line {index}" for index in range(1, 18)]
+    thread_start = "\n".join(
+        [
+            *header_lines,
+            "export type ThreadStartParams = { model?: string | null, cwd?: string | null };",
+            "",
+        ]
+    )
+    (expected / "v2" / "ThreadStartParams.ts").write_text(thread_start, encoding="utf-8")
+    (expected / "ClientRequest.ts").write_text(
+        'export type ClientRequest = { "method": "thread/start" };\n',
+        encoding="utf-8",
+    )
+
+    committed = tmp_path / "committed"
+    shutil.copytree(expected, committed)
+
+    caller_home = tmp_path / "caller-home"
+    caller_home.mkdir()
+    fake_ragon = tmp_path / "fake-ragon"
+    fake_ragon.write_text(
+        "\n".join(
+            [
+                "#!/usr/bin/env bash",
+                "set -euo pipefail",
+                'if [ "${1:-}|${2:-}|${3:-}|${4:-}" != "app-server|generate-ts|--experimental|--out" ]; then',
+                '  echo "unexpected args: $*" >&2',
+                "  exit 2",
+                "fi",
+                f'if [ "${{HOME:-}}" = "{caller_home}" ] || [ ! -d "${{CODEX_HOME:-}}" ]; then',
+                '  echo "unisolated home" >&2',
+                "  exit 3",
+                "fi",
+                'if [ -z "${DREAMFERENCE_VLLM_HOST:-}" ] || [ "${RAGON_UPSTREAM_TESTS:-}" != "1" ]; then',
+                '  echo "missing offline env" >&2',
+                "  exit 4",
+                "fi",
+                f'cp -R "{expected}/." "$5/"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    fake_ragon.chmod(0o755)
+
+    env = {**os.environ, "HOME": str(caller_home)}
+    clean = subprocess.run(
+        ["bash", str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert clean.returncode == 0, clean.stderr
+    assert "desktop protocol types match the ragon app-server" in clean.stdout
+
+    _overwrite_line(
+        committed / "v2" / "ThreadStartParams.ts",
+        18,
+        "export type ThreadStartParams = Record<string, never>;",
+    )
+    mutated = subprocess.run(
+        ["bash", str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert mutated.returncode == 1
+    assert "ThreadStartParams.ts" in mutated.stdout
+    assert "app-server generate-ts --experimental --out desktop/ui/src/protocol" in mutated.stderr
+
+    shutil.copy2(
+        expected / "v2" / "ThreadStartParams.ts", committed / "v2" / "ThreadStartParams.ts"
+    )
+    (committed / "v2" / "UnexpectedExtra.ts").write_text(
+        "export type Extra = 1;\n", encoding="utf-8"
+    )
+    extra = subprocess.run(
+        ["bash", str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert extra.returncode == 1
+    assert "UnexpectedExtra.ts" in extra.stdout
+
+
+def test_release_build_runs_desktop_protocol_drift_in_ragon_and_desktop_jobs() -> None:
+    """Both `ragon` and `desktop` jobs in `release-build.yml` enforce protocol schema drift."""
+    jobs = yaml.safe_load(RELEASE_BUILD_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+    ragon_steps = jobs["ragon"]["steps"]
+    build_idx = next(
+        idx
+        for idx, step in enumerate(ragon_steps)
+        if "ragon-admin codex build --force" in step.get("run", "")
+    )
+    drift_idx = next(
+        idx
+        for idx, step in enumerate(ragon_steps)
+        if "scripts/ci/desktop_protocol_drift.sh" in step.get("run", "")
+    )
+    freshness_idx = next(
+        idx
+        for idx, step in enumerate(ragon_steps)
+        if "scripts/ci/desktop_protocol_freshness.sh" in step.get("run", "")
+    )
+    assert build_idx < freshness_idx < drift_idx
+    assert "BUILD_CACHE_DIR" in ragon_steps[freshness_idx]["run"]
+    assert "CodexBrandedBuilder" in ragon_steps[drift_idx]["run"]
+
+    pytest_step = next(
+        step
+        for step in ragon_steps
+        if "test_desktop_work.py" in step.get("run", "")
+        and "test_desktop_parity.py" in step.get("run", "")
+    )
+    assert pytest_step.get("env", {}).get("RAGON_RELEASE_GATE") == "1"
+    assert "RAGON_BIN=" in pytest_step["run"]
+
+    desktop_runs = "\n".join(step.get("run", "") for step in jobs["desktop"]["steps"])
+    assert "scripts/ci/desktop_protocol_drift.sh desktop/electron/resources/ragon" in desktop_runs
+
+
+@pytest.mark.installed_binary
+def test_the_committed_protocol_types_match_the_built_ragon(tmp_path: Path) -> None:
+    """Runs `desktop_protocol_drift.sh` against the built `ragon` and verifies mutation failure."""
+    ragon = _built_ragon_for_protocol()
+    clean = subprocess.run(
+        ["bash", str(DRIFT_SCRIPT), ragon],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clean.returncode == 0, f"{clean.stdout}\n{clean.stderr}"
+    assert "desktop protocol types match the ragon app-server" in clean.stdout
+
+    mutated_dir = tmp_path / "protocol-mutated"
+    shutil.copytree(PROTOCOL_DIR, mutated_dir)
+    _overwrite_line(
+        mutated_dir / "v2" / "ThreadStartParams.ts",
+        18,
+        "export type ThreadStartParams = Record<string, never>;",
+    )
+    mutated = subprocess.run(
+        ["bash", str(DRIFT_SCRIPT), ragon, str(mutated_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert mutated.returncode == 1
+    assert "ThreadStartParams.ts" in mutated.stdout

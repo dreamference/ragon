@@ -29,7 +29,7 @@ setup(
     # digests, the admin action catalogue the runner checks requests against, and the admin job unit.
     package_data={
         "dreamference.accounts": ["data/common_passwords.txt.gz", "data/common_passwords.LICENSE.txt"],
-        "dreamference.admin": ["admin_actions.json", "units/*"],
+        "dreamference.admin": ["admin_actions.json", "fleet_routes.json", "units/*"],
         "dreamference.cli": ["code_index_pins/*"],
         "dreamference.swe_bench": ["image_digests/*"],
         "dreamference.remote": ["task_image/*"],
@@ -79,8 +79,9 @@ setup(
             "pexpect>=4.9; sys_platform != 'win32'",
             "pyte>=0.8.2; sys_platform != 'win32'",
         ],
-        # The vendor's Python SDK, unmodified: tests/test_gate_sdk_compat.py (AUTH §18). Never in the node venv.
-        "sdk": ["openai>=2.0"],
+        # The vendors' Python SDKs, unmodified: tests/test_gate_sdk_compat.py (AUTH §18) and
+        # tests/test_gate_vendor_sdks.py (CLAUDE_API CA1). Never in the node venv.
+        "sdk": ["openai>=2.0", "anthropic>=2.0"],
     },
     entry_points={
         "console_scripts": [

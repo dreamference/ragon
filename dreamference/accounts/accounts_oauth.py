@@ -244,7 +244,7 @@ class AccountsOauth:
             FEEDBACK_PATH: ((GET, POST), self.remote_policy.feedback_route),
             UPDATE_PATH: ((GET, POST), self.remote_policy.update_route),
             NODES_PATH: ((POST,), self.register_node),
-            PAIRING_REQUESTS_PATH: ((GET, POST), self.pairing_queue),
+            PAIRING_REQUESTS_PATH: ((GET, POST, DELETE), self.pairing_queue),
             PAIRING_STATUS_PATH: ((POST,), self.pairing_status),
             PAIRING_APPROVE_PATH: ((POST,), self.pairing_approve),
             PAIRING_PREPARE_PATH: ((POST,), self.pairing_completion),
@@ -1359,6 +1359,10 @@ class AccountsOauth:
                 return self.api_error(403, "forbidden", "An admin session is required.")
             return HTTPStatus.OK, {}, self.pairing.pending()
         fields = self.parse_body(headers, body) or {}
+        if headers[":method"] == DELETE:
+            if self.pairing.cancel(fields.get("receipt")):
+                return HTTPStatus.OK, {}, {"status": "cancelled"}
+            return self.api_error(404, "request_missing", "The pairing request is unavailable.")
         status, answer = self.pairing.submit(fields)
         if answer:
             return status, {}, answer

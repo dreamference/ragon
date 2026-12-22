@@ -26,6 +26,7 @@ WORKFLOWS: Final = ROOT / ".github" / "workflows"
 BUILD_JOBS: Final = {
     "test",
     "release-note-row",
+    "messengers-e2e",
     "python-dist",
     "desktop",
     "desk-bundles",
@@ -539,6 +540,21 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     assert any(
         "RAGON_REQUIRE_REAL=1" in line and "src/automations.real.test.ts" in line for line in lines
     )
+
+
+def test_desktop_release_runs_the_ssh_project_on_the_bundled_ragon() -> None:
+    """Tracker #996: the SSH acceptance test runs on the built `ragon`, and a skip there fails."""
+    steps = workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+    names = [step.get("name") for step in steps]
+    at = names.index("SSH project against the bundled ragon")
+    # The e2e step installs bubblewrap and the AppArmor profile the proof runs under.
+    assert names.index("Electron e2e specs") < at
+    assert "if" not in steps[at] and "continue-on-error" not in steps[at]
+    lines = steps[at]["run"].splitlines()
+    assert "scripts/ci/ssh_project_proof.sh desktop/electron/resources/ragon" in lines
+    proof = (ROOT / "scripts" / "ci" / "ssh_project_proof.sh").read_text(encoding="utf-8")
+    assert "--setenv RAGON_REQUIRE_REAL 1" in proof
+    assert "vitest run src/ssh-project.real.test.ts" in proof
 
 
 def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:

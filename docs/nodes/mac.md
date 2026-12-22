@@ -65,7 +65,7 @@ How fast it is: [Mac node speed](mac-speed.md).
 - **Images.** A request with an image gets an HTTP 400 error. Send text and code, or use a DGX Spark node.
 - **Network audit.** `ragon audit egress` covers Windows and Linux only, so a Mac node has no machine-checked proof that it opens no outside connection.
 - **Sign-in.** See [On your local network](#on-your-local-network).
-- **Anything but serving the model.** Pairing, model sync, Night Shift, search, voice and the private Git server do not run on a Mac node ([sidecars](mac-sidecars.md)).
+- **Other node services.** Pairing, model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).
 
 ## Older Macs {#slower-mode}
 
