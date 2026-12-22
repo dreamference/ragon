@@ -46,9 +46,9 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     assert "install-sandbox-profile.sh" in script and "--no-sandbox" not in script
     # The bundled ragon is the one the build made (resources/ragon), checked before the specs start.
     assert "resources/ragon" in script
-    # Five specs, all must pass; a skip is a failure.
-    expected = len(re.findall(r"^\s*test\(", (E2E / "real-app.e2e.ts").read_text(), re.M))
-    assert f"{expected} passed" in script
+    # Count every packaged-app spec selected by the real-app filter.
+    assert "expected=$(cat e2e/real-app*.e2e.ts | grep -cE '^[[:space:]]*test\\(')" in script
+    assert list(E2E.glob("real-app*.e2e.ts"))
     # The guard is a command, not the words of an echo: a grep that fails the step on a skip or a failure.
     assert re.search(
         r"^\s*if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real\.log; then .*exit 1",
@@ -56,7 +56,7 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
         re.M,
     ), script
     assert re.search(
-        r"^\s*grep -Eq '\^ \+" + f"{expected}" + r" passed' e2e-real\.log \|\| .*exit 1",
+        r'^\s*grep -Eq "\^ \+\$expected passed" e2e-real\.log \|\| .*exit 1',
         script,
         re.M,
     ), script
