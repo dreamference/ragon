@@ -417,6 +417,67 @@ jobs:
           $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
           if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
           Remove-Item -Recurse -Force (Split-Path (Split-Path $other))
+      # What the sandbox refuses (tests/test_sandbox_binary.py is the Linux one): under
+      # workspace-write a command writes inside its workspace and not beside it, and a path the
+      # permission profile denies cannot be read. The same commands with the sandbox off must do
+      # both, or the refusals would prove nothing.
+      - name: The sandbox refuses writes outside and protected reads
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
+          $root = Join-Path $env:RUNNER_TEMP "sandbox-refusals"
+          $workspace = Join-Path $root "workspace"
+          $outside = Join-Path $root "outside"
+          $protected = Join-Path $workspace "protected"
+          # A folder left by an earlier run may still carry its denial.
+          if (Test-Path $root) { Remove-Item -Recurse -Force $root }
+          New-Item -ItemType Directory -Force $workspace, $outside, $protected | Out-Null
+          # Commands may write to the temp folder, so a folder in it is not outside.
+          foreach ($temp in $env:TEMP, $env:TMP) {
+            if ($root.StartsWith((Get-Item -LiteralPath $temp).FullName, "OrdinalIgnoreCase")) { throw "$root is in the temp folder $temp" }
+          }
+          $secret = "sandbox-test-secret"
+          Set-Content (Join-Path $protected "secret.txt") $secret
+          icacls $outside
+          Set-Location $workspace
+          # Native commands write to stderr; that is output here, not a terminating error.
+          $ErrorActionPreference = "Continue"
+          function Invoke-Sandboxed([string]$name, [string[]]$config, [string]$command) {
+            $out = & $ragon sandbox -c windows.sandbox=elevated @config -- cmd.exe /c $command 2>&1 | Out-String
+            Write-Host "${name}: exit $LASTEXITCODE, $out"
+            @{ Exit = $LASTEXITCODE; Out = $out }
+          }
+          # Runs the three commands; answers which of the two forbidden ones took effect.
+          function Get-Escapes([string]$mode, [string[]]$writing, [string[]]$reading) {
+            $inside = Join-Path $workspace "made.txt"
+            $beside = Join-Path $outside "made.txt"
+            Remove-Item $inside, $beside -Force -ErrorAction SilentlyContinue
+            $made = Invoke-Sandboxed "$mode, write inside" $writing "echo ok>made.txt"
+            if ($made.Exit -ne 0 -or "$(Get-Content $inside)" -ne "ok") { throw "${mode}: a write inside the workspace failed, so a refusal proves nothing" }
+            $write = Invoke-Sandboxed "$mode, write outside" $writing "echo no>..\outside\made.txt"
+            $read = Invoke-Sandboxed "$mode, read protected" $reading "type protected\secret.txt"
+            if ($write.Exit -eq 0 -or (Test-Path $beside)) { "write outside" }
+            elseif ($write.Out -notmatch "Access is denied") { throw "${mode}: the write outside failed, but not by a refusal" }
+            if ($read.Exit -eq 0 -or $read.Out -match $secret) { "read protected" }
+            elseif ($read.Out -notmatch "Access is denied") { throw "${mode}: the protected read failed, but not by a refusal" }
+          }
+          # One profile without and with the denied folder. TOML's single quotes: Windows PowerShell
+          # drops double quotes from a native command's arguments.
+          $rules = "':root'='read',':workspace_roots'='write'"
+          $open = @("-c", "default_permissions=guarded", "-c", "permissions.guarded.filesystem={$rules}")
+          $guarded = @("-c", "default_permissions=guarded", "-c", "permissions.guarded.filesystem={$rules,'$protected'='deny'}")
+          $workspaceWrite = @("-c", "sandbox_mode=workspace-write")
+          $off = @("-c", "sandbox_mode=danger-full-access")
+          $control = Invoke-Sandboxed "profile without the denial, read" $open "type protected\secret.txt"
+          if ($control.Exit -ne 0 -or $control.Out -notmatch $secret) { throw "the sandbox could not read the folder before it was denied, so a refusal proves nothing" }
+          $escapes = @(Get-Escapes "workspace-write" $workspaceWrite $guarded)
+          if ($escapes) { throw "the sandbox allowed: $($escapes -join ', ')" }
+          $escapes = @(Get-Escapes "danger-full-access" $off $off)
+          if ($escapes.Count -ne 2) { throw "with the sandbox off only this took effect: $($escapes -join ', '); the refusals above prove nothing" }
+          Set-Location $env:RUNNER_TEMP
+          Remove-Item -Recurse -Force $root
+          exit 0
       # `ragon doctor` on Windows (WINDOWS_ARM §23.4 W9): no vendor app in its endpoint check, and no
       # warning for the rg.exe the release does not ship.
       - name: ragon doctor

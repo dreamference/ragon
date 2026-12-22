@@ -1,0 +1,376 @@
+"""Exercise release queue policy using synthetic GitHub events and a disposable Git history."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from scripts import release_queue
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/release_queue.py"
+PROOF_BRANCH = "r12/queue-proof-244"
+PULL_HEAD = "a" * 40
+MERGE_HEAD = "b" * 40
+BASE_HEAD = "c" * 40
+TRACKER_REF = "dreamference/ragon-tracker#244"
+
+
+class ReleaseQueueTests(unittest.TestCase):
+    def test_pull_request_requires_a_tracker_reference(self):
+        for title, body, expected in (
+            (f"Change ({TRACKER_REF})", None, 0),
+            ("Change", "https://github.com/dreamference/ragon-tracker/issues/244", 0),
+            ("Change #244", None, 1),
+            ("Change", "dreamference/ragon#244", 1),
+            ("Change", "<!-- Tracker: dreamference/ragon-tracker#244 -->", 1),
+            ("Change", "https://github.com/dreamference/ragon-tracker/issues/244x", 1),
+            ("Change", f"Fixes other-{TRACKER_REF}", 1),
+            ("Change", f"Fixes other.{TRACKER_REF}", 1),
+            ("Escape `<!--` in Markdown", f"Fixes {TRACKER_REF}", 0),
+            ("Unclosed title <!--", f"Fixes {TRACKER_REF}\n-->", 0),
+            ("Change", f"Escape `` `<!--` ``\nFixes {TRACKER_REF}\n-->", 0),
+            ("Change", f"<!--\nFixes {TRACKER_REF}\n-->", 1),
+            ("Change", f"````html\n<!--\n```\n````\nFixes {TRACKER_REF}\n-->", 0),
+            ("Change", f"Unclosed body <!--\nFixes {TRACKER_REF}", 0),
+        ):
+            with self.subTest(title=title, body=body), tempfile.TemporaryDirectory() as tmp:
+                event_path = Path(tmp) / "event.json"
+                event_path.write_text(json.dumps({"pull_request": {"title": title, "body": body}}))
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "check"],
+                    env={
+                        **os.environ,
+                        "GITHUB_EVENT_NAME": "pull_request",
+                        "GITHUB_EVENT_PATH": str(event_path),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def test_merge_group_rechecks_the_current_pull_request(self):
+        event = {
+            "merge_group": {
+                "base_ref": f"refs/heads/{PROOF_BRANCH}",
+                "head_ref": f"refs/heads/gh-readonly-queue/{PROOF_BRANCH}/pr-7-{BASE_HEAD}",
+                "head_sha": MERGE_HEAD,
+            },
+        }
+        pull = {
+            "state": "open",
+            "base": {"ref": PROOF_BRANCH},
+            "head": {"sha": PULL_HEAD},
+            "title": "Synthetic change",
+            "body": TRACKER_REF,
+        }
+        merge = {"parents": [{"sha": BASE_HEAD}, {"sha": PULL_HEAD}]}
+        with patch.object(release_queue, "github_get", return_value=None) as api:
+            api.side_effect = lambda path: {"pulls/7": pull, f"git/commits/{MERGE_HEAD}": merge}[
+                path
+            ]
+            release_queue.check_event("merge_group", event)
+            pull["body"] = None
+            with self.assertRaisesRegex(release_queue.QueueCheckError, "Name an issue"):
+                release_queue.check_event("merge_group", event)
+            pull["body"] = TRACKER_REF
+            pull["head"]["sha"] = "d" * 40
+            with self.assertRaisesRegex(release_queue.QueueCheckError, "does not match"):
+                release_queue.check_event("merge_group", event)
+
+            second_head = "e" * 40
+            second_pull = {**pull, "head": {"sha": "d" * 40}}
+            api.side_effect = {
+                "pulls/8": second_pull,
+                f"git/commits/{second_head}": {
+                    "parents": [{"sha": MERGE_HEAD}, {"sha": second_pull["head"]["sha"]}]
+                },
+            }.__getitem__
+            event["merge_group"]["head_ref"] = (
+                f"refs/heads/gh-readonly-queue/{PROOF_BRANCH}/pr-8-{BASE_HEAD}"
+            )
+            event["merge_group"]["head_sha"] = second_head
+            release_queue.check_event("merge_group", event)
+            second_pull["body"] = None
+            with self.assertRaisesRegex(release_queue.QueueCheckError, "Name an issue"):
+                release_queue.check_event("merge_group", event)
+
+            event["merge_group"]["head_ref"] = f"refs/heads/other/pr-7-{BASE_HEAD}"
+            with self.assertRaisesRegex(release_queue.QueueCheckError, "Unrecognized"):
+                release_queue.check_event("merge_group", event)
+
+    def test_proof_rules_require_the_scoped_workflow_and_queue(self):
+        ruleset = json.loads((ROOT / ".github/rulesets/release-queue-proof.json").read_text())
+        workflow = yaml.safe_load((ROOT / ".github/workflows/release-queue.yml").read_text())
+        triggers = workflow["on"]
+        self.assertEqual(ruleset["enforcement"], "disabled")
+        self.assertEqual(ruleset["bypass_actors"], [])
+        self.assertEqual(
+            ruleset["conditions"]["ref_name"],
+            {"include": [f"refs/heads/{PROOF_BRANCH}"], "exclude": []},
+        )
+        self.assertEqual(set(triggers), {"pull_request", "merge_group"})
+        for trigger in triggers.values():
+            self.assertEqual(trigger["branches"], [PROOF_BRANCH])
+        self.assertIn("edited", triggers["pull_request"]["types"])
+        self.assertEqual(triggers["merge_group"]["types"], ["checks_requested"])
+        self.assertEqual(workflow["permissions"], {"contents": "read", "pull-requests": "read"})
+        rules = {rule["type"]: rule.get("parameters") for rule in ruleset["rules"]}
+        self.assertEqual(
+            set(rules),
+            {
+                "deletion",
+                "non_fast_forward",
+                "pull_request",
+                "required_status_checks",
+                "merge_queue",
+            },
+        )
+        check = workflow["jobs"]["issue-reference"]
+        self.assertEqual(
+            check["steps"][0]["with"],
+            {
+                "ref": "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+                "persist-credentials": False,
+            },
+        )
+        self.assertTrue(
+            any(
+                step.get("run") == "python3 scripts/release_queue.py check"
+                for step in check["steps"]
+            )
+        )
+        self.assertEqual(
+            rules["required_status_checks"]["required_status_checks"],
+            [{"context": check["name"], "integration_id": 15368}],
+        )
+        self.assertEqual(rules["pull_request"]["allowed_merge_methods"], ["merge"])
+        self.assertEqual(rules["merge_queue"]["merge_method"], "MERGE")
+        self.assertEqual(rules["merge_queue"]["grouping_strategy"], "ALLGREEN")
+        self.assertGreaterEqual(rules["merge_queue"]["max_entries_to_build"], 2)
+        self.assertEqual(rules["merge_queue"]["min_entries_to_merge"], 1)
+        self.assertEqual(rules["merge_queue"]["max_entries_to_merge"], 1)
+
+
+BOT_NAME = "fixture-ci[bot]"
+BOT_EMAIL = "123+fixture-ci[bot]@users.noreply.github.com"
+BOT = f"{BOT_NAME} <{BOT_EMAIL}>"
+
+
+class ReleaseQueueAuditTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.repo = Path(tmp)
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "HOME": tmp,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "GitHub",
+            "GIT_AUTHOR_EMAIL": "noreply@github.com",
+            "GIT_COMMITTER_NAME": "GitHub",
+            "GIT_COMMITTER_EMAIL": "noreply@github.com",
+        }
+        self.git("init", "--quiet")
+        self.git("commit", "--quiet", "--allow-empty", "-m", "Base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.tree = self.git("rev-parse", f"{self.base}^{{tree}}")
+
+    def git(self, *args, **identity):
+        return subprocess.run(
+            ["git", *args],
+            env=self.env | identity,
+            cwd=self.repo,
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout.strip()
+
+    def audit(self, head, *options):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "audit", self.base, head, *options],
+            cwd=self.repo,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_audit_rejects_personal_author_committer_and_trailer(self):
+        self.assertEqual(self.audit(self.base).returncode, 1)
+        self.git("commit", "--quiet", "--allow-empty", "-m", "Green", "-m", "Ragon-Tokens: 0")
+        green = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.audit(green).stdout.strip(), "Audited 1 commits.")
+        for field, trailer, identity in (
+            ("author", "", {"GIT_AUTHOR_NAME": "Fixture User"}),
+            ("committer", "", {"GIT_COMMITTER_EMAIL": "fixture-user@example.invalid"}),
+            ("trailer", "Co-authored-by: Fixture User <fixture-user@example.invalid>", {}),
+        ):
+            with self.subTest(field=field):
+                self.git("reset", "--quiet", "--hard", green)
+                args = ["-m", trailer] if trailer else []
+                self.git("commit", "--quiet", "--allow-empty", "-m", "Red", *args, **identity)
+                self.git("commit", "--quiet", "--allow-empty", "-m", "Follow-up")
+                result = self.audit(self.git("rev-parse", "HEAD"))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"unapproved {field}", result.stderr)
+                self.assertNotIn("Fixture User", result.stderr)
+                self.assertNotIn("fixture-user@example.invalid", result.stderr)
+
+    def test_audit_accepts_github_merge_titles(self):
+        green = self.git("commit-tree", self.tree, "-p", self.base, "-m", "Green")
+        merge_title = "Merge pull request #7 from dreamference/r12/test"
+        for title in (
+            "ci: add a proof",
+            "fix(queue)!: verify the pull request",
+            "docs: describe the queue\n\nRagon-Tokens: 0\nMade-with: ragon",
+        ):
+            with self.subTest(title=title):
+                merged = self.git(
+                    "commit-tree",
+                    self.tree,
+                    "-p",
+                    self.base,
+                    "-p",
+                    green,
+                    "-m",
+                    merge_title,
+                    "-m",
+                    title,
+                )
+                result = self.audit(merged)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "Audited 2 commits.")
+
+    def test_audit_rejects_misplaced_attribution_and_invalid_trailers(self):
+        for line in (
+            "  cO-aUtHoReD-bY : fixture@example.invalid",
+            "Signed-off-by: fixture@example.invalid",
+            "Reviewed-by: fixture@example.invalid",
+            "Acked-by: fixture@example.invalid",
+            "Tested-by: fixture@example.invalid",
+            "Reported-by: fixture@example.invalid",
+            "Helped-by: fixture@example.invalid",
+            "Build-session: fixture@example.invalid",
+            "Generated with fixture@example.invalid",
+            "Generated by fixture@example.invalid",
+            "Build attribution \U0001f916 fixture@example.invalid",
+            "Ragon-Tokens: 0",
+        ):
+            with self.subTest(line=line):
+                red = self.git(
+                    "commit-tree",
+                    self.tree,
+                    "-p",
+                    self.base,
+                    "-m",
+                    "Red",
+                    "-m",
+                    line,
+                    "-m",
+                    "Summary.",
+                )
+                result = self.audit(red)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("unapproved trailer", result.stderr)
+                self.assertNotIn("fixture@example.invalid", result.stderr)
+
+        for trailer in (
+            "Custom: value",
+            "Made-with: fixture",
+            "Ragon-Tokens: -1",
+            "Ragon-Tokens: 0\n extra",
+        ):
+            with self.subTest(trailer=trailer):
+                red = self.git(
+                    "commit-tree", self.tree, "-p", self.base, "-m", "Red", "-m", trailer
+                )
+                self.assertIn("unapproved trailer", self.audit(red).stderr)
+
+    def test_audit_allows_only_matching_bot_identities(self):
+        with self.subTest(identity="bot"):
+            head = self.git(
+                "commit-tree",
+                self.tree,
+                "-p",
+                self.base,
+                "-m",
+                "Green",
+                GIT_AUTHOR_NAME=BOT_NAME,
+                GIT_AUTHOR_EMAIL=BOT_EMAIL,
+            )
+            self.assertIn("unapproved author", self.audit(head).stderr)
+            self.assertEqual(self.audit(head, "--allow-identity", BOT).returncode, 0)
+        for name, email in (
+            ("Fixture User", "fixture@example.invalid"),
+            (BOT_NAME, "123+other-ci[BOT]@users.noreply.github.com"),
+            (BOT_NAME, "fixture@example.invalid"),
+        ):
+            with self.subTest(name=name, email=email):
+                red = self.git(
+                    "commit-tree",
+                    self.tree,
+                    "-p",
+                    self.base,
+                    "-m",
+                    "Red",
+                    GIT_AUTHOR_NAME=name,
+                    GIT_AUTHOR_EMAIL=email,
+                )
+                result = self.audit(red, "--allow-identity", f"{name} <{email}>")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Unapproved --allow-identity", result.stderr)
+                self.assertNotIn(email, result.stderr)
+
+    def test_audit_checks_each_available_denylist_without_echoing_matches(self):
+        key_dir = self.repo / "team-bots"
+        key_dir.mkdir()
+        self.env["DREAMFERENCE_TEAM_BOTS_DIR"] = str(key_dir)
+        team_list = key_dir / "denylist.txt"
+        anonymity_list = self.repo / "anonymity-denylist.txt"
+        for denylist, term, field, author, committer, message in (
+            (team_list, "fixture-ci", "author", BOT, release_queue.GITHUB_IDENTITY, "Green"),
+            (
+                anonymity_list,
+                "fixture-ci",
+                "committer",
+                release_queue.GITHUB_IDENTITY,
+                BOT,
+                "Green",
+            ),
+            (
+                anonymity_list,
+                "fixture-marker",
+                "message",
+                release_queue.GITHUB_IDENTITY,
+                release_queue.GITHUB_IDENTITY,
+                "Mention fixture-marker here",
+            ),
+        ):
+            with self.subTest(denylist=denylist.name, field=field):
+                denylist.write_text(f"{term}\n")
+                author_name, author_email = author[:-1].split(" <")
+                committer_name, committer_email = committer[:-1].split(" <")
+                red = self.git(
+                    "commit-tree",
+                    self.tree,
+                    "-p",
+                    self.base,
+                    "-m",
+                    message,
+                    GIT_AUTHOR_NAME=author_name,
+                    GIT_AUTHOR_EMAIL=author_email,
+                    GIT_COMMITTER_NAME=committer_name,
+                    GIT_COMMITTER_EMAIL=committer_email,
+                )
+                result = self.audit(red, "--allow-identity", BOT)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("denylist check failed", result.stderr)
+                self.assertNotIn(term, result.stderr)
+                denylist.unlink()
