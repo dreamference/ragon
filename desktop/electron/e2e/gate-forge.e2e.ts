@@ -51,7 +51,7 @@ test("E9b: Forgejo signs the test user in through ragon web's /forge/ after Allo
     await expect(page.locator("#do-allow")).toBeVisible({ timeout: 60_000 });
     await page.locator("#do-allow").click();
     await page.waitForURL((url) => url.origin === origin && url.pathname === "/forge/", { timeout: 90_000 });
-    const profile = page.locator(`a[href="/forge/${encodeURIComponent(user)}"]`).first();
+    const profile = page.locator(`#navbar a[href="/forge/${encodeURIComponent(user)}"]`).first();
     await expect(page).toHaveTitle(/ - Dashboard/i, { timeout: 60_000 });
     await expect(profile).toBeAttached();
     await page.reload();
