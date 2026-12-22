@@ -85,6 +85,7 @@ PRIMARY: Final[str] = "primary"
 SECONDARY: Final[str] = "secondary"
 LOCAL: Final[str] = "local"
 FORWARD: Final[str] = "forward"
+RELAY_TARGET: Final[str] = "relay:"
 REFUSE: Final[str] = "refuse"
 HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
@@ -977,6 +978,17 @@ class GatePlacement:
             {"aud": config.node_id, "sub": user, "iss": via, "to": chosen.node_id},
         )
         return Decision(FORWARD, None, ticket)
+
+    def relay_ticket(self, config: Config, caller: str, owner: str, server_id: str) -> Decision:
+        """Issues a secondary a primary-only ticket for one owned relay host."""
+        if not self.room(self.issued):
+            return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
+        target = RELAY_TARGET + server_id
+        ticket = self.issue(
+            config.peers[caller].key,
+            {"aud": config.node_id, "sub": owner, "iss": caller, "to": target},
+        )
+        return Decision(FORWARD, ticket=ticket, node=target, reason="paired_host")
 
     def local_receipt(self, via: str, user: str) -> Decision:
         """Reserve a bounded, single-use confirmation for an upgrade on the asking node."""
