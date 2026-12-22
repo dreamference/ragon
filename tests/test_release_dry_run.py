@@ -27,6 +27,7 @@ BUILD_JOBS: Final = {
     "desktop",
     "desk-bundles",
     "ragon",
+    "web-account-e2e",
     "windows",
     "ragon-clients",
     "mac-engine",
@@ -184,6 +185,40 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
         if name in release_inputs:
             assert spec.get("default") == release_inputs[name].get("default"), name
     assert build_inputs["sign"]["default"] is False
+
+
+def test_account_browser_check_uses_only_the_current_release_build_artifact() -> None:
+    jobs = workflow("release-build.yml")["jobs"]
+    producer = jobs["ragon"]
+    caller = jobs["web-account-e2e"]
+    assert caller["needs"] == ["ragon"]
+    assert caller["uses"] == "./.github/workflows/web-account-e2e.yml"
+    assert caller["with"] == {
+        "runner": producer["runs-on"],
+        "artifact_id": "${{ needs.ragon.outputs.artifact_id }}",
+    }
+    upload = next(step for step in producer["steps"] if step.get("id") == "binaries")
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["name"] == "ragon-binaries"
+    assert producer["outputs"]["artifact_id"] == "${{ steps.binaries.outputs.artifact-id }}"
+
+    browser = workflow("web-account-e2e.yml")
+    assert set(trigger(browser)) == {"workflow_call"}
+    assert set(trigger(browser)["workflow_call"]["inputs"]) == {"runner", "artifact_id"}
+    assert browser["permissions"] == {"contents": "read"}
+    job = browser["jobs"]["account-page"]
+    assert job["runs-on"] == "${{ inputs.runner }}"
+    checkout, download, *_ = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["persist-credentials"] is False
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["with"] == {
+        "artifact-ids": "${{ inputs.artifact_id }}",
+        "path": "${{ runner.temp }}/release-binaries",
+    }
+    test = job["steps"][-1]
+    assert test["env"]["RAGON_E2E_REQUIRE"] == "1"
+    assert "tests/test_accounts_page_browser.py" in test["run"]
 
 
 def test_the_dry_run_runs_by_hand_and_the_timer_and_calls_the_same_build_and_calls_the_same_build() -> (
