@@ -1176,8 +1176,10 @@ class ModelGateService:
         with source:
             size = os.fstat(source.fileno()).st_size
             writer.write(
-                ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
-                 f"Content-Length: {size}\r\nConnection: close\r\n\r\n").encode("ascii")
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                    f"Content-Length: {size}\r\nConnection: close\r\n\r\n"
+                ).encode("ascii")
             )
             if not head_only:
                 while chunk := await asyncio.to_thread(source.read, 64 * 1024):
@@ -1195,7 +1197,9 @@ class ModelGateService:
             return False
         head_only = method == METHOD_HEAD
         if route.startswith(DESKTOP_PATH):
-            await self.answer_desktop_asset(writer, route.removeprefix(DESKTOP_PATH), head_only=head_only)
+            await self.answer_desktop_asset(
+                writer, route.removeprefix(DESKTOP_PATH), head_only=head_only
+            )
             return True
         if route not in (INFO_PATH, CA_PATH, INSTALL_PATH):
             return False
