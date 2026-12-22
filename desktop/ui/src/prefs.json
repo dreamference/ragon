@@ -172,6 +172,10 @@
       "default": false,
       "type": "boolean"
     },
+    "shellApprovalDeny": {
+      "default": false,
+      "type": "boolean"
+    },
     "quickEntry": {
       "default": false,
       "type": "boolean"
