@@ -113,6 +113,7 @@ nav:
           - Advisor (preview): terminal/advisor.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
+          - Keyboard shortcuts: terminal/shortcuts.md
   - Apps:
       - Overview: apps/overview.md
       - Web UI: apps/web.md
