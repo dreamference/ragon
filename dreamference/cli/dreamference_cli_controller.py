@@ -178,7 +178,6 @@ _ARG_CODEX: Final[str] = "codex"
 _ARG_DISABLE: Final[str] = "disable"
 _ARG_DOCS: Final[str] = "docs"
 _ARG_EGRESS: Final[str] = "egress"
-_ARG_EVERY: Final[str] = "every"
 _ARG_JSON_FLAG: Final[str] = "--json"
 _ARG_ENABLE: Final[str] = "enable"
 _ARG_ENDPOINTS: Final[str] = "endpoints"
@@ -5023,7 +5022,7 @@ class DreamferenceCLIController:
 
     @classmethod
     def _exit_if_night_read_fast_path(cls, raw_argv: list[str]) -> None:
-        """Handles stdlib-only `night status --json` and `night every list` without full parser setup."""
+        """Handles stdlib-only `night status --json` without full parser setup."""
         if raw_argv[:2] == [_ARG_NIGHT, _ARG_STATUS] and _ARG_JSON_FLAG in raw_argv[2:]:
             status_parser = argparse.ArgumentParser(prog="ragon-admin night status")
             status_parser.add_argument(_ARG_JSON_FLAG, action="store_true")
@@ -5034,8 +5033,6 @@ class DreamferenceCLIController:
 
                 print(json.dumps(NightShiftScheduler.status_json()))
                 sys.exit(0)
-        if raw_argv == [_ARG_NIGHT, _ARG_EVERY, _ARG_LIST]:
-            sys.exit(cls.handle_night_every(argparse.Namespace(night_every_command=_ARG_LIST)))
 
     @classmethod
     def run_cli(
