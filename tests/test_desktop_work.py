@@ -203,11 +203,10 @@ def test_no_npm_means_no_build():
 
 
 @pytest.mark.skipif(
-    not DesktopProtocolTypes.has_source(), reason="needs the Codex submodule and zstd"
+    not DesktopProtocolTypes.has_source(), reason="needs the protocol snapshot and zstd"
 )
 def test_the_committed_protocol_types_are_the_pinned_codexs():
-    # `ragon app-server generate-ts --experimental` writes exactly these: a Codex bump that moves
-    # the protocol must regenerate them (DesktopProtocolTypes.write()) and fix what stops compiling.
+    # The binary writes these from the snapshot the release gate checks against patched Rust.
     assert DesktopProtocolTypes.drift() == []
 
 
@@ -345,7 +344,13 @@ def test_release_build_runs_desktop_protocol_drift_in_ragon_and_desktop_jobs() -
         for idx, step in enumerate(ragon_steps)
         if "scripts/ci/desktop_protocol_drift.sh" in step.get("run", "")
     )
-    assert drift_idx > build_idx
+    freshness_idx = next(
+        idx
+        for idx, step in enumerate(ragon_steps)
+        if "scripts/ci/desktop_protocol_freshness.sh" in step.get("run", "")
+    )
+    assert build_idx < freshness_idx < drift_idx
+    assert "BUILD_CACHE_DIR" in ragon_steps[freshness_idx]["run"]
     assert "CodexBrandedBuilder" in ragon_steps[drift_idx]["run"]
 
     pytest_step = next(

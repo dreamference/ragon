@@ -258,6 +258,22 @@ def test_the_export_builds_from_the_committed_lockfile(stand_in_codex, tmp_path,
         CodexBrandedBuilder.prepare_source(str(stand_in_codex / "export"))
 
 
+def test_experimental_protocol_snapshot_is_exported_and_keys_the_build(
+    stand_in_codex, tmp_path, monkeypatch
+):
+    snapshot = tmp_path / "app-server-exports-experimental.json.zst"
+    snapshot.write_bytes(b"snapshot one")
+    monkeypatch.setattr(builder_module, "EXPERIMENTAL_PROTOCOL_EXPORT", snapshot)
+    first = CodexBrandedBuilder.build_key()
+
+    snapshot.write_bytes(b"snapshot two")
+    assert CodexBrandedBuilder.build_key() != first
+    export = stand_in_codex / "export"
+    assert CodexBrandedBuilder.prepare_source(str(export))
+    embedded = export / "codex-rs/app-server-protocol/schema/precomputed" / snapshot.name
+    assert embedded.read_bytes() == b"snapshot two"
+
+
 def test_codex_branded_builder_prepare_source_raises_when_archive_has_no_stdout(
     tmp_path, monkeypatch
 ):
