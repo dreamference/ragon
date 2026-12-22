@@ -3,6 +3,10 @@
 //! `ragon relay-forward`, or a Ragon one) shows a pairing code; `claim` pairs it with the signed-in
 //! account, `list` shows the account's hosts and whether each is linked, `revoke` forgets one.
 //!
+//! A desktop answers a claim with a credential for the device that made it, and only that device can
+//! drive the desktop. It is kept in the Ragon home, readable by the user alone, and never printed;
+//! `ragon --remote <address> --watch <host id>` sends it (`relay_forward.rs`).
+//!
 //! The three calls are `POST /ragon/v1/relay/claim`, `GET /ragon/v1/relay/hosts` and `POST
 //! /ragon/v1/relay/revoke` on the node's front door (`vllm_server/model_gate_control.py`), with
 //! the account's own bearer. Only the primary answers them, so the calls go to the primary the
@@ -12,7 +16,7 @@
 //! that is not the documented shape is an error, and what the node says is printed with control
 //! characters removed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
@@ -97,6 +101,51 @@ fn is_id(text: &str) -> bool {
         && text
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Where the credential for host `server_id` of the primary `primary` is kept. `None` for an id that
+/// is not one file name.
+fn credential_file(home: &Path, primary: &str, server_id: &str) -> Option<PathBuf> {
+    let name = |id: &str| is_id(id) && !id.starts_with('.');
+    (name(primary) && name(server_id))
+        .then(|| home.join("relay-clients").join(primary).join(server_id))
+}
+
+/// The credential this device got when it claimed `server_id`'s pairing code at the primary it is
+/// signed in to; `None` for a host that gave none.
+pub fn saved_credential(home: &Path, server_id: &str) -> Option<String> {
+    let primary = crate::auth::switcher::read_state(home).ok()?.active?;
+    let text = std::fs::read_to_string(credential_file(home, &primary, server_id)?).ok()?;
+    Some(text.trim().to_string()).filter(|credential| is_id(credential))
+}
+
+/// Keeps the credential of a claim's answer; the host's id when there was one.
+fn keep_credential(document: &Value, account: &Account<'_>) -> Result<Option<String>, String> {
+    let Some(token) = document.get("client_token") else {
+        return Ok(None);
+    };
+    let odd = "The node paired this device but its answer was not in the expected shape.";
+    let token = token.as_str().filter(|token| is_id(token)).ok_or(odd)?;
+    let id = document
+        .get("server_id")
+        .and_then(Value::as_str)
+        .ok_or(odd)?;
+    let file = credential_file(account.home, account.primary, id).ok_or(odd)?;
+    crate::auth::pin::write_private(&file, token.as_bytes()).map_err(|error| {
+        format!(
+            "The node paired this device, but its credential could not be kept: {error}. Remove the device on the computer that showed the code and pair again."
+        )
+    })?;
+    Ok(Some(id.to_string()))
+}
+
+/// The session address (`wss://host:port/`) of the gate at `base`.
+fn session_address(base: &reqwest::Url) -> String {
+    let base = base.as_str();
+    match base.strip_prefix("http") {
+        Some(rest) => format!("ws{rest}"),
+        None => base.to_string(),
+    }
 }
 
 /// Validates the gate's origin before a credential can be sent there.
@@ -259,22 +308,29 @@ async fn call(
     Ok((status, serde_json::from_slice(&raw).unwrap_or(Value::Null)))
 }
 
-/// Runs a request against `base` with `bearer`; the lines to print, or the error to print.
+/// Runs a request against `base` as `account`; the lines to print, or the error to print.
 async fn execute(
     request: &Request,
     base: &str,
-    bearer: &str,
-    home: &Path,
+    account: &Account<'_>,
 ) -> Result<Vec<String>, String> {
     let base = gate_url(base)?;
-    let client = relay_client(&base, home)?;
+    let client = relay_client(&base, account.home)?;
     let (route, body) = match request {
-        Request::Claim(code) => (("POST", CLAIM_PATH), Some(json!({ "code": code }))),
+        // The name and system are what the host's list of paired devices shows.
+        Request::Claim(code) => (
+            ("POST", CLAIM_PATH),
+            Some(json!({
+                "code": code,
+                "display_name": crate::remote_join::hostname(),
+                "platform": std::env::consts::OS,
+            })),
+        ),
         Request::List => (("GET", HOSTS_PATH), None),
         Request::Revoke(id) => (("POST", REVOKE_PATH), Some(json!({ "server_id": id }))),
         Request::Usage => return Ok(USAGE.lines().map(str::to_string).collect()),
     };
-    let (status, document) = call(&client, &base, route, bearer, body).await?;
+    let (status, document) = call(&client, &base, route, account.bearer, body).await?;
     if status != 200 {
         return Err(error_line(status, &document));
     }
@@ -285,7 +341,14 @@ async fn execute(
                 .get("name")
                 .and_then(Value::as_str)
                 .ok_or_else(odd)?;
-            Ok(vec![format!("Paired {}.", clean(name))])
+            let mut lines = vec![format!("Paired {}.", clean(name))];
+            if let Some(id) = keep_credential(&document, account)? {
+                lines.push(format!(
+                    "Open it from this device: ragon --remote {} --watch {id}",
+                    session_address(&base)
+                ));
+            }
+            Ok(lines)
         }
         Request::List => host_lines(&document).ok_or_else(odd),
         Request::Revoke(asked) => {
@@ -295,6 +358,9 @@ async fn execute(
                 .ok_or_else(odd)?;
             if id != asked {
                 return Err(odd());
+            }
+            if let Some(file) = credential_file(account.home, account.primary, id) {
+                let _ = std::fs::remove_file(file);
             }
             Ok(vec![format!("Revoked {}.", clean(id))])
         }
@@ -366,7 +432,7 @@ async fn run<G: Future<Output = Option<String>>>(
         Some(address) => address_base(address)?,
         None => primary_base(account.primary, gate().await, find).await?,
     };
-    execute(request, &base, account.bearer, account.home).await
+    execute(request, &base, account).await
 }
 
 /// `ragon relay …`. Returns the exit code.
@@ -425,7 +491,15 @@ mod tests {
 
     async fn execute(request: &Request, base: &str, bearer: &str) -> Result<Vec<String>, String> {
         let home = tempfile::tempdir().unwrap();
-        execute_at(request, base, bearer, home.path()).await
+        execute_at(request, base, &account_in(home.path(), bearer)).await
+    }
+
+    fn account_in<'a>(home: &'a Path, bearer: &'a str) -> Account<'a> {
+        Account {
+            home,
+            bearer,
+            primary: "P",
+        }
     }
 
     fn args(words: &[&str]) -> Vec<String> {
@@ -595,7 +669,79 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("authorization: bearer sk-test")
         );
-        assert!(request.ends_with(r#"{"code":"1234-5678"}"#), "{request}");
+        let sent: Value =
+            serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
+        assert_eq!(sent["code"], "1234-5678");
+        assert_eq!(sent["platform"], std::env::consts::OS);
+        assert!(!sent["display_name"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    async fn a_desktops_credential_is_kept_privately_never_printed_and_forgotten_on_revoke() {
+        let home = tempfile::tempdir().unwrap();
+        let active = |primary: &str| {
+            let state = json!({"version": 2, "active": primary});
+            std::fs::write(home.path().join("auth.json"), state.to_string()).unwrap();
+        };
+        active("P");
+        let (base, _seen) = stand_in_for(vec![
+            (
+                "200 OK",
+                r#"{"server_id":"srv_1","name":"desk","client_id":"cli_a","client_token":"cli_a.s-e_cret"}"#,
+            ),
+            ("404 Not Found", r#"{"detail":"Remote app server not found"}"#),
+            ("200 OK", r#"{"revoked":"srv_1"}"#),
+        ]);
+        let account = account_in(home.path(), "k");
+        let lines = execute_at(&Request::Claim("x".into()), &base, &account)
+            .await
+            .unwrap();
+        let address = base.replace("http://", "ws://");
+        assert_eq!(
+            lines,
+            [
+                "Paired desk.".to_string(),
+                format!("Open it from this device: ragon --remote {address}/ --watch srv_1"),
+            ]
+        );
+        let kept = || saved_credential(home.path(), "srv_1");
+        assert_eq!(kept().as_deref(), Some("cli_a.s-e_cret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file = credential_file(home.path(), "P", "srv_1").unwrap();
+            let mode = std::fs::metadata(file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Another host, or an account at another primary, never gets it.
+        assert_eq!(saved_credential(home.path(), "srv_2"), None);
+        active("Q");
+        assert_eq!(kept(), None);
+        active("P");
+
+        let revoke = Request::Revoke("srv_1".into());
+        assert!(execute_at(&revoke, &base, &account).await.is_err());
+        assert!(kept().is_some(), "a refused revoke changes nothing");
+        execute_at(&revoke, &base, &account).await.unwrap();
+        assert_eq!(kept(), None);
+    }
+
+    #[test]
+    async fn a_credential_that_cannot_be_kept_is_an_error_and_writes_nothing_outside_its_folder() {
+        for body in [
+            r#"{"server_id":"../../auth.json","name":"d","client_token":"cli_a.b"}"#,
+            r#"{"server_id":"..","name":"d","client_token":"cli_a.b"}"#,
+            r#"{"server_id":"srv_1","name":"d","client_token":"a\r\nX: y"}"#,
+            r#"{"server_id":"srv_1","name":"d","client_token":7}"#,
+            r#"{"name":"d","client_token":"cli_a.b"}"#,
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let (base, _seen) = stand_in("200 OK", body);
+            let account = account_in(home.path(), "k");
+            let refused = execute_at(&Request::Claim("x".into()), &base, &account).await;
+            assert!(refused.is_err(), "{body}");
+            assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "{body}");
+        }
     }
 
     #[test]
@@ -643,7 +789,7 @@ mod tests {
         execute(&Request::Claim("ab_CD-9".into()), &base, "k")
             .await
             .unwrap();
-        assert!(seen.recv().unwrap().ends_with(r#"{"code":"ab_CD-9"}"#));
+        assert!(seen.recv().unwrap().contains(r#""code":"ab_CD-9""#));
     }
 
     #[test]

@@ -2134,7 +2134,7 @@ fn write_primary_key(state: &Path, key: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     std::env::var("HOSTNAME")
         .ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())

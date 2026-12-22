@@ -47,6 +47,15 @@ Remote control links a machine to the primary so that another device can work in
 
 Only the **account that owns the host** can drive it: the terminal client, the [web UI](../apps/web.md) and the phone page all drive a linked host the same way, and a paired host becomes your first placement choice while it is linked.
 
+A **desktop** you switched on under *Settings > Connections > Control this computer* is stricter: only a device that claimed its pairing code can drive it. On the other device, signed in to the same account:
+
+```bash
+ragon relay claim <pairing code>
+ragon --remote <primary address> --watch <host id>
+```
+
+The first command prints the second one with the address and the id filled in, and keeps this device's credential in its Ragon home, readable by you alone. Remove the device in the desktop's settings and its next attach is refused; `ragon relay revoke <host id>` forgets the whole desktop. The `ragon relay` commands need `remote_control = true` under `[features]` in the `config.toml` of the primary's gate (off by default).
+
 An **administrator** may *watch* another account's linked host, read-only, to help:
 
 ```bash

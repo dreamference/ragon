@@ -94,7 +94,7 @@ async fn forwarder(primary: SocketAddr, pinned: &Ca, watch: Option<&str>, limit:
     let upstream = Upstream { host: "localhost".into(), addresses: vec![primary], tls: Some(relay::tls_config(&pinned.cert.pem()).unwrap()) };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(relay::serve(listener, Arc::new(upstream), watch.map(str::to_string), limit));
+    tokio::spawn(relay::serve(listener, Arc::new(upstream), watch.map(|id| relay::HostHeader::Watch(id.to_string())), limit));
     addr
 }
 
@@ -225,6 +225,16 @@ async fn the_flag_points_remote_at_loopback_and_names_the_host_through_the_pin()
     relay::reconnect_hint(&mut hint);
     assert_eq!(hint, ["codex", "--remote", remote.as_str(), "--watch", "host-9"]);
     assert!(String::from_utf8_lossy(&seen.lock().unwrap()).contains("Ragon-Watch: host-9"));
+    // A desktop whose code this device claimed: its credential goes instead, and stays off the
+    // command line and out of the hint.
+    let kept = home.join("relay-clients").join(PRIMARY).join("host-desk");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, "cli_a.s-e_cret").unwrap();
+    let args = relay::with_watch(os(&["ragon", "--remote", &remote, "--watch", "host-desk"])).await.unwrap();
+    assert!(!format!("{args:?}").contains("s-e_cret"));
+    let line = "Ragon-Paired-Client: cli_a.s-e_cret\r\n";
+    let back = String::from_utf8(exchange(local(&args), UPGRADE, upgrade_at(addr.port(), None).len() + line.len() - UPGRADE.len()).await).unwrap();
+    assert!(back.contains(line) && !back.contains("Ragon-Watch"), "{back}");
     // Without the flag the command line, and so Codex's own dial, is left alone.
     let plain = os(&["ragon", "--remote", &remote]);
     assert_eq!(relay::with_watch(plain.clone()).await.unwrap(), plain);

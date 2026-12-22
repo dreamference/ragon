@@ -9,7 +9,10 @@
 //! * **--watch** names the relayed host a session watches: the launcher points Codex's `--remote` at
 //!   a loopback listener of the same kind that adds `Ragon-Watch: <host id>` to the session's
 //!   upgrade request, so no Codex patch carries it. Codex's reconnect hint at exit names the address
-//!   typed and the flag, not that listener ([`reconnect_hint`], one line in patch 0008).
+//!   typed and the flag, not that listener ([`reconnect_hint`], one line in patch 0008). When this
+//!   device claimed the host's pairing code and the host is a desktop, the listener adds
+//!   `Ragon-Paired-Client: <credential>` instead (`relay_cmd::saved_credential`): the primary lets
+//!   no other device drive a desktop, whoever is signed in there.
 //!
 //! Every request head is rewritten on its way: `Host` names the primary (`<host>:<port>`), not the
 //! loopback listener, and `--watch` adds its header; bodies, the upgrade's frames and every answer
@@ -41,6 +44,8 @@ pub const DEFAULT_PORT: u16 = 18321;
 /// Connections carried at once; a host holds one WebSocket and a few short requests.
 pub const MAX_CONNECTIONS: usize = 32;
 pub const WATCH_HEADER: &str = "Ragon-Watch";
+/// The credential the primary gave this device when it claimed a desktop's pairing code.
+pub const PAIRED_CLIENT_HEADER: &str = "Ragon-Paired-Client";
 const WATCH_FLAG: &str = "--watch";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -75,9 +80,27 @@ pub fn tls_config(ca_pem: &str) -> Result<Arc<rustls::ClientConfig>, String> {
     ragon_web_server::accounts_forward::tls_config(ca_pem)
 }
 
+/// What the listener adds to each request to name the host a session is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostHeader {
+    /// `Ragon-Watch: <host id>`.
+    Watch(String),
+    /// `Ragon-Paired-Client: <credential>`; the credential names the host.
+    PairedClient(String),
+}
+
+impl HostHeader {
+    fn line(&self) -> String {
+        match self {
+            HostHeader::Watch(id) => format!("{WATCH_HEADER}: {id}\r\n"),
+            HostHeader::PairedClient(credential) => format!("{PAIRED_CLIENT_HEADER}: {credential}\r\n"),
+        }
+    }
+}
+
 /// Accepts on `listener` until the process ends, at most `limit` connections at once.
-/// `watch` adds `Ragon-Watch` to the first request head of each connection.
-pub async fn serve(listener: TcpListener, upstream: Arc<Upstream>, watch: Option<String>, limit: usize) {
+/// `named` is added to every request head of each connection.
+pub async fn serve(listener: TcpListener, upstream: Arc<Upstream>, named: Option<HostHeader>, limit: usize) {
     let slots = Arc::new(Semaphore::new(limit.max(1)));
     loop {
         let client = match listener.accept().await {
@@ -89,9 +112,9 @@ pub async fn serve(listener: TcpListener, upstream: Arc<Upstream>, watch: Option
             }
         };
         let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
-        let (upstream, watch) = (upstream.clone(), watch.clone());
+        let (upstream, named) = (upstream.clone(), named.clone());
         tokio::spawn(async move {
-            let _ = forward(client, &upstream, watch.as_deref()).await;
+            let _ = forward(client, &upstream, named.as_ref()).await;
             drop(slot);
         });
     }
@@ -101,7 +124,7 @@ fn timed_out(_: tokio::time::error::Elapsed) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out")
 }
 
-async fn forward(client: TcpStream, upstream: &Upstream, watch: Option<&str>) -> std::io::Result<()> {
+async fn forward(client: TcpStream, upstream: &Upstream, named: Option<&HostHeader>) -> std::io::Result<()> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&upstream.addresses[..])).await.map_err(timed_out)??;
     let host = upstream.authority();
     match &upstream.tls {
@@ -110,19 +133,19 @@ async fn forward(client: TcpStream, upstream: &Upstream, watch: Option<&str>) ->
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
             let connector = tokio_rustls::TlsConnector::from(config.clone());
             let tls = tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, tcp)).await.map_err(timed_out)??;
-            pipe(client, tls, &host, watch).await
+            pipe(client, tls, &host, named).await
         }
-        None => pipe(client, tcp, &host, watch).await,
+        None => pipe(client, tcp, &host, named).await,
     }
 }
 
 /// Requests go up head by head (each rewritten), answers come back unchanged; each side's end is
 /// passed on as a write shutdown, as `copy_bidirectional` does.
-async fn pipe<S: AsyncRead + AsyncWrite + Unpin>(client: TcpStream, upstream: S, host: &str, watch: Option<&str>) -> std::io::Result<()> {
+async fn pipe<S: AsyncRead + AsyncWrite + Unpin>(client: TcpStream, upstream: S, host: &str, named: Option<&HostHeader>) -> std::io::Result<()> {
     let (mut client_read, mut client_write) = client.into_split();
     let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream);
     let up = async {
-        requests(&mut client_read, &mut upstream_write, host, watch).await?;
+        requests(&mut client_read, &mut upstream_write, host, named).await?;
         upstream_write.shutdown().await
     };
     let down = async {
@@ -166,7 +189,7 @@ fn body_of(head: &[u8]) -> std::io::Result<Body> {
     }
 }
 
-async fn requests<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(client: &mut R, upstream: &mut W, host: &str, watch: Option<&str>) -> std::io::Result<()> {
+async fn requests<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(client: &mut R, upstream: &mut W, host: &str, named: Option<&HostHeader>) -> std::io::Result<()> {
     let mut buffer = Vec::with_capacity(4096);
     let mut wait = HEAD_TIMEOUT;
     loop {
@@ -174,7 +197,7 @@ async fn requests<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(client: &mut R, u
             return Ok(());
         };
         let body = body_of(&head)?;
-        upstream.write_all(&rewrite_head(&head, host, watch, matches!(body, Body::Rest { close: true }))).await?;
+        upstream.write_all(&rewrite_head(&head, host, named, matches!(body, Body::Rest { close: true }))).await?;
         match body {
             Body::Length(length) => {
                 let held = usize::try_from(length).unwrap_or(usize::MAX).min(buffer.len());
@@ -216,16 +239,16 @@ async fn read_head<R: AsyncRead + Unpin>(stream: &mut R, buffer: &mut Vec<u8>) -
 }
 
 /// `head` (ending in its blank line) with `Host` naming `host` (second line), any `Ragon-Watch`
-/// replaced by one naming `watch` when given, and `Connection: close` when `close`; every other line
+/// and `Ragon-Paired-Client` replaced by `named` when given, and `Connection: close` when `close`; every other line
 /// kept in its order.
-pub fn rewrite_head(head: &[u8], host: &str, watch: Option<&str>, close: bool) -> Vec<u8> {
+pub fn rewrite_head(head: &[u8], host: &str, named: Option<&HostHeader>, close: bool) -> Vec<u8> {
     let body = head.strip_suffix(b"\r\n\r\n").unwrap_or(head);
     let mut out = Vec::with_capacity(head.len() + 96);
     for (index, line) in body.split(|&b| b == b'\n').enumerate() {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let name = line.split(|&b| b == b':').next().unwrap_or_default().trim_ascii();
         let dropped = |wanted: &str| name.eq_ignore_ascii_case(wanted.as_bytes());
-        if index > 0 && (dropped("host") || (watch.is_some() && dropped(WATCH_HEADER)) || (close && dropped("connection"))) {
+        if index > 0 && (dropped("host") || (named.is_some() && (dropped(WATCH_HEADER) || dropped(PAIRED_CLIENT_HEADER))) || (close && dropped("connection"))) {
             continue;
         }
         out.extend_from_slice(line);
@@ -234,8 +257,8 @@ pub fn rewrite_head(head: &[u8], host: &str, watch: Option<&str>, close: bool) -
             out.extend_from_slice(format!("Host: {host}\r\n").as_bytes());
         }
     }
-    if let Some(id) = watch {
-        out.extend_from_slice(format!("{WATCH_HEADER}: {id}\r\n").as_bytes());
+    if let Some(named) = named {
+        out.extend_from_slice(named.line().as_bytes());
     }
     if close {
         out.extend_from_slice(b"Connection: close\r\n");
@@ -373,7 +396,11 @@ pub async fn watch_through_loopback(mut args: Vec<OsString>, id: &str) -> Result
     let upstream = Upstream { addresses: addresses(&target.host, target.port).await?, host: target.host, tls };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.map_err(|error| error.to_string())?;
     let port = listener.local_addr().map_err(|error| error.to_string())?.port();
-    tokio::spawn(serve(listener, Arc::new(upstream), Some(id.to_string()), MAX_CONNECTIONS));
+    let named = match crate::auth::local::ragon_home().and_then(|home| crate::relay_cmd::saved_credential(&home, id)) {
+        Some(credential) => HostHeader::PairedClient(credential),
+        None => HostHeader::Watch(id.to_string()),
+    };
+    tokio::spawn(serve(listener, Arc::new(upstream), Some(named), MAX_CONNECTIONS));
     if let Ok(mut slot) = WATCHED.lock() {
         *slot = Some((address.clone(), id.to_string()));
     }
@@ -464,8 +491,12 @@ mod tests {
     #[test]
     fn the_head_names_the_primary_replaces_the_watch_header_and_keeps_every_other_line() {
         let head = b"GET / HTTP/1.1\r\nHost: 127.0.0.1:1\r\nragon-watch: other\r\nUpgrade: websocket\r\n\r\n";
-        let out = String::from_utf8(rewrite_head(head, "box.example:8000", Some("h1"), false)).unwrap();
+        let out = String::from_utf8(rewrite_head(head, "box.example:8000", Some(&HostHeader::Watch("h1".into())), false)).unwrap();
         assert_eq!(out, "GET / HTTP/1.1\r\nHost: box.example:8000\r\nUpgrade: websocket\r\nRagon-Watch: h1\r\n\r\n");
+        // A desktop's credential takes the place of both headers: the primary refuses the two together.
+        let head = b"GET / HTTP/1.1\r\nHost: 127.0.0.1:1\r\nRagon-Watch: other\r\nragon-paired-client: x\r\nUpgrade: websocket\r\n\r\n";
+        let out = String::from_utf8(rewrite_head(head, "box.example:8000", Some(&HostHeader::PairedClient("cli_a.b".into())), false)).unwrap();
+        assert_eq!(out, "GET / HTTP/1.1\r\nHost: box.example:8000\r\nUpgrade: websocket\r\nRagon-Paired-Client: cli_a.b\r\n\r\n");
         // Without --watch a client's own header is passed on; a chunked request closes the connection.
         let head = b"POST /x HTTP/1.1\r\nhost: 127.0.0.1:1\r\nRagon-Watch: x\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n";
         let out = String::from_utf8(rewrite_head(head, "[2001:db8::1]:8000", None, true)).unwrap();
