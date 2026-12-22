@@ -1420,7 +1420,7 @@ Set up, check or remove the Advisor (two-box larger model).
 
 #### `ragon-admin advisor setup`
 
-Measure the link, fetch this box's half of the model, switch to text-only.
+Measure the link, fetch this box's half of the model, switch to text-only. Needs the Advisor's engine program, which releases do not include yet: without it, setup says so and changes nothing.
 
 | Option | Description |
 |---|---|
