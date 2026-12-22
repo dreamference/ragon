@@ -1107,6 +1107,7 @@
   "admin.ask.send": "Envoyer",
   "admin.ask.bytes": "{used} sur {limit} octets",
   "admin.ask.intro": "Posez une question sur cette page, trouvez un réglage ou préparez une modification. Rien ne change tant que vous ne l'avez pas confirmé sur la page.",
+  "admin.ask.advisorIntro": "Posez une question sur cette page ou demandez de l’aide pour trouver un réglage.",
   "admin.ask.sessionOnly": "Cette conversation n'est conservée que pour cette session d'administration.",
   "admin.ask.log": "Conversation avec Ragon",
   "admin.ask.you": "Vous",

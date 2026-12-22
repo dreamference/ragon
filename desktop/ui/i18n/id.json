@@ -1107,6 +1107,7 @@
   "admin.ask.send": "Kirim",
   "admin.ask.bytes": "{used} dari {limit} byte",
   "admin.ask.intro": "Tanyakan tentang halaman ini, temukan pengaturan, atau siapkan perubahan. Tidak ada yang berubah sampai Anda mengonfirmasinya di halaman.",
+  "admin.ask.advisorIntro": "Tanyakan tentang halaman ini atau minta bantuan untuk menemukan pengaturan.",
   "admin.ask.sessionOnly": "Percakapan ini hanya disimpan untuk sesi Admin ini.",
   "admin.ask.log": "Percakapan",
   "admin.ask.you": "Anda",

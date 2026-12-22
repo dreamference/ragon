@@ -1107,6 +1107,7 @@
   "admin.ask.send": "Gửi",
   "admin.ask.bytes": "{used} / {limit} byte",
   "admin.ask.intro": "Hỏi về trang này, tìm một cài đặt hoặc chuẩn bị một thay đổi. Không có gì thay đổi cho đến khi bạn xác nhận trên trang.",
+  "admin.ask.advisorIntro": "Hỏi về trang này hoặc nhờ trợ giúp tìm một cài đặt.",
   "admin.ask.sessionOnly": "Cuộc trò chuyện này chỉ được giữ trong phiên Admin này.",
   "admin.ask.log": "Cuộc trò chuyện",
   "admin.ask.you": "Bạn",

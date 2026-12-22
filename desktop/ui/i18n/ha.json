@@ -1107,6 +1107,7 @@
   "admin.ask.send": "Aika",
   "admin.ask.bytes": "{used} cikin baiti {limit}",
   "admin.ask.intro": "Yi tambaya game da wannan shafi, nemo saiti ko shirya canji. Babu abin da zai canza har sai ka tabbatar a shafin.",
+  "admin.ask.advisorIntro": "Yi tambaya game da wannan shafi ko nemi taimako don nemo wani saiti.",
   "admin.ask.sessionOnly": "Ana ajiye wannan tattaunawa ne kawai don wannan zaman Admin.",
   "admin.ask.log": "Tattaunawa",
   "admin.ask.you": "Kai",

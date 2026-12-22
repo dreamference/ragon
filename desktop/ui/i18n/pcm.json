@@ -1107,6 +1107,7 @@
   "admin.ask.send": "Send am",
   "admin.ask.bytes": "{used} out of {limit} bytes",
   "admin.ask.intro": "Aks about dis page, find one setting or prepare one change. Notin go change until you confirm am for di page.",
+  "admin.ask.advisorIntro": "Aks about dis page or ask for help to find one setting.",
   "admin.ask.sessionOnly": "Dis tok-tok go stay only for dis Admin session.",
   "admin.ask.log": "Tok-tok",
   "admin.ask.you": "You yourself",
