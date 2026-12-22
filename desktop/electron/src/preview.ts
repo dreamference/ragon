@@ -76,6 +76,8 @@ interface Preview {
   /** The tab's last update (see `update`), and the recheck that waits for its turn. */
   updating: Promise<void>;
   recheck: Promise<void> | null;
+  /** Set while `end` waits for the page's renderer to be gone. */
+  gone: (() => void) | null;
   /** The empty page the guard started the view on is the history's first entry: dropped once a real page is there. */
   blankFirst: boolean;
   /** The page's recent console messages and errors, oldest first (the agent's console tool, desktop/ui/src/windowtools.ts). */
@@ -179,7 +181,9 @@ export class Previews {
     return this.update(id, preview, async () => {
       if (preview.guard.holds) return;
       await this.syncGuard(id, preview);
-      if (this.previews.get(id) === preview && preview.guard.holds) preview.view.webContents.reload();
+      if (this.previews.get(id) !== preview || !preview.guard.holds) return;
+      await this.end(id, preview);
+      if (this.previews.get(id) === preview && !preview.view.webContents.isDestroyed()) preview.view.webContents.reload();
     });
   }
 
@@ -197,14 +201,40 @@ export class Previews {
 
   /**
    * Asks a tab's air-gap level and puts its page's WebRTC and the session's proxy where it says; resolves
-   * with whether the tab turned `on`. The page a tab had open when it turned loses its constructors at
-   * once, but keeps a connection it already made: the caller loads it again. Only from an `update`.
+   * with whether the tab turned `on`. The page a tab had open when it turned is ended, and the caller loads
+   * it, or the next address, again. Only from an `update`.
    */
   private async level(id: string, preview: Preview): Promise<boolean> {
     const was = preview.airgapOn;
     preview.airgapOn = await this.airgapOn(preview.thread, preview.cwd);
     await Promise.all([this.syncGuard(id, preview), this.syncProxy()]);
-    return preview.airgapOn && !was;
+    const turned = preview.airgapOn && !was;
+    if (turned) await this.end(id, preview);
+    return turned;
+  }
+
+  /**
+   * Ends the page a tab has open, with every connection it made. Without its constructors it keeps a peer
+   * connection it already has, and a load alone does not end it: the old page lives until the new address
+   * answers, and stays when that is a place in the same page. The guard's script outlives the renderer.
+   * Done when the renderer is gone: a load before that ends the whole app (a Chromium check, measured on
+   * Electron 42).
+   */
+  private async end(id: string, preview: Preview): Promise<void> {
+    const contents = preview.view.webContents;
+    if (this.previews.get(id) !== preview || contents.isDestroyed() || !contents.getURL() || contents.isCrashed()) return;
+    // 0 is no process: nothing to end, and for `kill` it means the app's own.
+    const renderer = contents.getOSProcessId();
+    if (!(renderer > 0)) return;
+    const gone = new Promise<void>((resolve) => { preview.gone = resolve; });
+    try {
+      // Not `forcefullyCrashRenderer`, which asks the renderer: a stuck one would stay, and each leaves a crash dump.
+      process.kill(renderer, "SIGKILL");
+    } catch {
+      // It has just ended by itself: its event is on the way.
+    }
+    await gone;
+    preview.gone = null;
   }
 
   private async syncGuard(id: string, preview: Preview): Promise<void> {
@@ -218,7 +248,8 @@ export class Previews {
     } catch {
       // The page may still have WebRTC: it ends here, and decision() refuses the next load until the guard holds.
       if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
-      contents.forcefullyCrashRenderer();
+      await this.end(id, preview);
+      if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
       this.emit(preview.window, { id, kind: "blocked", site: this.decision(preview, contents.getURL()).site, reason: UNGUARDED });
     }
   }
@@ -260,7 +291,7 @@ export class Previews {
     const contents = view.webContents;
     // Held as `on` until its level is known.
     const guard = new PeerGuard(contents, () => void this.regain(id, preview));
-    const preview: Preview = { view, window, thread, cwd, airgapOn: true, guard, updating: Promise.resolve(), recheck: null, blankFirst: false, console: [] };
+    const preview: Preview = { view, window, thread, cwd, airgapOn: true, guard, updating: Promise.resolve(), recheck: null, gone: null, blankFirst: false, console: [] };
     contents.ipc.on(PREVIEW_AIRGAP_CHANNEL, (event) => { event.returnValue = preview.airgapOn; });
     this.previews.set(id, preview);
     if (!this.rechecking) {
@@ -318,7 +349,12 @@ export class Previews {
       if (preview.console.length > CONSOLE_KEPT) preview.console.splice(0, preview.console.length - CONSOLE_KEPT);
     };
     contents.on("console-message", (...args: unknown[]) => keep(consoleLine(args[0], ...args.slice(1))));
-    contents.on("render-process-gone", (_event, details) => keep(`[error] the page's renderer ended: ${details.reason}`));
+    contents.on("render-process-gone", (_event, details) => {
+      // Not from inside the event: Chromium is still taking the renderer down.
+      if (preview.gone) setImmediate(preview.gone);
+      else keep(`[error] the page's renderer ended: ${details.reason}`);
+    });
+    contents.on("destroyed", () => preview.gone?.());
     contents.on("did-fail-load", (_event, code, description, failed, isMainFrame) => {
       if (code !== -3) keep(`[error] could not load ${failed}: ${description} (${code})`);
       // -3 is an aborted load (a navigation replaced it, or the rules cancelled it and said why).
