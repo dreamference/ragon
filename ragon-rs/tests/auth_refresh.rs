@@ -44,7 +44,7 @@ fn token_set(user: &str, generation: u64) -> Value {
     let exp = if generation == 0 { now - 60 } else { now + 3600 };
     let token = jwt(json!({
         "iss": "stub", "sub": format!("uid-{user}"), "aud": "ragon", "iat": exp - 3600, "exp": exp,
-        "preferred_username": user, "role": "user", "generation": generation,
+        "preferred_username": user, "generation": generation,
         "https://api.openai.com/auth": {
             "chatgpt_plan_type": "user", "chatgpt_user_id": format!("uid-{user}"),
             "chatgpt_account_id": format!("uid-{user}"), "user_id": format!("uid-{user}"),
