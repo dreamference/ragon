@@ -7,12 +7,18 @@ the same runs and feeds every generated command to `bash -n`.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 
 import pytest
 
 from tests.test_fleet_provision import FakeSession, StandIn, fleet  # noqa: F401
 from tests.test_node_role_provisioner import provision, role_fleet  # noqa: F401
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None, reason="POSIX bash scripts"
+)
 
 NOT_SCRIPTS = {"key login"}
 
