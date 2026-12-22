@@ -1,5 +1,4 @@
 diff --git a/codex-rs/app-server-daemon/src/launch.rs b/codex-rs/app-server-daemon/src/launch.rs
-index cd283a3..d7031e4 100644
 --- a/codex-rs/app-server-daemon/src/launch.rs
 +++ b/codex-rs/app-server-daemon/src/launch.rs
 @@ -14,3 +14,6 @@ use std::collections::BTreeMap;
@@ -16,7 +15,6 @@ index cd283a3..d7031e4 100644
 +    Box::pin(selected.start_with_cli(&overrides, installed_cli)).await
  }
 diff --git a/codex-rs/app-server-daemon/src/lib.rs b/codex-rs/app-server-daemon/src/lib.rs
-index 15ba769..2c9f701 100644
 --- a/codex-rs/app-server-daemon/src/lib.rs
 +++ b/codex-rs/app-server-daemon/src/lib.rs
 @@ -405,2 +405,10 @@ impl Daemon {
@@ -30,28 +28,32 @@ index 15ba769..2c9f701 100644
 +        installed_cli: Option<&Path>,
 +    ) -> Result<LifecycleOutput> {
          let mut managed = self.clone();
-@@ -429,4 +437,12 @@ impl Daemon {
+@@ -429,4 +437,17 @@ impl Daemon {
              }
 -            prepare_install::prepare(self, &settings).await?;
 -            managed.managed_codex_bin = self.current_managed_codex_bin()?;
 +            let selection = self.managed_codex_bin.parent().and_then(Path::parent);
 +            if let Some(installed_cli) = installed_cli
-+                && selection.is_some_and(|path| path.ends_with("app-server-daemon/current")
-+                    && path.symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound))
++                && selection.is_some_and(|path| {
++                    path.ends_with("app-server-daemon/current")
++                        && path.symlink_metadata().is_err_and(|err| {
++                            err.kind() == std::io::ErrorKind::NotFound
++                        })
++                })
 +            {
++                // Flat installs already have a release-managed executable and adjacent helpers.
 +                managed.managed_codex_bin = installed_cli.to_path_buf();
 +            } else {
 +                prepare_install::prepare(self, &settings).await?;
 +                managed.managed_codex_bin = self.current_managed_codex_bin()?;
 +            }
              managed.ensure_managed_codex_bin()?;
-@@ -443,3 +459,3 @@ impl Daemon {
+@@ -443,3 +464,3 @@ impl Daemon {
                  pid,
 -                self.wait_until_ready().await?,
 +                managed.wait_until_ready().await?,
              )
 diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
-index 171e6dc..5281215 100644
 --- a/codex-rs/features/src/lib.rs
 +++ b/codex-rs/features/src/lib.rs
 @@ -112,2 +112,3 @@ pub enum Feature {
@@ -68,17 +70,27 @@ index 171e6dc..5281215 100644
 +    },
      FeatureSpec {
 diff --git a/codex-rs/tui/src/app_server_session.rs b/codex-rs/tui/src/app_server_session.rs
-index 01b3d34..449023c 100644
 --- a/codex-rs/tui/src/app_server_session.rs
 +++ b/codex-rs/tui/src/app_server_session.rs
-@@ -1818,3 +1818,4 @@ fn config_request_overrides_from_config(
+@@ -1818,3 +1818,16 @@ fn config_request_overrides_from_config(
                      | "suppress_unstable_features_warning"
 -            )
 +            ) || ragon_launcher::implicit_daemon_allowed()
-+                && matches!(key.as_str(), "chatgpt_base_url" | "model_catalog_json" | "model_providers" | "mcp_servers" | "memories")
++                && matches!(
++                    key.as_str(),
++                    "chatgpt_base_url"
++                        | "hooks"
++                        | "mcp_servers"
++                        | "memories"
++                        | "model_auto_compact_token_limit"
++                        | "model_catalog_json"
++                        | "model_context_window"
++                        | "model_post_turn_compact_threshold_percent"
++                        | "model_providers"
++                        | "experimental_compact_prompt_file"
++                )
          })
 diff --git a/codex-rs/tui/src/startup_orchestration.rs b/codex-rs/tui/src/startup_orchestration.rs
-index 847821d..4bf9e18 100644
 --- a/codex-rs/tui/src/startup_orchestration.rs
 +++ b/codex-rs/tui/src/startup_orchestration.rs
 @@ -175,5 +175,6 @@ pub(super) async fn run_main_inner(
@@ -89,9 +101,17 @@ index 847821d..4bf9e18 100644
 -        &cli_kv_overrides,
 +        if ragon_daemon { &[] } else { &cli_kv_overrides },
          &launch_loader_overrides,
-@@ -529,3 +530,4 @@ pub(super) async fn run_main_inner(
+@@ -529,3 +530,12 @@ pub(super) async fn run_main_inner(
                  // responsive while it checks the running server or prepares an installation.
 -                let result = codex_app_server_daemon::start_with_features(&daemon_features).await;
-+                let installed_cli = if ragon_daemon { std::env::current_exe().ok() } else { None };
-+                let result = codex_app_server_daemon::start_with_features(&daemon_features, installed_cli.as_deref()).await;
++                let installed_cli = if ragon_daemon {
++                    std::env::current_exe().ok()
++                } else {
++                    None
++                };
++                let result = codex_app_server_daemon::start_with_features(
++                    &daemon_features,
++                    installed_cli.as_deref(),
++                )
++                .await;
                  daemon_telemetry::record_start(&config, &result).await;

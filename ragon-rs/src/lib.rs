@@ -383,8 +383,19 @@ fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> 
         && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
             matches.subcommand_name().is_none()
                 && [
-                    "raw_overrides", "enable", "disable", "web_search", "auto_review",
-                    "worktree", "remote", "remote_auth_token_env",
+                    "raw_overrides",
+                    "enable",
+                    "disable",
+                    "web_search",
+                    "auto_review",
+                    "worktree",
+                    "no_daemon",
+                    "config_profile_v2",
+                    "strict_config",
+                    "bypass_hook_trust",
+                    "oss",
+                    "remote",
+                    "remote_auth_token_env",
                 ]
                 .iter()
                 .all(|id| matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine))

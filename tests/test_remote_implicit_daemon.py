@@ -2,21 +2,20 @@
 
 import asyncio
 import contextlib
-import fcntl
-import json
 import os
-import pty
 import select
 import struct
 import subprocess
 import tempfile
-import termios
 import time
 from pathlib import Path
 
 import pytest
-from remote_conform import MockModel, binary, environment
-from websockets.sync.client import unix_connect
+from remote_conform import MockModel, Rpc, binary, environment
+
+fcntl = pytest.importorskip("fcntl")
+pty = pytest.importorskip("pty")
+termios = pytest.importorskip("termios")
 
 pytestmark = pytest.mark.installed_binary
 REPLY = b"shared daemon fixture reply"
@@ -69,23 +68,18 @@ def wait_for_text(controller, expected):
     assert expected in output, bytes(output[-2400:])
 
 
+async def _loaded_threads(socket_path):
+    rpc = await Rpc.attach_unix(socket_path)
+    try:
+        await rpc.initialize()
+        result = await rpc.call("thread/loaded/list", {})
+        return set(result["result"]["data"])
+    finally:
+        await rpc.close()
+
+
 def loaded_threads(socket_path):
-    with unix_connect(str(socket_path), uri="ws://localhost/") as stream:
-        requests = (
-            {
-                "id": 1,
-                "method": "initialize",
-                "params": {"clientInfo": {"name": "daemon-proof", "version": "0"}},
-            },
-            {"method": "initialized"},
-            {"id": 2, "method": "thread/loaded/list"},
-        )
-        for request in requests:
-            stream.send(json.dumps(request))
-        while True:
-            message = json.loads(stream.recv(timeout=8))
-            if message.get("id") == 2:
-                return set(message["result"]["data"])
+    return asyncio.run(_loaded_threads(socket_path))
 
 
 def stop_daemon(path, env, project, config):
@@ -150,7 +144,9 @@ def test_two_ordinary_tuis_share_the_managed_daemon(installed_session):
             both_threads = loaded_threads(control)
             assert first_threads < both_threads
             assert len(both_threads) == 2
-            os.write(second, b"/resume\r")
+            os.write(second, b"/resume")
+            wait_for_text(second, b"/resume")
+            os.write(second, b"\r")
             wait_for_text(second, first_prompt.encode())
 
 
