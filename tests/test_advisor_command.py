@@ -380,32 +380,86 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
 
 
 class FakeWindowsSCM:
-    """Simulates the Windows commands without invoking a process."""
+    """Track registration, running state and model ACLs without spawning processes."""
+
+    SID = "S-1-5-80-1-2-3-4-5"
 
     def __init__(self) -> None:
         self.commands: list[list[str]] = []
+        self.image: str | None = None
         self.running = False
         self.fail: str | None = None
+        self.keep_registration = False
+        self.grants: set[str] = set()
 
-    def run(self, args, *, check, capture_output, text, timeout):
-        assert check and capture_output and text and timeout == 30
-        command = args[-1]
-        if args[0].endswith("sc.exe"):
-            command = args[1]
+    def run(self, args, *, check, capture_output, encoding, errors, timeout):
+        assert check and capture_output and encoding == "utf-8" and errors == "replace"
+        assert timeout == 30
         self.commands.append(args)
-        if self.fail is not None and self.fail in command:
+        tool = Path(args[0]).name
+        if tool == "sc.exe":
+            out = self._sc(args)
+        elif tool == "icacls.exe":
+            out = self._icacls(args)
+        else:
+            assert tool.endswith("powershell.exe")
+            out = self._powershell(args)
+        return subprocess.CompletedProcess(args, 0, out)
+
+    def _sc(self, args):
+        command, service = args[1:3]
+        assert service == "RagonAdvisor"
+        if command == self.fail:
+            raise subprocess.CalledProcessError(5, args)
+        if command == "showsid":
+            return f"SERVICE SID: {self.SID}\n"
+        if command == "create":
+            if self.image is not None:
+                raise subprocess.CalledProcessError(1073, args)
+            self.image = args[4]
+            return ""
+        if self.image is None:
+            raise subprocess.CalledProcessError(1060, args)
+        if command == "delete":
+            assert not self.running
+            if not self.keep_registration:
+                self.image = None
+        else:
+            assert command == "query"
+        return ""
+
+    def _icacls(self, args):
+        model, operation, grant = args[1:]
+        if operation == self.fail:
+            raise subprocess.CalledProcessError(5, args)
+        if operation == "/grant:r":
+            assert self.image is not None
+            assert grant == f"*{self.SID}:(OI)(CI)RX"
+            self.grants.add(model)
+        else:
+            assert operation == "/remove:g"
+            assert grant == f"*{self.SID}"
+            self.grants.discard(model)
+        return ""
+
+    def _powershell(self, args):
+        script = args[-1]
+        if self.image is None or (self.fail is not None and self.fail in script):
             raise subprocess.CalledProcessError(1, args)
-        if "Start-Service" in command:
+        if "Get-ItemPropertyValue" in script:
+            return f"{self.image}\n"
+        if "Start-Service" in script:
             self.running = True
-        if "Stop-Service" in command:
+        if "Stop-Service" in script:
             self.running = False
-        return subprocess.CompletedProcess(args, 0, "Running\n" if self.running else "Stopped\n")
+        return "Running\n" if self.running else "Stopped\n"
 
 
 @pytest.fixture
 def windows_scm(env, monkeypatch, tmp_path):
     env.windows = True
     env.windows_service = WindowsServiceManager()
+    env.windows_pair_enabled = True
     env.system = BrokenSystem()
     env.engine = FailingEngine()
     scm = FakeWindowsSCM()
@@ -424,10 +478,12 @@ def test_windows_pair_requires_opt_in(env, windows_scm, setting, tmp_path, monke
     monkeypatch.setattr(advisor_command, "_WINDOWS", advisor_command.sys.platform)
     default = AdvisorCommand.default_env(str(config))
     env.windows_service = default.windows_service
+    env.windows_pair_enabled = default.windows_pair_enabled
     assert default.windows
     assert run(env, "setup", "--half", "0", "--peer", "stage-b") == 1
     assert "advisor_windows_pair" in capsys.readouterr().out
-    assert run(env, "start") == 2
+    assert run(env, "start") == 1
+    assert run(env, "restart") == 1
     assert windows_scm.commands == []
     assert env.source.served == []
 
@@ -437,7 +493,9 @@ def test_windows_stage_service_lifecycle(env, windows_scm, half, monkeypatch, tm
     config = tmp_path / "ragon.toml"
     config.write_text("[features]\nadvisor_windows_pair = true\n", encoding="utf-8")
     monkeypatch.setattr(advisor_command, "_WINDOWS", advisor_command.sys.platform)
-    env.windows_service = AdvisorCommand.default_env(str(config)).windows_service
+    default = AdvisorCommand.default_env(str(config))
+    env.windows_service = default.windows_service
+    env.windows_pair_enabled = default.windows_pair_enabled
     executable = tmp_path / "Synthetic Advisor.exe"
     executable.touch()
     assert (
@@ -453,7 +511,8 @@ def test_windows_stage_service_lifecycle(env, windows_scm, half, monkeypatch, tm
         )
         == 0
     )
-    install, start = windows_scm.commands
+    install = next(argv for argv in windows_scm.commands if argv[1] == "create")
+    start = windows_scm.commands[-1]
     assert install[1:4] == ["create", "RagonAdvisor", "binPath="]
     assert install[4].startswith(f'"{executable}" --stage {half} --model-dir ')
     assert install[4].endswith(" --peer stage-peer")
@@ -475,8 +534,9 @@ def test_windows_stage_service_lifecycle(env, windows_scm, half, monkeypatch, tm
     assert "Sessions can continue without advice." in capsys.readouterr().out
     assert run(env, "start") == 0
     assert run(env, "remove") == 0
-    stop, remove = windows_scm.commands[-2:]
-    assert "Stop-Service" in stop[-1] and remove[1:] == ["delete", "RagonAdvisor"]
+    assert any("Stop-Service" in argv[-1] for argv in windows_scm.commands)
+    assert ["delete", "RagonAdvisor"] in [argv[1:] for argv in windows_scm.commands]
+    assert windows_scm.image is None
     assert not AdvisorState.read(env.root).installed
 
 
@@ -499,6 +559,155 @@ def test_windows_start_failure_preserves_registration_and_recovers(
     windows_scm.fail = "Get-Service"
     assert run(env, "status") == 1
     assert "Sessions can continue without advice." in capsys.readouterr().out
+
+
+@pytest.fixture
+def windows_setup(tmp_path):
+    executable = tmp_path / "Synthetic Advisor.exe"
+    executable.touch()
+    return ("setup", "--half", "0", "--peer", "stage-peer", "--service-executable", str(executable))
+
+
+def test_windows_disabled_preview_still_manages_existing_stage(
+    env, windows_scm, windows_setup, capsys
+):
+    assert run(env, *windows_setup) == 0
+    env.windows_pair_enabled = False
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 1
+    assert run(env, "start") == 1
+    assert run(env, "restart") == 1
+    assert windows_scm.commands == []
+    assert run(env, "status") == 0
+    assert "Windows service: running" in capsys.readouterr().out
+    assert run(env, "stop") == 0
+    assert not windows_scm.running
+    assert run(env, "remove") == 0
+    assert windows_scm.image is None
+    assert run(env, "status") == 3
+
+
+@pytest.mark.parametrize("state_contents", [None, "{"])
+def test_windows_setup_recovers_existing_registration_without_state(
+    env, windows_scm, windows_setup, state_contents
+):
+    assert run(env, *windows_setup) == 0
+    state_path = env.root / "state.json"
+    if state_contents is None:
+        state_path.unlink()
+    else:
+        state_path.write_text(state_contents, encoding="utf-8")
+    assert run(env, "status") == 0
+    assert run(env, *windows_setup[:-2]) == 0
+    assert AdvisorState.read(env.root).installed
+    assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
+
+
+def test_windows_remove_finds_registration_and_model_from_another_home(
+    env, windows_scm, windows_setup, tmp_path
+):
+    env.root = tmp_path / "Original Profile"
+    assert run(env, *windows_setup) == 0
+    assert windows_scm.grants == {str((env.root / "model").resolve())}
+    env.root = tmp_path / "Other Profile"
+    assert run(env, "status") == 0
+    assert run(env, "remove") == 0
+    assert not windows_scm.running
+    assert windows_scm.image is None
+    assert not windows_scm.grants
+
+
+def test_windows_remove_purges_stale_state_after_external_delete(env, windows_scm, windows_setup):
+    assert run(env, *windows_setup) == 0
+    windows_scm.running = False
+    windows_scm.image = None
+    assert run(env, "status") == 3
+    assert run(env, "remove", "--purge") == 0
+    assert not AdvisorState.read(env.root).installed
+    assert not model_files(env)
+    assert not windows_scm.grants
+
+
+def test_windows_setup_reinstalls_after_external_delete(env, windows_scm, windows_setup):
+    assert run(env, *windows_setup) == 0
+    windows_scm.running = False
+    windows_scm.image = None
+    assert run(env, *windows_setup) == 0
+    assert windows_scm.running
+    assert sum(argv[1] == "create" for argv in windows_scm.commands) == 2
+
+
+def test_windows_remove_with_registration_still_present_fails(
+    env, windows_scm, windows_setup, capsys
+):
+    assert run(env, *windows_setup) == 0
+    windows_scm.keep_registration = True
+    assert run(env, "remove", "--purge") == 1
+    assert "still exists" in capsys.readouterr().out
+    assert AdvisorState.read(env.root).installed
+    assert model_files(env)
+
+
+def test_windows_scm_query_failure_is_distinct_from_missing(
+    env, windows_scm, windows_setup, capsys
+):
+    windows_scm.fail = "query"
+    assert run(env, *windows_setup) == 1
+    assert run(env, "status") == 1
+    assert run(env, "remove") == 1
+    assert "Advisor removed" not in capsys.readouterr().out
+    assert all(argv[1] == "query" for argv in windows_scm.commands)
+
+
+def test_windows_setup_grants_only_model_read_execute_before_start(env, windows_scm, windows_setup):
+    assert run(env, *windows_setup) == 0
+    (grant,) = [argv for argv in windows_scm.commands if argv[0].endswith("icacls.exe")]
+    assert grant[1:] == [
+        str((env.root / "model").resolve()),
+        "/grant:r",
+        f"*{windows_scm.SID}:(OI)(CI)RX",
+    ]
+    assert windows_scm.commands.index(grant) < next(
+        i for i, argv in enumerate(windows_scm.commands) if "Start-Service" in argv[-1]
+    )
+    assert run(env, "remove") == 0
+    revoke = [argv for argv in windows_scm.commands if argv[0].endswith("icacls.exe")][-1]
+    assert revoke[1:] == [grant[1], "/remove:g", f"*{windows_scm.SID}"]
+    assert not windows_scm.grants
+
+
+def test_windows_acl_failure_blocks_setup_and_allows_retry(env, windows_scm, windows_setup, capsys):
+    windows_scm.fail = "/grant:r"
+    assert run(env, *windows_setup) == 1
+    assert "grant model access" in capsys.readouterr().out
+    assert not AdvisorState.read(env.root).installed
+    assert not windows_scm.running
+    assert all("Start-Service" not in argv[-1] for argv in windows_scm.commands)
+    windows_scm.fail = None
+    assert run(env, *windows_setup[:-2]) == 0
+    assert windows_scm.running
+    assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
+    windows_scm.fail = "/remove:g"
+    assert run(env, "remove", "--purge") == 1
+    assert "revoke model access" in capsys.readouterr().out
+    assert windows_scm.image is not None
+    assert model_files(env)
+    windows_scm.fail = None
+    assert run(env, "remove", "--purge") == 0
+
+
+@pytest.mark.parametrize("peer", ["-x", "two words"])
+def test_windows_refuses_bad_peer_before_probing_or_installing(
+    env, windows_scm, windows_setup, peer, monkeypatch, capsys
+):
+    def unexpected_probe(_peer):
+        pytest.fail("invalid peer reached the probe")
+
+    monkeypatch.setattr(env.probe, "measure", unexpected_probe)
+    assert run(env, *windows_setup[:3], f"--peer={peer}", *windows_setup[-2:]) == 1
+    assert "Invalid Advisor peer" in capsys.readouterr().out
+    assert env.source.served == []
+    assert windows_scm.commands == []
 
 
 def test_windows_controller_dispatches_lifecycle(monkeypatch, tmp_path):
