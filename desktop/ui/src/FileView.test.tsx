@@ -11,6 +11,8 @@ import type { RpcClient } from "./rpc";
 vi.mock("./bridge", () => ({
   fileSize: vi.fn(),
   openInEditor: vi.fn(),
+  fileEditable: vi.fn(),
+  saveFileEdit: vi.fn(),
   git: { available: vi.fn() },
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,6 +30,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(bridge.fileSize).mockResolvedValue(null);
   vi.mocked(bridge.git.available).mockReturnValue(true);
+  vi.mocked(bridge.fileEditable).mockResolvedValue(false); // editing is opt-in
   request = vi.fn<Request>().mockResolvedValue({ dataBase64: btoa("alpha\nbeta\ngamma") });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -57,6 +60,20 @@ async function renderView(overrides: Partial<ViewProps> = {}): Promise<ViewProps
 const buttonByText = (label: string) => Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.trim() === label);
 
 describe("FileView", () => {
+  it("offers Edit only when the host says the file is editable, and saves what was read", async () => {
+    await renderView();
+    expect(buttonByText("Edit")).toBeUndefined();
+    act(() => root.unmount());
+    root = createRoot(host);
+
+    vi.mocked(bridge.fileEditable).mockResolvedValue(true);
+    vi.mocked(bridge.saveFileEdit).mockResolvedValue({ saved: true });
+    await renderView();
+    await act(async () => buttonByText("Edit")!.click());
+    await act(async () => buttonByText("Save")!.click());
+    expect(bridge.saveFileEdit).toHaveBeenCalledWith(PATH, btoa("alpha\nbeta\ngamma"), "alpha\nbeta\ngamma");
+  });
+
   it("shows a loading note while reading", async () => {
     request.mockImplementation((method) => (method === "fs/readFile" ? new Promise(() => {}) : Promise.resolve({ dataBase64: "" })));
     await renderView();
