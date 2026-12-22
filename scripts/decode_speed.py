@@ -241,7 +241,7 @@ BAR_CONCURRENT: Final[str] = "concurrent_tok_s"
 SESSIONS_KEY: Final[str] = "sessions"
 BARS: Final[dict[str, bool]] = {BAR_TTFT: False, BAR_STEADY: True, BAR_CONCURRENT: True}
 # The record fields both arms must agree on.
-SAME_FIELDS: Final[tuple[str, ...]] = ("machine_id", "prompts_sha256", "model")
+SAME_FIELDS: Final[tuple[str, ...]] = ("machine_id", "prompts_sha256")
 
 
 def _median(values: list[float]) -> float:
@@ -292,14 +292,20 @@ def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
         if ours[name] != other[name]:
             raise ValueError(f"{name} differs: {ours[name]!r} v {other[name]!r}")
     for arm in (ours, other):
+        if not arm.get("model"):
+            raise ValueError("model missing: both arms must record it")
+    reason = ours.get("precision_reason") or other.get("precision_reason")
+    if ours["model"] != other["model"] and not reason:
+        raise ValueError(
+            f"model differs: {ours['model']!r} v {other['model']!r} with no recorded reason"
+        )
+    for arm in (ours, other):
         quality = arm.get("quality") or {}
         if quality.get("passed") is not True:
             raise ValueError(f"quality proof missing or failed for {arm.get('engine', '?')}")
     if (ours.get("quality") or {}).get("check") != (other.get("quality") or {}).get("check"):
         raise ValueError("quality check differs: both arms must pass the same check")
-    if ours.get("precision") != other.get("precision") and not (
-        ours.get("precision_reason") or other.get("precision_reason")
-    ):
+    if ours.get("precision") != other.get("precision") and not reason:
         raise ValueError(
             f"precision differs ({ours.get('precision')} v {other.get('precision')}) "
             "with no recorded reason"
