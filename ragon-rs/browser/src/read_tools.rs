@@ -8717,6 +8717,7 @@ mod tests {
     #[test]
     fn a_screenshot_keeps_its_cap_when_another_call_reads_the_switch_off() {
         let dir = crate::downloads::canonical_tempdir();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let home = dir.path().join("home");
         let dispatcher = summary_dispatcher(
             &home,
@@ -8751,7 +8752,8 @@ mod tests {
             resume.send(()).unwrap();
             let shot = shot.join().unwrap();
             assert!(other.image_png.is_some(), "{}", other.text);
-            assert!(Path::new(&other.text).is_file(), "{}", other.text);
+            let path = other.text.lines().next().unwrap();
+            assert!(Path::new(path).is_file(), "{}", other.text);
             assert!(shot.image_png.is_some(), "{}", shot.text);
             assert!(
                 shot.text
