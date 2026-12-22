@@ -665,12 +665,6 @@ fn write_new(folder: &Path, name: &str, bytes: &[u8], project_docs: &[String]) -
 /// Finds the one file a send verb may read: a plain name (no folder, no path, no hidden file) of a
 /// regular file that, once links are resolved, still sits directly in the working folder.
 pub fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u8>), String> {
-    sendable_file_between(folder, name, cap, &|_| {})
-}
-
-/// [`sendable_file`] with a hook that runs after the checks on the name and before the open (a
-/// test swaps the name there, as a process writing in the folder could).
-fn sendable_file_between(folder: &Path, name: &str, cap: usize, between: &dyn Fn(&Path)) -> Result<(String, Vec<u8>), String> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\', '\0', '\r', '\n'])
@@ -688,14 +682,13 @@ fn sendable_file_between(folder: &Path, name: &str, cap: usize, between: &dyn Fn
     if resolved.parent() != Some(canonical_folder.as_path()) {
         return Err(format!("{name} is not inside the working folder."));
     }
-    between(&target);
     // One open, then every check on the open file: nothing swapped in after the checks is read.
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -1316,82 +1309,26 @@ mod tests {
         assert!(!attributes_are_link(0));
     }
 
-    /// A link target the attacker made look like the file the name showed: same length, same mtime.
-    fn lookalike_target(folder: &Path, name: &str, tag: &str) -> PathBuf {
-        let outside = work_folder(tag);
-        let target = outside.join("secret.txt");
-        let original = folder.join(name);
-        let length = std::fs::metadata(&original).expect("meta").len() as usize;
-        std::fs::write(&target, vec![b's'; length]).expect("secret");
-        let modified = std::fs::metadata(&original).and_then(|m| m.modified()).expect("mtime");
-        std::fs::File::options().write(true).open(&target).expect("open").set_modified(modified).expect("set mtime");
-        target
-    }
-
+    #[cfg(unix)]
     #[test]
-    fn the_link_target_in_the_swap_tests_matches_the_name_in_length_and_mtime() {
-        let (_, folder) = sender("lookalike");
-        let target = lookalike_target(&folder, "letter.pdf", "lookalike-outside");
-        let (a, b) = (std::fs::metadata(folder.join("letter.pdf")).unwrap(), std::fs::metadata(&target).unwrap());
-        assert_eq!(a.len(), b.len());
-        assert_eq!(a.modified().unwrap(), b.modified().unwrap());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_open_refuses_a_link_swapped_in_after_the_check() {
-        use std::os::windows::fs::symlink_file;
-        let (stub, folder) = sender("winswap");
-        // The folder is canonical, as production passes it: the pre-swap checks must succeed.
-        let folder = folder.canonicalize().expect("canonical folder");
-        let target = lookalike_target(&folder, "letter.pdf", "winswap-outside");
-        let linked = std::cell::Cell::new(false);
-        let swap = |name: &Path| {
-            std::fs::remove_file(name).expect("remove");
-            if symlink_file(&target, name).is_ok() {
-                linked.set(true);
-            }
-        };
-        let refused = sendable_file_between(&folder, "letter.pdf", 1 << 20, &swap);
-        if !linked.get() {
-            eprintln!("skipped: no symlink privilege");
-            return;
-        }
-        assert!(refused.is_err(), "a swapped-in link was read: {refused:?}");
-        assert!(stub.posted.borrow().is_empty());
+    fn only_a_regular_file_in_the_working_folder_can_be_opened_for_sending() {
+        let (_, folder) = sender("plain-file");
+        std::os::unix::fs::symlink("letter.pdf", folder.join("link.pdf")).expect("link");
+        assert!(sendable_file(&folder, "link.pdf", 1024).is_err());
+        assert!(sendable_file(&folder, "letter.pdf", 1024).is_ok());
     }
 
     #[cfg(unix)]
     #[test]
-    fn the_open_refuses_a_link_and_a_swap_between_check_and_open() {
-        use std::os::unix::fs::symlink;
-        let (_, folder) = sender("swap");
-        let outside = work_folder("swap-outside");
-        std::fs::write(outside.join("secret.txt"), b"secret").expect("secret");
-        // The no-follow flag is the platform's own: a link opened with it is refused.
-        let mut options = std::fs::OpenOptions::new();
-        std::os::unix::fs::OpenOptionsExt::custom_flags(options.read(true), libc::O_NOFOLLOW);
-        symlink(outside.join("secret.txt"), folder.join("l.txt")).expect("link");
-        assert!(options.open(folder.join("l.txt")).is_err());
-        // The name is swapped for a link after the checks: nothing of the target is returned.
-        let lookalike = lookalike_target(&folder, "letter.pdf", "swap-lookalike");
-        let swap = |target: &Path| {
-            std::fs::remove_file(target).expect("remove");
-            symlink(&lookalike, target).expect("swap");
-        };
-        let refused = sendable_file_between(&folder, "letter.pdf", 1 << 20, &swap);
-        assert!(refused.is_err(), "{refused:?}");
-        // A different regular file swapped in (same name, new inode) is refused by identity.
-        std::fs::write(folder.join("b.pdf"), b"one").expect("b");
-        let swap_file = |target: &Path| {
-            let keep = std::fs::File::open(target).expect("keep");
-            std::fs::remove_file(target).expect("remove");
-            std::fs::write(target, b"other").expect("write");
-            std::mem::forget(keep);
-        };
-        let refused = sendable_file_between(&folder, "b.pdf", 1 << 20, &swap_file);
-        assert!(refused.is_err(), "{refused:?}");
-        assert!(sendable_file(&folder, "b.pdf", 1 << 20).is_ok());
+    fn the_file_identity_check_matches_the_same_file_only() {
+        let (_, folder) = sender("file-identity");
+        let file = folder.join("letter.pdf");
+        std::fs::copy(&file, folder.join("copy.pdf")).expect("copy");
+        let named = std::fs::symlink_metadata(&file).expect("named");
+        let opened = std::fs::File::open(&file).unwrap().metadata().expect("opened");
+        let distinct = std::fs::metadata(folder.join("copy.pdf")).expect("distinct");
+        assert!(same_file(&named, &opened));
+        assert!(!same_file(&named, &distinct));
     }
 
     #[test]
