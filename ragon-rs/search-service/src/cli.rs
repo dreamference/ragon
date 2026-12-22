@@ -25,3 +25,14 @@ pub async fn serve(
     axum::serve(socket, app).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_listens_on_loopback_by_default() {
+        let args = Args::try_parse_from(["ragon-search-service"]).unwrap();
+        assert_eq!(args.listen, SocketAddr::from((Ipv4Addr::LOCALHOST, 8888)));
+    }
+}
