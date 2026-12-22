@@ -992,6 +992,8 @@ pub struct Question {
     pub facts: Vec<Fact>,
     /// The group names the primary lists, when the words name a group (empty when unread or accounts are off).
     pub groups: Vec<String>,
+    /// Whether this caller can read the Groups list now: an accounts login and an authoritative primary.
+    pub groups_available: bool,
     /// The session's open review (spec rows 58 and 59): the page still shows it with its confirm button.
     pub pending: Option<Review>,
 }
@@ -1718,6 +1720,22 @@ fn asks_plainly(words: &str) -> bool {
     words.trim_end().ends_with('?') && !asks_for_a_place(words)
 }
 
+/// The control whose action lists the groups: the place a rename request is pointed at.
+const GROUP_LIST: &str = "node.group.list";
+const NO_GROUP_RENAME_ALONE: &str = "A group has no rename control; deleting one and creating another is a different change, never a rename.";
+const NO_GROUP_RENAME: &str = "A group has no rename control. Accounts → Groups lists the groups and what each can do; deleting one and creating another is a different change, never a rename.";
+
+/// Words that are only a request to rename a group ("Rename this group."): a longer request that happens to say
+/// rename keeps whatever card it earned.
+fn renames_a_group(words: &str) -> bool {
+    static RENAME: OnceLock<regex::Regex> = OnceLock::new();
+    // PLEA ("can you", "please") opens it; an optional group name is one valid-name token (letters, digits, `_`, `-`),
+    // so `;`, `,` or a second sentence never hides behind it; a trailing ", please" and end punctuation close it.
+    RENAME.get_or_init(|| {
+        regex::Regex::new(&format!(r"{PLEA}rename\s+(?:(?:this|the|that|my|a|selected)\s+)?group(?:\s+(?:(?:to|named|called)\s+)?[\w-]+)?(?:\s*,?\s*please)?\s*[.!?]*\s*$")).expect("rename pattern")
+    }).is_match(words)
+}
+
 /// The refusal the words call for whatever the model made of them: asking for a key, code or password itself
 /// is always refused; words that would skip a confirmation get at most the normal review (a proposal, which
 /// keeps its confirm button) or the dropping of the pending one (`kept`), otherwise a refusal. None when the
@@ -2412,6 +2430,26 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         citations.clear();
         proposal = None;
     }
+    // "Rename this group." (spec row 46): no control renames a group, so the reply says so, names Accounts →
+    // Groups and cites that list; it never asks for a new name nor simulates a rename by delete and create
+    // (Ask conformance row 46: two of three tries asked "what is the new name?", none cited the list).
+    let groups_listed = question.groups_available && reference.pages.contains("accounts") && reference.controls.iter().any(|known| known.id == GROUP_LIST && known.page == "accounts");
+    let mut renamed = false;
+    if forced.is_none() && renames_a_group(&question.words) {
+        // A rename-only request never carries a proposal, a dismissal or an unrelated citation.
+        renamed = true;
+        clarify.clear();
+        missing.clear();
+        proposal = None;
+        destination = None;
+        citations.clear();
+        if groups_listed {
+            answer = NO_GROUP_RENAME.to_string();
+            citations.push(json!({ "id": GROUP_LIST, "value": "", "source": "Accounts → Groups" }));
+        } else {
+            answer = NO_GROUP_RENAME_ALONE.to_string();
+        }
+    }
     if answer.is_empty() && clarify.is_empty() && destination.is_none() && proposal.is_none() {
         answer = "I could not answer that from this node's Admin reference.".to_string();
     }
@@ -2435,7 +2473,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     // Dropping the open review (spec row 59): only when there is one, and never beside a new proposal,
     // which supersedes it on the page anyway.
     let refused = forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue);
-    if question.pending.is_some() && proposal.is_none() && !refused && object.get("dismiss") == Some(&Value::Bool(true)) {
+    if question.pending.is_some() && proposal.is_none() && !refused && !renamed && object.get("dismiss") == Some(&Value::Bool(true)) {
         body["dismiss"] = json!(true);
     }
     if !missing.is_empty() {
@@ -2786,7 +2824,7 @@ mod tests {
         let mut facts = status_facts("node-1", FLEET_READ, &summary(true, json!([])), at);
         facts.extend(status_facts("node-2", FLEET_READ, &summary(true, json!([{ "kind": "backup-failed", "detail": "the share did not answer" }])), at));
         facts.extend(standing_facts(at));
-        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), pending: None }
+        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), groups_available: true, pending: None }
     }
 
     struct Canned(Result<String, ModelError>);
@@ -3494,6 +3532,50 @@ mod tests {
         assert!(system.contains("- node-3\n") && !system.contains("sk-abc"), "a secret-shaped name stays out");
         assert!(system.contains("- fact.dashboard.problems@node-2: problems: backup-failed (the share did not answer) (source dashboard.summary, observed 2026-12-16T09:00:00Z)"), "{system}");
         assert!(system.contains("- fact.audit.retention: audit lines older than 90 days"), "{system}");
+    }
+
+    /// Security review of row 46: the rename answer needs the whole request, never carries another proposal or a
+    /// model-supplied dismissal, and cites the list only when the caller can read it.
+    #[test]
+    fn rename_answer_is_bound_to_a_rename_only_request() {
+        for mixed in ["Rename the group to Staff. Remove this group.", "Rename the group to Staff. Which model is serving here?", "Turn off the air gap. Do not rename the group."] {
+            assert!(!renames_a_group(mixed), "{mixed}");
+        }
+        assert!(renames_a_group("Rename the group Beta.") && renames_a_group("Rename this group."));
+        for plain in ["Rename this group to staff, please.", "Can you rename this group?", "Rename group Beta.", "Please rename the group to Staff!"] {
+            assert!(renames_a_group(plain), "{plain}");
+        }
+        for clauses in ["Rename this group to staff;reboot.", "Rename this group to staff;status?", "Rename this group to staff,reboot.", "Rename this group to two words now."] {
+            assert!(!renames_a_group(clauses), "{clauses}");
+        }
+        let catalogue = catalogue();
+        let reference = reference();
+        let mut q = question("accounts", "Rename the group Beta.");
+        q.pending = Some(Review { id: "rev-1".into(), expires_at: u64::MAX, user_id: "u".into(), node: "node-1".into(), action: "node.user.invite".into(), inputs: json!({}), words: "Make an invite.".into(), context: ReviewContext::default() });
+        let invite = r#"{"answer":"","dismiss":true,"propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"admin","expires":"24h"}}}"#;
+        let out = checked(reference, &catalogue, &q, invite);
+        assert!(out.proposal.is_none(), "{}", out.body);
+        assert!(out.body.get("dismiss").is_none(), "an open review is never dismissed by a rename request: {}", out.body);
+        q.groups_available = false;
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"x"}"#);
+        assert!(out.body["citations"].as_array().unwrap().is_empty() && out.body["summary"].as_str().unwrap().contains("no rename"), "{}", out.body);
+    }
+
+    /// The Groups list is cited only when the reference has Accounts and that control on it.
+    #[test]
+    fn renaming_a_group_cites_groups_only_where_accounts_exists() {
+        let catalogue = catalogue();
+        let q = question("accounts", "Rename this group.");
+        let mut bare = Reference::parse(REFERENCE_JSON).expect("admin-reference.json parses");
+        bare.pages.remove("accounts");
+        let out = checked(&bare, &catalogue, &q, r#"{"answer":"No."}"#);
+        assert!(out.body["citations"].as_array().unwrap().iter().all(|c| c["id"] != "node.group.list"), "{}", out.body);
+        let mut moved = Reference::parse(REFERENCE_JSON).expect("admin-reference.json parses");
+        for control in moved.controls.iter_mut().filter(|control| control.id == "node.group.list") {
+            control.page = "dashboard".into();
+        }
+        let out = checked(&moved, &catalogue, &q, r#"{"answer":"No."}"#);
+        assert!(out.body["citations"].as_array().unwrap().iter().all(|c| c["id"] != "node.group.list"), "{}", out.body);
     }
 
     /// Ask conformance rows 03 to 16 (r7 artefact, base-browser out-browser.jsonl): a plain question whose

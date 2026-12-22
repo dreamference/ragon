@@ -1204,7 +1204,7 @@ mod tests {
             FleetNode { id: "node-b".into(), name: "bravo".into(), primary: false },
         ];
         let facts = vec![fact("fact.dashboard.served-model", Some("node-a"), "Qwen3.8-27B"), fact("fact.forge.service-state", Some("node-a"), "on, not running")];
-        Question { node: "node-a".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: vec!["team-Beta".into(), "team-Gamma".into()], pending: None }
+        Question { node: "node-a".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: vec!["team-Beta".into(), "team-Gamma".into()], groups_available: true, pending: None }
     }
 
     fn object(answer: &str, cite: &[&str], propose: Value) -> String {
