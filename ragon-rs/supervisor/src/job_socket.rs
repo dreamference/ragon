@@ -462,6 +462,38 @@ mod tests {
     }
 
     #[test]
+    fn submit_refuses_bad_payloads_without_recording_or_waking() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("rsj-submit-{}-{nanos}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let server = SocketServer::new(Store::new(dir.join("jobs")));
+        let bad_base64 = parse_unit_answer(&server.handle("submit on !!!")).unwrap_err();
+        assert_eq!(bad_base64, "the request is not URL-safe base64");
+        // Valid base64url for "not json" and for two non-UTF-8 bytes.
+        let bad_json = parse_unit_answer(&server.handle("submit off bm90IGpzb24")).unwrap_err();
+        assert!(bad_json.starts_with("the request is not JSON:"), "{bad_json}");
+        let bad_utf8 = parse_unit_answer(&server.handle("submit on __4")).unwrap_err();
+        assert_eq!(bad_utf8, "the request is not UTF-8");
+        assert!(!server.wake.wait_timeout(Duration::ZERO));
+        assert!(server.store.records().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wake_consumes_the_notification_before_a_timeout() {
+        let wake = Wake::default();
+        wake.notify();
+        assert!(wake.wait_timeout(Duration::ZERO));
+        assert!(!wake.wait_timeout(Duration::ZERO));
+    }
+
+    #[test]
+    fn decode_preserves_truncated_escapes_and_encode_escapes_percent() {
+        assert_eq!(decode("a%4"), "a%4");
+        assert_eq!(encode("100%"), "100%25");
+    }
+
+    #[test]
     fn fetched_and_cancel_refuse_the_wrong_state() {
         let (server, dir) = temp_server("state");
         let id = "20261201-0000-001";
@@ -491,7 +523,9 @@ mod tests {
         assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id}"))).unwrap(), b"");
         fs::write(server.store.job_dir(id).unwrap().join(OUTPUT_LOG), b"hello world").unwrap();
         assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id}"))).unwrap(), b"hello world");
-        assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id} 6"))).unwrap(), b"world");
+        let offset_answer = server.handle(&format!("logs {id} 6"));
+        assert_eq!(offset_answer, b"ok 5\nworld");
+        assert_eq!(parse_logs_answer(&offset_answer).unwrap(), b"world");
         assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id} 999"))).unwrap(), b"");
         let _ = fs::remove_dir_all(&dir);
     }

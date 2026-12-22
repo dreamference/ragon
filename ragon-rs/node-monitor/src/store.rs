@@ -1137,4 +1137,28 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::StorageFull);
         assert_eq!(store.count("notice_outbox"), 1, "the refused notice was rolled back");
     }
+
+    #[test]
+    fn a_recipients_feed_skips_other_admins_notices_but_keeps_broadcasts_and_honours_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let note = |recipient, reason| Notice {
+            recipient,
+            events: vec![crate::fleet_alerts::Event::notice("node", "c", reason)],
+        };
+        store.enqueue_notice(1, &note("recipient-1", "for-recipient-1")).unwrap();
+        store.enqueue_notice(2, &note(crate::fleet_alerts::BROADCAST, "for-all")).unwrap();
+        store.enqueue_notice(3, &note("recipient-2", "for-recipient-2")).unwrap();
+        let reasons = |who: &str, after: i64| -> Vec<String> {
+            let (batch, _) = Store::read_recipient_notices(&db, after, who).unwrap();
+            batch.notices.iter().map(|n| n.events[0].reason.clone()).collect()
+        };
+        assert_eq!(reasons("recipient-1", 0), ["for-recipient-1", "for-all"]);
+        assert_eq!(reasons("recipient-2", 0), ["for-all", "for-recipient-2"]);
+        assert_eq!(reasons("recipient-3", 0), ["for-all"]);
+        // Row ids are 1, 2, 3: a cursor past the broadcast leaves only what follows it.
+        assert_eq!(reasons("recipient-1", 2), Vec::<String>::new());
+        assert_eq!(reasons("recipient-2", 2), ["for-recipient-2"]);
+    }
 }
