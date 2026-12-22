@@ -241,14 +241,19 @@ pub struct OfficeInstaller {
 impl OfficeInstaller {
     /// The installer of this machine and release.
     pub fn official() -> OfficeInstaller {
+        OfficeInstaller::on(Platform::current())
+    }
+
+    /// The installer of `platform`; an unknown one has no download, never another platform's.
+    fn on(platform: Option<Platform>) -> OfficeInstaller {
         OfficeInstaller {
-            platform: Platform::current().unwrap_or(Platform {
+            pins: if platform.is_some() { official_pins() } else { Vec::new() },
+            platform: platform.unwrap_or(Platform {
                 os: Os::Linux,
                 arch: Arch::X86_64,
                 home: PathBuf::new(),
                 local_app_data: None,
             }),
-            pins: official_pins(),
             commands: Box::new(SystemCommands),
             ask: ask_on_terminal,
         }
