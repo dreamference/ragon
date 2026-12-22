@@ -34,7 +34,7 @@ fn tempdir(name: &str) -> PathBuf {
 fn token(user: &str, role: &str) -> String {
     use base64::Engine;
     let enc = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
-    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "role": role})))
+    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "https://api.openai.com/auth": {"chatgpt_plan_type": role}})))
 }
 
 fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
