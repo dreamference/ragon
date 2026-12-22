@@ -536,6 +536,39 @@ jobs:
       - name: Test the local file index
         working-directory: ragon-docs-rs
         run: ~/.cargo/bin/cargo test --release --locked
+      # The file index never sends file contents off the machine: the built ragon-docs indexes and
+      # searches a fixture under real strace, and the audit fails on any connect or send to a
+      # network address or any DNS query. `docs setup` (which does fetch, pinned) runs before the trace.
+      - name: Egress audit of the local file index
+        run: |
+          set -euo pipefail
+          # What the product runs the indexer with: strace to trace, bubblewrap for the
+          # network-less sandbox, and a systemd user manager for `systemd-run --user --scope`.
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends strace bubblewrap systemd dbus-user-session
+          # Ubuntu 24.04 blocks unprivileged user namespaces unless an AppArmor profile grants userns.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          preflight="$(mktemp)"
+          audit_out="$(mktemp)"
+          trap 'rm -f "$preflight" "$audit_out"' EXIT
+          # Fail here, plainly, if the runner cannot trace bwrap inside a user systemd scope.
+          strace -f -qq -e trace=execve -o "$preflight" \
+            systemd-run --user --scope --quiet -- \
+            bwrap --unshare-net --ro-bind / / --dev /dev --proc /proc true
+          grep -Eq 'execve\("[^"]*/bwrap"' "$preflight"
+          ragon-admin docs setup
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          # The binary the build above made, not any other: it must exist and be executable.
+          test -x "$bin/ragon-docs"
+          # Exit 0 only when the fixture was indexed and found in traced worker scopes with no destination.
+          ragon-admin audit egress --docs --ragon-docs-bin "$bin/ragon-docs" | tee "$audit_out"
+          grep -Fq 'Docs egress audit: pass' "$audit_out"
+          grep -F 'Processes started:' "$audit_out" | grep -Fq 'systemd-run ('
+          grep -F 'Processes started:' "$audit_out" | grep -Fq 'bwrap ('
       # Every ragon-rs member's tests (the web server first: 1,000+ tests, the whole web UI's backend), among
       # them the messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
