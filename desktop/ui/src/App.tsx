@@ -3396,7 +3396,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? desktopText("newQuestion") : desktopText("newChat")) : view === "ask" ? (incognitoNext ? "New incognito question" : desktopText("newQuestion")) : "Ragon";
   const canCompose = canComposeHere({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const placeholder = selected?.activeTurnId
-    ? prefs.followUp === "queue" ? "Queue a follow-up for the next turn…" : "Steer the running turn…"
+    ? desktopText(prefs.followUp === "queue" ? "queueFollowUp" : "steerTurn")
     : view === "ask" ? desktopText("askPlaceholder") : desktopText("workPlaceholder");
 
   return (
