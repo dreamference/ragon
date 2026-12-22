@@ -136,6 +136,18 @@
   "insights": {
    "ide": "none"
   },
+  "mcp/signin-available": {
+   "ide": "none"
+  },
+  "mcp/signin-start": {
+   "ide": "none"
+  },
+  "mcp/signin-open": {
+   "ide": "none"
+  },
+  "mcp/signout": {
+   "ide": "none"
+  },
   "mcpb/install": {
    "ide": "none"
   },

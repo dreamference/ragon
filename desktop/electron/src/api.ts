@@ -118,6 +118,9 @@ export type FromView =
   /** Quick Entry's shortcut: on or off, registered or why not (quick.ts), for Settings › General. */
   | { type: "quick/status" }
   /** A link in an answer, opened in the system's browser after the page asked (links.ts); refused at /airgapped on. */
+  | { type: "mcp/signin-available" }
+  | { type: "mcp/signin-start" | "mcp/signin-open"; name: string; thread: string | null; cwd: string | null }
+  | { type: "mcp/signout"; name: string }
   | { type: "open/url"; url: string; thread: string | null }
   | { type: "window/minimize" }
   | { type: "window/maximize" }
