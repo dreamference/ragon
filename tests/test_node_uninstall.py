@@ -100,7 +100,7 @@ def node_home(tmp_path, release_server, node_assets):
     # Interrupted updates leave this beside the installed mirror.
     (home / INSTALL / f".{MIRROR}.new").write_bytes(b"staged mirror")
     # Keep the installation harness's own inputs and logs outside the tree being tested.
-    for name in ("fakebin", "fakepci", "pip.log"):
+    for name in ("fakebin", "fakepci", "gh.log", "pip.log"):
         (home / name).rename(tmp_path / name)
     return home
 
