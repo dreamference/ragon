@@ -103,6 +103,7 @@ pub mod power_hint;
 pub mod prompt;
 pub mod proxy;
 pub mod refine;
+mod relay_cmd;
 pub mod relay_forward;
 pub mod release_signature;
 pub mod remote_attach;
@@ -177,14 +178,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward", "admin-exec", "ide",
+    "ide-bridge", "relay", "relay-forward", "admin-exec", "ide",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay", "relay-forward", "advise", "admin-exec", "ide",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -740,6 +741,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "compat"
     {
         std::process::exit(compat::run_cli(&user_args[index + 1..]));
+    }
+    if let Some(index) = subcommand
+        && user_args[index] == "relay"
+    {
+        std::process::exit(relay_cmd::run_cli(&user_args[index + 1..]).await);
     }
     // `relay-forward` carries an unmodified Codex host's `remote-control` to the primary over its
     // pinned CA (relay_forward.rs; REMOTE_SESSIONS §7.4).
