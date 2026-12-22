@@ -28,7 +28,7 @@ jobs:
         if: ${{ hashFiles('ragon-engine/tests/server/tiny_chat.py') == '' }}
         with:
           repository: dreamference/ragon-engine
-          ref: aa1b7fd26fb99e0426a9ee01488bf1f30d89a7e6
+          ref: 7001401a8cc09f7f97a251004a7e5c9d5e724cb2
           path: chat-contract
           sparse-checkout: tests/server
           persist-credentials: false
