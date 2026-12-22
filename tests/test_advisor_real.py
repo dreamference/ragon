@@ -604,14 +604,23 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
             assert other.exists()
         assert not (root / "link.peers").exists()
         assert not (root / "link.key").exists() and not (root / "link.bind").exists()
-        state = AdvisorState.read(root)
-        assert (state.url, state.ca_file) == ("", "")
         assert service.status() == 3
         assert (root / "model" / "b.safetensors").exists()
         spawn.procs[0].wait(timeout=5)
     finally:
         engine.unload()
         spawn.reap()
+
+
+def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:
+    from dreamference.advisor.link_authorization import LinkAuthorization
+
+    AdvisorState(
+        installed=True, half=0, peer="b", url="http://127.0.0.1:8730", ca_file="/ca.pem"
+    ).write(tmp_path)
+    LinkAuthorization.revoke(tmp_path)
+    state = AdvisorState.read(tmp_path)
+    assert (state.installed, state.url, state.ca_file) == (False, "", "")
 
 
 def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> None:
