@@ -879,3 +879,12 @@ jobs:
               })
           print(f"WinGet submission: {request['html_url']}")
           PY
+
+  # Marketplace versions are permanent. Publish only after a stable GitHub release is live.
+  jetbrains-marketplace:
+    needs: [release]
+    if: ${{ !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+    uses: ./.github/workflows/jetbrains-plugin.yml
+    with:
+      version: ${{ inputs.version }}
+      upload: true
