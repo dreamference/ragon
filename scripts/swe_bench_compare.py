@@ -57,6 +57,11 @@ from typing import Dict, Final, Iterable, List, Sequence, Set, Tuple
 import numpy as np
 import yaml
 
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from dreamference.swe_bench import swe_bench_text
+
 EXPERIMENTS_URL: Final[str] = "https://github.com/SWE-bench/experiments.git"
 DEFAULT_EXPERIMENTS_DIR: Final[Path] = (
     Path.home() / ".cache" / "dreamference" / "swe-bench" / "experiments"
@@ -230,7 +235,7 @@ def load_submissions(root: Path) -> Tuple[List[Submission], List[str], List[str]
 def read_task_file(path: Path) -> List[str]:
     """Task IDs from a text file, one per line, ``#`` comments ignored."""
     out = []
-    for line in path.read_text().splitlines():
+    for line in swe_bench_text.read_text(path).splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
             out.append(line)
@@ -252,7 +257,7 @@ def load_run(runs_dir: Path, name: str) -> LocalRun:
         The run.
     """
     d = runs_dir / name
-    manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads(swe_bench_text.read_text(d / "manifest.json"))
     run = LocalRun(name, list(manifest["instances"]))
     run.config = {
         k: manifest.get(k)
@@ -262,7 +267,7 @@ def load_run(runs_dir: Path, name: str) -> LocalRun:
     run.config["refine_version"] = manifest.get("refine_version") or "v1"
     grading = d / "eval" / "1" / "grading.json"
     if grading.exists():
-        results = json.loads(grading.read_text()).get("results", {})
+        results = json.loads(swe_bench_text.read_text(grading)).get("results", {})
         run.resolved = {k for k, v in results.items() if v.get("resolved")}
         run.graded = True
     else:

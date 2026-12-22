@@ -1,0 +1,62 @@
+"""Run records and task lists with non-ASCII text, new (UTF-8) and old Windows (cp1252) ones."""
+
+import importlib.util
+import json
+import locale
+from pathlib import Path
+
+import pytest
+
+from dreamference.swe_bench import swe_bench_text
+from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
+from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
+from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+PROMPT = "r\u00e9sum\u00e9 \u2014 caf\u00e9"
+
+
+def _script(name: str):
+    spec = importlib.util.spec_from_file_location(f"{name}_text_test", SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    import sys
+
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(params=["utf-8", "cp1252"])
+def encoding(request, monkeypatch):
+    monkeypatch.setattr(locale, "getencoding", lambda: "cp1252")
+    return request.param
+
+
+def test_read_text_decodes_both_encodings(tmp_path, encoding):
+    path = tmp_path / "f.txt"
+    path.write_bytes(PROMPT.encode(encoding))
+    assert swe_bench_text.read_text(path) == PROMPT
+
+
+def test_manifest_is_read_by_the_store_and_the_comparator(tmp_path, encoding):
+    run = tmp_path / "run"
+    (run / "eval" / "1").mkdir(parents=True)
+    manifest = {"instances": ["a__b-1"], "prompt": PROMPT}
+    (run / "manifest.json").write_bytes(json.dumps(manifest, ensure_ascii=False).encode(encoding))
+    grading = {"results": {"a__b-1": {"resolved": True, "note": PROMPT}}}
+    (run / "eval" / "1" / "grading.json").write_bytes(
+        json.dumps(grading, ensure_ascii=False).encode(encoding)
+    )
+    assert SweBenchRunStore._read(run / "manifest.json") == manifest
+    loaded = _script("swe_bench_compare").load_run(tmp_path, "run")
+    assert loaded.config["prompt"] == PROMPT
+    assert loaded.resolved == {"a__b-1"}
+
+
+def test_task_list_with_a_non_ascii_comment(tmp_path, monkeypatch, encoding):
+    tasks = tmp_path / "tasks.txt"
+    tasks.write_bytes(f"# drawn for {PROMPT}\na__b-1\n".encode(encoding))
+    monkeypatch.setattr(SweBenchHarness, "rows", lambda dataset: [{"instance_id": "a__b-1"}])
+    assert SweBenchRunner.select("d", None, None, str(tasks)) == ["a__b-1"]
+    assert _script("swe_bench_compare").read_task_file(tasks) == ["a__b-1"]
+    assert _script("swe_bench_fresh").read_ids(tasks) == ["a__b-1"]

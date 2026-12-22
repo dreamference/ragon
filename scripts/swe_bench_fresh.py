@@ -65,6 +65,7 @@ from dreamference.swe_bench import (
     SweBenchImages,
     SweBenchSettings,
     swe_bench_settings,
+    swe_bench_text,
 )
 
 DATASET: Final[str] = "verified"
@@ -95,7 +96,7 @@ VALIDATE_COMMAND: Final[str] = "validate"
 def read_ids(path: Path) -> list[str]:
     """Instance ids from a list file, one per line, ``#`` comments ignored."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = swe_bench_text.read_text(path).splitlines()
     except OSError:
         return []
     return [line.split("#", 1)[0].strip() for line in lines if line.split("#", 1)[0].strip()]

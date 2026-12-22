@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
-from dreamference.swe_bench import swe_bench_settings, swe_bench_shards
+from dreamference.swe_bench import swe_bench_settings, swe_bench_shards, swe_bench_text
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_evaluator import DROP_TEST_HUNKS, SweBenchEvaluator
 from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
@@ -833,7 +833,7 @@ class SweBenchCommand:
         rows = SweBenchHarness.rows(dataset)
         wanted = set(cls._ids(args.instances) or [])
         if args.subset:
-            lines = Path(args.subset).read_text().splitlines()
+            lines = swe_bench_text.read_text(args.subset).splitlines()
             wanted |= {line.strip() for line in lines if line.strip() and not line.startswith("#")}
         unknown = sorted(wanted - {row["instance_id"] for row in rows})
         if unknown:
