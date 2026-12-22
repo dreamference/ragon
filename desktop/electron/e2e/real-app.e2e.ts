@@ -15,12 +15,13 @@
 // the same packaged app against a real node; this build has no accounts service to sign in to.
 import { expect, test } from "@playwright/test";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
-import { readConfigFromRealAppServer } from "./node-bin";
+import { closeDriven, launchOverCdp, stopApp, type DrivenApp } from "./debug-port";
+import { binName, homeEnv, readConfigFromRealAppServer, writeBin } from "./node-bin";
 import { startStub, type Stub } from "./real-stub";
 
 const out = path.join(__dirname, "..", "out");
@@ -105,21 +106,76 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     return app;
   };
 
+  const runAudit = async (
+    extraEnv: Record<string, string> = {},
+    prepare?: (home: string) => Record<string, string> | void,
+  ): Promise<{ code: number | null; signal: NodeJS.Signals | null; stderr: string; homeSeededPrefs: boolean }> => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-audit-e2e-"));
+    try {
+      fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
+      const preparedEnv = prepare?.(home) ?? {};
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...homeEnv(home),
+        CODEX_HOME: path.join(home, ".ragon"),
+        XDG_CONFIG_HOME: path.join(home, ".config"),
+        XDG_DATA_HOME: path.join(home, ".local", "share"),
+        DREAMFERENCE_VLLM_HOST: stub.url,
+        RAGON_APP_AUDIT: "8",
+        ELECTRON_ENABLE_LOGGING: "1",
+        LANG: "en_US.UTF-8",
+        LANGUAGE: "en",
+        ...preparedEnv,
+        ...extraEnv,
+      };
+      if (!("RAGON_BIN" in extraEnv) && !("RAGON_BIN" in preparedEnv)) delete env.RAGON_BIN;
+      delete env.RAGON_HIDDEN;
+      delete env.RAGON_GATE_E7_DIR;
+      delete env.RAGON_GATE_ADMIN_DIR;
+      const prefsFile = path.join(home, ".local", "share", "dev.dreamference.ragon", "prefs.json");
+      const homeSeededPrefs = fs.existsSync(prefsFile);
+      const extraArgs = (process.env.RAGON_E2E_APP_ARGS ?? "").split(/\s+/).filter(Boolean);
+      const child = spawn(exe!, extraArgs, { env, stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr = (stderr + chunk.toString("utf8")).slice(-16_384);
+      });
+      try {
+        const [code, signal] = (child.exitCode === null && child.signalCode === null
+          ? await once(child, "exit")
+          : [child.exitCode, child.signalCode]) as [number | null, NodeJS.Signals | null];
+        return { code, signal, stderr, homeSeededPrefs };
+      } finally {
+        await stopApp(child);
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  };
+
   test("the eight-second audit exits cleanly after the composer mounts and bundled ragon initializes", async () => {
-    test.setTimeout(30_000);
-    const { child, page } = await start({ RAGON_APP_AUDIT: "8", RAGON_BIN: "", ELECTRON_ENABLE_LOGGING: "1" });
-    let stderr = "";
-    child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-8_192); });
-    const exit = child.exitCode === null && child.signalCode === null
-      ? once(child, "exit")
-      : Promise.resolve([child.exitCode, child.signalCode]);
-    // Let the packaged app exit on its own. The audit may run while the welcome dialog covers the composer.
-    const [exitResult, composer] = await Promise.allSettled([
-      exit,
-      expect(page.locator(".composer").first()).toBeAttached({ timeout: 8_000 }),
-    ]);
-    expect(exitResult, stderr).toEqual({ status: "fulfilled", value: [0, null] });
-    if (composer.status === "rejected") throw composer.reason;
+    test.setTimeout(45_000);
+    // Launch directly against an unseeded first-run HOME (welcomed unset, so WelcomeDialog opens over .composer)
+    // without attaching CDP against the 8s self-exit timer, and place a failing decoy `ragon` on PATH and ~/.local/bin.
+    const clean = await runAudit({}, (home) => {
+      const decoyDir = path.join(home, ".local", "bin");
+      fs.mkdirSync(decoyDir, { recursive: true });
+      writeBin(path.join(decoyDir, binName("ragon")), "#!/usr/bin/env node\nprocess.exit(97);\n");
+      return { PATH: `${decoyDir}${path.delimiter}${process.env.PATH ?? ""}` };
+    });
+    expect(clean.homeSeededPrefs).toBe(false);
+    expect([clean.code, clean.signal], clean.stderr).toEqual([0, null]);
+    expect(clean.stderr).not.toContain("ragon-app: audit:");
+
+    // Negative control: when the app-server exits without completing initialize/initialized, RAGON_APP_AUDIT exits 1.
+    const broken = await runAudit({ RAGON_APP_AUDIT: "2" }, (home) => {
+      const bad = path.join(home, binName("broken-ragon"));
+      writeBin(bad, "#!/usr/bin/env node\nprocess.exit(42);\n");
+      return { RAGON_BIN: bad };
+    });
+    expect(broken.code, broken.stderr).toBe(1);
+    expect(broken.stderr).toContain("ragon-app: audit: the bundled ragon app-server exited with status 42");
+    expect(broken.stderr).toContain("ragon-app: audit: the window never completed the app-server handshake");
   });
 
   test("an Ask turn: the page reaches the real app-server, which asks the model and the answer comes back", async () => {
