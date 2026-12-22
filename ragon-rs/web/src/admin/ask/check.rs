@@ -106,7 +106,7 @@ impl Fault {
         match self {
             Fault::ProposalDropped => "Your `propose` cannot be offered: use only an action of the REFERENCE marked proposable, with only the inputs it lists, never a page-only one. If the request names none, set `propose` to null and answer or ask instead.",
             Fault::ProposalIncomplete => "Your `propose` leaves out an input the action requires: give only inputs the request states, and when one is not stated set `propose` to null and ask for it in `ask`; never guess one.",
-            Fault::OfferWithoutCard => "Your answer offers a change to confirm but `propose` is empty, so no review card is shown: either put the change in `propose` (a proposable action with its inputs) or do not speak of a proposal.",
+            Fault::OfferWithoutCard => "Your answer offers a change to confirm but `propose` is empty, so no review card is shown: either put the change in `propose` (a proposable action with its inputs) or do not speak of a proposal. Ask only for inputs the administrator has not already stated in this conversation.",
             Fault::ConfirmNameUnlisted => "Your `propose` names a group or node that this node does not list, so its typed confirmation can never match: set `propose` to null and say that no such one is listed, or ask which one is meant; never choose another one.",
             Fault::UnknownAction => "Your answer names an action that is not in the REFERENCE: name only actions the REFERENCE lists.",
             Fault::KindMismatch => "The request is a plain question: answer it in `answer` from FACTS and the REFERENCE; set `propose` to null.",
@@ -344,6 +344,64 @@ fn to_ask_for(second: &Reply, second_raw: &str) -> Option<(String, Vec<String>)>
     (!brought.is_empty()).then(|| (proposed.action.clone(), brought))
 }
 
+/// An explicit field assignment in a request, such as `group team-Beta` or `note "temporary"`.
+/// A value mentioned on its own does not identify the input it was given for.
+fn has_input(words: &str, name: &str, value: &Value) -> bool {
+    let literal = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    let name = spoken(name);
+    static SEPARATOR: OnceLock<regex::Regex> = OnceLock::new();
+    let separator = SEPARATOR.get_or_init(|| regex::Regex::new(r#""[^"]*"|, | with | and |$"#).expect("input separators"));
+    let mut boundaries = separator.find_iter(words).filter(|part| !part.as_str().starts_with('"'));
+    let Some(first) = boundaries.next() else { return false };
+    let request = &words[..first.start()];
+    if literal.is_empty() || request.split_whitespace().any(|word| word.eq_ignore_ascii_case("it")) {
+        return false;
+    }
+    let mut start = first.end();
+    boundaries.any(|end| {
+        let clause = words[start..end.start()].trim().trim_end_matches(['.', '!']);
+        start = end.end();
+        let Some(given) = clause.strip_prefix(&name) else { return false };
+        let Some(given) = given.strip_prefix([' ', '=', ':']) else { return false };
+        let given = given.trim();
+        given == literal || given.strip_prefix('"').and_then(|given| given.strip_suffix('"')) == Some(literal.as_str())
+    })
+}
+
+fn invite_request(words: &str) -> &str {
+    // The duration parser expects the request itself, separate from labelled optional fields.
+    [", group ", ", note ", " with group ", " with note ", " and group ", " and note "]
+        .into_iter().filter_map(|separator| words.find(separator)).min()
+        .map_or(words, |end| &words[..end])
+}
+
+fn continues_invite(words: &str) -> bool {
+    matches!(normal_words(words).as_str(),
+        "use that invite" | "use that invitation" | "create that invite" | "create that invitation"
+        | "go ahead with that invite" | "go ahead with that invitation")
+}
+
+/// Detect values the administrator explicitly supplied. This is only used to suppress redundant
+/// questions. It never lets a retry supply an input to a review or carry a target from the history.
+fn already_stated(request: &str, action: &str, name: &str, inputs: &Value) -> bool {
+    if action == "node.user.invite" {
+        let invite = invite_request(request);
+        if name == "expires" {
+            return invite_length(invite).is_some();
+        }
+        if name == "role" {
+            static INVITE_ROLE: OnceLock<regex::Regex> = OnceLock::new();
+            let role = INVITE_ROLE.get_or_init(|| regex::Regex::new(
+                r"(?i)^(?:please\s+)?(?:(?:create|make|send|generate)\s+(?:an?\s+)?(?:user|admin)\s+invit(?:e|ation)|invite\s+(?:an?\s+)?(?:user|admin))\b"
+            ).expect("invite role pattern"));
+            if role.is_match(invite) && !invite.split_whitespace().any(|word| matches!(word.to_ascii_lowercase().as_str(), "not" | "instead" | "except" | "or")) {
+                return true;
+            }
+        }
+    }
+    inputs.get(name).is_some_and(|value| has_input(request, name, value))
+}
+
 /// The action of the proposal in what the model wrote.
 fn proposed_action(raw: &str) -> String {
     model_object(raw).get("propose").map_or_else(String::new, |propose| field(propose, "action").to_string())
@@ -430,10 +488,45 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
             let ask_for = if settings.acting && first.proposal.is_none() && !lacks_an_input(&first) { to_ask_for(&second, &raw) } else { None };
             match ask_for {
                 Some(_) if expected_kind(question) == Some("answer") => (None, faults.clone(), "second proposed a change for a question"),
-                Some((action, names)) => {
-                    let asks = asking_for(reference, &first, &action, &names);
-                    let keep = Some(history_turn(&asks));
-                    (Some((asks, keep)), Vec::new(), "asked for the inputs of the second")
+                Some((action, mut names)) => {
+                    if faults.contains(&Fault::OfferWithoutCard) {
+                        let proposal = model_object(&raw);
+                        let inputs = &proposal["propose"]["inputs"];
+                        // Validation may have stripped a value from the retry. Include its other
+                        // declared choices as well as the missing fields before narrowing the question.
+                        if lacks_an_input(&second)
+                            && let Some(declared) = reference.actions.get(&action).and_then(|entry| entry["inputs"].as_object())
+                            && let Some(given) = inputs.as_object()
+                        {
+                            for (name, value) in given {
+                                let permitted = declared.get(name).is_some_and(|spec| spec["pageOnly"] != json!(true));
+                                let default_off = *value == json!(false) && off_when_left_out(&action).contains(&name.as_str());
+                                if permitted && !default_off && !names.contains(name) {
+                                    names.push(name.clone());
+                                }
+                            }
+                        }
+                        let request = if action == "node.user.invite" && continues_invite(&question.words) {
+                            history.iter().rev().map(|(asked, _)| asked.as_str())
+                                .find(|asked| !continues_invite(asked))
+                                .filter(|asked| invite_length(invite_request(asked)).is_some())
+                                .unwrap_or(&question.words)
+                        } else {
+                            &question.words
+                        };
+                        names.retain(|name| !already_stated(request, &action, name, inputs));
+                    }
+                    let shown = if names.is_empty() {
+                        // The retry cannot prepare a review with inputs the first reply did not
+                        // carry. Give an honest result without asking for the same values again.
+                        let mut shown = first.clone();
+                        shown.body["summary"] = json!("No review was prepared. Use the corresponding form in Admin to make the change.");
+                        shown
+                    } else {
+                        asking_for(reference, &first, &action, &names)
+                    };
+                    let keep = Some(history_turn(&shown));
+                    (Some((shown, keep)), Vec::new(), "handled the inputs of the second")
                 }
                 None if after.len() < faults.len() => {
                     let keep = (!dropped).then(|| history_turn(&second));
@@ -771,7 +864,7 @@ mod tests {
         // The offer had no card, the retry brought every input: the question, kept in the history...
         let offered = object("I can propose an invitation.", &[], Value::Null);
         let words = "Invite someone new.";
-        let (asked, kept) = after_kept(&accounts("Create an admin invite for 24 hours."), &[], &offered, invitation(json!({ "role": "admin", "expires": "24h" })));
+        let (asked, kept) = after_kept(&accounts(words), &[], &offered, invitation(json!({ "role": "admin", "expires": "24h" })));
         assert!(asked.proposal.is_none() && asked.body["clarify"].is_string(), "{}", asked.body);
         let kept: Value = serde_json::from_str(&kept.expect("the question is kept")).unwrap();
         assert_eq!((kept["ask"].clone(), kept["propose"].clone()), (asked.body["clarify"].clone(), Value::Null));
@@ -781,6 +874,39 @@ mod tests {
         let history = [(words.to_string(), kept.to_string())];
         let (reply, _) = runtime.block_on(answer(&model, Reference::installed(), &catalogue(), &accounts("Create a user invite for one hour."), &history, Settings::default()));
         assert_eq!((model.calls(), reply.proposal.map(|proposed| proposed.inputs)), (1, Some(json!({ "role": "user", "expires": "1h" }))));
+    }
+
+    #[test]
+    fn an_offer_without_a_card_does_not_ask_for_inputs_already_stated() {
+        let request = r#"Create a user invite for one hour, group team-Beta, note "temporary and read-only"."#;
+        let follow_up = "Create that invitation.";
+        let offered = object("I can propose an invitation.", &[], Value::Null);
+        let retry = invitation(json!({ "role": "user", "expires": "1h", "group": "team-Beta", "note": "temporary and read-only" }));
+        let mut history = Vec::new();
+        for words in [request, follow_up, follow_up] {
+            let (reply, kept) = after_kept(&accounts(words), &history, &offered, retry.clone());
+            assert!(reply.body.get("clarify").is_none() && reply.body.get("needs").is_none(), "{words}: {}", reply.body);
+            assert!(reply.proposal.is_none(), "{words}: {:?}", reply.proposal);
+            let kept = kept.expect("the answer is kept");
+            let turn = model_object(&kept);
+            assert_eq!(turn["ask"], "");
+            assert!(turn["propose"].is_null());
+            history.push((words.to_string(), kept));
+        }
+    }
+
+    #[test]
+    fn an_offer_without_a_card_asks_only_for_the_invite_input_still_missing() {
+        let earlier = r#"Create an invite for one hour, group team-Beta, note "temporary and read-only"."#;
+        let offered = object("I can propose an invitation.", &[], Value::Null);
+        let history = [(earlier.to_string(), offered.clone())];
+        let retry = invitation(json!({ "role": "admin", "expires": "1h", "group": "team-Beta", "note": "temporary and read-only" }));
+        let reply = after(&accounts("Create that invitation."), &history, &offered, retry.clone());
+        still_asks(&reply, json!(["role"]), "user or admin");
+
+        let reply = after(&accounts("Create a new invitation."), &history, &offered, retry);
+        assert!(needs(&reply).contains(&"expires".to_string()), "{}", reply.body);
+        assert!(reply.proposal.is_none());
     }
 
     /// A value the catalogue takes for a required input.
