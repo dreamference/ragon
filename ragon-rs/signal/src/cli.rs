@@ -43,6 +43,9 @@
 //!   binding's key, against `ragon web` on the bridge's port (or `--port`)
 //! - `set-port --state DIR --port N`: point the bridge at another `ragon web` (its account's own)
 
+mod arguments;
+
+use self::arguments::{ArgumentError, validate_arguments};
 use std::io::BufRead;
 use std::io::Write;
 use std::path::Path;
@@ -228,45 +231,6 @@ fn current_user() -> String {
     run_command(&["id".to_string(), "-un".to_string()], None).map(|out| out.trim().to_string()).unwrap_or_default()
 }
 
-/// The argument `command` does not take, if any: an unknown flag, a stray word, or a flag that needs a
-/// value and has none. Checked first, so a mistyped `remove --dry-runn` does not remove anything.
-fn unexpected_argument(command: &str, rest: &[String]) -> Option<String> {
-    let (switches, valued): (&[&str], &[&str]) = match command {
-        "sidecar" => (&[], &["--state", "--port"]),
-        "serve" => (&[], &["--state", "--runtime"]),
-        "init" => (
-            &["--linked", "--vision"],
-            &["--state", "--account", "--signal-cli", "--own-uuid", "--own-device", "--port", "--node", "--version", "--instance", "--user", "--env"],
-        ),
-        "retool" => (&[], &["--state", "--signal-cli", "--version", "--env"]),
-        "pair" => (&[], &["--state", "--code", "--port", "--device"]),
-        "bind" | "trust-owner" | "account" | "account-bind" | "account-unbind" | "forget-cookie" | "credential" => (&[], &["--state"]),
-        "migrate" => (&["--dry-run"], &["--name", "--account", "--port", "--wait"]),
-        "probe" | "set-port" => (&[], &["--state", "--port"]),
-        "verify-signal-cli" => (&[], &["--file", "--signature"]),
-        "trust" | "start" | "stop" | "unit" => (&[], &["--name"]),
-        "delivery" => (&[], &["--name"]),
-        "delivery-set" => (&[], &["--state"]),
-        "group" => (&[], &["--name", "--label"]),
-        "group-set" => (&["--confirmed"], &["--state", "--label"]),
-        "status" => (&[], &["--name", "--runtime"]),
-        "remove" => (&["--dry-run"], &["--name"]),
-        "setup" => (&["--dry-run", "--refresh", "--voice"], &["--name", "--number", "--port"]),
-        _ => return None,
-    };
-    let mut words = rest.iter();
-    while let Some(word) = words.next() {
-        if valued.contains(&word.as_str()) {
-            if words.next().is_none() {
-                return Some(format!("`ragon signal {command} {word}` needs a value"));
-            }
-        } else if !switches.contains(&word.as_str()) && !((command.starts_with("delivery") || command.starts_with("group")) && !word.starts_with("--")) {
-            return Some(format!("`ragon signal {command}` takes no `{word}`"));
-        }
-    }
-    None
-}
-
 /// Runs one `ragon signal …` (or `ragon-signal …`) command line, without the program name, and
 /// returns the exit code. Every command is synchronous; the ones that need an async runtime build
 /// their own, which is why the launcher calls this from a blocking thread.
@@ -276,7 +240,9 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
         eprintln!("`{command}` is run by the bridge's own account, through {}; `ragon signal setup` does that.", unit::BRIDGE_PATH);
         return 2;
     }
-    if let Some(problem) = unexpected_argument(command, args.get(1..).unwrap_or_default()) {
+    if let Err(ArgumentError::Invalid(problem)) =
+        validate_arguments(command, args.get(1..).unwrap_or_default())
+    {
         eprintln!("{problem}\n{USAGE}");
         return 2;
     }
@@ -1854,11 +1820,11 @@ mod tests {
             }
         }
         assert_eq!(run(&args(&["setup", "--refresh", "--bogus-flag"]), &invocation), 2);
-        assert!(unexpected_argument("remove", &args(&["--name"])).is_some(), "a flag with no value");
-        assert!(unexpected_argument("remove", &args(&["--name", "work", "--dry-run"])).is_none());
-        assert!(unexpected_argument("setup", &args(&["--number", "+15551234567", "--voice", "--port", "3100"])).is_none());
-        assert!(unexpected_argument("delivery", &args(&["edit", "--name", "work"])).is_none(), "the mode is a word");
-        assert!(unexpected_argument("delivery", &args(&["--bogus-flag"])).is_some());
+        assert!(validate_arguments("remove", &args(&["--name"])).is_err(), "a flag with no value");
+        assert!(validate_arguments("remove", &args(&["--name", "work", "--dry-run"])).is_ok());
+        assert!(validate_arguments("setup", &args(&["--number", "+15551234567", "--voice", "--port", "3100"])).is_ok());
+        assert!(validate_arguments("delivery", &args(&["edit", "--name", "work"])).is_ok(), "the mode is a word");
+        assert!(validate_arguments("delivery", &args(&["--bogus-flag"])).is_err());
         assert_eq!(run(&args(&["delivery", "stream"]), &invocation_for_delivery()), 2, "only messages or edit");
     }
 
