@@ -9,7 +9,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch } from "./apps";
-import { projectFolders, received, runs, writeStandIn } from "./stand-in";
+import { newProject, projectFolders, received, runs, writeStandIn } from "./stand-in";
 import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -38,12 +38,7 @@ test("a project's page in Ask: instructions, knowledge made searchable, its ques
     }, checklist);
 
     // A project made in Ask, with instructions.
-    await page.getByRole("button", { name: "New project" }).click();
-    const made = page.getByRole("dialog", { name: "New project" });
-    await made.getByRole("textbox", { name: "Project name" }).fill("Adapters");
-    await made.getByRole("textbox", { name: "Project instructions" }).fill("Cite the spec section for every claim.");
-    await made.getByRole("button", { name: "Create project" }).click();
-    await expect(made).toHaveCount(0);
+    await newProject(page, "Adapters", "Cite the spec section for every claim.");
     await page.locator(".server-project h2", { hasText: "Adapters" }).click();
 
     // Its page: the instructions, no knowledge yet; a file added becomes a collection the agent searches.

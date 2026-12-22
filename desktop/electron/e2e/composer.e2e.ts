@@ -62,7 +62,7 @@ test("a long paste is an attachment: a file in the question's folder in Ask, a b
 
     // Work: the same chip; the text goes into the message, fenced, after the words.
     await mode(page, "Work");
-    await workIn(page, fetcher);
+    await workIn(app, page, fetcher);
     await composer.fill("");
     await paste(page, LOG);
     await expect(page.locator(".attachment", { hasText: "Pasted text · 60 lines" })).toBeVisible();
