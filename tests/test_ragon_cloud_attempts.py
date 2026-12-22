@@ -221,3 +221,42 @@ def test_cloud_apply_never_lands_another_attempt_for_one_without_a_patch(tmp_pat
             assert checkout.changed() == [FILES[1]]
 
     run(go())
+
+
+@pytest.mark.parametrize("switched_on", [True, False], ids=["on", "off"])
+def test_cloud_apply_without_an_attempt_lands_the_first(tmp_path, switched_on):
+    checkout = Checkout(tmp_path / "checkout")
+
+    async def go():
+        async with submitted(
+            tmp_path, checkout, checkout.patches, switched_on=switched_on
+        ) as cloud:
+            code, out, err = await cloud("apply")
+            assert code == 0, out + err
+            assert checkout.git("status", "--porcelain") == f"M  {FILES[0]}\n"
+            assert checkout.git("diff", "--cached") == checkout.patches[0]
+            texts = [(checkout.folder / name).read_text(encoding="utf-8") for name in FILES]
+            assert texts == ["changed\n", "original\n"]
+            assert checkout.git("rev-parse", "HEAD") == checkout.head
+
+    run(go())
+
+
+@pytest.mark.parametrize("switched_on", [True, False], ids=["on", "off"])
+def test_cloud_apply_leaves_a_conflicting_checkout_as_it_was(tmp_path, switched_on):
+    checkout = Checkout(tmp_path / "checkout")
+
+    async def go():
+        async with submitted(
+            tmp_path, checkout, checkout.patches, switched_on=switched_on
+        ) as cloud:
+            (checkout.folder / FILES[0]).write_text("my own edit\n", encoding="utf-8")
+            before = checkout.git("diff", "HEAD")
+            code, out, err = await cloud("apply")
+            assert code == 1, out + err
+            assert "Apply failed for task" in out and "(applied=0, skipped=1, conflicts=0)" in out
+            assert checkout.git("status", "--porcelain") == f" M {FILES[0]}\n"
+            assert checkout.git("diff", "HEAD") == before
+            assert (checkout.folder / FILES[0]).read_text(encoding="utf-8") == "my own edit\n"
+
+    run(go())
