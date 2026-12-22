@@ -32,8 +32,9 @@ from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
-RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 GATE = os.environ.get("RAGON_RELEASE_GATE") == "1"
+# Never whatever this machine has installed: an older ragon has no attempt numbers, or no cloud at all.
+RAGON = os.environ.get("RAGON_BIN") or (CodexBrandedBuilder.executable_path() if GATE else "")
 FILES = ("first.txt", "second.txt")
 
 pytestmark = [
@@ -45,8 +46,8 @@ pytestmark = [
 @pytest.fixture(autouse=True)
 def _need_built_ragon():
     """No built ragon: skip, or fail under the release gate (`RAGON_RELEASE_GATE=1`)."""
-    if not Path(RAGON).exists():
-        message = f"no built ragon at {RAGON}"
+    if not Path(RAGON).is_file():
+        message = f"no built ragon at {RAGON or 'RAGON_BIN'}"
         if GATE:
             pytest.fail(message)
         pytest.skip(message)
