@@ -11,10 +11,10 @@ class AdvisorEngine(Protocol):
         """Why this box has no engine to run, or "" when it has one."""
 
     def load(self, model_dir: Path, half: int) -> None:
-        """Loads this box's half of the model from `model_dir`."""
+        """Loads this box's half from `model_dir`; returns once it listens, else raises."""
 
     def unload(self) -> None:
-        """Stops the engine and frees its memory."""
+        """Stops the engine and any running answer; returns once their memory is free."""
 
     def healthy(self) -> bool:
         """Whether the loaded half answers."""
