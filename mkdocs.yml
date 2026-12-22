@@ -92,6 +92,7 @@ nav:
           - Manage Night Shift: night-shift/manage.md
       - Extend Ragon:
           - Overview: extend/overview.md
+          - Subagents: extend/subagents.md
           - Skills: extend/skills.md
           - Your documents: extend/documents.md
       - Model server:
