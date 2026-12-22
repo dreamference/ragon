@@ -78,10 +78,8 @@ impl TestListener {
 pub const START_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// The `-c` settings of the shared server, before `app-server` (§6.4, A7). `code_mode_host` is the
-/// desktop app's; feedback and realtime conversation are the two requests that would reach the
-/// vendor from the server side, closed by config rather than by a frame filter (the front door
-/// copies frames unchanged). Realtime per thread is 1.0. The gate's unit
-/// (`dreamference/vllm_server/model_gate.py`, `APP_SERVER_SETTINGS`) passes the same list.
+/// desktop app's. The gate's unit (`dreamference/vllm_server/model_gate.py`,
+/// `APP_SERVER_SETTINGS`) passes the same list and can configure a local realtime provider.
 pub const SHARED_SETTINGS: [&str; 3] =
     ["features.code_mode_host=true", "feedback.enabled=false", "features.realtime_conversation=false"];
 
@@ -301,6 +299,7 @@ impl AppServer {
         command
             .args(server_args(&self.socket, &listen))
             .envs(self.launch.env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
+            .env("RAGON_SHARED_REALTIME_PORT", "0")
             .env("RUST_LOG", "warn")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

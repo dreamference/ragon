@@ -523,7 +523,11 @@ def test_the_patches_stay_small():
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 832
-    assert sum(sizes.values()) - sign_in_growth < 132_500
+    # #891 alone (owner, 2026-12-22): 0050's shared realtime hook is allowed past the cap by its
+    # size as written, 5,699 bytes. No other patch can use these bytes.
+    realtime = sizes["0050-ragon-shared-realtime.patch"]
+    assert realtime <= 5_699
+    assert sum(sizes.values()) - sign_in_growth - realtime < 132_500
 
 
 def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primary():

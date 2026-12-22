@@ -1,0 +1,119 @@
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -978,4 +978,13 @@
+             return Err(invalid_request(experimental_required_message(reason)));
+         }
++        if codex_request.method_name().starts_with("thread/realtime/")
++            && std::env::var_os("RAGON_SHARED_REALTIME_PORT").is_some()
++            && !std::env::var("RAGON_SHARED_REALTIME_PORT")
++                .ok()
++                .and_then(|port| port.parse::<u16>().ok())
++                .is_some_and(|port| port != 0)
++        {
++            return Err(invalid_request("Remote realtime is disabled"));
++        }
+         let connection_id = connection_request_id.connection_id;
+         self.initialize_processor.track_initialized_request(
+diff --git a/codex-rs/core/src/realtime_conversation.rs b/codex-rs/core/src/realtime_conversation.rs
+--- a/codex-rs/core/src/realtime_conversation.rs
++++ b/codex-rs/core/src/realtime_conversation.rs
+@@ -1317,4 +1317,25 @@
+     params: ConversationStartParams,
+ ) -> CodexResult<PreparedRealtimeConversationStart> {
++    // The launcher marks shared servers with the primary's local provider port (zero is off).
++    // Request and project config are thread-scoped and must not redirect this connection.
++    let shared_port = std::env::var_os("RAGON_SHARED_REALTIME_PORT")
++        .map(|value| {
++            value
++                .to_str()
++                .and_then(|port| port.parse::<u16>().ok())
++                .filter(|port| *port != 0)
++                .ok_or_else(|| CodexErr::InvalidRequest("Remote realtime is disabled".into()))
++        })
++        .transpose()?;
++    if shared_port.is_some()
++        && !matches!(
++            &params.transport,
++            None | Some(ConversationStartTransport::Websocket)
++        )
++    {
++        return Err(CodexErr::InvalidRequest(
++            "Remote realtime requires WebSocket transport".into(),
++        ));
++    }
+     let provider = sess.provider().await;
+     let auth_manager = sess
+@@ -1324,13 +1345,17 @@
+         .unwrap_or_else(|| Arc::clone(&sess.services.auth_manager));
+     let config = sess.get_config().await;
+-    let (auth, http_client_factory) = match auth_manager.auth_with_http_client_factory().await {
+-        Some((auth, captured_factory)) if auth.is_chatgpt_auth() || auth.is_api_key_auth() => (
+-            Some(auth),
+-            config
+-                .http_client_factory()
+-                .with_network_policy(captured_factory.network_policy().clone()),
+-        ),
+-        Some((auth, _)) => (Some(auth), config.http_client_factory()),
+-        None => (None, config.http_client_factory()),
++    let (auth, http_client_factory) = if shared_port.is_some() {
++        (None, config.http_client_factory())
++    } else {
++        match auth_manager.auth_with_http_client_factory().await {
++            Some((auth, captured_factory)) if auth.is_chatgpt_auth() || auth.is_api_key_auth() => (
++                Some(auth),
++                config
++                    .http_client_factory()
++                    .with_network_policy(captured_factory.network_policy().clone()),
++            ),
++            Some((auth, _)) => (Some(auth), config.http_client_factory()),
++            None => (None, config.http_client_factory()),
++        }
+     };
+     let transport = params
+@@ -1352,4 +1377,10 @@
+         api_provider.base_url = realtime_ws_base_url.clone();
+     }
++    if let Some(port) = shared_port {
++        let host = std::net::Ipv4Addr::LOCALHOST;
++        api_provider.base_url = format!("http://{host}:{port}/v1");
++        api_provider.headers.clear();
++        api_provider.query_params = None;
++    }
+     let realtime_call_api_provider =
+         if let Some(realtime_call_base_url) = &config.experimental_realtime_webrtc_call_base_url {
+@@ -1407,8 +1438,12 @@
+     let mut extra_headers = match transport {
+         ConversationStartTransport::Websocket => {
+-            let realtime_api_key = realtime_api_key(auth.as_ref(), &provider)?;
++            let realtime_api_key = if shared_port.is_some() {
++                None
++            } else {
++                Some(realtime_api_key(auth.as_ref(), &provider)?)
++            };
+             realtime_request_headers(
+                 requested_realtime_session_id.as_deref(),
+-                Some(realtime_api_key.as_str()),
++                realtime_api_key.as_deref(),
+                 event_parser,
+                 originator.as_str(),
+diff --git a/codex-rs/codex-api/src/endpoint/realtime_websocket/methods.rs b/codex-rs/codex-api/src/endpoint/realtime_websocket/methods.rs
+--- a/codex-rs/codex-api/src/endpoint/realtime_websocket/methods.rs
++++ b/codex-rs/codex-api/src/endpoint/realtime_websocket/methods.rs
+@@ -1050,8 +1050,12 @@
+         let connector = WebSocketConnector::new_with_tls_mode(&self.http_client_factory, tls_mode)
+             .map_err(|err| ApiError::Stream(format!("failed to configure websocket TLS: {err}")))?;
+-        let (stream, response) = connector
+-            .connect(request, websocket_config())
+-            .await
+-            .map_err(map_realtime_websocket_connect_error)?;
++        let connection = if std::env::var_os("RAGON_SHARED_REALTIME_PORT").is_some() {
++            connector
++                .connect_loopback_direct(request, websocket_config())
++                .await
++        } else {
++            connector.connect(request, websocket_config()).await
++        };
++        let (stream, response) = connection.map_err(map_realtime_websocket_connect_error)?;
+         info!(
+             ws_url = %ws_url,
