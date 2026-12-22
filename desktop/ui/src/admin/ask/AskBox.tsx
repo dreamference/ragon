@@ -528,8 +528,11 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
         </div>}{evidenceList(reply.evidence)}</>;
     }
     case "proposal":
-      // A card kept from an acting node is dropped once the node is an advisor: never rendered, so it sends nothing.
-      if (!acting) return <>{said}{notes}<CardDropped card={reply.proposal} {...{ transport, t, resolve, go }} /></>;
+      if (!acting) return <>{said}{notes}
+        {turn.proposal === "done"
+          ? <p className="ask-result" data-testid="ask-result">{turn.outcome}</p>
+          : <CardDropped card={reply.proposal} {...{ transport, t, resolve, go }} />}
+      </>;
       return <>{said}{notes}
         <AskReview proposal={reply.proposal} state={turn.proposal ?? "discarded"} outcome={turn.outcome} words={turn.words}
           {...{ transport, session, actions, t, openJob, openArea }}

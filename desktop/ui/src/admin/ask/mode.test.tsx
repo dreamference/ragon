@@ -118,6 +118,48 @@ describe("Ask's mode through the Admin shell", () => {
       expect([port.review.mock.calls.length, port.execute.mock.calls.length, port.cancel.mock.calls.length]).toEqual([0, 0, 0]);
     });
 
+    it(`keeps the confirmed result and marks only the unapplied card when the node says advisor (${phone ? "phone" : "desktop"})`, async () => {
+      const fleet = node("acting");
+      const target = mockPrimary().nodes[0];
+      const summary = "Invite created.";
+      const actions = {
+        review: vi.fn(async () => ({ ticket: "rv-1", target, risk: "risky" as const })),
+        execute: vi.fn(async () => ({ summary })),
+      };
+      const ask: AskPorts = {
+        answer: { ask: async () => ({
+          kind: "proposal", text: "I prepared a user invite.",
+          proposal: { action: "node.user.invite", node: target.id, inputs: { role: "user" } },
+        }) },
+        actions: actingOnly(actions, fleet.transport),
+      };
+      const box = await mount(fleet.transport, phone, ask);
+      await box.open();
+      await box.question("Invite a user.");
+      await act(async () => { box.find('[data-testid="ask-review-open"]')!.click(); });
+      await settle();
+      const confirmation = document.querySelector<HTMLFormElement>("dialog form:not(.ask-form)")!;
+      await act(async () => { confirmation.requestSubmit(); });
+      await settle();
+      expect(actions.execute).toHaveBeenCalledTimes(1);
+      const result = box.find('[data-testid="ask-result"]')?.textContent;
+      expect(result).toContain(summary);
+
+      await box.question("Prepare another invite.");
+      const completed = box.find('[data-review-state="done"]')!;
+      const waiting = box.find('[data-review-state="open"]')!;
+      expect(waiting.querySelector('[data-testid="ask-review"]')).not.toBeNull();
+
+      await act(async () => { fleet.restart("advisor"); });
+      await settle();
+      expect(completed.querySelector('[data-testid="ask-review-dropped"]')).toBeNull();
+      expect(completed.querySelector('[data-testid="ask-result"]')?.textContent).toBe(result);
+      expect(waiting.dataset.reviewState).toBe("discarded");
+      expect(waiting.querySelector('[data-testid="ask-review-dropped"]')?.textContent).toContain("The change was not applied");
+      expect(box.find('[data-testid="ask-review"]')).toBeNull();
+      expect(actions.execute).toHaveBeenCalledTimes(1);
+    });
+
     // Review ask-advisor-mode round 2 (P3): the dropped card's turn is over in the session too, so the next
     // question names no pending review.
     it(`a dropped card's turn is discarded: the next question carries no pending review (${phone ? "phone" : "desktop"})`, async () => {
