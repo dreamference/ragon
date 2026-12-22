@@ -1289,9 +1289,7 @@ fn primary_tls_fixture(
     ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>,
     san: String,
 ) -> (String, std::sync::mpsc::Receiver<Option<String>>) {
-    use std::io::{BufRead, BufReader};
     use std::net::Ipv4Addr;
-    use std::time::Duration;
 
     let key = rcgen::KeyPair::generate().unwrap();
     let cert = rcgen::CertificateParams::new(vec![san])
@@ -1312,12 +1310,24 @@ fn primary_tls_fixture(
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let url = format!("https://{}", listener.local_addr().unwrap());
+    (url, serve_tls_once(listener, config))
+}
+
+/// Serves the first connection that sends a request; a handshake-only probe before it is let go.
+fn serve_tls_once(
+    listener: TcpListener,
+    config: rustls::ServerConfig,
+) -> std::sync::mpsc::Receiver<Option<String>> {
+    use std::io::{BufRead, BufReader};
+    use std::time::Duration;
+
     let (observed, request) = std::sync::mpsc::channel();
-    thread::spawn(move || {
+    let config = Arc::new(config);
+    thread::spawn(move || loop {
         let (tcp, _) = listener.accept().unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         tcp.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-        let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+        let connection = rustls::ServerConnection::new(config.clone()).unwrap();
         let mut tls = rustls::StreamOwned::new(connection, tcp);
         let mut headers = String::new();
         let mut reader = BufReader::new(&mut tls);
@@ -1326,11 +1336,17 @@ fn primary_tls_fixture(
             match reader.read_line(&mut headers) {
                 Ok(n) if n > 0 && &headers[start..] == "\r\n" => break,
                 Ok(n) if n > 0 && headers.len() < 4096 => {}
+                // A finished handshake with nothing after it is the upgrade probe.
+                Ok(0) if headers.is_empty() && !reader.get_ref().conn.is_handshaking() => break,
+                Err(_) if headers.is_empty() && !reader.get_ref().conn.is_handshaking() => break,
                 _ => {
                     observed.send(None).unwrap();
                     return;
                 }
             }
+        }
+        if headers.is_empty() {
+            continue;
         }
         let payload = r#"{"automations":[{"id":"tls-only-job","owner":"fixture-primary"}]}"#;
         write!(
@@ -1342,8 +1358,9 @@ fn primary_tls_fixture(
         tls.conn.send_close_notify();
         tls.flush().unwrap();
         observed.send(Some(headers)).unwrap();
+        return;
     });
-    (url, request)
+    request
 }
 
 #[test]
@@ -1396,6 +1413,123 @@ fn cli_uses_only_the_pinned_ca_and_valid_primary_name() {
         assert_eq!(fixture_json(&mut cli)["automations"], json!([]));
         assert_eq!(request.recv_timeout(Duration::from_secs(6)).unwrap(), None);
     }
+}
+
+/// This machine's own private LAN address: a primary there is not a loopback one.
+fn lan_ip() -> std::net::Ipv4Addr {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket.connect("10.255.255.255:9").unwrap();
+    match socket.local_addr().unwrap().ip() {
+        std::net::IpAddr::V4(ip) if ip.is_private() => ip,
+        ip => panic!("this test needs a private LAN address, found {ip}"),
+    }
+}
+
+/// A plain HTTP primary on `listener` that records each request head it is sent.
+fn plain_primary(listener: TcpListener) -> Arc<Mutex<Vec<String>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    thread::spawn(move || {
+        for mut tcp in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = tcp.read(&mut buf).unwrap_or(0);
+            if !buf[..n].starts_with(b"GET ") {
+                continue;
+            }
+            log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let payload = r#"{"automations":[{"id":"plain-job","owner":"fixture-primary"}]}"#;
+            let _ = write!(
+                tcp,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+        }
+    });
+    seen
+}
+
+fn lan_tls_config(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>) -> rustls::ServerConfig {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec![lan_ip().to_string()])
+        .unwrap()
+        .signed_by(&key, ca)
+        .unwrap();
+    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der().clone()], key.serialize_der().try_into().unwrap())
+        .unwrap()
+}
+
+#[test]
+fn an_existing_lan_http_primary_keeps_working_with_its_paired_cookie() {
+    let h = Harness::new();
+    let web = h.env.codex_home.join("web");
+    std::fs::create_dir(&web).unwrap();
+    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = plain_primary(listener);
+    // A join pin of another node must not cut off a primary that speaks plain HTTP.
+    let node = h.env.codex_home.join("nodes/other-node");
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::write(node.join("ca.pem"), fixture_ca().pem()).unwrap();
+
+    let mut cli = fixture_cli(&h);
+    cli.args(["list", "--json"]).env("RAGON_AUTOMATIONS_API_URL", &url);
+    std::fs::write(web.join("device-cookie"), "paired-on-disk\n").unwrap();
+    assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "plain-job");
+    cli.env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=paired-in-env");
+    assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "plain-job");
+
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].contains("\r\nCookie: ragon_device=paired-on-disk\r\n"));
+    assert!(seen[1].contains("\r\nCookie: ragon_device=paired-in-env\r\n"));
+}
+
+#[test]
+fn a_lan_http_primary_moves_to_pinned_https_and_never_back() {
+    use std::time::Duration;
+
+    for pin in ["nodes/primary-node/ca.pem", "nodes/primary-node/web-ca.pem", "web/primary-ca.pem"] {
+        let h = Harness::new();
+        let ca = fixture_ca();
+        let pin = h.env.codex_home.join(pin);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, ca.pem()).unwrap();
+        let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let request = serve_tls_once(listener, lan_tls_config(&ca));
+        let mut cli = fixture_cli(&h);
+        cli.args(["list", "--json"])
+            .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
+            .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
+        assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "tls-only-job");
+        let headers = request.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
+        assert!(headers.contains(&format!("\r\nOrigin: https://{addr}\r\n")));
+
+        // The same address answering in plaintext now gets nothing: no cookie leaves.
+        let seen = plain_primary(TcpListener::bind(addr).unwrap());
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn an_https_primary_is_trusted_through_the_join_pin_alone() {
+    let h = Harness::new();
+    let ca = fixture_ca();
+    let node = h.env.codex_home.join("nodes/primary-node");
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::write(node.join("ca.pem"), ca.pem()).unwrap();
+    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let _request = serve_tls_once(listener, lan_tls_config(&ca));
+    let mut cli = fixture_cli(&h);
+    cli.args(["list", "--json"])
+        .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
+        .env("RAGON_AUTOMATIONS_API_URL", url);
+    assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "tls-only-job");
 }
 
 #[test]
