@@ -43,6 +43,9 @@ pub const ENTER_RECIPIENT_REFUSAL: &str = "not sent: cannot tell what Enter woul
 const ENTER_EDITOR_TEXT_REFUSAL: &str =
     "not sent: cannot verify this editor's text from its markup; use browser_handoff";
 
+const ENTER_INPUT_VALUE_REFUSAL: &str =
+    "not sent: cannot verify this input type's exact value for submission; use browser_handoff";
+
 /// `browser_type` typed its text, but what Enter would then send is not what was approved.
 pub const TYPED_NOT_SUBMITTED: &str = "the text was typed but not submitted: the recipient, \
      text or destination could not be verified; review the field before trying again";
@@ -453,8 +456,8 @@ impl<A: ActionGate> ActDispatcher<A> {
                 let Some(target) = inspection.build_enter_target(ctrl, typed) else {
                     return ToolOutput::error(ENTER_RECIPIENT_REFUSAL);
                 };
-                if ctrl.is_contenteditable_attr() && ctrl.enter_text().is_none() {
-                    return ToolOutput::error(ENTER_EDITOR_TEXT_REFUSAL);
+                if let Err(refusal) = ctrl.verified_enter_text(&mut session, &session_id) {
+                    return ToolOutput::error(refusal);
                 }
                 (inspection.page_url, target)
             } else {
@@ -511,15 +514,15 @@ impl<A: ActionGate> ActDispatcher<A> {
                 if let Err(msg) = ctrl.validate_typeable() {
                     return ToolOutput::error(msg);
                 }
-                if ctrl.is_contenteditable_attr() && ctrl.enter_text().is_none() {
-                    return ToolOutput::error(ENTER_EDITOR_TEXT_REFUSAL);
-                }
                 let target = current.build_enter_target(ctrl, Some((backend_id, &sanitized)));
                 if current.page_url != action_url || current.documents != docs_fingerprint
                     || !matches!(&planned, PlannedAction::Type { target: approved, .. }
                         if target.as_ref() == Some(approved))
                 {
                     return ToolOutput::error(crate::snapshot::STALE_REF);
+                }
+                if let Err(refusal) = ctrl.verified_enter_text(&mut session, &session_id) {
+                    return ToolOutput::error(refusal);
                 }
             } else if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
                 return ToolOutput::error(err.to_string());
@@ -554,7 +557,10 @@ impl<A: ActionGate> ActDispatcher<A> {
                 let recipient = post_type
                     .enter_recipient()
                     .filter(|ctrl| ctrl.backend_node_id == backend_id)
-                    .filter(|ctrl| ctrl.enter_text() == Some(sanitized.as_str()))
+                    .filter(|ctrl| {
+                        ctrl.verified_enter_text(&mut session, &session_id).as_deref()
+                            == Ok(sanitized.as_str())
+                    })
                     .and_then(|ctrl| post_type.build_enter_target(ctrl, Some((backend_id, &sanitized))));
                 let approved = matches!(&planned, PlannedAction::Type { target, .. }
                     if recipient.as_ref() == Some(target));
@@ -1114,24 +1120,22 @@ fn plan_press(
     }
     let target = if parsed_key.can_submit_form() {
         let ctrl = inspection.enter_recipient().ok_or(ENTER_RECIPIENT_REFUSAL)?;
-        // Show the live value even when there is no enclosing form. Specialized inputs
-        // submit through their native control and can expose a formatted value in AX.
+        if !inspection.main_document_verified || !ctrl.in_main_document {
+            return Err(ENTER_RECIPIENT_REFUSAL.to_owned());
+        }
+        // Date/time controls already allow Enter with their displayed value. Typing into
+        // their segmented editors still requires an exact value check before any edit.
         let value = if !ctrl.is_text_editor() || ctrl.secret_kind().is_some() {
             None
         } else if matches!(
             ctrl.input_type_lower().as_str(),
-            "number" | "date" | "datetime-local" | "month" | "week" | "time"
+            "date" | "datetime-local" | "month" | "week" | "time"
         ) {
-            ctrl.ax_value.as_deref()
+            ctrl.ax_value.clone()
         } else {
-            let refusal = if ctrl.is_contenteditable_attr() {
-                ENTER_EDITOR_TEXT_REFUSAL
-            } else {
-                ENTER_RECIPIENT_REFUSAL
-            };
-            Some(ctrl.enter_text().ok_or(refusal)?)
+            Some(ctrl.verified_enter_text(session, session_id)?)
         };
-        let sent = value.map(|text| (ctrl.backend_node_id, text));
+        let sent = value.as_deref().map(|text| (ctrl.backend_node_id, text));
         Some(inspection.build_enter_target(ctrl, sent).ok_or(ENTER_RECIPIENT_REFUSAL)?)
     } else {
         focused.map(|ctrl| inspection.build_action_target(ctrl, None))
@@ -1582,6 +1586,25 @@ impl ControlInfo {
             },
             _ => self.contenteditable_text.as_deref().filter(|text| *text == value),
         }
+    }
+
+    fn verified_enter_text(
+        &self,
+        session: &mut BrowserSession,
+        session_id: &str,
+    ) -> Result<String, &'static str> {
+        let input_type = self.input_type_lower();
+        if input_type == "number" || input_type == "email" && self.attr("multiple").is_some() {
+            // AX can round numbers or show a formatted editor value. The form uses the
+            // browser's live input value, which CDP reports without executing page script.
+            return native_input_value(session, session_id, self.backend_node_id)
+                .ok_or(ENTER_INPUT_VALUE_REFUSAL);
+        }
+        self.enter_text().map(str::to_owned).ok_or(if self.is_contenteditable_attr() {
+            ENTER_EDITOR_TEXT_REFUSAL
+        } else {
+            ENTER_INPUT_VALUE_REFUSAL
+        })
     }
 
     fn is_filled(&self) -> bool {
@@ -2151,6 +2174,30 @@ fn inspect_active_page(
     })
 }
 
+/// Get one input's live value from the top-level document of the owned session.
+fn native_input_value(
+    session: &mut BrowserSession,
+    session_id: &str,
+    backend_id: u32,
+) -> Option<String> {
+    let snapshot = session.send_command(
+        "DOMSnapshot.captureSnapshot",
+        json!({"computedStyles": []}),
+        Some(session_id),
+    ).ok()?;
+    let nodes = &snapshot["documents"][0]["nodes"];
+    let index = nodes["backendNodeId"].as_array()?.iter()
+        .position(|id| id.as_u64() == Some(u64::from(backend_id)))?;
+    let values = &nodes["inputValue"];
+    let entry = values["index"].as_array()?.iter()
+        .position(|id| id.as_u64() == Some(index as u64))?;
+    let string_index = values["value"][entry].as_i64()?;
+    if string_index == -1 {
+        return Some(String::new());
+    }
+    snapshot["strings"][usize::try_from(string_index).ok()?].as_str().map(str::to_owned)
+}
+
 /// A frame's address with its fragment, which DevTools reports apart: many chats keep the room
 /// they show there.
 fn document_address(frame: &Value) -> String {
@@ -2447,22 +2494,34 @@ fn editable_dom_text(node: &Value) -> Option<String> {
     }
 
     let mut text = String::new();
-    for (index, child) in children(node)?.iter().enumerate() {
-        if child["nodeType"] == 1 && matches!(child["localName"].as_str(), Some("div" | "p")) {
+    let mut part = String::new();
+    let mut pending_breaks = 0;
+    for child in children(node)? {
+        let block_breaks = match (child["nodeType"].as_u64(), child["localName"].as_str()) {
+            (Some(1), Some("p")) => 2,
+            (Some(1), Some("div")) => 1,
+            _ => 0,
+        };
+        part.clear();
+        if block_breaks == 0 {
+            append_inline(child, &mut part)?;
+        } else {
             if !readable_markup(child) {
                 return None;
             }
-            if index != 0 {
-                text.push('\n');
+            for inline in children(child)? {
+                append_inline(inline, &mut part)?;
             }
-            let parts = children(child)?;
-            if parts.len() != 1 || parts[0]["localName"] != "br" || !readable_markup(&parts[0]) {
-                for part in parts {
-                    append_inline(part, &mut text)?;
-                }
+        }
+        // Blink collapses adjacent block boundaries to the greatest required break count.
+        // Explicit <br> nodes still contribute a newline, even in an otherwise empty block.
+        pending_breaks = pending_breaks.max(block_breaks);
+        if !part.is_empty() {
+            if !text.is_empty() {
+                text.extend(std::iter::repeat_n('\n', pending_breaks));
             }
-        } else {
-            append_inline(child, &mut text)?;
+            text.push_str(&part);
+            pending_breaks = block_breaks;
         }
     }
     Some(text)
@@ -7009,7 +7068,7 @@ mod tests {
         changed["children"][0] = dom_el(32, "p", &[], vec![
             dom_el(33, "span", &[], vec![dom_text("line one")]),
         ]);
-        assert_eq!(editable_dom_text(&changed).as_deref(), Some(text));
+        assert_eq!(editable_dom_text(&changed).as_deref(), Some("line one\n\nline two"));
         changed["children"][0]["children"][0]["attributes"] = json!(["contenteditable", "false"]);
         assert_eq!(editable_dom_text(&changed), None);
     }

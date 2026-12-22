@@ -38,6 +38,7 @@ const THREAD_ID: &str = "thr-1";
 struct Logged {
     method: String,
     path: String,
+    target: String,
 }
 
 struct Fixture {
@@ -105,6 +106,7 @@ fn serve_one(mut stream: TcpStream, pages: &PageFn, log: &Mutex<Vec<Logged>>) ->
         log.lock().unwrap().push(Logged {
             method: method.clone(),
             path: path.clone(),
+            target: target.to_owned(),
         });
     }
     let (content_type, headers, payload) = pages(&method, &path).unwrap_or_else(|| {
@@ -155,12 +157,29 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
         "/chat-editable" => html(format!(
             "<!doctype html><title>Chat</title><h1>Chat</h1><div id=\"box\" contenteditable>hi team</div>{CHAT_SCRIPT}"
         )),
-        "/chat-number" => html(
-            "<!doctype html><title>Quantity</title><form action=/chat-number-sent>\
-             <input id=quantity name=quantity type=number value=7 autofocus>\
-             </form>".into(),
-        ),
-        "/chat-number-sent" => html("<!doctype html><title>Submitted</title>".into()),
+        "/chat-number" | "/chat-number-rewrite" | "/chat-email" | "/chat-email-rewrite"
+        | "/chat-date" => {
+            let (field_type, extra, value, replacement) = if path.starts_with("/chat-number") {
+                ("number", "", "7", "99")
+            } else if path.starts_with("/chat-email") {
+                ("email", "multiple", "one@example.test,two@example.test", "changed@example.test")
+            } else {
+                ("date", "", "2026-01-02", "")
+            };
+            let rewrite = path.ends_with("-rewrite");
+            html(format!(
+                "<!doctype html><title>Native form</title><form action=/chat-native-sent>
+                 <input id=field name=value aria-label=Value type={field_type} {extra} value='{value}' autofocus>
+                 </form><script>
+                 const field = document.getElementById('field');
+                 field.addEventListener('input', () => {{
+                     fetch('/chat-edited');
+                     if ({rewrite} && field.value) field.value = '{replacement}';
+                 }});
+                 </script>"
+            ))
+        }
+        "/chat-native-sent" => html("<!doctype html><title>Submitted</title>".into()),
         // The same box in a frame of the page's own origin, in one of another site, which Chromium
         // runs in another process, and in one of another port of this host, which it does not.
         "/chat-host" => html(
@@ -183,17 +202,24 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
         )),
         "/chat-rich" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
         | "/chat-rewrites-rich" | "/chat-paragraph" | "/chat-span" | "/chat-span-rewrites"
+        | "/chat-empty-paragraph" | "/chat-empty-div" | "/chat-two-paragraphs"
         | "/chat-unsupported" => {
             let editor = match path {
                 "/chat-exact-area" | "/chat-rewrites-area" => "<textarea id=box aria-label=Message></textarea>",
                 "/chat-rewrites-input" => "<input id=box aria-label=Message>",
+                "/chat-empty-paragraph" => "<div id=box role=textbox aria-label=Message contenteditable><p><br></p></div>",
+                "/chat-empty-div" => "<div id=box role=textbox aria-label=Message contenteditable><div><br></div></div>",
+                "/chat-two-paragraphs" => "<style>p{margin:0}</style><div id=box role=textbox aria-label=Message contenteditable><p>one</p><p>two</p></div>",
                 "/chat-paragraph" => "<div id=box role=textbox aria-label=Message contenteditable><p>hi team</p></div>",
                 "/chat-span" | "/chat-span-rewrites" => "<div id=box role=textbox aria-label=Message contenteditable><p><span>hi team</span></p></div>",
                 "/chat-unsupported" => "<div id=box role=textbox aria-label=Message contenteditable><p><span contenteditable=false>hi team</span></p></div>",
                 _ => "<div id=box role=textbox aria-label=Message contenteditable></div>",
             };
             let rewrite = path.starts_with("/chat-rewrites");
-            let markup = matches!(path, "/chat-paragraph" | "/chat-span" | "/chat-span-rewrites" | "/chat-unsupported");
+            let markup = matches!(path,
+                "/chat-paragraph" | "/chat-span" | "/chat-span-rewrites" | "/chat-unsupported"
+                | "/chat-empty-paragraph" | "/chat-empty-div" | "/chat-two-paragraphs"
+            );
             let span = matches!(path, "/chat-span" | "/chat-span-rewrites");
             let rewrite_span = path == "/chat-span-rewrites";
             html(format!(
@@ -356,11 +382,11 @@ impl Client {
             .unwrap_or_default()
     }
 
-    /// The `(ref, accessible name)` of the first button, link or text box whose name contains `label`.
+    /// The `(ref, accessible name)` of the first matching actionable control.
     fn find_control(&mut self, label: &str) -> (String, String) {
         let snapshot = Self::text(&self.call("browser_snapshot", json!({})));
         for line in snapshot.lines().map(str::trim_start) {
-            if !["button \"", "link \"", "textbox \""].iter().any(|role| line.starts_with(role)) {
+            if !["button \"", "link \"", "textbox \"", "spinbutton \"", "Date \""].iter().any(|role| line.starts_with(role)) {
                 continue;
             }
             let (Some(open), Some(close)) = (line.find('"'), line.rfind('"')) else {
@@ -791,18 +817,25 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
     }
 
     // 8e. Markup editors keep working even if the page wraps the draft again after typing.
-    for page in ["/chat-paragraph", "/chat-span"] {
+    for (page, draft, encoded) in [
+        ("/chat-paragraph", "hi team", "hi%20team"),
+        ("/chat-span", "hi team", "hi%20team"),
+        ("/chat-empty-paragraph", "", "%0A"),
+        ("/chat-empty-div", "", "%0A"),
+        ("/chat-two-paragraphs", "one", "one%0A%0Atwo"),
+    ] {
+        let payload = format!("/chat-payload/{encoded}");
         let url = format!("{main_origin}{page}");
         let _ = client.call("browser_open", json!({"url": url}));
         let (asked, before) = (client.prompts.len(), payloads());
-        let approved_draft = main.count("GET", "/chat-payload/hi%20team");
+        let approved_draft = main.count("GET", &payload);
         let result = client.call("browser_press", enter.clone());
         settle();
         assert_eq!(client.prompts.len(), asked + 1, "{page}: {result}");
-        assert!(client.prompts[asked].contains("hi team"), "{page}");
+        assert!(draft.is_empty() || client.prompts[asked].contains(draft), "{page}");
         assert_eq!(result["isError"], false, "{page}: {result}");
         assert_eq!(payloads(), before + 1, "{page}");
-        assert_eq!(main.count("GET", "/chat-payload/hi%20team"), approved_draft + 1, "{page}");
+        assert_eq!(main.count("GET", &payload), approved_draft + 1, "{page}");
 
         let _ = client.call("browser_open", json!({"url": url}));
         let (asked, before) = (client.prompts.len(), payloads());
@@ -818,6 +851,7 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         assert!(Client::text(&result).contains("the page changed"), "{page}: {result}");
         assert_eq!(payloads(), before, "{page}: sent a changed draft");
 
+        let _ = client.call("browser_open", json!({"url": url}));
         let (reference, _) = client.find_control("Message");
         let (asked, before) = (client.prompts.len(), payloads());
         let approved_draft = main.count("GET", "/chat-payload/new%20draft");
@@ -855,16 +889,52 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         assert_eq!(main.count("GET", "/chat-edited"), edited, "{tool} typed into an unsupported editor");
     }
 
-    // A native number field implicitly submits its actual form after one approval.
-    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-number")}));
-    let asked = client.prompts.len();
-    let result = client.call("browser_press", enter);
+    // A number or multiple-email field submits the exact value shown for approval.
+    let submissions = || main.count("GET", "/chat-native-sent");
+    for (page, initial, entered) in [
+        ("/chat-number", "7", "42"),
+        ("/chat-email", "one@example.test,two@example.test", "new@example.test,last@example.test"),
+    ] {
+        let url = format!("{main_origin}{page}");
+        let _ = client.call("browser_open", json!({"url": url}));
+        let (asked, before) = (client.prompts.len(), submissions());
+        let result = client.call("browser_press", enter.clone());
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "{page} press: {result}");
+        assert!(client.prompts[asked].contains("/chat-native-sent"), "{page}");
+        assert!(client.prompts[asked].contains(&format!("value={initial}")), "{page}");
+        assert_eq!(result["isError"], false, "{page} press: {result}");
+        assert_eq!(submissions(), before + 1, "{page} press");
+
+        for rewrite in [false, true] {
+            let url = if rewrite { format!("{url}-rewrite") } else { url.clone() };
+            let _ = client.call("browser_open", json!({"url": url}));
+            let (reference, _) = client.find_control("Value");
+            let (asked, before) = (client.prompts.len(), submissions());
+            let result = client.call("browser_type", json!({"ref": reference, "text": entered, "submit": true}));
+            settle();
+            assert_eq!(client.prompts.len(), asked + 1, "{page} type, rewrite={rewrite}: {result}");
+            assert!(client.prompts[asked].contains(&format!("value={entered}")), "{page}");
+            assert_eq!(result["isError"], rewrite, "{page} type, rewrite={rewrite}: {result}");
+            assert_eq!(submissions(), before + usize::from(!rewrite), "{page} type, rewrite={rewrite}");
+            if rewrite {
+                assert!(Client::text(&result).contains("text was typed but not submitted"), "{page}: {result}");
+            } else {
+                let expected = format!("/chat-native-sent?value={}", entered.replace('@', "%40").replace(',', "%2C"));
+                assert!(main.requests().iter().any(|request| request.target == expected), "{page}: wrong value submitted");
+            }
+        }
+    }
+
+    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-date")}));
+    let (reference, _) = client.find_control("Value");
+    let (asked, before, edited) = (client.prompts.len(), submissions(), main.count("GET", "/chat-edited"));
+    let result = client.call("browser_type", json!({"ref": reference, "text": "2026-02-03", "submit": true}));
     settle();
-    assert_eq!(client.prompts.len(), asked + 1, "{result}");
-    assert!(client.prompts[asked].contains("/chat-number-sent"), "{}", client.prompts[asked]);
-    assert!(client.prompts[asked].contains("quantity=7"), "{}", client.prompts[asked]);
-    assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(main.count("GET", "/chat-number-sent"), 1);
+    assert!(Client::text(&result).contains("cannot verify this input type's exact value"), "{result}");
+    assert_eq!(client.prompts.len(), asked);
+    assert_eq!(submissions(), before);
+    assert_eq!(main.count("GET", "/chat-edited"), edited);
 
     let _ = client.call("browser_close", json!({}));
     drop(client);
