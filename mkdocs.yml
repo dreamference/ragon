@@ -161,6 +161,8 @@ nav:
           - Claude Code: compare/claude-code.md
           - Codex: compare/codex.md
           - Ollama: compare/ollama.md
+          - LM Studio: compare/lm-studio.md
+          - llama.cpp: compare/llama-cpp.md
 
 markdown_extensions:
   - admonition
