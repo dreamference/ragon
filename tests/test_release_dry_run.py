@@ -32,6 +32,7 @@ BUILD_JOBS: Final = {
     "mac-engine",
     "desktop-mac",
     "ide-extension",
+    "required-jobs",
 }
 PUBLISHING: Final = (
     "gh release",

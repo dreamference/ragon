@@ -106,3 +106,17 @@ jobs:
       - run: |
           echo "::error::RELEASE_CHECK_NODE_RUNNER is not set: the env-gated suites did not run"
           exit 1
+
+  required-suites:
+    needs: [suites]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    env:
+      SUITES_RESULT: ${{ needs.suites.result }}
+    steps:
+      - name: Require the node suites to pass
+        run: |
+          if [[ "$SUITES_RESULT" != success ]]; then
+            echo "::error::Required node suites did not succeed ($SUITES_RESULT)"
+            exit 1
+          fi

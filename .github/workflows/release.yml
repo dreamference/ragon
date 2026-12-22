@@ -168,6 +168,17 @@ jobs:
             echo "::error::'$VERSION' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
             exit 1
           fi
+      - name: Require the core CI jobs for candidates
+        if: ${{ inputs.prerelease || inputs.draft }}
+        env:
+          RUN_TESTS: ${{ inputs.run_tests }}
+          BUILD_RAGON: ${{ inputs.build_ragon }}
+          BUILD_DESKTOP: ${{ inputs.build_desktop }}
+        run: |
+          if [[ "$RUN_TESTS" != true || "$BUILD_RAGON" != true || "$BUILD_DESKTOP" != true ]]; then
+            echo "::error::Candidates require the Python tests, Ragon build, desktop build and node suites"
+            exit 1
+          fi
       # The release's description is the text between the rules of specs/DREAMFERENCE_RELEASE_<version>.md,
       # published with no hand step after this run. Checked here, before any build, so a missing or
       # unfinished one stops a published release in a minute, not after the builds; a draft goes out
@@ -326,7 +337,7 @@ jobs:
       attestations: write
     # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
     # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || needs.suites.result == 'skipped') }}
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || (!inputs.build_ragon && needs.suites.result == 'skipped')) }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release
