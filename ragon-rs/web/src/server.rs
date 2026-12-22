@@ -2257,6 +2257,17 @@ pub async fn serve_with(
     tls: Option<Arc<rustls::ServerConfig>>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    serve_with_lan_https(server, listeners, tls, false, shutdown).await
+}
+
+pub(crate) async fn serve_with_lan_https(
+    server: Arc<Server>,
+    listeners: Vec<tokio::net::TcpListener>,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    require_lan_https: bool,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    crate::tls::check_lan_https(require_lan_https, tls.as_ref())?;
     let (stop, _) = tokio::sync::broadcast::channel::<()>(1);
     let mut tasks = Vec::new();
     for listener in listeners {
@@ -2272,7 +2283,7 @@ pub async fn serve_with(
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
             Some(config) => {
-                let listener = crate::tls::SniffingListener::new(listener, config.clone())?;
+                let listener = crate::tls::SniffingListener::with_lan_https(listener, config.clone(), require_lan_https)?;
                 let app = router(server.clone())
                     .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
                     .into_make_service_with_connect_info::<crate::tls::Peer>();

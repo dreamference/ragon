@@ -60,7 +60,7 @@ pub fn role(home: &Path) -> Role {
     Role::Single
 }
 
-/// Where the primary's page is: `http://<address>:<port>`, from the primary's own advertisement.
+/// Where the primary's page is, from the primary's own advertisement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrimaryPage {
     pub url: String,
@@ -218,10 +218,12 @@ fn router(redirector: Arc<Redirector>, api: Option<Router>) -> Router {
 pub async fn serve(
     listeners: Vec<tokio::net::TcpListener>,
     tls: Option<Arc<rustls::ServerConfig>>,
+    require_lan_https: bool,
     primary: String,
     server: Option<Arc<crate::server::Server>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    crate::tls::check_lan_https(require_lan_https, tls.as_ref())?;
     let redirector = Arc::new(Redirector { primary, last: tokio::sync::Mutex::new(None) });
     let api = server.clone().map(crate::server::router);
     let (stop, _) = tokio::sync::broadcast::channel::<()>(1);
@@ -239,7 +241,7 @@ pub async fn serve(
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
             Some(config) => {
-                let listener = crate::tls::SniffingListener::new(listener, config.clone())?;
+                let listener = crate::tls::SniffingListener::with_lan_https(listener, config.clone(), require_lan_https)?;
                 let app = app
                     .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
                     .into_make_service_with_connect_info::<crate::tls::Peer>();
