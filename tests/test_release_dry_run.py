@@ -100,6 +100,7 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
     # Marketplace versions are permanent: the upload follows the published release.
     assert jobs["jetbrains-marketplace"]["needs"] == ["release"]
     assert jobs["jetbrains-marketplace"]["uses"] == "./.github/workflows/jetbrains-plugin.yml"
+    assert jobs["jetbrains-marketplace"]["with"]["upload"] is True
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
     assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
