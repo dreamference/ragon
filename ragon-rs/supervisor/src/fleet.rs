@@ -690,7 +690,8 @@ impl Fleet {
         }
         if snap.state == State::Waiting && snap.last_exit == Some(EXIT_CONFIG) {
             // Awaiting setup, on purpose: held and looked at again, and not a failure.
-            m.hold_with(Hold::Config("awaiting setup (exit 78: not configured)".into(), now + CONFIG_RECHECK));
+            let line = setup_text(&m.plan.id);
+            m.hold_with(Hold::Config(line, now + CONFIG_RECHECK));
             m.failures_seen = m.failures_total();
             return wait;
         }
@@ -820,6 +821,18 @@ impl Fleet {
 pub fn mib(bytes: u64) -> String {
     let mib = bytes >> 20;
     if mib >= 1024 { format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30)) } else { format!("{mib} MiB") }
+}
+
+/// What a sidecar held on [`EXIT_CONFIG`] shows: that it waits for setup, which command does it, and that
+/// nothing is wrong meanwhile (it is looked at again every minute, and at once on a start request).
+fn setup_text(id: &str) -> String {
+    let next = match id {
+        "bridge-signal" => "link Signal with `ragon signal setup`".to_string(),
+        "bridge-matrix" => "set up Matrix with `ragon-admin matrix start`".to_string(),
+        "bridge-telegram" => "set up Telegram with `ragon chat telegram setup`".to_string(),
+        _ => "finish this service's setup".to_string(),
+    };
+    format!("awaiting setup: {next}; not an error, checked again every minute (`ragon server sidecar start {id}` checks now)")
 }
 
 fn state_text(m: &Member, now: Instant) -> String {
@@ -1089,7 +1102,8 @@ mod tests {
             now += Duration::from_secs(1);
             f.tick(now);
             assert!(matches!(f.member("matrix").unwrap().hold(), Hold::Config(..)));
-            assert!(f.status_lines(now)[0].contains("awaiting setup"));
+            let line = &f.status_lines(now)[0];
+            assert!(line.contains("awaiting setup") && !line.contains("exit 78"), "{line}");
             assert!(f.member("matrix").unwrap().failures.is_empty());
             // Not started again before the recheck; started again after it (or on a start request).
             let starts = s.0.lock().unwrap().starts;
@@ -1107,6 +1121,20 @@ mod tests {
         assert_eq!(f.request_start("matrix"), Answer::Done);
         f.tick(now);
         assert!(f.member("matrix").unwrap().running());
+    }
+
+    #[test]
+    fn a_held_bridge_names_the_next_step_in_plain_words() {
+        for (id, step) in [
+            ("bridge-signal", "`ragon signal setup`"),
+            ("bridge-matrix", "`ragon-admin matrix start`"),
+            ("bridge-telegram", "`ragon chat telegram setup`"),
+            ("voice", "finish this service's setup"),
+        ] {
+            let line = setup_text(id);
+            assert!(line.starts_with("awaiting setup: ") && line.contains(step), "{line}");
+            assert!(line.contains("not an error") && !line.contains("exit") && !line.contains("crash"), "{line}");
+        }
     }
 
     #[test]
