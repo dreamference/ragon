@@ -926,3 +926,59 @@ def test_the_test_build_keeps_no_debug_info_in_its_own_target_directory(tmp_path
     assert environment["CARGO_TARGET_DIR"] == runner_module.TEST_TARGET_DIR
     assert environment["CARGO_PROFILE_CI_TEST_DEBUG"] == "false"
     assert environment["CARGO_PROFILE_CI_TEST_STRIP"] == "debuginfo"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the runner uses POSIX flock")
+@pytest.mark.parametrize(("failing_test", "status"), [(False, 0), (True, 100)])
+def test_the_typed_command_exits_non_zero_when_one_codex_test_fails(
+    tmp_path, monkeypatch, failing_test, status
+):
+    # `ragon-admin codex test` as the dry run types it, down to a real `cargo` process: a stand-in
+    # that fails one test the way nextest does (exit 100) and passes everything else.
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    cargo = tools / "cargo"
+    code = 100 if failing_test else 0
+    cargo.write_text(
+        f'#!/bin/sh\necho "$*" >> "{tmp_path}/calls"\n[ "$1" = nextest ] && exit {code}\nexit 0\n',
+        encoding="utf-8",
+    )
+    cargo.chmod(0o755)
+    source = tmp_path / "src"
+    (source / "codex-rs").mkdir(parents=True)
+    (source / "codex-rs" / "Cargo.toml").write_text(
+        '[workspace.package]\nversion = "1"\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    for name, value in (
+        ("BUILD_CACHE_DIR", tmp_path / "cache"),
+        ("TEST_SOURCE_DIR", source),
+        ("TEST_TARGET_DIR", tmp_path / "target"),
+        ("TEST_HOME_DIR", tmp_path / "home"),
+    ):
+        monkeypatch.setattr(runner_module, name, str(value))
+    monkeypatch.setattr(
+        runner_module.DesktopInstaller, "install_rust", classmethod(lambda cls: True)
+    )
+    builder = runner_module.CodexBrandedBuilder
+    monkeypatch.setattr(builder, "prepare_source", classmethod(lambda cls, d: True))
+    monkeypatch.setattr(builder, "fetch_rusty_v8", classmethod(lambda cls, d: {}))
+    for name, result in (
+        ("ensure_nextest", str(tools)),
+        ("has_disk_space", True),
+        ("apply_test_overlay", True),
+        ("test_targets", ["grpc"]),
+    ):
+        monkeypatch.setattr(CodexTestRunner, name, classmethod(lambda cls, *a, r=result: r))
+    # No systemd scope: this test is about the exit code, not the memory cap.
+    monkeypatch.setattr(CodexTestRunner, "scoped", classmethod(lambda cls, command, cap: command))
+
+    argv = ["codex", "test", "--jobs", "4", "--test-threads", "4", "--memory-max", "14G"]
+    with pytest.raises(SystemExit) as stopped:
+        DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), *argv])
+
+    assert stopped.value.code == status
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert calls[0].startswith("build ") and "--test-threads 4" in calls[1]
