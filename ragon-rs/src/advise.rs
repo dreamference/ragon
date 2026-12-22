@@ -24,7 +24,9 @@ pub fn run_cli(args: &[String]) -> i32 {
         None => false,
     };
     if consults {
-        env.set_time_limit(&crate::compaction::dreamference_settings(), started);
+        let settings = crate::compaction::dreamference_settings();
+        env.set_time_limit(&settings, started);
+        env.set_short_context(&settings);
         bind_trusted_record(&mut env);
     }
     match args.first().map(String::as_str) {
