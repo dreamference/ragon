@@ -59,7 +59,7 @@ diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
 @@ -112,2 +112,3 @@ pub enum Feature {
      DaemonAutoStart,
 +    RemoteSessions,
- 
+
 @@ -939,2 +940,8 @@ pub const FEATURES: &[FeatureSpec] = &[
      },
 +    FeatureSpec {
@@ -94,7 +94,7 @@ diff --git a/codex-rs/tui/src/startup_orchestration.rs b/codex-rs/tui/src/startu
 --- a/codex-rs/tui/src/startup_orchestration.rs
 +++ b/codex-rs/tui/src/startup_orchestration.rs
 @@ -175,5 +175,6 @@ pub(super) async fn run_main_inner(
- 
+
 +    let ragon_daemon = explicit_remote_endpoint.is_none() && ragon_launcher::implicit_daemon_allowed();
      let mut daemon_exclusion = daemon_startup::exclusion(
          &cli,
