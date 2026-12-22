@@ -1834,3 +1834,169 @@ mod radix_plus_tests {
         assert!(parse_owner_url("https://[::1]:+443").is_err());
     }
 }
+
+#[cfg(test)]
+mod owner_wire_tests {
+    use super::*;
+
+    fn reply(head: &str, body: &[u8]) -> Vec<u8> {
+        let mut raw = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n").into_bytes();
+        raw.extend_from_slice(body);
+        raw
+    }
+
+    #[test]
+    fn a_reply_is_read_only_with_one_explicit_framing() {
+        let ok = parse_strict_http_response(&reply("Content-Length: 2", b"hi")).unwrap();
+        assert_eq!((ok.status, ok.body.as_slice(), ok.node_id.is_none()), (200, &b"hi"[..], true));
+        let chunked = parse_strict_http_response(&reply("Transfer-Encoding: chunked", b"2\r\nhi\r\n0\r\n\r\n")).unwrap();
+        assert_eq!(chunked.body, b"hi");
+        for (head, body) in [
+            ("Content-Length: 3", &b"hi"[..]),
+            ("Content-Length: 2\r\nContent-Length: 2", b"hi"),
+            ("Content-Length: +2", b"hi"),
+            ("Content-Length: 2\r\nTransfer-Encoding: chunked", b"hi"),
+            ("Transfer-Encoding: chunked\r\nContent-Length: 2", b"hi"),
+            ("Transfer-Encoding: gzip", b"hi"),
+            ("X-Other: 1", b"hi"),
+            ("Content-Length: 2\r\n folded", b"hi"),
+            ("Content-Length: 2\r\nno colon", b"hi"),
+            ("Bad Name: 1\r\nContent-Length: 2", b"hi"),
+        ] {
+            assert!(parse_strict_http_response(&reply(head, body)).is_err(), "{head}");
+        }
+        assert!(parse_strict_http_response(b"HTTP/2 200 OK\r\nContent-Length: 0\r\n\r\n").is_err());
+        assert!(parse_strict_http_response(b"HTTP/1.1 20 OK\r\nContent-Length: 0\r\n\r\n").is_err());
+        assert!(parse_strict_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n").is_err());
+        assert_eq!(parse_strict_http_response(b"HTTP/1.0 404 Nope\r\nContent-Length: 0\r\n\r\n").unwrap().status, 404);
+    }
+
+    #[test]
+    fn the_node_id_header_is_flagged_when_empty_or_repeated() {
+        let one = parse_strict_http_response(&reply(&format!("{NODE_ID_HEADER}: n1\r\nContent-Length: 0"), b"")).unwrap();
+        assert_eq!((one.node_id.as_deref(), one.node_id_conflict), (Some("n1"), false));
+        let twice = parse_strict_http_response(&reply(&format!("{NODE_ID_HEADER}: n1\r\n{NODE_ID_HEADER}: n1\r\nContent-Length: 0"), b"")).unwrap();
+        assert!(twice.node_id_conflict);
+        let empty = parse_strict_http_response(&reply(&format!("{NODE_ID_HEADER}:  \r\nContent-Length: 0"), b"")).unwrap();
+        assert!(empty.node_id_conflict && empty.node_id.is_none());
+    }
+
+    #[test]
+    fn a_chunked_body_keeps_extensions_and_trailers_but_refuses_damage() {
+        assert_eq!(decode_chunked_strict(b"3;ext=1\r\nabc\r\n2\r\nde\r\n0\r\nX-T: v\r\n\r\n").unwrap(), b"abcde");
+        for bad in [
+            &b"3\r\nabc\r\n"[..],
+            b"3\r\nab",
+            b"3\r\nabcXX0\r\n\r\n",
+            b"zz\r\n",
+            b"\r\n0\r\n\r\n",
+            b"0\r\n\r\nextra",
+            b"0\r\nno colon\r\n\r\n",
+            b"0\r\nBad Name: v\r\n\r\n",
+            b"0\r\nX-T: v\x01\r\n\r\n",
+            b"0\r\nX-T: v",
+        ] {
+            assert!(decode_chunked_strict(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn an_owner_url_names_one_host_and_a_port() {
+        let d = parse_owner_url(" https://node.example/ ").unwrap();
+        assert_eq!((d.https, d.host.as_str(), d.port, d.authority.as_str()), (true, "node.example", 3100, "node.example:3100"));
+        let h = parse_owner_url("http://10.0.0.5:8080").unwrap();
+        assert_eq!((h.https, h.port, h.authority.as_str()), (false, 8080, "10.0.0.5:8080"));
+        let v6 = parse_owner_url("http://[fd00::1]").unwrap();
+        assert_eq!((v6.host.as_str(), v6.port, v6.authority.as_str()), ("[fd00::1]", 3100, "[fd00::1]:3100"));
+        assert_eq!(parse_owner_url("https://[fd00::1]:9").unwrap().authority, "[fd00::1]:9");
+        for bad in [
+            "ftp://h", "h:80", "https://", "https://u@h", "https://h/path", "https://h?q", "https://h#f", "https://h :80",
+            "https://h:0", "https://h:65536", "https://h:x", "https://:80", "https://a:b:c", "https://[::1", "https://[]:80",
+            "https://[nope]", "https://[::1]x", "https://[::1]:0",
+        ] {
+            assert!(parse_owner_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pairing_cookie_is_one_device_token() {
+        assert_eq!(parse_device_cookie(" tok123 ").unwrap(), "tok123");
+        assert_eq!(parse_device_cookie(&format!("{}=tok", auth::DEVICE_COOKIE)).unwrap(), "tok");
+        for bad in ["", "  ", "a b", "a;b", "a,b", "ragon_session=x", "other=tok", &format!("{}=", auth::DEVICE_COOKIE), "t\u{0}k", "a\nb"] {
+            assert!(parse_device_cookie(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_private_and_loopback_addresses_are_allowed_nodes() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for ok in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1"] {
+            assert!(is_allowed_node_ip(ip(ok)), "{ok}");
+        }
+        assert!(is_allowed_node_ip(std::net::Ipv4Addr::new(100, 127, 255, 255).into()), "top of the overlay range");
+        for no in ["8.8.8.8", "100.63.255.255", "100.128.0.1", "172.32.0.1", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!is_allowed_node_ip(ip(no)), "{no}");
+        }
+        assert!(is_loopback_host("LocalHost") && is_loopback_host("[::1]") && is_loopback_host("127.0.0.2") && is_loopback_host("::ffff:127.0.0.1"));
+        assert!(!is_loopback_host("10.0.0.1") && !is_loopback_host("localhost.example") && !is_loopback_host(""));
+    }
+
+    #[test]
+    fn a_dispatched_view_is_bound_to_its_owner_or_refused() {
+        let view = |auto: Value| json!({ "automation": auto });
+        let mut good = view(json!({ "id": "a-1", "owner": "n1", "sidecar": { "node": "n1" } }));
+        assert!(bind_dispatched_automation_view(&mut good, "n1"));
+        assert_eq!(good["automation"]["foreign"], json!(true));
+        let mut null_node = view(json!({ "id": "a1", "owner": "n1", "sidecar": { "node": null } }));
+        assert!(bind_dispatched_automation_view(&mut null_node, "n1"));
+        for bad in [
+            json!({ "id": "runs", "owner": "n1" }),
+            json!({ "id": "a/b", "owner": "n1" }),
+            json!({ "owner": "n1" }),
+            json!({ "id": "a1", "owner": "n2" }),
+            json!({ "id": "a1" }),
+            json!({ "id": "a1", "owner": "n1", "foreign": true }),
+            json!({ "id": "a1", "owner": "n1", "sidecar": { "node": "n2" } }),
+        ] {
+            let mut v = view(bad.clone());
+            assert!(!bind_dispatched_automation_view(&mut v, "n1"), "{bad}");
+        }
+        assert!(!bind_dispatched_automation_view(&mut json!({ "other": 1 }), "n1"));
+        assert!(!bind_dispatched_automation_view(&mut json!({ "automation": [] }), "n1"));
+    }
+
+    #[test]
+    fn a_phone_bridge_may_only_pause_or_resume() {
+        for ok in [r#"{"status":"PAUSED"}"#, r#"{"status":"ACTIVE"}"#] {
+            assert!(validate_bridge_patch_body(ok.as_bytes()).is_ok(), "{ok}");
+        }
+        for (bad, status) in [
+            (r#"{"status":"DELETED"}"#, 403),
+            (r#"{"status":"PAUSED","name":"x"}"#, 403),
+            (r#"{"status":"paused"}"#, 403),
+            (r#"{}"#, 403),
+            (r#"{"status":1}"#, 403),
+            (r#"[]"#, 400),
+            (r#"nope"#, 400),
+        ] {
+            let err = validate_bridge_patch_body(bad.as_bytes()).unwrap_err();
+            assert_eq!(err.status, status, "{bad}");
+        }
+    }
+
+    #[test]
+    fn automation_ids_and_pairing_files_refuse_path_tricks() {
+        assert!(valid_automation_id("a_B-9") && valid_automation_id(&"x".repeat(128)));
+        for bad in ["", "runs", "reports", "a.b", "a/b", "a b", "é"] {
+            assert!(!valid_automation_id(bad), "{bad}");
+        }
+        assert!(!valid_automation_id(&"x".repeat(129)));
+        assert!(valid_owner_segment("node-1.x_y~z") && valid_owner_segment("a%20b"));
+        for bad in ["", ".", "..", "a/b", "a%2Fb", "a%5Cb", "a%25b", "a%00b", "a%7f", "a%2", "a%zz", "a b"] {
+            assert!(!valid_owner_segment(bad), "{bad}");
+        }
+        assert!(!valid_owner_segment(&"a".repeat(257)));
+        assert_eq!(pairing_file_name("node1").unwrap(), "node1.json");
+        assert!(pairing_file_name("a/b").is_err());
+    }
+}
