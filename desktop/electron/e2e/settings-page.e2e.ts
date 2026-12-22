@@ -2,6 +2,8 @@
 // Needs a display and the Vite build (`npm run package` first); on a box with none, run it under xvfb-run elsewhere.
 //   npm run e2e -- settings-page
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
@@ -149,5 +151,77 @@ test("R35: Git and Worktrees use Codex's labels in Codex's order", async () => {
     expect(worktrees.indexOf("Automatically delete")).toBeLessThan(worktrees.indexOf("Auto-delete limit"));
   } finally {
     await close();
+  }
+});
+
+
+test("desktop control is hidden and refused with remote sessions off", async () => {
+  const { page, close } = await open();
+  try {
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByRole("group", { name: "Pairing and remote access" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Control this computer" })).toHaveCount(0);
+    const refusal = await page.evaluate(async () => {
+      try {
+        const bridge = (window as Window & { electronBridge: { sendMessageFromView(message: object): Promise<unknown> } }).electronBridge;
+        await bridge.sendMessageFromView({ type: "remote-sessions", action: "enable" });
+        return "";
+      } catch (error) {
+        return String(error);
+      }
+    });
+    expect(refusal).toContain("switched off");
+  } finally {
+    await close();
+  }
+});
+
+test("desktop control shows pairing, lists and revokes devices, and stays disabled after restart", async () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-remote-session-"));
+  const state = path.join(fixture, "relay");
+  const options = {
+    env: { RAGON_STAND_IN_REMOTE_SESSIONS: state },
+    prepare(home: string) {
+      const config = path.join(home, ".ragon", "config.toml");
+      fs.mkdirSync(path.dirname(config), { recursive: true });
+      fs.writeFileSync(config, "[features]\nremote_sessions = true\n");
+    },
+  };
+  try {
+    const started = await open(options);
+    try {
+      const { page } = started;
+      await page.keyboard.press("ControlOrMeta+,");
+      await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections" }).click();
+      const controls = page.getByRole("group", { name: "Control this computer" });
+      const access = controls.getByRole("checkbox", { name: "Allow remote control" });
+      await expect(access).not.toBeChecked();
+      await access.check();
+      await expect(controls.getByRole("status")).toHaveText("Connected");
+      await controls.getByRole("button", { name: "Get pairing code" }).click();
+      await expect(controls.getByText("ABCD-EFGH")).toBeVisible();
+      fs.writeFileSync(state + ".paired", "");
+      await expect(controls.getByText("Second device")).toBeVisible();
+      await controls.getByRole("button", { name: "Revoke Second device" }).click();
+      await expect(controls.getByText("No paired devices.")).toBeVisible();
+      await access.uncheck();
+      await expect(controls.getByRole("status")).toHaveText("Disabled");
+    } finally {
+      await started.close();
+    }
+
+    const restarted = await open(options);
+    try {
+      await restarted.page.keyboard.press("ControlOrMeta+,");
+      await restarted.page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections" }).click();
+      const controls = restarted.page.getByRole("group", { name: "Control this computer" });
+      await expect(controls.getByRole("status")).toHaveText("Disabled");
+      await expect(controls.getByRole("checkbox", { name: "Allow remote control" })).not.toBeChecked();
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
   }
 });

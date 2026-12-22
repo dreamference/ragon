@@ -10,9 +10,10 @@ import { WebSocketServer } from "ws";
 import { RemoteSessions } from "./remote-sessions";
 
 const id = "srv_0123456789abcdef01234567";
-const client = "cli_0123456789abcdef01234567";
+// What the primary returns to the claiming device: its public ID, a dot, and the private secret.
+const deviceToken = `cli_0123456789abcdef01234567.${"s3cr-t_Z".repeat(5)}`;
 const chat = "one-chat";
-const code = "ABCD-EFGH";
+const code = "WLRE-93HS"; // the relay's codes carry digits 2-9
 const temporary: string[] = [];
 
 function home() {
@@ -29,14 +30,54 @@ it("keeps local chats available and refuses every remote operation with the swit
   const dir = home();
   const local = vi.fn(async () => ({ result: { status: "local" } }));
   const airgap = vi.fn(async () => {});
-  const desktop = new RemoteSessions(() => dir, airgap, local, vi.fn(), true);
-  expect(await desktop.handle(1, { type: "remote-session/status" })).toBe(false);
-  await expect(desktop.handle(1, { type: "remote-session/open", device: id })).rejects.toThrow("switched off");
-  await expect(desktop.handle(1, { type: "remote-session/host", action: "enable" })).rejects.toThrow("switched off");
+  const desktop = new RemoteSessions(() => dir, airgap, vi.fn(), true);
+  expect(await desktop.handle(1, { action: "controller-status" })).toBe(false);
+  await expect(desktop.handle(1, { action: "open", device: id })).rejects.toThrow("switched off");
+  await expect(desktop.handle(1, { action: "claim", code })).rejects.toThrow("switched off");
   expect(airgap).not.toHaveBeenCalled();
   expect(local).not.toHaveBeenCalled();
   expect(await local()).toEqual({ result: { status: "local" } });
 });
+
+it("sends every code the relay can issue, however typed, and keeps only a desktop's device secret", async () => {
+  const dir = home();
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+    "-addext", "subjectAltName=DNS:localhost", "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "ca.pem"),
+  ], { stdio: "ignore" });
+  const claimed: string[] = [];
+  const primary = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "ca.pem")) }, async (req, res) => {
+    const parts: Buffer[] = [];
+    for await (const part of req) parts.push(part);
+    claimed.push(JSON.parse(Buffer.concat(parts).toString()).manual_pairing_code);
+    // A host that is not a desktop: a public ID and no secret.
+    res.end(JSON.stringify({ server_id: id, client_id: deviceToken.split(".")[0] }));
+  });
+  await new Promise<void>((resolve) => primary.listen(0, "localhost", resolve));
+  const issuer = `https://localhost:${(primary.address() as AddressInfo).port}`;
+  fs.mkdirSync(path.join(dir, "nodes", "primary"), { recursive: true });
+  fs.copyFileSync(path.join(dir, "ca.pem"), path.join(dir, "nodes", "primary", "ca.pem"));
+  fs.writeFileSync(path.join(dir, "config.toml"), "[features]\nremote_sessions = true\n");
+  const claims = Buffer.from(JSON.stringify({ iss: issuer, sub: "account", "https://ragon.dev/auth": { org: "primary" } }));
+  fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({
+    version: 2, active: "primary", entries: { primary: { tokens: { access_token: `fixture.${claims.toString("base64url")}.fixture` } } },
+  }));
+  const desktop = new RemoteSessions(() => dir, async () => {}, vi.fn(), true);
+  try {
+    for (const typed of ["WLRE-93HS", " wlre 93hs ", "22223333", "ABCD-EFGH"]) {
+      await expect(desktop.handle(1, { action: "claim", code: typed })).rejects.toThrow("desktop app");
+    }
+    expect(claimed).toEqual(["WLRE93HS", "wlre93hs", "22223333", "ABCDEFGH"]);
+    for (const typed of ["WLRE-93H", "WLRE-93H0", "WLRE-93HI", "WLRE_93HS"]) {
+      await expect(desktop.handle(1, { action: "claim", code: typed })).rejects.toThrow("Enter the code");
+    }
+    expect(claimed).toHaveLength(4);
+    expect(fs.existsSync(path.join(dir, "desktop-paired-devices.json"))).toBe(false);
+  } finally {
+    primary.closeAllConnections();
+    primary.close();
+  }
+}, 15_000);
 
 it("pairs and resumes on the chosen computer, streams output and diff, and returns to a local chat", async () => {
   const dir = home();
@@ -47,25 +88,11 @@ it("pairs and resumes on the chosen computer, streams output and diff, and retur
     "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert,
   ], { stdio: "ignore" });
   let paired = false;
-  let codeIssued = false;
-  const localCalls: string[] = [];
   const remoteCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const controllerEvents: unknown[] = [];
   const allowed = async () => {};
-  const host = new RemoteSessions(() => hostHome, allowed, async (method, params) => {
-    localCalls.push(method);
-    if (method === "remoteControl/enable") {
-      expect(params).toEqual({ ephemeral: true });
-      return { result: { status: "connected" } };
-    }
-    if (method === "remoteControl/pairing/start") {
-      codeIssued = true;
-      return { result: { manualPairingCode: code } };
-    }
-    return { result: { thread: { id: chat, name: "Remote chat" } } };
-  }, vi.fn(), true);
   const local = vi.fn(async () => ({ result: { thread: { id: chat, name: "Local chat" } } }));
-  const controller = new RemoteSessions(() => controllerHome, allowed, local, (_window, event) => controllerEvents.push(event), true);
+  const controller = new RemoteSessions(() => controllerHome, allowed, (_window, event) => controllerEvents.push(event), true);
 
   const socketServer = new WebSocketServer({ noServer: true });
   const primary = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) });
@@ -83,19 +110,18 @@ it("pairs and resumes on the chosen computer, streams output and diff, and retur
     }));
     return folder;
   }
-  const hostHome = install();
   const controllerHome = install();
   primary.on("request", async (req, res) => {
     if (req.method === "POST" && req.url === "/ragon/v1/control/pair/claim") {
       const parts: Buffer[] = [];
       for await (const part of req) parts.push(part);
       const data = JSON.parse(Buffer.concat(parts).toString());
-      if (!codeIssued || paired || data.manual_pairing_code !== code) {
+      if (paired || data.manual_pairing_code !== code.replace("-", "")) {
         res.writeHead(403).end("{}");
         return;
       }
       paired = true;
-      res.end(JSON.stringify({ server_id: id, client_id: client }));
+      res.end(JSON.stringify({ server_id: id, client_id: deviceToken.split(".")[0], client_token: deviceToken }));
     } else if (req.url === "/ragon/v1/control/hosts") {
       res.end(JSON.stringify({ hosts: [{ server_id: id, name: "Remote device", connected: true }] }));
     } else {
@@ -104,7 +130,7 @@ it("pairs and resumes on the chosen computer, streams output and diff, and retur
   });
   const disconnected = new Promise<void>((resolve) => {
     primary.on("upgrade", (req, socket, head) => {
-      if (!paired || req.headers["ragon-watch"] !== id || req.headers["ragon-paired-client"] !== client) {
+      if (!paired || req.headers["ragon-watch"] !== undefined || req.headers["ragon-paired-client"] !== deviceToken) {
         socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
         return;
       }
@@ -129,17 +155,14 @@ it("pairs and resumes on the chosen computer, streams output and diff, and retur
     });
   });
   try {
-    expect(await host.handle(1, { type: "remote-session/status" })).toBe(true);
-    expect(await controller.handle(2, { type: "remote-session/devices" })).toEqual([]);
-    expect(await host.handle(1, { type: "remote-session/host", action: "enable" })).toBe("connected");
-    expect(await host.handle(1, { type: "remote-session/host", action: "code" })).toBe(code);
-    await controller.handle(2, { type: "remote-session/pair", code });
-    expect(await controller.handle(2, { type: "remote-session/devices" })).toEqual([{ id, name: "Remote device" }]);
-    expect(await controller.handle(2, { type: "remote-session/open", device: id })).toMatchObject({
+    expect(await controller.handle(2, { action: "devices" })).toEqual([]);
+    await controller.handle(2, { action: "claim", code });
+    expect(await controller.handle(2, { action: "devices" })).toEqual([{ id, name: "Remote device" }]);
+    expect(await controller.handle(2, { action: "open", device: id })).toMatchObject({
       device: { id, name: "Remote device" }, threads: [{ id: chat, name: "Remote chat" }],
     });
-    expect(await controller.handle(2, { type: "remote-session/resume", thread: chat })).toMatchObject({ id: chat, name: "Remote chat" });
-    await controller.handle(2, { type: "remote-session/send", thread: chat, turn: "remote-turn", text: "Continue remotely" });
+    expect(await controller.handle(2, { action: "resume", thread: chat })).toMatchObject({ id: chat, name: "Remote chat" });
+    await controller.handle(2, { action: "send", thread: chat, turn: "remote-turn", text: "Continue remotely" });
     await vi.waitFor(() => expect(controllerEvents).toEqual([
       { notification: { method: "item/commandExecution/outputDelta", params: { threadId: chat, turnId: "remote-turn", delta: "remote output" } } },
       { notification: { method: "turn/diff/updated", params: { threadId: chat, turnId: "remote-turn", diff: "remote diff" } } },
@@ -147,10 +170,9 @@ it("pairs and resumes on the chosen computer, streams output and diff, and retur
     expect(remoteCalls.map(({ method }) => method)).toEqual(["initialize", "initialized", "thread/list", "thread/resume", "turn/steer"]);
     expect(remoteCalls.at(-1)?.params).toMatchObject({ threadId: chat, expectedTurnId: "remote-turn" });
     expect(local).not.toHaveBeenCalled();
-    await controller.handle(2, { type: "remote-session/close" });
+    await controller.handle(2, { action: "close" });
     await disconnected;
     expect(await local()).toEqual({ result: { thread: { id: chat, name: "Local chat" } } });
-    expect(localCalls).toEqual(["remoteControl/enable", "remoteControl/pairing/start"]);
     expect(remoteCalls.at(-1)?.method).toBe("turn/steer");
   } finally {
     controller.closeAll();

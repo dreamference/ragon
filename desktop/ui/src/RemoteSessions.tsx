@@ -1,19 +1,128 @@
-import { useEffect, useReducer, useState, type FormEvent } from "react";
-import { listenRemoteSession, remoteSession } from "./bridge";
-import { SettingCard } from "./SettingRow";
+import { useCallback, useEffect, useReducer, useState, type FormEvent } from "react";
+
+import { listenRemoteSession, remoteSessions } from "./bridge";
+import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import { initialState, reduce } from "./store";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { Thread } from "./protocol/v2/Thread";
+import type { RemoteControlClient } from "./protocol/v2/RemoteControlClient";
+import type { RemoteControlStatusReadResponse } from "./protocol/v2/RemoteControlStatusReadResponse";
+
+const statusLabel = { disabled: "Disabled", connecting: "Connecting…", connected: "Connected", errored: "Connection failed" };
+
+async function pairedDevices(environmentId: string): Promise<RemoteControlClient[]> {
+  const first = await remoteSessions.clients(environmentId, null);
+  const clients = first.data;
+  let cursor = first.nextCursor;
+  while (cursor !== null) {
+    const page = await remoteSessions.clients(environmentId, cursor);
+    clients.push(...page.data);
+    cursor = page.nextCursor;
+  }
+  return clients;
+}
+
+function ThisComputer() {
+  const [status, setStatus] = useState<RemoteControlStatusReadResponse | null>(null);
+  const [clients, setClients] = useState<RemoteControlClient[]>([]);
+  const [pairing, setPairing] = useState<{ code: string; expiresAt: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(async () => {
+    const next = await remoteSessions.status();
+    setStatus(next);
+    if (next?.status !== "disabled" && next?.environmentId) {
+      setClients(await pairedDevices(next.environmentId));
+    } else {
+      setClients([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh().catch((reason: unknown) => setError(String(reason)));
+  }, [refresh]);
+
+  useEffect(() => {
+    if (busy || (status?.status !== "connecting" && !pairing)) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        if (pairing && (Date.now() >= pairing.expiresAt || (await remoteSessions.pairStatus(pairing.code)).claimed)) {
+          setPairing(null);
+        }
+        await refresh();
+      } catch (reason) {
+        setPairing(null);
+        setError(String(reason));
+      }
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [busy, status, pairing, refresh]);
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!status && !error) return null;
+  const connected = status?.status === "connected";
+  const environmentId = status?.environmentId;
+  return (
+    <SettingCard title="Control this computer">
+      {status ? <SwitchRow title="Allow remote control" checked={status.status !== "disabled"} disabled={busy}
+        note={<span role="status">{statusLabel[status.status]}</span>}
+        onChange={(on) => void run(async () => {
+          setStatus(await remoteSessions.access(on));
+          setPairing(null);
+          await refresh();
+        })} /> : null}
+      {connected ? <SettingRow title="Pair a device" note="Enter the code on a device signed in to your Ragon account.">
+        <button type="button" disabled={busy} onClick={() => void run(async () => {
+          const pair = await remoteSessions.pair();
+          if (!pair.manualPairingCode) throw new Error("The relay did not return a pairing code.");
+          setPairing({ code: pair.manualPairingCode, expiresAt: Number(pair.expiresAt) * 1000 });
+        })}>Get pairing code</button>
+      </SettingRow> : null}
+      {pairing ? <SettingRow title="Pairing code"><code>{pairing.code}</code></SettingRow> : null}
+      {environmentId && status?.status !== "disabled" ? (
+        <SettingRow title="Paired devices" stacked>
+          <button type="button" disabled={busy} onClick={() => void run(refresh)}>Refresh devices</button>
+          {clients.length === 0 ? <p>No paired devices.</p> : (
+            <ul aria-label="Paired devices">
+              {clients.map((client) => {
+                const label = client.displayName || client.deviceModel || client.platform || client.clientId;
+                return <li key={client.clientId}>
+                  <span>{label}</span>{" "}
+                  <button type="button" aria-label={`Revoke ${label}`} disabled={busy} onClick={() => void run(async () => {
+                    await remoteSessions.revoke(environmentId, client.clientId);
+                    await refresh();
+                  })}>Revoke</button>
+                </li>;
+              })}
+            </ul>
+          )}
+        </SettingRow>
+      ) : null}
+      {error ? <p role="alert">{error}</p> : null}
+    </SettingCard>
+  );
+}
 
 type Device = { id: string; name: string };
 
-export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) => void; onClose: () => void }) {
+function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; onClose: () => void }) {
   const [enabled, setEnabled] = useState(false);
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [device, setDevice] = useState<Device | null>(null);
   const [code, setCode] = useState("");
-  const [pairingCode, setPairingCode] = useState("");
-  const [hostStatus, setHostStatus] = useState("");
+  const [closed, setClosed] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [state, dispatch] = useReducer(
@@ -24,7 +133,7 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
 
   useEffect(() => {
     let mounted = true;
-    void remoteSession<boolean>({ type: "remote-session/status" }).then((on) => {
+    void remoteSessions.controllerStatus().then((on) => {
       if (mounted) setEnabled(on);
     }).catch(() => {});
     const stop = listenRemoteSession((event) => {
@@ -32,7 +141,7 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
         setDevice(null);
         dispatch({ type: "clear" });
         setText("");
-        setHostStatus("The remote connection closed.");
+        setClosed("The remote connection closed.");
       } else {
         dispatch({ type: "notification", notification: event.notification as ServerNotification });
       }
@@ -40,7 +149,7 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
     return () => {
       mounted = false;
       stop();
-      void remoteSession({ type: "remote-session/close" }).catch(() => {});
+      void remoteSessions.close().catch(() => {});
     };
   }, []);
 
@@ -56,37 +165,28 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
       setBusy(false);
     }
   };
-  const refresh = async () => setDevices(await remoteSession<Device[]>({ type: "remote-session/devices" }));
+  const refresh = async () => setDevices(await remoteSessions.devices());
   const pair = (event: FormEvent) => {
     event.preventDefault();
     void run(async () => {
-      await remoteSession({ type: "remote-session/pair", code });
+      await remoteSessions.claim(code);
       setCode("");
       await refresh();
     });
   };
-  const host = (action: "enable" | "disable" | "code") => run(async () => {
-    const result = await remoteSession<string | null>({ type: "remote-session/host", action });
-    if (action === "code") {
-      setPairingCode(result ?? "");
-      setHostStatus(result ? "" : "Wait for the relay to connect and try again.");
-    } else {
-      setPairingCode("");
-      setHostStatus(action === "disable" ? "Control is disabled on this computer." : "Control status: " + result);
-    }
-  });
   const open = (id: string) => run(async () => {
-    const result = await remoteSession<{ device: Device; threads: Thread[] }>({ type: "remote-session/open", device: id });
+    const result = await remoteSessions.open<{ device: Device; threads: Thread[] }>(id);
+    setClosed("");
     dispatch({ type: "clear" });
     dispatch({ type: "threads", list: result.threads });
     setDevice(result.device);
   });
   const resume = (thread: string) => run(async () => {
-    const result = await remoteSession<Thread>({ type: "remote-session/resume", thread });
+    const result = await remoteSessions.resume<Thread>(thread);
     dispatch({ type: "opened", thread: result });
   });
   const local = () => run(async () => {
-    await remoteSession({ type: "remote-session/close" });
+    await remoteSessions.close();
     setDevice(null);
     dispatch({ type: "clear" });
     setText("");
@@ -98,13 +198,13 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
     event.preventDefault();
     if (!chat) return;
     void run(async () => {
-      await remoteSession({ type: "remote-session/send", thread: chat.thread.id, turn: chat.activeTurnId, text });
+      await remoteSessions.send(chat.thread.id, chat.activeTurnId, text);
       setText("");
     });
   };
   return (
     <SettingCard title="Control other devices">
-      {hostStatus && <p role="status">{hostStatus}</p>}
+      {closed && <p role="status">{closed}</p>}
       {device ? (
         <>
           <p>Running on <strong>{device.name}</strong></p>
@@ -146,10 +246,6 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
         </>
       ) : (
         <>
-          <button type="button" disabled={busy} onClick={() => void host("enable")}>Allow control of this computer</button>
-          <button type="button" disabled={busy} onClick={() => void host("code")}>Get a pairing code</button>
-          <button type="button" disabled={busy} onClick={() => void host("disable")}>Stop allowing control</button>
-          {pairingCode && <p>Pairing code <strong>{pairingCode}</strong></p>}
           <form onSubmit={pair}>
             <label>Pairing code from another computer<input value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" /></label>
             <button disabled={busy || !code.trim()}>Pair device</button>
@@ -162,5 +258,15 @@ export function RemoteSessions({ notice, onClose }: { notice: (error: unknown) =
         </>
       )}
     </SettingCard>
+  );
+}
+
+/** Settings › Connections: this computer as a host, and the other computers it is paired with. */
+export function RemoteSessions(props: { notice: (error: unknown) => void; onClose: () => void }) {
+  return (
+    <>
+      <ThisComputer />
+      <OtherDevices {...props} />
+    </>
   );
 }

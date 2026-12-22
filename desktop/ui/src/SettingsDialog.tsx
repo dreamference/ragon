@@ -692,8 +692,8 @@ function ConnectionsPage({ notice, onClose }: { notice: (error: unknown) => void
   return (
     <>
       <h3>Connections</h3>
-      <NodePage notice={notice} />
       <RemoteSessions notice={notice} onClose={onClose} />
+      <NodePage notice={notice} />
       <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
         note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
         commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />

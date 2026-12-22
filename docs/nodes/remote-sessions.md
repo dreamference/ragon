@@ -44,7 +44,7 @@ Only the **account that owns the host** can drive it: the terminal client, the [
 
 The desktop switch `[features] remote_sessions` defaults to off. To enable it, add `remote_sessions = true` under `[features]` in the agent configuration on both computers. Sign in with the same account on the same trusted primary.
 
-On the computer with the chat, open **Settings › Connections › Control other devices**, allow control and get a pairing code. Enter that code in the same section on the other computer. Show your paired devices, select the computer and choose its chat. The chat shows the computer running the turn and displays terminal output and diffs as they arrive. Use **Return to local chats** to close the connection and return to your original chat. To end hosting while the app stays open, use **Stop allowing control** on the host.
+On the computer with the chat, open **Settings › Connections › Control this computer**, turn on **Allow remote control** and get a pairing code. Enter that code under **Control other devices** on the other computer. Show your paired devices, select the computer and choose its chat. The chat shows the computer running the turn and displays terminal output and diffs as they arrive. Use **Return to local chats** to close the connection and return to your original chat. To end hosting while the app stays open, turn **Allow remote control** off on the host, or revoke one device under **Paired devices**. The pairing belongs to the one device that entered the code.
 
 An **administrator** may *watch* another account's linked host, read-only, to help:
 

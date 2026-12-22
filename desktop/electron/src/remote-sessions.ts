@@ -5,18 +5,20 @@ import { parse } from "smol-toml";
 import WebSocket from "ws";
 import { pinnedCaFrom } from "./admin-connection";
 import { pinnedHttps } from "./admin-forward";
-import type { RemoteSessionEvent, RemoteSessionMessage } from "../../shared/remote-sessions";
+import type { Requester } from "../../shared/login";
+import type { RemoteControllerAction, RemoteHostAction, RemoteSessionEvent } from "../../shared/remote-sessions";
 
 const HOST = /^srv_[a-f0-9]{24}$/;
-const CLIENT = /^cli_[a-f0-9]{24}$/;
+// The pairing secret the primary mints for one device (`client_token`): private to this computer.
+const CLIENT_TOKEN = /^cli_[a-f0-9]{24}\.[\w-]{32,128}$/;
+// The relay's manual code alphabet (no I, O, 0 or 1), compared as it compares: case, spaces and dashes aside.
+export const PAIRING_CODE = /^[A-HJ-NP-Z2-9]{8}$/i;
 const THREAD = /^[a-zA-Z0-9_-]{1,128}$/;
 const TIMEOUT = 15_000;
 const LIMIT = 8 << 20;
 type Credentials = { url: string; ca: string; token: string; scope: string };
 type Device = { id: string; name: string };
 type HostInfo = { connected: boolean; server_id: string; name: string };
-type HostStatus = { status: string };
-type LocalRequest = (method: string, params: unknown) => Promise<unknown>;
 
 function read<T>(file: string, decode: (text: string) => T): T | null {
   try {
@@ -26,11 +28,15 @@ function read<T>(file: string, decode: (text: string) => T): T | null {
   }
 }
 
+/** Read the desktop user's release switch at app-server startup. */
 export function remoteSessionsEnabled(home: string | null): boolean {
   if (!home) return false;
-  const config = read(path.join(home, "config.toml"), parse);
-  const features = config?.features as Record<string, unknown> | undefined;
-  return features?.remote_sessions === true;
+  try {
+    const { features } = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
+    return !!features && typeof features === "object" && "remote_sessions" in features && features.remote_sessions === true;
+  } catch {
+    return false;
+  }
 }
 
 function credentials(home: string): Credentials | null {
@@ -140,7 +146,6 @@ export class RemoteSessions {
   constructor(
     private home: () => string | null,
     private allowed: () => Promise<void>,
-    private local: LocalRequest,
     private emit: (window: number, event: RemoteSessionEvent) => void,
     private available: boolean,
   ) {}
@@ -160,7 +165,7 @@ export class RemoteSessions {
   private paired(home: string, scope: string): Record<string, string> {
     const stored = read(path.join(home, "desktop-paired-devices.json"), JSON.parse);
     return Object.fromEntries(Object.entries(stored?.[scope] ?? {}).filter(
-      (entry): entry is [string, string] => HOST.test(entry[0]) && typeof entry[1] === "string" && CLIENT.test(entry[1]),
+      (entry): entry is [string, string] => HOST.test(entry[0]) && typeof entry[1] === "string" && CLIENT_TOKEN.test(entry[1]),
     ));
   }
 
@@ -176,11 +181,11 @@ export class RemoteSessions {
     return JSON.parse(reply.body);
   }
 
-  async handle(window: number, message: RemoteSessionMessage): Promise<unknown> {
+  async handle(window: number, message: RemoteControllerAction): Promise<unknown> {
     const home = this.home();
     const enabled = this.available && remoteSessionsEnabled(home);
-    if (message.type === "remote-session/status") return enabled;
-    if (message.type === "remote-session/close") return this.close(window);
+    if (message.action === "controller-status") return enabled;
+    if (message.action === "close") return this.close(window);
     if (!enabled || !home) {
       this.close(window);
       throw new Error("Remote sessions are switched off");
@@ -192,34 +197,30 @@ export class RemoteSessions {
     }
     const active = this.connections.get(window);
     if (active && (active.credentials.scope !== auth.scope || active.credentials.ca !== auth.ca)) this.close(window);
-    if (!(message.type === "remote-session/host" && message.action === "disable")) await this.allowed();
+    await this.allowed();
     if (this.home() !== home || credentials(home)?.scope !== auth.scope || !remoteSessionsEnabled(home)) {
       this.close(window);
       throw new Error("Remote session settings changed");
     }
 
-    switch (message.type) {
-      case "remote-session/host": {
-        switch (message.action) {
-          case "enable": return requestResult<HostStatus>(await this.local("remoteControl/enable", { ephemeral: true })).status;
-          case "disable": return requestResult<HostStatus>(await this.local("remoteControl/disable", { ephemeral: true })).status;
-          case "code": return requestResult<{ manualPairingCode: string | null }>(await this.local("remoteControl/pairing/start", { manualCode: true })).manualPairingCode;
-          default: throw new Error("Unknown host action");
-        }
-      }
-      case "remote-session/pair": {
-        if (typeof message.code !== "string" || !/^[a-z]{4}-?[a-z]{4}$/i.test(message.code.trim())) throw new Error("Enter the code shown on the other computer");
-        const result = await this.gate<{ server_id: string; client_id: string }>(auth, "/ragon/v1/control/pair/claim", {
-          manual_pairing_code: message.code.trim(), display_name: "Ragon desktop", device_type: "desktop",
+    switch (message.action) {
+      case "claim": {
+        const code = typeof message.code === "string" ? message.code.replace(/[\s-]/g, "") : "";
+        if (!PAIRING_CODE.test(code)) throw new Error("Enter the code shown on the other computer");
+        const result = await this.gate<{ server_id: string; client_token?: string }>(auth, "/ragon/v1/control/pair/claim", {
+          manual_pairing_code: code, display_name: "Ragon desktop", device_type: "desktop",
         });
-        if (typeof result?.server_id !== "string" || typeof result.client_id !== "string" ||
-            !HOST.test(result.server_id) || !CLIENT.test(result.client_id)) throw new Error("The primary did not return a pairing");
+        if (typeof result?.server_id !== "string" || !HOST.test(result.server_id)) throw new Error("The primary did not return a pairing");
+        // Only a desktop host is paired by device: the primary mints no secret for any other kind.
+        if (typeof result.client_token !== "string" || !CLIENT_TOKEN.test(result.client_token)) {
+          throw new Error("That code is not from a computer running the desktop app");
+        }
         const file = path.join(home, "desktop-paired-devices.json");
         const stored = read(file, JSON.parse) ?? {};
         const temp = `${file}.${randomUUID()}.tmp`;
         try {
           fs.writeFileSync(temp, JSON.stringify({
-            ...stored, [auth.scope]: { ...this.paired(home, auth.scope), [result.server_id]: result.client_id },
+            ...stored, [auth.scope]: { ...this.paired(home, auth.scope), [result.server_id]: result.client_token },
           }), { mode: 0o600, flag: "wx" });
           fs.renameSync(temp, file);
         } catch {
@@ -228,14 +229,14 @@ export class RemoteSessions {
         }
         return null;
       }
-      case "remote-session/devices": {
+      case "devices": {
         const { hosts } = await this.gate<{ hosts: HostInfo[] }>(auth, "/ragon/v1/control/hosts");
         const paired = this.paired(home, auth.scope);
         return hosts.filter((host) => host.connected === true && Object.hasOwn(paired, host.server_id)).map(
           (host): Device => ({ id: host.server_id, name: typeof host.name === "string" && host.name ? host.name : host.server_id }),
         );
       }
-      case "remote-session/open": {
+      case "open": {
         const paired = this.paired(home, auth.scope);
         if (typeof message.device !== "string" || !Object.hasOwn(paired, message.device)) throw new Error("Pair this device first");
         this.close(window);
@@ -254,8 +255,9 @@ export class RemoteSessions {
         if (!host) throw new Error("The paired device is offline");
         const ws = new WebSocket(auth.url.replace(/^https:/, "wss:"), {
           ca: auth.ca, rejectUnauthorized: true, followRedirects: false, handshakeTimeout: TIMEOUT, maxPayload: LIMIT,
+          // The device secret alone names the host; a `Ragon-Watch` beside it is refused.
           headers: { Authorization: `Bearer ${auth.token}`, "Originator": "desktop",
-            "Ragon-Watch": host.server_id, "Ragon-Paired-Client": paired[host.server_id] },
+            "Ragon-Paired-Client": paired[host.server_id] },
         });
         const connection = new RemoteConnection(ws, { id: host.server_id, name: host.name || host.server_id }, auth,
           (notification) => this.emit(window, { notification }), () => {
@@ -274,12 +276,12 @@ export class RemoteSessions {
           throw error;
         }
       }
-      case "remote-session/resume":
-      case "remote-session/send": {
+      case "resume":
+      case "send": {
         const connection = this.connections.get(window);
         if (!connection) throw new Error("Choose a paired device first");
         if (typeof message.thread !== "string" || !THREAD.test(message.thread)) throw new Error("Invalid thread");
-        if (message.type === "remote-session/resume") {
+        if (message.action === "resume") {
           const previous = connection.thread;
           if (previous && previous !== message.thread) await connection.request("thread/unsubscribe", { threadId: previous });
           connection.thread = message.thread;
@@ -301,4 +303,43 @@ export class RemoteSessions {
       default: throw new Error("Unknown remote-session action");
     }
   }
+}
+
+function identifier(value: string): string {
+  if (typeof value !== "string" || !/^[\w-]{1,256}$/.test(value)) throw new Error("Invalid remote session identifier.");
+  return value;
+}
+
+/** Desktop-only requests. The shared renderer and web policy still refuse remoteControl/*. */
+export async function remoteSessionsRequest(server: Requester, enabled: boolean, action: RemoteHostAction): Promise<unknown> {
+  if (!enabled) {
+    if (action.action === "status") return null;
+    throw new Error("Remote sessions are switched off.");
+  }
+
+  async function request(method: string, params: object = {}) {
+    const reply = await server.request(`remoteControl/${method}`, params) as { result?: unknown; error?: { message?: string } } | null;
+    if (reply?.error || reply?.result === undefined) throw new Error(reply?.error?.message || "The remote session request failed.");
+    return reply.result;
+  }
+
+  switch (action.action) {
+    case "status": return request("status/read");
+    case "enable": return request("enable");
+    case "disable": return request("disable");
+    case "pair": return request("pairing/start", { manualCode: true });
+    case "pair-status": return request("pairing/status", { manualPairingCode: identifier(action.code) });
+    case "clients": {
+      if (action.cursor !== null && (typeof action.cursor !== "string" || action.cursor.length > 256)) throw new Error("Invalid remote session cursor.");
+      return request("client/list", { environmentId: identifier(action.environmentId), cursor: action.cursor, limit: 100 });
+    }
+    case "revoke": return request("client/revoke", { environmentId: identifier(action.environmentId), clientId: identifier(action.clientId) });
+    default: throw new Error("Unknown remote sessions action.");
+  }
+}
+
+const CONTROLLER_ACTIONS = new Set(["controller-status", "devices", "close", "claim", "open", "resume", "send"]);
+
+export function isControllerAction<T extends RemoteHostAction | RemoteControllerAction>(message: T): message is T & RemoteControllerAction {
+  return CONTROLLER_ACTIONS.has(message.action);
 }

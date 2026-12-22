@@ -237,7 +237,7 @@ export type FromView =
 
 /** What the page hears, re-dispatched by the preload as `MessageEvent`s whose `data` is one of these. */
 export type ForView =
-  | { channel: "remote-session://event"; payload: RemoteSessionEvent }
+  | { channel: "remote-sessions://event"; payload: RemoteSessionEvent }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
   | { channel: "work://protocol-error"; payload: string }

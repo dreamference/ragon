@@ -22,6 +22,8 @@ import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, s
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
+import type { RemoteHostAction } from "../../shared/remote-sessions";
+import { remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 
 export interface ServerEvents {
   deliver(message: ForView): void;
@@ -45,7 +47,7 @@ export class AppServer {
   /** The folder each thread works in, as the server named it (`threadPlace`): a thread's air-gap level is read there too. */
   private readonly places = new Map<string, string>();
   /** How the server was started: the same `ragon` and environment compose the named prompts. */
-  private launch: { ragon: string; env: NodeJS.ProcessEnv } | null = null;
+  private launch: { ragon: string; env: NodeJS.ProcessEnv; remoteSessions: boolean } | null = null;
   private busy = new BusyTracker();
   private marker: string | null = null;
   private observer: ServerObserver | null = null;
@@ -64,6 +66,13 @@ export class AppServer {
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
     if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
+    const remoteSessions = remoteSessionsEnabled(home);
+    delete env.RAGON_DESKTOP_REMOTE;
+    if (remoteSessions) {
+      env.RAGON_DESKTOP_REMOTE = "1";
+    } else {
+      env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED = "1";
+    }
     const generation = ++this.generation;
     const child = new ChildProcess(
       { file: ragon, args: ["-c", "features.code_mode_host=true", "app-server"], env },
@@ -81,7 +90,7 @@ export class AppServer {
       { launcher: (file, args) => command(file, args) },
     );
     this.child = child;
-    this.launch = { ragon, env };
+    this.launch = { ragon, env, remoteSessions };
     this.pending.clear();
     this.openers.clear();
     this.places.clear();
@@ -133,6 +142,10 @@ export class AppServer {
         reject(new Error("the agent's server is not running"));
       }
     });
+  }
+
+  remoteSessions(action: RemoteHostAction): Promise<unknown> {
+    return remoteSessionsRequest(this, this.child !== null && this.launch?.remoteSessions === true, action);
   }
 
   private incoming(line: string): void {

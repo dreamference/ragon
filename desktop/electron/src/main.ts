@@ -39,7 +39,7 @@ import { runRagon } from "./account";
 import { automationsRequest, closeLocalWebSession, localWebSession } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
-import { RemoteSessions } from "./remote-sessions";
+import { isControllerAction, RemoteSessions } from "./remote-sessions";
 import { AppServer } from "./server";
 import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
@@ -579,10 +579,9 @@ export async function main(options: MainOptions): Promise<void> {
   const remoteSessions = new RemoteSessions(
     codexHome,
     () => offline(null, "remote sessions"),
-    (method, params) => server.request(method, params),
     (id, payload) => {
       const window = windowFor(id);
-      if (window) send(window, { channel: "remote-session://event", payload });
+      if (window) send(window, { channel: "remote-sessions://event", payload });
     },
     options.audit === null,
   );
@@ -632,20 +631,13 @@ export async function main(options: MainOptions): Promise<void> {
       return accountMessage(message as AccountMessage, accountIpc);
     }
     switch (message.type) {
-      case "remote-session/status":
-      case "remote-session/host":
-      case "remote-session/pair":
-      case "remote-session/devices":
-      case "remote-session/open":
-      case "remote-session/resume":
-      case "remote-session/send":
-      case "remote-session/close":
-        return remoteSessions.handle(own.webContents.id, message);
       case "work/start": {
         const started = server.start();
         syncHost?.start();
         return started;
       }
+      case "remote-sessions":
+        return isControllerAction(message) ? remoteSessions.handle(own.webContents.id, message) : server.remoteSessions(message);
       case "work/send": {
         // Routed per window, refused when the thread's composer is in another window (windows.ts),
         // then vetted against the policy like every message (server.ts).

@@ -74,6 +74,7 @@ else:
     WsLink = router.WsLink
 
 SERVER_PATH: Final[str] = "/backend-api/wham/remote/control/server"
+DESKTOP_SERVER_PATH: Final[str] = relay.DESKTOP_PREFIX + "server"
 HOSTS_PATH: Final[str] = "/ragon/v1/control/hosts"
 ME_PATH: Final[str] = "/ragon/v1/users/me"
 WATCH_PATH: Final[str] = "/ragon/v1/control/watch"
@@ -220,7 +221,11 @@ class ModelGateControl:
     def serves(self, method: str, path: str, headers: list[tuple[bytes, bytes]]) -> bool:
         """Whether `answer` takes this request."""
         route = path.split("?", 1)[0].rstrip("/")
-        if route == SERVER_PATH and method == "GET" and self.header(headers, b"upgrade"):
+        if (
+            route in (SERVER_PATH, DESKTOP_SERVER_PATH)
+            and method == "GET"
+            and self.header(headers, b"upgrade")
+        ):
             return True
         return route == HOSTS_PATH or self.hosts.serves(method, route)
 
@@ -235,8 +240,14 @@ class ModelGateControl:
         if not self.serves(method, path, headers):
             return False
         route = path.split("?", 1)[0].rstrip("/")
-        if route == SERVER_PATH and method == "GET" and self.header(headers, b"upgrade"):
-            await self.host_socket(reader, writer, headers)
+        if (
+            route in (SERVER_PATH, DESKTOP_SERVER_PATH)
+            and method == "GET"
+            and self.header(headers, b"upgrade")
+        ):
+            await self.host_socket(
+                reader, writer, headers, paired_only=route == DESKTOP_SERVER_PATH
+            )
         elif route == HOSTS_PATH:
             await self.list_hosts(writer, method, headers)
         else:
@@ -253,11 +264,16 @@ class ModelGateControl:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
+        *,
+        paired_only: bool = False,
     ) -> None:
         """A host's `/server` socket: the handshake, then the hub serves it until it closes."""
         status, body, host = self.hub.handshake(headers)
         if status != 101 or host is None:
             await self.answer_json(writer, status, body)
+            return
+        if host.paired_only != paired_only:
+            await self.answer_json(writer, 404, {"detail": relay.NOT_FOUND})
             return
         if not await self.accept(writer, headers):
             await self.answer_json(writer, 400, {"detail": "Missing Sec-WebSocket-Key"})
@@ -334,19 +350,10 @@ class ModelGateControl:
             account = await self.identify(bearer) if bearer else None
         except (OSError, ValueError):
             account = None
-        if paired_client is not None:
-            host = self.hosts.hosts.get(target or "")
-            if host is None or account is None or host.owner != account.sub or not paired_client:
-                await self.answer_json(writer, 403, {"detail": "This host is not available to you"})
-            else:
-                await self.drive(reader, writer, (headers, host, account), client_id=paired_client)
-            return True
-        if target is None:
-            host = self.hosts.linked_host(account.sub) if account else None
-            if host is None or account is None:
-                return False
-            await self.drive(reader, writer, (headers, host, account))
-            return True
+        if target is None or paired_client is not None:
+            return await self.attach_controller(
+                reader, writer, headers, account, paired_client, target
+            )
         owner = self.hosts.owner_of(target)
         host = self.hosts.hosts.get(target)
         sub = account.sub if account else None
@@ -362,19 +369,49 @@ class ModelGateControl:
             await self.drive(reader, writer, (headers, host, account))
         return True
 
+    async def attach_controller(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        account: RelayAccount | None,
+        paired_client: str | None,
+        watch_target: str | None,
+    ) -> bool:
+        """Attach a signed-in controller to its host, with a device grant for a managed desktop."""
+        if paired_client is not None:
+            grant = self.hosts.paired_desktop(account.sub, paired_client) if account else None
+            if grant is None or account is None or watch_target is not None:
+                await self.answer_json(
+                    writer, 403, {"detail": "This device is not paired with an available desktop"}
+                )
+            else:
+                host, _ = grant
+                await self.drive(
+                    reader, writer, (headers, host, account), desktop_credential=paired_client
+                )
+            return True
+        host = self.hosts.linked_host(account.sub) if account else None
+        if host is None or account is None:
+            return False
+        await self.drive(reader, writer, (headers, host, account))
+        return True
+
     async def drive(
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         target: tuple[list[tuple[bytes, bytes]], RelayHost, RelayAccount],
         *,
-        client_id: str | None = None,
+        desktop_credential: str | None = None,
     ) -> None:
         """The owner's attach: one envelope stream to the host, bytes of JSON-RPC both ways."""
         headers, host, account = target
         access = ControlAccess.decide(self.hosts.owner_of(host.server_id), account.sub, watch=False)
         try:
-            link = self.hub.open_stream(host, account.sub, access, client_id)
+            link = self.hub.open_stream(
+                host, account.sub, access, desktop_credential=desktop_credential
+            )
         except (PermissionError, ConnectionError):
             await self.answer_json(writer, 403, {"detail": "This host is not available to you"})
             return
@@ -387,6 +424,24 @@ class ModelGateControl:
 
         async def up() -> None:
             while (message := await client.recv()) is not None:
+                method = message.get("method")
+                if (
+                    host.paired_only
+                    and isinstance(method, str)
+                    and method.startswith("remoteControl/")
+                ):
+                    if "id" in message:
+                        await client.send(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "error": {
+                                    "code": -32600,
+                                    "message": "Manage remote access from the desktop.",
+                                },
+                            }
+                        )
+                    continue
                 await link.send(message)
 
         async def down() -> None:

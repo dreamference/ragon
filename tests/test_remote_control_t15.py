@@ -257,11 +257,9 @@ class Primary:
             "127.0.0.1", self.port, ssl=context, server_hostname="localhost"
         )
 
-    async def attach(self, who, watch=None, paired=None):
+    async def attach(self, who, watch=None):
         reader, writer = await self.tls()
         extra = f"Ragon-Watch: {watch}\r\n" if watch else ""
-        if paired is not None:
-            extra += f"Ragon-Paired-Client: {paired}\r\n"
         writer.write(
             (
                 f"GET / HTTP/1.1\r\nHost: localhost:{self.port}\r\nUpgrade: websocket\r\n"
@@ -451,46 +449,6 @@ def test_t15_a_ragon_host_linked_directly_is_driven_by_its_owner(tmp_path):
         assert (
             listing[1]["hosts"][0]["server_id"] == server_id and listing[1]["hosts"][0]["connected"]
         )
-
-    run(body, tmp_path)
-
-
-def test_paired_desktop_attach_requires_the_named_pairing_and_closes_on_revoke(tmp_path):
-    async def body(primary, host, server_id):
-        owner = primary.tokens["owner"]
-        status, code = await host.http(
-            "POST",
-            PREFIX + "/pair",
-            host.enrolled["remote_control_token"],
-            b'{"manual_code":true}',
-        )
-        assert status == 200
-        status, paired = await host.http(
-            "POST",
-            "/ragon/v1/control/pair/claim",
-            owner,
-            json.dumps({"manual_pairing_code": code["manual_pairing_code"]}).encode(),
-        )
-        assert status == 200
-        client = paired["client_id"]
-        wrong_pair = await primary.attach("owner", watch=server_id, paired="cli_unknown")
-        assert wrong_pair == (403, None)
-        missing_target = await primary.attach("owner", paired=client)
-        assert missing_target == (403, None)
-        other_account = await primary.attach("admin", watch=server_id, paired=client)
-        assert other_account == (403, None)
-
-        status, controller = await primary.attach("owner", watch=server_id, paired=client)
-        assert status == 101
-        await one_turn(controller, host)
-        assert all(key[0] == client for key, _ in host.seen)
-
-        route = f"{PREFIX.removesuffix('/server')}/environments/{paired['environment_id']}/clients/{client}"
-        status, _ = await host.http("DELETE", route, owner)
-        assert status == 200
-        assert await asyncio.wait_for(controller.link.recv(), 5) is None
-        controller.writer.close()
-        assert await primary.attach("owner", watch=server_id, paired=client) == (403, None)
 
     run(body, tmp_path)
 

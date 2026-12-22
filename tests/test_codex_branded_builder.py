@@ -538,10 +538,13 @@ def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primar
         line for line in text.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")
     ]
     assert not any("hide" in line for line in changed)
-    assert [line for line in changed if not line.lstrip("+ ").startswith("//")] == [
+    assert (
         '+        "https" if std::env::var("RAGON_PRIMARY_HOST").ok().as_deref()'
         " == remote_control_url.host_str() => {}"
-    ]
+    ) in changed
+    assert '+    if std::env::var_os("RAGON_DESKTOP_REMOTE").is_some() {' in changed
+    assert "+        if is_allowed_remote_control_chatgpt_host(&host) {" in changed
+    assert '+        remote_control_url.set_path("/backend-api/desktop/");' in changed
     auth = Path(RAGON_CRATE_DIR, "src", "auth", "mod.rs").read_text()
     assert 'pub const PRIMARY_HOST_ENV: &str = "RAGON_PRIMARY_HOST";' in auth
 

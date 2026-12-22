@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { BusyTracker, busyMarker, classify, clearSlowerMode, findAdminTool, findRagon, servedModel, slowerMode } from "./bridge";
+import { remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
 /** No prompt is named in these cases, and no thread is an Ask thread. */
@@ -156,5 +157,39 @@ describe("findAdminTool", () => {
     expect(findAdminTool({ HOME: home }, () => null)).toBe(tool);
     expect(findAdminTool({ HOME: home }, () => "/usr/bin/ragon-admin")).toBe("/usr/bin/ragon-admin");
     expect(findAdminTool({ HOME: home, RAGON_ADMIN: "/x/stand-in" }, () => "/usr/bin/ragon-admin")).toBe("/x/stand-in");
+  });
+});
+
+
+describe("desktop remote sessions", () => {
+  it("uses only an explicit true value in the user's configuration", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-remote-sessions-"));
+    try {
+      const file = path.join(home, "config.toml");
+      expect(remoteSessionsEnabled(home)).toBe(false);
+      for (const [value, expected] of [["false", false], ['"true"', false], ["true", true], ["[", false]] as const) {
+        fs.writeFileSync(file, `[features]\nremote_sessions = ${value}\n`);
+        expect(remoteSessionsEnabled(home)).toBe(expected);
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses even a direct desktop request when the switch is off", async () => {
+    const server = { request: async () => { throw new Error("unexpected app-server request"); } };
+    expect(await remoteSessionsRequest(server, false, { action: "status" })).toBeNull();
+    await expect(remoteSessionsRequest(server, false, { action: "enable" })).rejects.toThrow("switched off");
+  });
+
+  it("routes revocation to the desktop's app-server and surfaces its refusal", async () => {
+    const requests: unknown[][] = [];
+    const server = { request: async (...args: unknown[]) => {
+      requests.push(args);
+      return { error: { message: "Client not found" } };
+    } };
+    await expect(remoteSessionsRequest(server, true, { action: "revoke", environmentId: "env_1", clientId: "cli_2" }))
+      .rejects.toThrow("Client not found");
+    expect(requests).toEqual([["remoteControl/client/revoke", { environmentId: "env_1", clientId: "cli_2" }]]);
   });
 });
