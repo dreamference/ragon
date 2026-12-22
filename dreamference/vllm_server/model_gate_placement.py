@@ -66,6 +66,9 @@ TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
 NODE_HEADER: Final[bytes] = b"ragon-node"
 TIME_HEADER: Final[bytes] = b"ragon-node-time"
 MAC_HEADER: Final[bytes] = b"ragon-node-mac"
+# The body's SHA-256, which the MAC already covers: with it the MAC can be checked before the body.
+DIGEST_HEADER: Final[bytes] = b"ragon-node-digest"
+DIGEST_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 ATTACHED: Final[str] = "attached"
 LENGTH_HEADER: Final[bytes] = b"content-length"
 PEER_LIMIT: Final[int] = 128
@@ -268,7 +271,7 @@ class Ticket:
 
 
 class NodeCall:
-    """The signature on a call between two nodes (`ragon-node`, `-time`, `-mac`)."""
+    """The signature on a call between two nodes (`ragon-node`, `-time`, `-mac`, `-digest`)."""
 
     lock = threading.Lock()
     stamped: ClassVar[set[tuple[str, int]]] = set()
@@ -276,14 +279,19 @@ class NodeCall:
     @classmethod
     def mac(cls, key: bytes, parts: tuple[str, str, str, str], body: bytes) -> str:
         """The MAC over method, path, time, caller and the body's digest."""
-        text = "\n".join(parts) + "\n" + hashlib.sha256(body).hexdigest()
+        return cls.mac_of_digest(key, parts, hashlib.sha256(body).hexdigest())
+
+    @classmethod
+    def mac_of_digest(cls, key: bytes, parts: tuple[str, str, str, str], digest: str) -> str:
+        """`mac` for a body known only by its SHA-256."""
+        text = "\n".join(parts) + "\n" + digest
         return hmac.new(derive(key, CALL_KEY_LABEL), text.encode(), hashlib.sha256).hexdigest()
 
     @classmethod
     def headers(
         cls, key: bytes, caller: str, method: str, path: str, body: bytes, now: float
     ) -> list[tuple[str, str]]:
-        """The three headers a node adds to a call it makes."""
+        """The four headers a node adds to a call it makes."""
         # The stamp is in seconds, which every node accepts (a node of 0.9.10 or older refuses a
         # stamp in milliseconds; a rolling upgrade has both). Two identical calls (same receiver,
         # method, path, caller and body) must still not share a MAC, because the receiver refuses
@@ -304,6 +312,7 @@ class NodeCall:
             (NODE_HEADER.decode(), caller),
             (TIME_HEADER.decode(), stamp),
             (MAC_HEADER.decode(), mac),
+            (DIGEST_HEADER.decode(), hashlib.sha256(body).hexdigest()),
         ]
 
     @classmethod
@@ -323,6 +332,15 @@ class NodeCall:
     ) -> bool:
         """True when the call's MAC holds for this key and its time is within the skew."""
         method, path, body = request
+        digest = hashlib.sha256(body).hexdigest()
+        return cls.verify_digest(key, (method, path, digest), values, now)
+
+    @classmethod
+    def verify_digest(
+        cls, key: bytes, request: tuple[str, str, str], values: dict[bytes, bytes], now: float
+    ) -> bool:
+        """`verify` for a body known only by its SHA-256."""
+        method, path, digest = request
         try:
             caller = values[NODE_HEADER].decode("ascii")
             stamp = values[TIME_HEADER].decode("ascii")
@@ -333,7 +351,7 @@ class NodeCall:
         fresh = stamp.isascii() and stamp.isdigit() and len(stamp) <= STAMP_DIGITS
         if not fresh or not cls.in_skew(int(stamp), now):
             return False
-        want = cls.mac(key, (method, path, stamp, caller), body)
+        want = cls.mac_of_digest(key, (method, path, stamp, caller), digest)
         return hmac.compare_digest(want.encode(), mac.encode("ascii", "replace"))
 
 
@@ -1159,6 +1177,29 @@ class GatePlacement:
 
         The primary looks the caller up among its peers; a secondary accepts only its primary.
         """
+        method, path, body = request
+        digest = hashlib.sha256(body).hexdigest()
+        return self.verify_signed(config, (method, path, digest), values)
+
+    def verify_head(
+        self, config: Config, request: tuple[str, str], values: dict[bytes, bytes]
+    ) -> tuple[str, str] | None:
+        """The calling node's id and the digest it signed, from the head alone; None refuses.
+
+        For a route with a large body: the caller is known before a byte of the body is read, and
+        the body is then good only when its SHA-256 is the digest returned here. A call without
+        the digest (a node older than 0.9.12) is refused.
+        """
+        digest = values.get(DIGEST_HEADER, b"").decode("latin-1")
+        if DIGEST_RE.fullmatch(digest) is None:
+            return None
+        caller = self.verify_signed(config, (*request, digest), values)
+        return None if caller is None else (caller, digest)
+
+    def verify_signed(
+        self, config: Config, request: tuple[str, str, str], values: dict[bytes, bytes]
+    ) -> str | None:
+        """`verify_call` for a body known only by its SHA-256; a call is accepted once."""
         try:
             caller = values[NODE_HEADER].decode("ascii")
         except (KeyError, UnicodeError):
@@ -1170,7 +1211,7 @@ class GatePlacement:
             primary = config.primary
             key = config.key if primary is not None and caller == primary.node_id else None
         now = self.clock()
-        if key is None or not NodeCall.verify(key, request, values, now):
+        if key is None or not NodeCall.verify_digest(key, request, values, now):
             return None
         mac = values[MAC_HEADER].decode("ascii")
         self.sweep(self.seen, now)
