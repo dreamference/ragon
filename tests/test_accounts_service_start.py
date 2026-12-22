@@ -242,21 +242,15 @@ def test_the_service_forwards_when_pinned_even_from_an_old_unit(monkeypatch):
     assert built == ["secondary"]
 
 
-@pytest.mark.parametrize("enabled", [False, True], ids=["default-off", "on"])
 def test_feedback_retention_runs_without_requests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    switch = "RAGON_FEEDBACK_RETENTION"
-    monkeypatch.delenv(switch, raising=False)
-    if enabled:
-        monkeypatch.setenv(switch, "1")
-
     path = tmp_path / "accounts.db"
     oauth = AccountsService.build(AccountsStore(path, primary_name="test-node"))
     feedback = oauth.remote_policy.feedback
     now = 1_000_000_000
     monkeypatch.setattr(feedback, "clock", lambda: now)
-    expired = feedback.submit("u1", "fixture", "expires at startup")
+    feedback.submit("u1", "fixture", "expires at startup")
     now += 60
     later = feedback.submit("u1", "fixture", "expires on the next sweep")
     now += 60
@@ -294,12 +288,8 @@ def test_feedback_retention_runs_without_requests(
     monkeypatch.setattr(AccountsService, "server", classmethod(lambda cls, oauth, port: server))
 
     assert AccountsService.main(["--store", str(path)]) == 0
-    if enabled:
-        assert snapshots == [[later, recent], [recent]]
-        assert disk_ids() == [recent]
-    else:
-        assert snapshots == []
-        assert disk_ids() == [expired, later, recent]
+    assert snapshots == [[later, recent], [recent]]
+    assert disk_ids() == [recent]
 
 
 def test_a_pinned_node_with_a_stray_store_is_not_its_own_primary(monkeypatch):

@@ -10,7 +10,6 @@ the status, never a body or a header.
 import argparse
 import contextlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -40,8 +39,6 @@ CONTENT_TYPE_LOWER: Final[str] = "content-type"
 # the service, and a gate whose info says `accounts` must have it behind its sign-in routes.
 UNIT: Final[str] = "ragon-accounts.service"
 SYSTEMCTL_TIMEOUT_S: Final[float] = 30.0
-FEEDBACK_RETENTION_VARIABLE: Final[str] = "RAGON_FEEDBACK_RETENTION"
-FEEDBACK_RETENTION_ENABLED: Final[str] = "1"
 
 
 class AccountsService:
@@ -353,10 +350,7 @@ class AccountsService:
         httpd = cls.server(oauth, args.port)
         stop_feedback = Event()
         try:
-            if (
-                isinstance(oauth, AccountsOauth)
-                and os.environ.get(FEEDBACK_RETENTION_VARIABLE) == FEEDBACK_RETENTION_ENABLED
-            ):
+            if isinstance(oauth, AccountsOauth):
                 Thread(
                     target=oauth.remote_policy.feedback.sweep_until_stopped,
                     args=(stop_feedback, cls.log),
