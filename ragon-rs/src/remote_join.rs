@@ -3346,7 +3346,7 @@ mod tests {
 
     fn advert(id: &str, name: &str, main: bool) -> Advert {
         Advert {
-            hostname: String::new(),
+            dns_host: String::new(),
             node: Node { node: id.into(), name: name.into(), address: "192.168.50.5".into(), model_port: 8000, ..Node::default() },
             addresses: vec!["192.168.50.5".into()],
             proto: 1,
