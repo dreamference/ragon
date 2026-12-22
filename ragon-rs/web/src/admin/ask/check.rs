@@ -375,8 +375,22 @@ fn spoken(id: &str) -> String {
 /// What the history keeps is that of the reply shown, never the attempt the pass set aside.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: Settings) -> (Reply, Option<String>) {
     let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
-    if !settings.enabled || exempt(&first) {
+    if exempt(&first) {
         return (first, kept);
+    }
+    // A first reply that lacks an input and asks for none needs a question, even without the second pass.
+    // Keep an answer to a plain question as it is.
+    let finish_first = |first: Reply, kept| {
+        let missing = needs(&first);
+        if missing.is_empty() || first.body.get("clarify").is_some() || expected_kind(question) == Some("answer") {
+            return (first, kept);
+        }
+        let asks = asking_for(reference, &first, &proposed_action(&first_raw), &missing);
+        let keep = Some(history_turn(&asks));
+        (asks, keep)
+    };
+    if !settings.enabled {
+        return finish_first(first, kept);
     }
     CHECKED.fetch_add(1, Ordering::Relaxed);
     let until = tokio::time::Instant::now() + settings.budget;
@@ -442,16 +456,7 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
         if after.is_empty() { "none".to_string() } else { codes(&after) },
         if chosen.is_some() { "second" } else { "first" },
     );
-    chosen.unwrap_or_else(|| {
-        // A first reply that lacks an input and asks for none is no use without the question; the answer to a
-        // plain question is.
-        if !lacks_an_input(&first) || first.body.get("clarify").is_some() || expected_kind(question) == Some("answer") {
-            return (first, kept);
-        }
-        let asks = asking_for(reference, &first, &proposed_action(&first_raw), &needs(&first));
-        let keep = Some(history_turn(&asks));
-        (asks, keep)
-    })
+    chosen.unwrap_or_else(|| finish_first(first, kept))
 }
 
 #[cfg(test)]
@@ -629,6 +634,25 @@ mod tests {
         assert!(reply.proposal.is_none(), "{:?}", reply.proposal);
         assert_eq!(reply.body["needs"], needs, "{}", reply.body);
         assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains(asks)), "{}", reply.body);
+    }
+
+    fn asks_for_missing_group_with_self_check(config: &str, calls: usize) {
+        let first = object("Review it.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": {} }));
+        let model = Script::new(vec![Ok(&first), Err(ModelError::Busy)]);
+        let (reply, kept) = run(&model, &accounts("Remove a group."), Settings::parse(config));
+        still_asks(&reply, json!(["group"]), "State each of these for the change: group.");
+        assert_eq!(kept, Some(history_turn(&reply)));
+        assert_eq!(model.calls(), calls);
+    }
+
+    #[test]
+    fn asks_for_missing_group_with_self_check_off() {
+        asks_for_missing_group_with_self_check("[ask]\nself_check = false\n", 1);
+    }
+
+    #[test]
+    fn asks_for_missing_group_with_self_check_on() {
+        asks_for_missing_group_with_self_check("[ask]\nself_check = true\n", 2);
     }
 
     #[test]
