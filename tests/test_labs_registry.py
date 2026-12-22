@@ -2,9 +2,11 @@
 
 import pytest
 
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.config.labs_registry import (
     DIFFUSION_SIDECAR,
     ENGLISH,
+    SHARED_THROTTLE,
     SWITCHES,
     TABLE,
     LabsRegistry,
@@ -15,7 +17,7 @@ from dreamference.config.labs_switch import LabsSwitch
 def test_registry_constants():
     assert TABLE == "labs"
     assert DIFFUSION_SIDECAR == "diffusion_sidecar"
-    assert len(SWITCHES) == 1
+    assert {switch.name for switch in SWITCHES} == {DIFFUSION_SIDECAR, SHARED_THROTTLE}
     switch = SWITCHES[0]
     assert isinstance(switch, LabsSwitch)
     assert switch.name == DIFFUSION_SIDECAR
@@ -52,7 +54,7 @@ def test_enabled_bad_file(tmp_path):
 def test_list_switches(tmp_path):
     path = tmp_path / "config.toml"
     out = LabsRegistry.list_switches(path)
-    [sw] = out["switches"]
+    sw = next(s for s in out["switches"] if s["name"] == DIFFUSION_SIDECAR)
     assert sw == {
         "name": DIFFUSION_SIDECAR,
         "on": False,
@@ -73,10 +75,14 @@ def test_set_switch_unknown_or_non_bool(tmp_path):
 def test_set_switch_on_off_round_trip(tmp_path):
     path = tmp_path / "config.toml"
     assert LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, path) == ENGLISH["on"]
-    [sw] = LabsRegistry.list_switches(path)["switches"]
+    sw = next(
+        s for s in LabsRegistry.list_switches(path)["switches"] if s["name"] == DIFFUSION_SIDECAR
+    )
     assert sw["on"] is True
     assert LabsRegistry.set_switch(DIFFUSION_SIDECAR, False, path) == ENGLISH["off"]
-    [sw] = LabsRegistry.list_switches(path)["switches"]
+    sw = next(
+        s for s in LabsRegistry.list_switches(path)["switches"] if s["name"] == DIFFUSION_SIDECAR
+    )
     assert sw["on"] is False
 
 
@@ -86,3 +92,20 @@ def test_set_switch_keeps_other_tables(tmp_path):
     LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, path)
     text = path.read_text(encoding="utf-8")
     assert "best_of" in text and "true" in text.lower()
+
+
+def test_shared_throttle_uses_the_accounts_switch(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[accounts]\nother = true\n[labs]\nshared_throttle = true\n")
+
+    def listed():
+        switches = LabsRegistry.list_switches(path)["switches"]
+        return next(s["on"] for s in switches if s["name"] == SHARED_THROTTLE)
+
+    assert listed() is False
+    assert AccountsService.shared_throttle_enabled(path) is False
+    for on in (True, False):
+        LabsRegistry.set_switch(SHARED_THROTTLE, on, path)
+        assert listed() is on
+        assert AccountsService.shared_throttle_enabled(path) is on
+        assert "other = true" in path.read_text()
