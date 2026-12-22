@@ -34,9 +34,15 @@ fn pairing(dir: &PathBuf, peer: &str, url: &str, ca: bool) -> String {
     ca_file
 }
 
+/// The state of a finished setup; the CA is a native path, so on Windows it holds backslashes.
+fn installed(dir: &PathBuf, peer: &str, url: &str, ca_file: &str) {
+    let recorded = json!({"installed": true, "half": 0, "peer": peer, "link": "1 ms", "url": url, "ca_file": ca_file});
+    state(dir, &recorded.to_string());
+}
+
 fn install(dir: &PathBuf, url: &str, ca: bool) -> String {
     let ca_file = pairing(dir, "b", url, ca);
-    state(dir, &format!(r#"{{"installed": true, "half": 0, "peer": "b", "link": "1 ms", "url": "{url}", "ca_file": "{ca_file}"}}"#));
+    installed(dir, "b", url, &ca_file);
     ca_file
 }
 
@@ -45,18 +51,29 @@ const VECTOR: &str = "3478a37988a0a809df30f3abe7c37d3929fba8db10b347fa0af126ffb2
 const REMOVED: &str = r#"{"installed": false, "half": null, "peer": "b", "link": "1 ms", "url": "", "ca_file": ""}"#;
 
 #[test]
-fn a_set_up_advisor_exports_the_url_the_ca_and_paired() {
+fn a_set_up_advisor_exports_the_url_the_ca_and_the_pairings_identity() {
     let d = dir("up");
     let ca = install(&d, "https://advisor.test:8730", true);
+    let pair = std::fs::read_to_string(d.join("link.bind")).unwrap().trim().to_string();
     let vars = setup::exports(&setup::read(&d));
     assert_eq!(
         vars,
         vec![
             ("RAGON_ADVISOR_URL", "https://advisor.test:8730".to_string()),
-            ("RAGON_ADVISOR_PAIRED", "1".to_string()),
+            ("RAGON_ADVISOR_PAIR", pair),
             ("RAGON_ADVISOR_CA", ca),
         ]
     );
+}
+
+#[test]
+fn a_ca_path_with_backslashes_is_read_as_written() {
+    // What a Windows path looks like in the state; `\p` is no JSON escape, so it must be written as one.
+    let d = dir("back\\path");
+    let ca = install(&d, "https://advisor.test:8730", true);
+    assert!(ca.contains('\\'));
+    assert_eq!(setup::read(&d).ca_file, ca);
+    assert_eq!(setup::exports(&setup::read(&d)).len(), 3);
 }
 
 #[test]
@@ -82,7 +99,7 @@ fn an_address_without_a_ca_exports_no_ca() {
     let d = dir("noca");
     install(&d, "http://127.0.0.1:8730", false);
     let names: Vec<_> = setup::exports(&setup::read(&d)).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(names, ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_PAIRED"]);
+    assert_eq!(names, ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_PAIR"]);
 }
 
 #[test]
@@ -128,7 +145,7 @@ fn an_address_without_a_pairing_provenance_exports_nothing() {
         assert!(setup::exports(&setup::read(&d)).is_empty(), "{name} missing");
         std::fs::write(d.join(name), saved).unwrap();
     }
-    state(&d, &format!(r#"{{"installed": true, "url": "{url}", "ca_file": "{ca}"}}"#));
+    installed(&d, "", url, &ca);
     assert!(setup::exports(&setup::read(&d)).is_empty(), "no peer recorded");
 }
 
@@ -139,10 +156,10 @@ fn an_endpoint_that_is_not_the_one_the_pairing_was_bound_to_exports_nothing() {
     let ca = install(&d, "https://advisor.test:8730", true);
     assert_eq!(setup::exports(&setup::read(&d)).len(), 3);
     // another address in the state
-    state(&d, &format!(r#"{{"installed": true, "peer": "b", "url": "https://other.test:8730", "ca_file": "{ca}"}}"#));
+    installed(&d, "b", "https://other.test:8730", &ca);
     assert!(setup::exports(&setup::read(&d)).is_empty(), "address edited");
     // another peer name
-    state(&d, &format!(r#"{{"installed": true, "peer": "c", "url": "https://advisor.test:8730", "ca_file": "{ca}"}}"#));
+    installed(&d, "c", "https://advisor.test:8730", &ca);
     assert!(setup::exports(&setup::read(&d)).is_empty(), "peer renamed");
     // another CA path with the same bytes, and the same path with other bytes
     install(&d, "https://advisor.test:8730", true);
@@ -164,12 +181,13 @@ fn an_endpoint_that_is_not_the_one_the_pairing_was_bound_to_exports_nothing() {
 
 const ADVICE: &str = r#"{"verdict":"revise","findings":[{"file":"src/parser.py","line":12,"text":"an empty string reaches split() and yields one empty token"}],"next_step":"return early when the input is empty"}"#;
 
-fn lookup(url: Option<String>, ca: Option<String>) -> impl Fn(&str) -> Option<String> {
+/// What a session was handed: the pairing's identity from `setup`, the address and CA as given.
+fn lookup(setup: Option<&Setup>, url: Option<String>, ca: Option<String>) -> impl Fn(&str) -> Option<String> + use<> {
+    let handed = setup.map(setup::exports).unwrap_or_default();
     move |name: &str| match name {
         "RAGON_ADVISOR_URL" => url.clone(),
         "RAGON_ADVISOR_CA" => ca.clone(),
-        "RAGON_ADVISOR_PAIRED" => Some("1".to_string()),
-        _ => None,
+        _ => handed.iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone()),
     }
 }
 
@@ -188,7 +206,8 @@ fn stuck_transcript(path: &std::path::Path) {
 }
 
 fn consult(d: &PathBuf, setup: Option<Setup>, url: Option<String>, ca: Option<String>) -> (bool, Option<String>) {
-    let mut env = Env::from_vars(setup, &lookup(url, ca));
+    let handed = lookup(setup.as_ref(), url, ca);
+    let mut env = Env::from_vars(setup, &handed);
     let set_up = env.set_up;
     env.wait = std::time::Duration::from_millis(900);
     env.queue_wait = std::time::Duration::from_millis(300);
@@ -222,10 +241,33 @@ fn the_hooks_reader_consults_only_the_endpoint_the_verified_pairing_recorded() {
     let (set_up, _) = consult(&d, Some(setup::read(&d)), Some(url.clone()), Some("/tmp/other-ca.pem".to_string()));
     assert!(!set_up, "an exported CA the pairing did not record is refused");
     // a state whose binding does not verify (address edited to the stub's): the hook is off
-    state(&d, &format!(r#"{{"installed": true, "peer": "b", "url": "{}", "ca_file": ""}}"#, other.url()));
+    installed(&d, "b", &other.url(), "");
     let (set_up, out) = consult(&d, Some(setup::read(&d)), Some(other.url()), None);
     assert!(!set_up && out.is_none(), "an unverifiable state is not set up");
     assert!(other.requests().is_empty());
     // no state at all
     assert!(!consult(&d, None, Some(url), None).0);
+}
+
+#[test]
+fn a_session_does_not_follow_the_setup_to_another_peer_at_the_same_address() {
+    let d = dir("repaired");
+    let url = "http://127.0.0.1:8730";
+    install(&d, url, false);
+    let session = setup::exports(&setup::read(&d));
+    let handed = |name: &str| session.iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone());
+    assert!(Env::from_vars(Some(setup::read(&d)), &handed).set_up);
+    // The same pair set up again keeps its identity: an open session goes on.
+    install(&d, url, false);
+    assert!(Env::from_vars(Some(setup::read(&d)), &handed).set_up);
+
+    // Another box is paired and set up, under a new name or the old one; the address stays the fixed one.
+    let other_key = b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTHER\n";
+    for peer in ["other", "b"] {
+        std::fs::write(d.join("link.peers"), other_key).unwrap();
+        std::fs::write(d.join("link.bind"), setup::binding_digest(peer, url, "", b"", b"KEY", other_key)).unwrap();
+        installed(&d, peer, url, "");
+        assert_eq!(setup::exports(&setup::read(&d)).len(), 2, "the new setup itself is good");
+        assert!(!Env::from_vars(Some(setup::read(&d)), &handed).set_up, "an old session would ask the new peer {peer}");
+    }
 }

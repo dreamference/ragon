@@ -57,7 +57,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             0
         }
         Some("--status") => {
-            println!("{}", status(&env, &recorded));
+            println!("{}", status(&env, &recorded, discover));
             0
         }
         Some(question) if !question.starts_with("--") => {
@@ -137,7 +137,7 @@ pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Set
     env.paired = false;
     env.ca_file = None;
     env.url = None;
-    env.set_up = env.set_up && setup.installed && setup.paired;
+    env.set_up = env.set_up && setup.installed && setup.pair.is_some();
     if !env.set_up {
         return;
     }
@@ -157,10 +157,10 @@ pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Set
     }
 }
 
-/// `ragon advise --status`: the resolved advisor node and the level. `RAGON_ADVISOR_NODE` is the
-/// user's `advisor.node`, which the launcher exports; the level is the one `Env` carries.
-/// Launcher glue: the browse is the real mDNS one, so only the pure parts are tested (tests/resolve.rs).
-pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup) -> String {
+/// `ragon advise --status`: the resolved advisor node, the level and whether a session here asks it.
+/// `RAGON_ADVISOR_NODE` is the user's `advisor.node`, which the launcher exports; the level is the
+/// one `Env` carries.
+pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup, discover: impl FnOnce() -> Discovery) -> String {
     use ragon_advise::resolve;
     if env.set_up && on_this_box(setup) {
         let peer = resolve::Peer { name: "this box".to_string(), url: setup.url.clone(), advisor: true };
@@ -174,6 +174,10 @@ pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup) -> St
         resolve::remember(&env.home, &found.peer.name);
     }
     let suggestion = if resolved.is_none() { unpaired.iter().find(|p| p.advisor).cloned() } else { None };
+    // A node that resolves is only available: a hook asks the one this box's own setup recorded.
+    if !env.set_up {
+        return resolve::status_not_set_up(resolved.as_ref(), env.level, suggestion.as_ref());
+    }
     resolve::status_with(resolved.as_ref(), env.level, suggestion.as_ref())
 }
 
