@@ -140,7 +140,7 @@ struct Env {
     tokens: Arc<Tokens>,
 }
 
-/// A stand-in accounts service: `GET /ragon/v1/users/me` answers from `users` by Bearer token.
+/// A stand-in accounts service with live identity and pairing replies for fixture sessions.
 async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -159,6 +159,12 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                 let found = users.lock().unwrap().get(&token).cloned();
                 let (status, body) = match found {
                     Some(profile) if head.starts_with("GET /internal/admin/identity ") => ("200 OK", profile.to_string()),
+                    Some(profile) if profile["role"] == "admin" && head.starts_with("GET /ragon/v1/nodes/pairing/requests ") => {
+                        ("200 OK", json!({ "requests": [{ "id": PAIRING_ID }], "overflow": false }).to_string())
+                    }
+                    Some(profile) if profile["role"] == "admin" && head.starts_with("POST /ragon/v1/nodes/pairing/approve ") => {
+                        ("200 OK", json!({ "id": PAIRING_ID, "status": "approved" }).to_string())
+                    }
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
                 let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
@@ -627,6 +633,23 @@ async fn with_no_job_store_connected_every_job_route_says_not_available_yet() {
     assert_eq!(send(&env, &Spec::get(&format!("job?job={JOB1}"))).await.0, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(send(&env, &Spec::post("logTicket", json!({ "job": JOB1 }))).await.0, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(send(&env, &Spec::post("cancel", json!({ "job": JOB1, "nonce": uuid(1) }))).await.0, StatusCode::NOT_IMPLEMENTED);
+}
+
+const PAIRING_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+#[tokio::test]
+async fn node_pairing_routes_forward_a_signed_in_admin_to_the_primary() {
+    let env = env("pairing", true, &[]).await;
+    for queue in [Spec::get("pairingRequests"), Spec::post("pairingRequests", json!({}))] {
+        let (status, body) = send(&env, &queue).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["requests"][0]["id"], PAIRING_ID);
+    }
+    let approve = Spec::post("pairingApprove", json!({ "id": PAIRING_ID }));
+    let (status, body) = send(&env, &approve).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body), json!({ "id": PAIRING_ID, "status": "approved" }));
+    assert_eq!(send(&env, &approve.as_token(CY)).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
