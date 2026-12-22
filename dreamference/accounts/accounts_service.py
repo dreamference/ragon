@@ -54,10 +54,12 @@ class AccountsService:
         return f"https://{primary_name}.local:{DEFAULT_MODEL_PORT}"
 
     @classmethod
-    def shared_throttle_enabled(cls) -> bool:
-        """Reads the primary operator's default-off password throttle switch."""
+    def shared_throttle_enabled(cls, path: Path | None = None) -> bool:
+        """Reads the default-off password throttle switch from the primary operator's config."""
         try:
-            settings = tomllib.loads(ConfigPathResolver.user_path().read_text(encoding="utf-8-sig"))
+            settings = tomllib.loads(
+                (path or ConfigPathResolver.user_path()).read_text(encoding="utf-8-sig")
+            )
         except (OSError, UnicodeError, tomllib.TOMLDecodeError):
             return False
         accounts = settings.get("accounts")

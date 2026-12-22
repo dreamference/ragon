@@ -93,6 +93,7 @@ def wrong_tries(oauth, clock, count, source):
         status = sign_in(oauth, WRONG, source)
         assert status[0] == 400
         wait = wait_of(status)
+    return wait
 
 
 def test_a_wrong_password_and_an_unknown_name_get_the_same_plain_message(oauth):
@@ -244,3 +245,30 @@ def test_operator_unlock_clears_address_and_global_waits(oauth, store, clock, mo
         assert unlocked[0] == 200
     assert sign_in(oauth, PASSWORD, source)[0] == 200
     assert sign_in(oauth, PASSWORD, visitor)[0] == 200
+
+
+def test_admin_locks_report_shared_limits_until_they_expire(oauth, store, clock):
+    status, _, tokens = sign_in(oauth, PASSWORD, {"x-ragon-local": "1"})
+    assert status == 200
+    headers = {"authorization": f"Bearer {tokens['access_token']}"}
+
+    def locks():
+        status, _, body = oauth.handle("GET", "/internal/admin/locks", headers, b"")
+        assert status == 200
+        return body["locks"]
+
+    source = address(90)
+    wait = wrong_tries(oauth, clock, TRIES - 1, source)
+    assert locks() == {}
+    clock.now += wait
+    assert wait_of(sign_in(oauth, WRONG, source)) == LOCK_S
+    assert locks() == {"t-alice": LOCK_S}
+    oauth.shared_throttle = False
+    assert locks() == {}
+    oauth.shared_throttle = True
+
+    for n in range(101, 142):
+        assert sign_in(oauth, WRONG, address(n))[0] == 400
+    assert LOCK_S < locks()["t-alice"] <= 3600
+    clock.now += 3600
+    assert locks() == {}
