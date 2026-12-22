@@ -93,6 +93,7 @@ def _build_synthetic_deb_rig(
     wrapper = usr_bin / "ragon-app"
 
     if ship_suid_helper:
+        usr_lib.mkdir(parents=True, exist_ok=True)
         (usr_lib / "chrome-sandbox").write_text("", encoding="utf-8")
 
     _write_exec(
@@ -564,11 +565,14 @@ def test_release_build_workflow_launches_installed_deb_over_cdp_without_no_sandb
     assert "kernel.apparmor_restrict_unprivileged_userns=1" in version_step
     assert "/usr/bin/ragon-app --version" in version_step
 
-    smoke_step = by_name["Installed app starts, mounts its window and reaches ragon"]["run"]
-    assert "--no-sandbox" not in smoke_step
-    assert "ELECTRON_DISABLE_SANDBOX" not in smoke_step
+    audit_step = by_name["Installed app starts, mounts its window and reaches ragon"]["run"]
+    smoke_step = by_name["Installed app renders its composer over CDP inside the sandbox"]["run"]
+    for step in (audit_step, smoke_step):
+        assert "--no-sandbox" not in step
+        assert "ELECTRON_DISABLE_SANDBOX" not in step
+    assert "RAGON_APP_AUDIT=12" in audit_step
     assert (
-        "python3 scripts/ci/linux_deb_app_smoke.py --require-apparmor --audit-seconds 12 /usr/bin/ragon-app"
+        "python3 scripts/ci/linux_deb_app_smoke.py --require-apparmor /usr/bin/ragon-app"
         in smoke_step
     )
 

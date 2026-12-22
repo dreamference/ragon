@@ -435,18 +435,27 @@ jobs:
           (cd ../electron && npx playwright install --with-deps chromium)
           export CHROMIUM_EXECUTABLE="$(cd ../electron && node -e 'console.log(require("playwright").chromium.executablePath())')"
           node --test src/admin/hosts.e2e.mjs src/admin/locale.e2e.mjs src/admin/ask/ask.e2e.mjs
-      # The fresh-machine check of the app install: unpack the .deb the way install.sh does (per
-      # user, `dpkg-deb -x`, nothing system-wide), put `ragon-app` on PATH as the installer's link
-      # does, and have it answer `--version` with the version this build carries.
+      # The fresh-machine check of the app install: install the .deb with apt so its Depends and
+      # linux/postinst run (/usr/bin/ragon-app and /etc/apparmor.d/ragon), enforce AppArmor's
+      # unprivileged-userns restriction when the runner kernel supports it, and verify both the
+      # unpacked install.sh layout and `/usr/bin/ragon-app --version` without `--no-sandbox`.
       - name: ragon-app answers after an install
         run: |
-          deb=$(ls desktop/electron/out/make/deb/*/*.deb | head -1)
+          deb=$(ls "$PWD"/desktop/electron/out/make/deb/*/*.deb | head -1)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends xvfb xauth "$deb"
+          if [ -d /sys/kernel/security/apparmor ]; then
+            sudo apparmor_parser -r -T -W /etc/apparmor.d/ragon
+            if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+            fi
+          fi
           fresh=$(mktemp -d)
           dpkg-deb -x "$deb" "$fresh"
           mkdir -p "$fresh/bin"
           ln -s "$fresh/usr/lib/ragon/Ragon" "$fresh/bin/ragon-app"
-          # --no-sandbox: this call only prints and exits; the runner may restrict user namespaces.
-          answer=$(PATH="$fresh/bin:$PATH" ragon-app --version --no-sandbox)
+          test -x "$fresh/usr/lib/ragon/install-sandbox-profile.sh"
+          answer=$(/usr/bin/ragon-app --version)
           echo "ragon-app --version: $answer"
           # The first line is `<product> <version>` (desktop/electron/src/version.ts).
           case "$answer" in "Ragon "*) ;; *) echo "ragon-app did not answer with its version"; exit 1 ;; esac
@@ -471,6 +480,11 @@ jobs:
             DREAMFERENCE_VLLM_HOST="http://127.0.0.1:$port" \
             timeout 120 xvfb-run -a ragon-app 2>&1 | tee "$scratch/out.log"
           test "${PIPESTATUS[0]}" -eq 0
+      # The same installed app, watched over CDP (tracker #19): `app://-/` renders `.composer`, the
+      # bundled `ragon app-server` initializes, and the renderer stays inside Chromium's sandbox.
+      - name: Installed app renders its composer over CDP inside the sandbox
+        run: |
+          python3 scripts/ci/linux_deb_app_smoke.py --require-apparmor /usr/bin/ragon-app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-bundles-${{ matrix.arch }}
