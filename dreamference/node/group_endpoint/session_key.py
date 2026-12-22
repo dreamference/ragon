@@ -1,7 +1,12 @@
 """The sticky-session key of the group endpoint (SINGLE_ENDPOINT §2.1).
 
-A pure function: the first field present, in the spec's order, names the
-session; the result is scoped by user id so two users never share a key.
+A pure function: the first field present names the session; the result is scoped
+by user id so two users never share a key.
+
+Ragon's clients send `thread-id`, `session-id` and `prompt_cache_key`. A sub-agent
+sends its parent's `session-id` and `prompt_cache_key` but its own `thread-id`, and
+it has its own history, so `thread-id` comes first. A turn, a compaction and a
+resume keep it; a fork gets a new one.
 """
 
 import hashlib
@@ -83,8 +88,11 @@ def session_key(
 
     previous = field("previous_response_id")
     known = (response_keys or {}).get(previous, "") if previous else ""
-    if header("session_id"):
-        source = "session_id:" + header("session_id")
+    session = header("session-id") or header("session_id")
+    if header("thread-id"):
+        source = "thread-id:" + header("thread-id")
+    elif session:
+        source = "session_id:" + session
     elif field("prompt_cache_key"):
         source = "prompt_cache_key:" + field("prompt_cache_key")
     elif previous:
