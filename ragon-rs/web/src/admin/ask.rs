@@ -1951,14 +1951,96 @@ fn scope_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn names_in<'a>(fleet: &'a [FleetNode], words: &'a [String]) -> impl Iterator<Item = &'a str> {
-    let names = move |text: &str| {
-        let tokens = scope_words(text);
-        text.trim().chars().count() >= 3 && !tokens.is_empty() && words.windows(tokens.len()).any(|part| part == tokens.as_slice())
-    };
+fn node_names(node: &FleetNode, fleet: &[FleetNode]) -> impl Iterator<Item = Vec<String>> {
+    let name = scope_words(&node.name);
+    let unique = fleet.iter().filter(|other| scope_words(&other.name) == name).count() == 1;
+    [Some(node.id.as_str()), unique.then_some(node.name.as_str())].into_iter().flatten()
+        .filter(|text| text.trim().chars().count() >= 3)
+        .map(scope_words).filter(|tokens| !tokens.is_empty())
+}
+
+fn names_in<'a, 'w>(fleet: &'a [FleetNode], words: &'w [String]) -> impl Iterator<Item = &'a str> + use<'a, 'w> {
     fleet.iter().filter(move |node| {
-        names(&node.id) || (names(&node.name) && fleet.iter().filter(|other| scope_words(&other.name) == scope_words(&node.name)).count() == 1)
+        node_names(node, fleet).any(|name| words.windows(name.len()).any(|part| part == name))
     }).map(|node| node.id.as_str())
+}
+
+const ORDINALS: [&str; 8] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
+
+/// Read a node selector at the start of a clause. Return its length so that words after
+/// the selector can still describe a separate request.
+fn node_selector<'a>(question: &'a Question, words: &[String]) -> Option<(usize, Vec<&'a str>)> {
+    let offset = usize::from(words.first().is_some_and(|word| word == "the"));
+    let words = words.get(offset..)?;
+    let fleet = &question.fleet;
+    let mut matched = Vec::new();
+    let mut longest = 0;
+    for node in fleet {
+        let length = node_names(node, fleet).filter(|name| words.starts_with(name)).map(|name| name.len()).max().unwrap_or(0);
+        if length > longest {
+            matched.clear();
+            longest = length;
+        }
+        if length > 0 && length == longest {
+            matched.push(node.id.as_str());
+        }
+    }
+    if longest > 0 {
+        return Some((offset + longest, matched));
+    }
+
+    let [first, second, ..] = words else { return None };
+    let nodes: Vec<_> = match (first.as_str(), second.as_str()) {
+        ("all" | "every", "nodes") => fleet.iter().map(|node| node.id.as_str()).collect(),
+        ("other", "nodes") => fleet.iter().filter(|node| node.id != question.node).map(|node| node.id.as_str()).collect(),
+        ("other", "node") if fleet.len() == 2 => fleet.iter().filter(|node| node.id != question.node).map(|node| node.id.as_str()).collect(),
+        (ordinal, "node") => ORDINALS.iter().position(|word| *word == ordinal)
+            .and_then(|at| fleet.get(at)).map(|node| node.id.as_str()).into_iter().collect(),
+        ("node", number) if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) => {
+            fleet.iter().filter(|node| node.id.strip_prefix("node-") == Some(number)).map(|node| node.id.as_str()).collect()
+        }
+        _ => return None,
+    };
+    (!nodes.is_empty()).then_some((offset + 2, nodes))
+}
+
+/// An exclusion must introduce a node selector directly. In particular, "skip" as a
+/// question verb and "than usual" as a comparison do not introduce an exclusion.
+fn exclusion_at<'a>(question: &'a Question, words: &[String], at: usize) -> Option<(usize, Vec<&'a str>)> {
+    let directive = at == 0 || matches!(words[at - 1].as_str(), "please" | "," | "then")
+        || (words[at - 1] == "and" && ((at >= 2 && words[at - 2] == ",")
+            || matches!(words[0].as_str(), "show" | "check" | "report" | "open" | "list" | "tell")));
+    let rest = &words[at..];
+    let (prefix, aside) = match rest[0].as_str() {
+        "except" if rest.get(1).is_some_and(|word| word == "for") => (2, false),
+        "except" | "excluding" | "without" => (1, false),
+        "but" if rest.get(1).is_some_and(|word| word == "not") => (2, false),
+        "other" | "rather" if rest.get(1).is_some_and(|word| word == "than") => (2, false),
+        "exclude" | "ignore" | "omit" | "skip" if directive => (1, false),
+        "leave" if directive && rest.get(1).is_some_and(|word| word == "out") => (2, false),
+        "leave" if directive => (1, true),
+        "do" if directive && rest.get(1..3).is_some_and(|words| words == ["not", "include"]) => (3, false),
+        "don" if directive && rest.get(1..3).is_some_and(|words| words == ["t", "include"]) => (3, false),
+        _ => return None,
+    };
+    let (length, mut nodes) = node_selector(question, &rest[prefix..])?;
+    let mut end = prefix + length;
+    while rest.get(end).is_some_and(|word| matches!(word.as_str(), "," | "and" | "or")) {
+        let mut next = end + 1;
+        if rest[end] == "," && rest.get(next).is_some_and(|word| matches!(word.as_str(), "and" | "or")) {
+            next += 1;
+        }
+        let Some((length, more)) = node_selector(question, &rest[next..]) else { break };
+        nodes.extend(more);
+        end = next + length;
+    }
+    if aside {
+        if rest.get(end).is_none_or(|word| word != "aside") {
+            return None;
+        }
+        end += 1;
+    }
+    Some((at + end, nodes))
 }
 
 #[derive(Default)]
@@ -1970,65 +2052,58 @@ struct CitationScope<'a> {
 
 impl<'a> CitationScope<'a> {
     fn from_request(question: &'a Question) -> Self {
-        const ORDINALS: [&str; 8] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
-        const EXCLUDING: &[&str] = &[
-            "exclude", "excluded", "excluding", "except", "without", "ignore", "ignored", "ignoring",
-            "besides", "skip", "skipping", "leave", "aside", "omit", "scope", "unrelated", "irrelevant", "than",
-        ];
+        static REQUEST_PREFIX: OnceLock<regex::Regex> = OnceLock::new();
+        let prefix = REQUEST_PREFIX.get_or_init(|| regex::Regex::new(PLEA).expect("pattern"));
         let mut scope = Self::default();
         for sentence in question.words.split(['?', '!', ';', '\n']).flat_map(|part| part.split(". ")) {
-            let words = scope_words(sentence);
-            let pairs = || words.windows(2).map(|pair| (pair[0].as_str(), pair[1].as_str()));
-            let excludes = words.iter().any(|word| EXCLUDING.contains(&word.as_str()))
-                || pairs().any(|pair| matches!(pair, ("but", "not") | ("not", "include")))
-                || sentence.to_lowercase().contains("don't include");
-            // In "all nodes except Build-Cache", the fleet phrase still counts. The
-            // excluded node is removed after combining the scope of every sentence.
-            let exception = words.iter().enumerate().find_map(|(at, word)| {
-                (matches!(word.as_str(), "except" | "excluding")
-                    || (word == "but" && words.get(at + 1).is_some_and(|next| next == "not"))).then_some(at)
-            });
-            let targets = exception.map_or(words.as_slice(), |at| &words[at..]);
-            let mut ids: HashSet<_> = names_in(&question.fleet, targets).collect();
-            for pair in targets.windows(2) {
-                let (position, noun) = (pair[0].as_str(), pair[1].as_str());
-                match (position, noun) {
-                    ("all" | "every", "nodes") if excludes => {
-                        ids.extend(question.fleet.iter().map(|node| node.id.as_str()));
-                    }
-                    ("other", "nodes") if excludes => {
-                        ids.extend(question.fleet.iter().filter(|node| node.id != question.node).map(|node| node.id.as_str()));
-                    }
-                    ("other", "node") if question.fleet.len() == 2 => {
-                        ids.extend(question.fleet.iter().find(|node| node.id != question.node).map(|node| node.id.as_str()));
-                    }
-                    (_, "node") => {
-                        let node = ORDINALS.iter().position(|ordinal| *ordinal == position).and_then(|at| question.fleet.get(at));
-                        ids.extend(node.map(|node| node.id.as_str()));
-                    }
-                    _ => {}
+            let sentence = prefix.replace(sentence, "");
+            let mut words = Vec::new();
+            for (at, clause) in sentence.split(',').enumerate() {
+                if at > 0 {
+                    words.push(",".to_string());
+                }
+                words.extend(scope_words(clause));
+            }
+
+            let mut start = 0;
+            let mut at = 0;
+            while at < words.len() {
+                if let Some((end, excluded)) = exclusion_at(question, &words, at) {
+                    scope.add_named(question, &words[start..at]);
+                    scope.excluded.extend(excluded);
+                    start = end;
+                    at = end;
+                } else {
+                    at += 1;
                 }
             }
-            let included = if excludes {
-                scope.excluded.extend(ids);
-                let Some(at) = exception else { continue };
-                scope.named.extend(names_in(&question.fleet, &words[..at]));
-                &words[..at]
-            } else {
-                scope.named.extend(ids);
-                words.as_slice()
-            };
-            scope.wide |= included.iter().any(|word| word == "nodes")
-                || included.windows(2).any(|pair| {
-                    (pair[1] == "node" && matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all"))
-                        || (pair[1] == "fleet" && matches!(pair[0].as_str(), "whole" | "entire"))
-                });
+            scope.add_named(question, &words[start..]);
         }
         scope
     }
 
-    fn includes(&self, here: &str, node: &str) -> bool {
-        !self.excluded.contains(node) && (node == here || self.wide || self.named.contains(node))
+    fn add_named(&mut self, question: &'a Question, words: &[String]) {
+        self.named.extend(names_in(&question.fleet, words));
+        for (at, pair) in words.windows(2).enumerate() {
+            if pair[1] == "node" || pair[0] == "node" {
+                if let Some((_, nodes)) = node_selector(question, &words[at..]) {
+                    self.named.extend(nodes);
+                }
+            }
+        }
+        self.wide |= words.iter().any(|word| word == "nodes")
+            || words.windows(2).any(|pair| {
+                (pair[1] == "node" && matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all"))
+                    || (pair[1] == "fleet" && matches!(pair[0].as_str(), "whole" | "entire"))
+            });
+    }
+
+    fn allows(&self, node: &str) -> bool {
+        !self.excluded.contains(node)
+    }
+
+    fn allows_inference(&self, node: &str) -> bool {
+        self.allows(node) && (self.wide || self.named.contains(node))
     }
 }
 
@@ -2046,7 +2121,7 @@ fn stated_problems(said: &[String], value: &str) -> Option<String> {
 }
 
 fn add_read_citation(citations: &mut Vec<Value>, question: &Question, scope: &CitationScope<'_>, said: &[String], fact: &Fact) {
-    if fact.node.as_deref().is_some_and(|node| !scope.includes(&question.node, node)) {
+    if fact.node.as_deref().is_some_and(|node| !scope.allows(node)) {
         return;
     }
     let mut citation = citation_of(fact);
@@ -2118,7 +2193,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let answer_names = scope_words(&answer);
     let mut others = names_in(&question.fleet, &answer_names).filter(|node| *node != question.node);
     if let Some(other) = others.next() {
-        if others.next().is_none() {
+        if others.next().is_none() && scope.allows_inference(other) {
             for fact in question.facts.iter().filter(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some(other)) {
                 add_read_citation(&mut citations, question, &scope, &said, fact);
             }
@@ -2126,7 +2201,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     }
     let destination = resolve_go(reference, question, field(&object, "go"), field(&object, "goPage"))
         .and_then(|(page, control)| fleet_node(question, field(&object, "goNode"))
-            .filter(|node| !scope.excluded.contains(*node) && (!control.starts_with("fact.") || scope.includes(&question.node, node)))
+            .filter(|node| scope.allows(node))
             .map(|node| (node.to_string(), page, control)));
     // A fact named as a destination follows the same citation checks as a fact named in `cite`.
     if let Some((node, _, control)) = destination.as_ref().filter(|(_, _, control)| control.starts_with("fact.")) {
@@ -3807,7 +3882,7 @@ mod tests {
         q.facts.iter_mut().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some("node-2")).unwrap()
             .value.push_str("; disk-full (the data volume is nearly full)");
         let answer = "Build-Cache is red because its last backup failed.";
-        for words in ["Why is the second node red?", "Why is the other node red?", "Why is Build-Cache red?", "Why is node-2 red?"] {
+        for words in ["Why is the second node red?", "Why is the other node red?", "Why is Build-Cache red?", "Why is node-2 red?", "Why is node 2 red?"] {
             q.words = words.into();
             for cite in [None, Some(json!([])), Some(json!(["fact.dashboard.problems@Build-Cache"])), Some(json!(["fact.dashboard.problems@node-2"]))] {
                 let mut model = json!({"answer": answer});
@@ -3865,6 +3940,117 @@ mod tests {
                 "goPage": "dashboard", "goNode": "node-2"
             }));
             assert_eq!(via_go.body["citations"], json!([]), "{words}");
+        }
+    }
+
+    #[test]
+    fn row_01_ordinary_comparisons_and_verbs_keep_requested_citations() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "");
+        q.fleet[1].name = "Build-Cache".into();
+        for words in [
+            "Why is Build-Cache slower than usual?",
+            "Did Build-Cache go a day without a backup?",
+            "Why did Build-Cache skip its backup?",
+            "Did Build-Cache leave the backup unfinished?",
+            "Is the backup in scope on Build-Cache?",
+        ] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "Build-Cache's last backup failed.", "cite": ["fact.dashboard.problems@node-2"]
+            }));
+            assert_eq!(reply.body["citations"][0]["node"], "node-2", "{words}: {}", reply.body);
+            let inferred = checked_object(reference, &catalogue, &q, json!({"answer": "Build-Cache's last backup failed."}));
+            assert_eq!(inferred.body["citations"], reply.body["citations"], "{words}");
+        }
+    }
+
+    #[test]
+    fn row_01_ordinary_words_keep_the_node_in_view() {
+        let reference = reference();
+        let catalogue = catalogue();
+        for words in ["Why is Primary slower than usual?", "Is node-1 running without problems?"] {
+            let q = question("dashboard", words);
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "No problems were reported.", "cite": ["fact.dashboard.problems"]
+            }));
+            assert_eq!(reply.body["citations"][0]["node"], "node-1", "{words}: {}", reply.body);
+        }
+    }
+
+    #[test]
+    fn row_01_without_sending_an_invite_keeps_the_expiry_link() {
+        let q = question("dashboard", "Open the invite expiry setting on Primary without sending one.");
+        let reply = checked_object(reference(), &catalogue(), &q, json!({
+            "answer": "Use the invite expiry setting.", "go": "node.user.invite.expires", "goPage": "accounts"
+        }));
+        assert_eq!(reply.body["destination"], json!({
+            "node": "node-1", "page": "accounts", "control": "node.user.invite.expires"
+        }));
+        assert!(reply.proposal.is_none());
+    }
+
+    #[test]
+    fn row_01_explicit_citations_and_fact_links_work_with_indirect_node_references() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "");
+        q.fleet[1].name = "Build-Cache".into();
+        for words in ["Is anything red in the fleet?", "Are any other machines red?", "Why is node 2 red?"] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "The last backup failed.", "cite": ["fact.dashboard.problems@node-2"]
+            }));
+            assert_eq!(reply.body["citations"][0]["node"], "node-2", "{words}: {}", reply.body);
+            let via_go = checked_object(reference, &catalogue, &q, json!({
+                "answer": "The last backup failed.", "go": "fact.dashboard.problems",
+                "goPage": "dashboard", "goNode": "node-2"
+            }));
+            assert_eq!(via_go.body["citations"], reply.body["citations"], "{words}");
+        }
+    }
+
+    #[tokio::test]
+    async fn row_01_follow_up_preserves_the_explicit_citation() {
+        let q = question("dashboard", "Why is it red?");
+        let history = [("Is node-2 healthy?".into(), "Node-2 is red.".into())];
+        let model = Canned(Ok(json!({
+            "answer": "Its last backup failed.", "cite": ["fact.dashboard.problems@node-2"]
+        }).to_string()));
+        let (reply, _) = answer(&model, reference(), &catalogue(), &q, &history).await;
+        assert_eq!(reply.body["citations"][0]["node"], "node-2", "{}", reply.body);
+    }
+
+    #[test]
+    fn row_01_exclusions_stop_at_their_targets() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "");
+        q.fleet[1].name = "Build-Cache".into();
+        q.fleet.push(FleetNode { id: "node-3".into(), name: "Worker".into(), primary: false });
+        let mut worker = cited_fact(&q, "fact.dashboard.problems@node-2").unwrap().clone();
+        worker.node = Some("node-3".into());
+        q.facts.push(worker);
+        for words in [
+            "Ignore Build-Cache and show Primary.",
+            "Show Primary but not Build-Cache.",
+            "Show Primary, and skip Build-Cache.",
+            "Could you leave out Build-Cache and show Primary?",
+            "Show Primary rather than Build-Cache.",
+            "Show all nodes, except Build-Cache and Worker.",
+            "Exclude node 2, Worker. Show all nodes.",
+            "Don't include Build-Cache. Show the entire fleet.",
+        ] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "Primary has no problems. Build-Cache's backup failed, and Worker's backup failed.",
+                "cite": ["fact.dashboard.problems@node-1", "fact.dashboard.problems@node-2", "fact.dashboard.problems@node-3"]
+            }));
+            let nodes: Vec<_> = reply.body["citations"].as_array().unwrap().iter()
+                .map(|citation| citation["node"].as_str().unwrap()).collect();
+            let expected: &[_] = if words.contains("Worker") { &["node-1"] } else { &["node-1", "node-3"] };
+            assert_eq!(nodes, expected, "{words}: {}", reply.body);
         }
     }
 
