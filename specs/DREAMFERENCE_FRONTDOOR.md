@@ -1,6 +1,6 @@
 # FrontDoor: the primary is the one door of a cluster
 
-**Status:** decided by the owner, 2026-12-22 (106 answers); nothing of the balancing is wired yet. **Release:** the MVP is a release gate of 0.9.12; the later stages are in §4. **Tracker:** #1086.
+**Status:** decided by the owner, 2026-12-22 (106 answers); nothing of the balancing is wired yet. **Release:** the MVP is a release gate of 0.9.12; the later stages are in §4. **Tracker:** ragon-tracker #1086.
 
 **How to read this.** `[A12]` is answer 12 of the owner's question rounds of 2026-12-22. `[A0]` is the owner's ruling of the same day, before the rounds: a session returns to the node that holds its history, else the least loaded node; a node is never overfilled; when the primary is down, clients wait and the watchdog repairs it; nodes accept only the primary. `OP3` is open point 3 in §6: a question the answers do not settle. Where the text needs a value that is still open, it uses the recommended default and names the open point.
 "Audit" is the read-only audit of 2026-12-22. Its file and line numbers are those of next/0.9.12 at commit 1ac256987e. A statement that something exists today cites it.
@@ -44,9 +44,7 @@ Only the right-hand column is in force.
 | Nodes page | A30, the full page | A67: a simple table and a drain button |
 | Agent runs on nodes | the ruling of 2026-12-20 that runs may be placed on other nodes | A68, A84: never |
 | "Stand-alone box" | A41, A59 | A96: read it as "a primary with no nodes" |
-| What a removed node becomes | A56, "a stand-alone box" | A96, A100: an unpaired node |
 | A primary that becomes a node elsewhere | open in A96 | A104: the `join` command |
-| Ports of the other boxes at the upgrade | A58, closed automatically | A102: a box keeps the old way until it is paired; then its ports close, with the notice of A58 |
 
 ### 1.3 What happens to the existing specs
 
@@ -103,7 +101,7 @@ The policy decides, for each model request, which node runs it and when. It is w
 |---|---|---|
 | `P` | the pool: every node that is Ready (§2.6), and the primary's own model `p` if it is loaded | [A5, A26] |
 | `B` | the back-end nodes, `P` without `p` | [A70] |
-| `C(n)` | the cap: seats of node `n`, measured per hardware tier against a speed floor; Admin may lower it, never raise it | [A21], OP17 |
+| `C(n)` | the cap: seats of node `n`, measured per hardware tier against a speed floor; Admin may lower it | [A21], OP17 |
 | `R(n)` | requests running on `n`, counted by the primary: forwarded, and not yet finished, failed or cancelled | [A7] |
 | `Q(n)` | requests waiting at the primary for `n` as their home (rule 2b) | [A7] |
 | `L(n) = R(n) + Q(n)` | the load of `n` | [A7], OP5 |
@@ -178,25 +176,25 @@ choose(r):
 
 #### 2.4.4 The session table
 
-- An entry is written when a request is sent to a node. It is dropped when the node reports that it dropped the history, and when the node is removed. [A33, A91]
-- A node keeps an idle history until it needs the memory. It then drops the one that has been idle longest, and tells the primary. [A91]
-- In the MVP the table is in memory only. After a restart of the primary it is empty, and each history is recomputed once. [A64]
-- A moved session keeps the same model and settings. Small differences in wording are accepted. [A90]
-- Entries belong to one user. The same session id from two users gives two entries.
+- **R66.** An entry is written when a request is sent to a node. It is dropped when the node reports that it dropped the history, and when the node is removed. [A33, A91]
+- **R67.** A node keeps an idle history until it needs the memory. It then drops the one that has been idle longest, and tells the primary. [A91]
+- **R68.** In the MVP the table is in memory only. After a restart of the primary it is empty, and each history is recomputed once. [A64]
+- **R69.** A moved session keeps the same model and settings. Small differences in wording are accepted. [A90]
+- **R70.** Entries belong to one user. The same session id from two users gives two entries. (Follows from A18: only the primary knows the user.)
 
 #### 2.4.5 Properties to test
 
-- **R19 (never overfill).** `R(n) <= C(n)` holds for every node at all times. [A0]
+- **R19 (never overfill).** No request is sent to a node with `R(n) >= C(n)`. If Admin lowers a cap below the number of running requests, those finish and nothing new is sent until a seat is free. [A0]
 - **R20 (history first).** When a request is sent and its home fits it and has a seat, it goes to its home. [A0, A33]
 - **R21 (wait, then move).** A request waits for a busy home for at most `W_home`; after that it may go to any node. [A6]
-- **R22 (least loaded).** A request that is not sent to its home goes to a back-end node of smallest `L(n)` among those with a seat. [A0, A7]
+- **R22 (least loaded).** When a request that is not sent to its home goes to a back-end node, no other back-end node that it fits and that has a seat has a smaller `L(n)`. [A0, A7]
 - **R23 (primary last).** A request that is not sent to its home never goes to the primary's model while a back-end node that it fits has a seat. [A70]
-- **R24 (no idle seat).** No request below its user's cap waits longer than `W_home` while a node that it fits has a seat for it.
+- **R24 (no idle seat).** No request below its user's cap waits longer than `W_home` while a node that it fits has a seat for it. (Follows from A6 and rules 2 to 4.)
 - **R25 (fair share).** Between two requests sent for one user, every other user who had a request of the same class that could be sent the whole time is served at least once. [A22]
-- **R26 (user cap).** No user has more than `K` sessions running. [A19]
-- **R27 (repeatable).** The same events in the same order, with the same clock, give the same decisions.
+- **R26 (user cap).** No request is sent that would give its user more than `K` running sessions. [A19]
+- **R27 (repeatable).** The same events in the same order, with the same clock, give the same decisions. (Needed for A79, a policy precise enough for a paper.)
 
-In the MVP all nodes count as equal in speed if speed weighting slips. [A65] The extended rule is in §3.
+In the MVP all nodes count as equal in speed if speed weighting slips. [A65] The full behaviour is in §3.
 
 #### 2.4.6 The queue as users see it
 
@@ -234,7 +232,7 @@ In the MVP all nodes count as equal in speed if speed weighting slips. [A65] The
 - **R41.** A node joins the pool only after an automatic self-test: version, model, a short generation and a speed reading. [A26]
 - **R42.** A node with another version than the primary is held out until it is updated, and the Nodes page says so. The primary does not update nodes in the MVP. [A27, A66]
 - **R43.** Draining a node lets its current answers finish. The next requests of its sessions go to other nodes. [A32]
-- **R44.** Removing a node revokes its certificate at once and wipes the cluster's secrets on it. It becomes an unpaired node. [A56, A100]
+- **R44.** Removing a node revokes its certificate at once and wipes the cluster's secrets on it. [A56] It becomes an unpaired node (OP39).
 
 ### 2.7 Failures
 
@@ -242,7 +240,7 @@ In the MVP all nodes count as equal in speed if speed weighting slips. [A65] The
 - **R46.** A dead node is noticed within 10 s, by light checks and by failed requests. It comes back after three good checks. [A11]
 - **R47.** If the primary is down, clients wait and say why. No other machine stands in, and no client falls back to a node. The primary's watchdog (tracker #164) repairs it. [A0]
 
-Suggested check schedule that meets R46: one check every 3 s with a 2 s limit; Down after two failed checks in a row; a failed request starts a check at once.
+The schedule of the checks is OP41.
 
 ### 2.8 Where agent work runs
 
@@ -277,7 +275,7 @@ Suggested check schedule that meets R46: one check every 3 s with a 2 s limit; D
 
 - **R56.** One box becomes a primary by itself. Its address moves to the new door, with a notice. [A101]
 - **R57.** With several boxes, the one that holds the accounts becomes the primary. The others keep running the old way until the admin pairs each from the primary's Admin page, with one click each. Then they accept only the primary. [A102]
-- **R58.** When a box locks to the primary, its ports close by themselves. A notice says what changed. [A58, A102]
+- **R58.** The ports of a back-end node close by themselves, and a notice says what changed. [A58] This happens when the box is paired (OP40).
 - **R59.** A client older than 0.9.12 that calls a locked node is refused with a clear message that names the primary. The installer updates the client's setting when it can. [A14]
 - **R60.** The docs of 0.9.12 are one user page, one admin page and a note on the changed API address. [A97] The release announces the feature as a headline, with a FrontDoor docs page. [A78]
 
@@ -288,6 +286,9 @@ This is the whole bar. Nothing else is required before the MVP ships.
 - **R61.** Real two-box end-to-end tests pass. Failure drills, the overhead measurement and the soak are in the next release. [A60]
 - **R62.** A quality check of the benchmarks passes, run through the door only. Throughput scaling is in the next release. [A61]
 - **R63.** These three work and have automated tests; their drills are in the next release: retry on another node when one dies; the queue with its position when all are full; the cap per user. [A64]
+
+### 2.13 Rollout
+
 - **R64.** Dogfood runs on two boxes first, then on the whole fleet. [A62]
 - **R65.** If the MVP is late, 0.9.12 waits for it. [A63]
 
@@ -299,7 +300,7 @@ These four may move to the next release if the date is threatened. [A65] Nothing
 |---|---|---|
 | Routing without a session id | match by a fingerprint of the conversation's start; use its node as the home [A34] | rule 3: least loaded |
 | Forks | a fork goes to its parent's node while that has room, else to another node [A35] | a fork is placed like a new session |
-| Speed weighting | nodes are weighted by speed [A8]: rule 3 uses the smallest `(L(n) + 1) / v(n)`, where `v(n)` is the speed reading of the self-test (the formula is proposed here) | nodes count as equal |
+| Speed weighting | nodes are weighted by speed [A8]: the formula is OP42 | nodes count as equal |
 | Usage numbers in Admin | usage per user is shown [A52] | not shown |
 
 [A81] lists the first three for the stage after next. OP16 asks which holds.
@@ -370,6 +371,7 @@ Each is one question with a recommended default. The text above uses the default
 | OP16 | A65 lets fingerprints, forks and speed weighting slip; A81 lists them for stage 3. Are they built for the MVP at all? | No. Plan them for stage 3 and build the MVP without them |
 | OP17 | What are the caps per tier? *(listed by the owner)* | To be measured (M4). Until then the session count each tier's recipe uses today |
 | OP18 | How does the queue position reach a client without starting the answer? | Ragon's clients ask a small status route on the door while they wait. Other tools only wait |
+| OP42 | If speed weighting is built, how does speed enter rule 3? | The smallest `(L(n) + 1) / v(n)`, where `v(n)` is the speed reading of the self-test |
 
 **Door and trust**
 
@@ -391,6 +393,7 @@ Each is one question with a recommended default. The text above uses the default
 | OP27 | What happens to a primary's users and folders when it becomes a node? *(listed by the owner)* | Settled by A104: archived on the box, exportable, nothing deleted |
 | OP28 | A30 has a remove button, A67 names only drain. How is a node removed in the MVP, and are its running answers cut? | By a command on the primary. Removal is immediate; running answers are retried elsewhere (R45). For a quiet removal, drain first |
 | OP29 | May an upgraded box stay unpaired and serve the old way for ever (R57)? | Yes in 0.9.12, with a reminder in Admin |
+| OP40 | A58 closes node ports automatically at the upgrade; A102 lets a box run the old way until it is paired. When do the ports close? | At pairing, with the notice of A58 |
 
 **Operation**
 
@@ -405,10 +408,12 @@ Each is one question with a recommended default. The text above uses the default
 | OP36 | If usage numbers slip, when do they come? | The next release |
 | OP37 | Does the header that lets an admin name a node (ruling of 2026-11-24) stay? | Yes, for admins only. The measurements of §5 need it |
 | OP38 | A small primary loads a model when its last node dies, which takes longer than the queue wait. Is this needed in the MVP? | No. The MVP's only primary platform is full tier. Build it with the primaries of stage 2 |
+| OP39 | A56 says a removed node returns to a stand-alone box; A96 says there are none. What does it become? | An unpaired node, as in A100 |
+| OP41 | How often is a node checked, so that a dead one is noticed within 10 s (A11)? | Every 3 s, with a 2 s limit; Down after two failed checks in a row; a failed request starts a check at once |
 
 ## 7. Work breakdown for the MVP
 
-Sizes are those of the audit: S is half a working day, M is 1, L is 2. "Audit n" is row n of the audit's work list. Sizes without an audit row are estimates made here. All are children of tracker #1086. The work is in the node area, with its own lead and two builders, under the review rule for non-engine work. [A98] The order is the build order; items without a dependency can start now.
+Sizes are those of the audit: S is half a working day, M is 1, L is 2. "Audit n" is row n of the audit's work list. Sizes without an audit row are estimates made here. All are children of ragon-tracker #1086; every "tracker" number here is in that repository. The work is in the node area, with its own lead and two builders, under the review rule for non-engine work. [A98] The order is the build order; items without a dependency can start now.
 
 **The order that must not change:** item 24, which closes the nodes, comes after clients use only the primary (item 15). Otherwise every client is locked out.
 
@@ -449,6 +454,10 @@ Sizes are those of the audit: S is half a working day, M is 1, L is 2. "Audit n"
 | 33 | Two-box end-to-end tests, and the quality check through the door | L | all above | – | missing; audit 18 without the delay measurement |
 | 34 | Docs: a user page, an admin page, the API note; correct the pages that contradict this spec | S | 15, 25 | `docs/nodes/connect.md`, `remote-sessions.md`, `remote.md`, `specs/README.md:24` | wrong today (audit, section 5); audit 19 |
 | 35 | Measure the seats per hardware tier against the speed floor (M4) | M per tier | – | – | missing; needs machine time; can start now, needed before item 33 |
+| 36 | Routing without a session id, by a fingerprint of the start | M | 10 | `group_endpoint/session_key.py` | a first version is written, not wired; **may slip** [A65], pending OP16 |
+| 37 | Forks go to the parent's node | M | 10 | `group_endpoint/placement.py` | missing; **may slip** [A65], pending OP16 |
+| 38 | Speed weighting | S | 10, 22 | `group_endpoint/placement.py` | missing; **may slip** [A65], pending OP16 and OP42 |
+| 39 | Usage per user shown in Admin | S | 10 | `accounts_usage.py` | counting exists (docs/dev/accounts.md); not covered by the audit; **may slip** [A65] |
 
 **Already built, per the audit**
 
@@ -461,4 +470,4 @@ Sizes are those of the audit: S is half a working day, M is 1, L is 2. "Audit n"
 | Remote control goes through the primary | `model_gate_control.py:105,309`, `model_gate_relay.py:124` |
 | A single node uses loopback and serves its own page | `node.rs:228` |
 
-**Not in this list:** the four items of §3 and the encryption of histories (OP34).
+**Not in this list:** the encryption of histories (OP34).
