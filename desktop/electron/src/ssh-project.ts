@@ -18,7 +18,7 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 export function sshProjectTarget(host: unknown, cwd: unknown): { host: string; cwd: string } {
-  if (typeof host !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}$/.test(host)) {
+  if (typeof host !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,252}$/.test(host)) {
     throw new Error("Enter a host name or an alias from your SSH configuration.");
   }
   if (typeof cwd !== "string" || !cwd.startsWith("/") || cwd.length > 4096 || /[\u0000-\u001f\u007f]/u.test(cwd)) {
