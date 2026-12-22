@@ -26,6 +26,7 @@ ragon-airgapped = { path = "../airgapped" }
 ragon-automations = { package = "ragon-automations-contract", path = "../../contracts/ragon-rs-automations/v1" }
 ragon-automations-sched = { path = "../automations-sched" }
 rand = "0.9"
+rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -37,4 +38,5 @@ toml_edit = "0.24.0"
 libc = "0.2.182"
 
 [dev-dependencies]
+rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3.23.0"
