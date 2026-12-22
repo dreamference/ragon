@@ -3644,6 +3644,15 @@ class DreamferenceCLIController:
         return argv
 
     @classmethod
+    def _legacy_pairing_notice(cls, command: str) -> None:
+        """Names a legacy pairing command's replacement on stderr, so what it prints stays as it was."""
+        from dreamference.node.node_settings import NodeSettings
+
+        notice = NodeSettings.legacy_pairing_notice(command)
+        if notice:
+            print(notice, file=sys.stderr)
+
+    @classmethod
     def _inspect_resolve_model(
         cls, session, vllm_host: str, configured_model: str
     ) -> tuple[str, str]:
@@ -5585,6 +5594,7 @@ class DreamferenceCLIController:
                 print("\n".join(NodeRemote.list_lines()))
                 sys.exit(0)
             if args.node_command == _ARG_ADD:
+                cls._legacy_pairing_notice("node add")
                 sys.exit(
                     0 if NodePairing.add(args.name, user=args.user, ssh_port=args.ssh_port) else 1
                 )
@@ -5650,6 +5660,7 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_PROVISION:
                 from dreamference.node.node_provisioner import NodeProvisioner
 
+                cls._legacy_pairing_notice("node provision")
                 options = {
                     name: getattr(args, name)
                     for name in (
@@ -5962,6 +5973,9 @@ class DreamferenceCLIController:
                     "{setup,status,remove,code,peers,revoke,certificate,hooks}"
                 )
                 sys.exit(2)
+            # A phone's bundle pairs no node; the other two forms enrol a machine that may be one.
+            if args.remote_command == _ARG_CODE and (args.join or not args.bundle_file):
+                cls._legacy_pairing_notice("remote code")
             sys.exit(action())
 
         elif args.command == CLOUD_COMMAND:
