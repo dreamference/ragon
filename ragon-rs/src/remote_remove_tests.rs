@@ -221,10 +221,11 @@ fn remove_refuses_up_front_off_windows() {
 #[test]
 fn a_program_is_named_in_the_system_folder_of_the_given_root_or_the_default() {
     let root = Path::new("custom-root");
-    let given = system32(Some(root), "certutil.exe");
-    assert!(given.starts_with("custom-root") && given.ends_with("certutil.exe") && given.contains("System32"), "{given}");
-    let default = system32(None, "certutil.exe");
-    assert!(default.starts_with(r"C:\Windows") && default.contains("System32") && default.ends_with("certutil.exe"), "{default}");
+    let default_root = Path::new(r"C:\Windows");
+    let certutil = |root: &Path| root.join("System32").join("certutil.exe").display().to_string();
+
+    assert_eq!(system32(Some(root), "certutil.exe"), certutil(root));
+    assert_eq!(system32(None, "certutil.exe"), certutil(default_root));
 }
 
 #[cfg(unix)]
@@ -233,14 +234,11 @@ fn the_listing_command_is_run_and_its_answer_read_for_the_thumbprint() {
     let print = "0123456789ABCDEF0123456789ABCDEF01234567";
     let sh = |script: &str| vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()];
     // An anchor is read by its file alone.
-    let dir = std::env::temp_dir().join(format!("ragon-remote-remove-anchor-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let anchor = dir.join("ca.crt");
+    let dir = tempfile::tempdir().expect("private fixture directory");
+    let anchor = dir.path().join("ca.crt");
     assert_eq!(still_trusted(&TrustCheck::Anchor(anchor.clone()), print), Ok(false));
     std::fs::write(&anchor, b"x").unwrap();
     assert_eq!(still_trusted(&TrustCheck::Anchor(anchor), print), Ok(true));
-    std::fs::remove_dir_all(&dir).unwrap();
     // The keychain's listing: named on stdout, absent when the command succeeded, unknown when it failed.
     assert_eq!(still_trusted(&TrustCheck::Keychain(sh(&format!("echo 'SHA-1 hash: {print}'"))), print), Ok(true));
     assert_eq!(still_trusted(&TrustCheck::Keychain(sh("echo 'SHA-1 hash: FF'")), print), Ok(false));
@@ -249,6 +247,7 @@ fn the_listing_command_is_run_and_its_answer_read_for_the_thumbprint() {
     assert_eq!(still_trusted(&TrustCheck::Certutil(sh("echo 'FAILED: 0x80092004' >&2; exit 1")), print), Ok(false));
     assert!(still_trusted(&TrustCheck::Certutil(sh("echo 'access denied' >&2; exit 5")), print).is_err());
     // A program that cannot start is named in the error, and the folders stay.
-    let missing = still_trusted(&TrustCheck::Certutil(vec!["/nonexistent/certutil.exe".into(), "-store".into()]), print).unwrap_err();
-    assert!(missing.contains("/nonexistent/certutil.exe"), "{missing}");
+    let program = dir.path().join("certutil.exe").display().to_string();
+    let missing = still_trusted(&TrustCheck::Certutil(vec![program.clone(), "-store".into()]), print).unwrap_err();
+    assert!(missing.starts_with(&format!("{program}: ")), "{missing}");
 }
