@@ -63,6 +63,7 @@ const SECRET_LEN: usize = 43;
 pub(crate) const MEDIA_PREFIX: &str = "/kakao-media/";
 const MEDIA_TOKEN_LEN: usize = 64;
 const MEDIA_WRITE: Duration = Duration::from_secs(30);
+const MAX_MEDIA_WRITES: usize = 4;
 
 const NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const TOO_LARGE: &[u8] = b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -312,22 +313,32 @@ pub async fn start_with_media(config: HooksConfig, handler: Handler, media: Opti
     let address = listener.local_addr()?;
     let expected: Arc<str> = Arc::from(format!("{PATH_PREFIX}{}", config.secret));
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let media_writes = Arc::new(Semaphore::new(MAX_MEDIA_WRITES));
     let task = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else { continue };
             let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
             let (acceptor, expected, handler, media) = (acceptor.clone(), expected.clone(), handler.clone(), media.clone());
+            let media_writes = media_writes.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 let deadline = Instant::now() + DEADLINE;
-                let _ = tokio::time::timeout(DEADLINE + MEDIA_WRITE, connection(stream, acceptor, &expected, handler, media, deadline)).await;
+                let _ = tokio::time::timeout(DEADLINE + MEDIA_WRITE, connection(stream, acceptor, &expected, handler, media, &media_writes, deadline)).await;
             });
         }
     });
     Ok(Hooks { address, task })
 }
 
-async fn connection(stream: TcpStream, acceptor: TlsAcceptor, expected: &str, handler: Handler, media: Option<MediaTake>, deadline: Instant) {
+async fn connection(
+    stream: TcpStream,
+    acceptor: TlsAcceptor,
+    expected: &str,
+    handler: Handler,
+    media: Option<MediaTake>,
+    media_writes: &Semaphore,
+    deadline: Instant,
+) {
     let left = || deadline.saturating_duration_since(Instant::now());
     let Ok(Ok(mut tls)) = tokio::time::timeout(left(), acceptor.accept(stream)).await else { return };
     let parsed = match tokio::time::timeout(left(), request(&mut tls, expected, media.is_some())).await {
@@ -340,9 +351,11 @@ async fn connection(stream: TcpStream, acceptor: TlsAcceptor, expected: &str, ha
             Ok(Some(answer)) => ok_response(&answer),
             _ => NOT_FOUND.to_vec(),
         },
-        // The token is taken before anything is written: two requests cannot both be served.
-        Parsed::Media(token) => match media.as_ref().and_then(|take| take(&token)) {
-            Some(image) => {
+        Parsed::Media(token) => {
+            if let Ok(_slot) = media_writes.try_acquire()
+                && let Some(image) = media.as_ref().and_then(|take| take(&token))
+            {
+                // A concurrent request cannot take a token after this connection takes it.
                 let _ = tokio::time::timeout(MEDIA_WRITE, async {
                     if tls.write_all(&media_headers(&image)).await.is_ok() {
                         let _ = tls.write_all(&image.bytes).await;
@@ -352,8 +365,8 @@ async fn connection(stream: TcpStream, acceptor: TlsAcceptor, expected: &str, ha
                 .await;
                 return;
             }
-            None => NOT_FOUND.to_vec(),
-        },
+            NOT_FOUND.to_vec()
+        }
         Parsed::TooLarge => TOO_LARGE.to_vec(),
         Parsed::Refuse => NOT_FOUND.to_vec(),
     };

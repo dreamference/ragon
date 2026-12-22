@@ -593,7 +593,7 @@ impl Kakao {
                         let body = reply(&[lines::render(&Line::StillWorking, lang)], &[quick(Line::LabelAnswer, "/answer", lang)]);
                         due.push((user.clone(), callback, body, Vec::new(), Vec::new()));
                     } else {
-                        let page = take_page(chat, lang, &mut Minter { media, window: options.callback_window.saturating_sub(age), base: options.media_base.as_deref(), user });
+                        let page = take_page(chat, lang, &mut Minter { media, window: options.callback_window.saturating_sub(age), base: media_base(options), user });
                         due.push((user.clone(), callback, reply_outputs(&page.outputs, &page.quick), page.taken, page.minted));
                     }
                 }
@@ -698,7 +698,7 @@ impl Kakao {
             let Some(callback) = chat.callback.take() else { return };
             let lang = chat.lang.unwrap_or(Lang::En);
             let options = &self.shared.options;
-            let page = take_page(chat, lang, &mut Minter { media: &mut state.media, window: window.saturating_sub(callback.at.elapsed()), base: options.media_base.as_deref(), user });
+            let page = take_page(chat, lang, &mut Minter { media: &mut state.media, window: window.saturating_sub(callback.at.elapsed()), base: media_base(options), user });
             (callback, page)
         };
         let body = reply_outputs(&page.outputs, &page.quick);
@@ -913,7 +913,7 @@ impl Shared {
         let lang = lines::pick(&request.utterance, None);
         let user = request.user.clone();
         let chat = state.chats.entry(user.clone()).or_default();
-        let mut minter = Minter { media: &mut state.media, window: self.options.callback_window, base: self.options.media_base.as_deref(), user: &user };
+        let mut minter = Minter { media: &mut state.media, window: self.options.callback_window, base: media_base(&self.options), user: &user };
         chat.lang = Some(lang);
         let window = self.options.callback_window;
         if chat.callback.as_ref().is_some_and(|c| c.at.elapsed() >= window) {
@@ -1078,6 +1078,10 @@ fn fetch(chat: &mut Chat, lang: Lang, minter: &mut Minter<'_>) -> Value {
         return reply(&[lines::render(&Line::StillWorking, lang)], &[quick(Line::LabelAnswer, "/answer", lang)]);
     }
     reply(&[lines::render(&Line::NothingPending, lang)], &[])
+}
+
+fn media_base(options: &Options) -> Option<&str> {
+    options.media_base.as_deref().filter(|_| options.images && !(options.airgapped)())
 }
 
 /// What mints an image's URL: the live store, the window and the hooks name's base.
