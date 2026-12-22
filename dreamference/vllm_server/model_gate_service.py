@@ -107,7 +107,9 @@ except ImportError:
     gate_control = importlib.import_module("model_gate_control")
 # Exec-server rendezvous has its own registry and uses the pinned Noise wire.
 try:
-    gate_exec_registry = importlib.import_module("dreamference.vllm_server.model_gate_exec_registry")
+    gate_exec_registry = importlib.import_module(
+        "dreamference.vllm_server.model_gate_exec_registry"
+    )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_exec_registry = importlib.import_module("model_gate_exec_registry")
@@ -2558,7 +2560,11 @@ class ModelGateService:
         peer_address, head = context
         config = self.placement.config()
         features = self.read_json(Path(self.state_dir) / gate_exec_registry.FEATURE_FILE) or {}
-        if config is None or config.role != gate_placement.PRIMARY or features.get("remote_sessions") is not True:
+        if (
+            config is None
+            or config.role != gate_placement.PRIMARY
+            or features.get("remote_sessions") is not True
+        ):
             await self.respond(writer, NOT_FOUND, "Not Found", gate_exec_registry.NOT_FOUND)
             return
         method, path, headers = request
@@ -2571,7 +2577,8 @@ class ModelGateService:
             return
         body = (
             await self.read_capped_body(reader, headers, gate_exec_registry.BODY_LIMIT)
-            if method == POST else None
+            if method == POST
+            else None
         )
         await self.exec_registry.dispatch(writer, request, body)
 

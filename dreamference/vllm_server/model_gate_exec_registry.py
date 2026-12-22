@@ -7,12 +7,13 @@ import json
 import re
 import secrets
 import time
-from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from dreamference.vllm_server.model_gate_control import ModelGateControl, WsLink
+    from dreamference.vllm_server.model_gate_exec_entry import PROFILE, Executor
+    from dreamference.vllm_server.model_gate_exec_harness import TICKET_BYTES, Harness
     from dreamference.vllm_server.model_gate_relay import RelayError
 else:
     try:
@@ -21,13 +22,22 @@ else:
     except ImportError:
         control = importlib.import_module("model_gate_control")
         relay = importlib.import_module("model_gate_relay")
+    try:
+        entry_module = importlib.import_module("dreamference.vllm_server.model_gate_exec_entry")
+        harness_module = importlib.import_module("dreamference.vllm_server.model_gate_exec_harness")
+    except ImportError:
+        entry_module = importlib.import_module("model_gate_exec_entry")
+        harness_module = importlib.import_module("model_gate_exec_harness")
+    Executor = entry_module.Executor
+    PROFILE = entry_module.PROFILE
+    Harness = harness_module.Harness
+    TICKET_BYTES = harness_module.TICKET_BYTES
     ModelGateControl = control.ModelGateControl
     WsLink = control.WsLink
     RelayError = relay.RelayError
 
 PREFIX: Final[str] = "/cloud/environment/"
 RELAY_PATH: Final[str] = "/cloud/exec-rendezvous"
-PROFILE: Final[str] = "noise_hybrid_ik_v1"
 FEATURE_FILE: Final[str] = "remote-session-features.json"
 ROUTE: Final[re.Pattern[str]] = re.compile(r"([A-Za-z0-9._-]{1,128})/(register|connect|validate)")
 AUTHORITY: Final[re.Pattern[str]] = re.compile(
@@ -35,7 +45,6 @@ AUTHORITY: Final[re.Pattern[str]] = re.compile(
 )
 TICKET: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]{43}")
 MAX_REGISTRATIONS: Final[int] = 64
-TICKET_BYTES: Final[int] = 32
 TICKET_TTL: Final[float] = 60.0
 RECONNECT_TTL: Final[float] = 120.0
 # The pinned exec-server Noise relay uses this limit for a WebSocket message.
@@ -48,38 +57,6 @@ REGISTER: Final[str] = "register"
 CONNECT: Final[str] = "connect"
 WEBSOCKET: Final[str] = "websocket"
 NOT_FOUND: Final[dict] = {"error": {"message": "Not found.", "code": "not_found"}}
-
-
-@dataclass
-class Harness:
-    """One short-lived grant bound to the harness's Noise public key."""
-
-    key: dict[str, str]
-    deadline: float
-    ticket: str = field(default_factory=lambda: secrets.token_urlsafe(TICKET_BYTES))
-    authorization: str = field(default_factory=lambda: secrets.token_urlsafe(TICKET_BYTES))
-    link: WsLink | None = None
-
-
-@dataclass
-class Executor:
-    """An account-scoped registration and its current rendezvous sockets."""
-
-    environment_id: str
-    key: dict[str, str]
-    deadline: float
-    registration_id: str = field(default_factory=lambda: secrets.token_urlsafe(TICKET_BYTES))
-    ticket: str = field(default_factory=lambda: secrets.token_urlsafe(TICKET_BYTES))
-    link: WsLink | None = None
-    harness: Harness | None = None
-
-    def reply(self) -> dict:
-        """The identity shared by both endpoints of the Noise handshake."""
-        return {
-            "environment_id": self.environment_id,
-            "executor_registration_id": self.registration_id,
-            "security_profile": PROFILE,
-        }
 
 
 class ExecRegistry:

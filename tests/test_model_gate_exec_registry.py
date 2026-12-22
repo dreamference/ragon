@@ -339,7 +339,9 @@ def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypat
             try:
                 first_registration, link = await wait_for_executor(gate)
                 for attempt in range(2):
-                    stdout = await run_harness(binary, workspace, decoy, harness_home, harness_env, base)
+                    stdout = await run_harness(
+                        binary, workspace, decoy, harness_home, harness_env, base
+                    )
                     assert b"fixture reply" in stdout
                     assert len(requests) == attempt + 1
                     assert marker in json.dumps(requests[attempt])
