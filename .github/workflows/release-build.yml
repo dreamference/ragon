@@ -151,8 +151,8 @@ jobs:
       # tunnel's reverse forward, bwrap runs a node job.
       - name: Install the programs the remote tests run
         if: ${{ inputs.run_tests }}
-        run: sudo apt-get install -y -q haproxy bubblewrap openssh-server
-      # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
+        run: sudo apt-get install -y -q haproxy bubblewrap openssh-server dbus-daemon
+      # The Night Shift regression uses the runner's Docker for an isolated user systemd.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
       # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
       # (test_makensis_builds_the_installer), so a broken installer script fails the release's tests.
@@ -164,6 +164,8 @@ jobs:
         env:
           RAGON_REQUIRE_HAPROXY: "1"
           RAGON_TEST_MAKENSIS: makensis
+          RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER: "1"
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:
