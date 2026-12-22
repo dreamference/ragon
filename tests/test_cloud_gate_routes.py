@@ -7,11 +7,14 @@ network beyond loopback, no account, no model, no container.
 """
 
 import asyncio
+import base64
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 
 import pytest
 from test_model_gate_placement import ALICE, BOB, KEY, OTHER_KEY, cluster, node_call, run
@@ -78,6 +81,111 @@ def spooled(c):
 
 def report_doc(job, report=GOOD, **over):
     return {"task_id": job["task_id"], "secret": job["report_secret"], "report": report, **over}
+
+
+def prepare_diff_checkout(checkout):
+    """Make two real Git patches against one clean disposable checkout."""
+    checkout.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "core.autocrlf=false", *args], cwd=checkout, text=True
+        )
+
+    git("init", "-q")
+    for filename in ("first.txt", "second.txt"):
+        (checkout / filename).write_text("original\n", encoding="utf-8")
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base")
+    diffs = []
+    for filename in ("first.txt", "second.txt"):
+        path = checkout / filename
+        path.write_text("changed\n", encoding="utf-8")
+        diffs.append(git("diff", "--", filename))
+        git("restore", "--", filename)
+    return git, diffs
+
+
+def write_diff_cli_auth(home):
+    """Write the pinned client's disposable file-backed sign-in fixture."""
+    home.mkdir()
+    claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "fixture"}}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    document = {
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "id_token": f"eyJ0eXAiOiJKV1QifQ.{payload}.fixture",
+            "access_token": ALICE,
+            "refresh_token": "fixture",
+            "account_id": "fixture",
+        },
+        "last_refresh": datetime.now(UTC).isoformat(),
+    }
+    (home / "auth.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.installed_binary
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("switched_on", [True, False], ids=["on", "off"])
+def test_installed_cloud_diff_selects_attempt_without_touching_checkout(tmp_path, switched_on):
+    binary = os.environ.get("RAGON_TEST_BINARY")
+    if not binary:
+        pytest.skip("set RAGON_TEST_BINARY to the isolated release install")
+    checkout = tmp_path / "checkout"
+    git, diffs = prepare_diff_checkout(checkout)
+    cli_home = tmp_path / "cli"
+    cli_home.mkdir()
+    codex_home = cli_home / "codex"
+    write_diff_cli_auth(codex_home)
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            config = c.nodes["P"]["state"] / mgc.FEATURES_FILE
+            config.write_text("[features]\nremote_sessions = true\n", encoding="utf-8")
+            created = await create_task(c)
+            assert status(created) == 200
+            identifier = json.loads(body(created))["id"]
+            (job,) = spooled(c)
+            report = {**GOOD, "diff": diffs[0], "sibling_diffs": diffs[1:]}
+            done = await node_call(
+                c, "P", "POST", mgc.REPORT_PATH, report_doc(job, report), caller="S", key=KEY
+            )
+            assert status(done) == 200
+            if not switched_on:
+                config.unlink()
+            gate = f"http://127.0.0.1:{c.nodes['P']['port']}"
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": str(cli_home),
+                "CODEX_HOME": str(codex_home),
+                "DREAMFERENCE_VLLM_HOST": gate,
+                "CODEX_CLOUD_TASKS_BASE_URL": gate + "/backend-api",
+            }
+            for attempt, expected in enumerate(diffs, start=1):
+                proc = await asyncio.create_subprocess_exec(
+                    binary,
+                    "cloud",
+                    "diff",
+                    identifier,
+                    "--attempt",
+                    str(attempt),
+                    cwd=checkout,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                stdout, stderr = await proc.communicate()
+                assert git("status", "--porcelain") == ""
+                if switched_on or attempt == 1:
+                    assert proc.returncode == 0, stderr.decode()
+                    assert stdout.decode() == expected
+                else:
+                    assert proc.returncode != 0
+                    assert b"Attempt 2 not available; only 1 attempt(s) found" in stderr
+                    assert not stdout
+
+    run(go())
 
 
 def test_cloud_routes_need_a_signed_in_user_and_stay_404_without_the_file(tmp_path):
