@@ -40,6 +40,7 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "admin-exec",
         "pair",
         "server",
+        "relay",
         "relay-forward",
         "advise",
         "e",
