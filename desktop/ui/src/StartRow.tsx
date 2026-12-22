@@ -51,6 +51,8 @@ export function StartRow(props: {
   /** The other nodes this client could use; picking one switches the app to it. */
   nodes: StartNode[];
   onNode: (choice: string) => void;
+  /** The location menu is opening: the time to look for `nodes`. */
+  onLocation: () => void;
   projects: StartProject[];
   project: StartProject | null;
   folder: string;
@@ -89,7 +91,7 @@ export function StartRow(props: {
         ) : null}
       </span>
       <span className="picker-anchor">
-        <button className="chip location-chip" aria-haspopup="menu" aria-expanded={menu === "location"} onClick={() => (menu === "location" ? close() : setMenu("location"))}>
+        <button className="chip location-chip" aria-haspopup="menu" aria-expanded={menu === "location"} onClick={() => { if (menu === "location") close(); else { setMenu("location"); props.onLocation(); } }}>
           <Icon name={props.mode === "worktree" ? "gitFork" : "monitor"} size={12} /><span className="chip-label">{locationLabel(props.mode ?? "local")}</span><Icon name="chevronDown" size={12} />
         </button>
         {menu === "location" ? (
