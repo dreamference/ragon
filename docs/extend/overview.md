@@ -1,8 +1,11 @@
 # Extend Ragon
 
-Ragon's agent can do more than its built-in tools allow, in two ways, both on your machine:
+Teach the agent your own procedures, give it your documents and connect it to your tools.
 
-- **[Skills](skills.md)**: folders with a `SKILL.md` that the model reads when a task matches. Ragon finds them in its own folders and in those of other agents that use the same file.
-- **[Your documents](documents.md)**: an index of your own files that the agent searches and cites, which works with `/airgapped on`.
+| You want | Use |
+|---|---|
+| The agent to follow your way of doing a task | [Skills](skills.md) |
+| Answers from your own files, with citations | [Your documents](documents.md) |
+| The agent to use another tool or service | [MCP servers, plugins and hooks](mcp-and-plugins.md) |
 
 To change the model the agent talks to, see [Model server](../models/overview.md).

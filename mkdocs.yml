@@ -90,10 +90,12 @@ nav:
           - Queue tasks: night-shift/queue-tasks.md
           - The morning report: night-shift/morning-report.md
           - Manage Night Shift: night-shift/manage.md
+          - Scheduled tasks: night-shift/scheduled-tasks.md
       - Extend Ragon:
           - Overview: extend/overview.md
           - Skills: extend/skills.md
           - Your documents: extend/documents.md
+          - MCP servers, plugins and hooks: extend/mcp-and-plugins.md
       - Model server:
           - Overview: models/overview.md
           - Changing models: models/changing-models.md
