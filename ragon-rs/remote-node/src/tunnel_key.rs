@@ -153,7 +153,7 @@ mod tests {
             RunOutput { code: 0, stdout: "ssh-ed25519 AAAAexample\n".into(), stderr: String::new() }
         };
         let line = public_key(&dirs, Path::new("ssh-keygen"), &mut keygen).unwrap();
-        assert_eq!(line, "ssh-ed25519 AAAAexample");
+        assert_eq!(line, "ssh-ed25519 AAAAexample ragon-remote-tunnel");
         assert!(calls[0].contains(&"-y".to_string()), "reads the key, never makes a new one: {calls:?}");
         let _ = fs::remove_dir_all(root);
     }
