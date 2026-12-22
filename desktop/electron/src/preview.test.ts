@@ -193,6 +193,18 @@ describe("WebRTC in a preview page at /airgapped", () => {
     expect(contents().reloads).toBe(1);
   });
 
+  it("goes at a project's own level, asked for the chat and its folder, on opening and on each navigation", async () => {
+    const chats: unknown[] = [];
+    const previews = new Previews(() => {}, () => ({ sites: {}, devTools: false }), async (thread, cwd) => { chats.push([thread, cwd]); return cwd === "/sealed"; });
+    const window = { contentView: { addChildView: () => {}, removeChildView: () => {} }, on: () => {}, isDestroyed: () => false };
+    await previews.open(window as never, "tab", "http://localhost:5173/", "thread-1", "/open");
+    expect(scripts()).toHaveLength(0);
+    await previews.navigate("tab", "http://localhost:5173/", "thread-2", "/sealed");
+    expect(scripts()).toHaveLength(1);
+    expect(chats[0]).toEqual(["thread-1", "/open"]);
+    expect(chats.at(-1)).toEqual(["thread-2", "/sealed"]);
+  });
+
   it("keeps the page from loading when it cannot be taken away", async () => {
     vi.useFakeTimers();
     cdp.silent = true;
