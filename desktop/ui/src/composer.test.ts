@@ -393,6 +393,9 @@ describe("@Browser in the composer (BU28, P4.6)", () => {
   it("turns on for a new chat only where the user's own settings are what keeps it off", () => {
     const none = new Set<string>();
     expect(browserState(true, false, null, none)).toBe("on");
+    expect(browserState(true, false, null, none, true)).toBe("needs-folder");
+    expect(browserState(false, true, null, none, true)).toBe("needs-folder");
+    expect(browserChipText("needs-folder")).toContain("Choose a folder");
     expect(browserState(false, true, null, none)).toBe("switchable");
     expect(browserState(false, true, "t1", none)).toBe("later");
     expect(browserState(false, true, "t1", new Set(["t1"]))).toBe("on");
