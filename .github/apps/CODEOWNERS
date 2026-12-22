@@ -756,7 +756,10 @@
 /tests/test_admin_x14_1.py                       @dreamference/security @dreamference/web
 /dreamference/admin/fleet.py                      @dreamference/security @dreamference/web
 /dreamference/admin/fleet_busy_error.py            @dreamference/security @dreamference/web
+/dreamference/admin/fleet_routes.json              @dreamference/security @dreamference/web
+/dreamference/admin/fleet_routes.py                @dreamference/security @dreamference/web
 /dreamference/admin/fleet_transport.py             @dreamference/security @dreamference/web
+/tests/test_admin_fleet_release.py               @dreamference/security @dreamference/web
 /tests/test_admin_fleet.py                       @dreamference/security @dreamference/web
 /tests/test_admin_catalogue.py                   @dreamference/security @dreamference/web
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
