@@ -17,6 +17,7 @@ under `$CODEX_HOME/audit/`.
 import contextlib
 import datetime
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
@@ -30,7 +31,7 @@ import time
 import tomllib
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlparse
 
 from dreamference.audit.compat_print_session import CompatPrintSession
@@ -42,6 +43,9 @@ from dreamference.audit.strace_parser import StraceParser
 from dreamference.audit.tui_session import TuiSession
 from dreamference.config.ports import SEARXNG_PORT, WEB_PORT
 from dreamference.node.service_key import ServiceKey
+
+if TYPE_CHECKING:
+    from dreamference.vllm_server.model_gate_placement import Target
 
 # The loopback port each implemented search backend uses, by the name `[search] backends` gives it
 # (ragon-web-rs/src/backend.rs). Only a backend that is turned on is allowed and named.
@@ -1215,13 +1219,29 @@ class EgressAudit:
         targets = [peer.target for peer in config.peers.values()]
         if config.primary is not None:
             targets.append(config.primary)
-        return [
-            f"Session placement enabled: the gate dials node {target.node_id} at "
-            f"{target.host}:{target.port} over TLS under that node's CA, at a local network or "
-            "overlay address only, outside this trace. Removing `placement.json` from the gate's "
-            "state folder turns it off."
-            for target in targets
-        ]
+        return [cls._node_line(target) for target in targets]
+
+    @classmethod
+    def _node_line(cls, target: "Target") -> str:
+        """The line for one node; an address off the local network is named as not allowed."""
+        from dreamference.vllm_server.model_gate_placement import is_local_address
+
+        where = f"node {target.node_id} at {target.host}:{target.port}"
+        allowed = (
+            f"Session placement enabled: the gate dials {where} over TLS under that node's CA, at "
+            "a local network or overlay address only, outside this trace. Removing "
+            "`placement.json` from the gate's state folder turns it off."
+        )
+        try:
+            ipaddress.ip_address(target.host)
+        except ValueError:
+            return allowed  # a name: the gate checks what it resolves to at each dial
+        if is_local_address(target.host):
+            return allowed
+        return (
+            f"Session placement names {where}, which is NOT on the local network or the overlay: "
+            "this is not an allowed exception, and the gate refuses to dial it."
+        )
 
     @classmethod
     def forge_lines(cls) -> list[str]:
