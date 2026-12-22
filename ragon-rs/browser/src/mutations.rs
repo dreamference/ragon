@@ -19,8 +19,8 @@ use crate::read_tools::{
     validate_navigation_url,
 };
 use crate::triggers::{
-    Category, action_endpoint, action_fields, classify_action, classify_request, grant_app,
-    tool_name,
+    Category, action_endpoint, action_fields, action_unscoped_secret, classify_action,
+    classify_request, grant_app, tool_name,
 };
 use std::io::Write;
 use std::path::PathBuf;
@@ -91,6 +91,13 @@ struct WindowState {
     ticket: Option<Ticket>,
 }
 
+#[derive(Clone)]
+struct CurrentAction {
+    action: PlannedAction,
+    page_url: String,
+    carry: Option<crate::carry::CarryHandle>,
+}
+
 /// The production gate behind `ActDispatcher::with_action_gate` (`BU17`).
 pub struct MutationGate {
     codex_home: PathBuf,
@@ -100,7 +107,7 @@ pub struct MutationGate {
     origin_gate: Arc<OriginGate>,
     window: Mutex<WindowState>,
     /// The action being gated and its page address, for prompts about its requests.
-    current: Mutex<Option<(PlannedAction, String)>>,
+    current: Mutex<Option<CurrentAction>>,
 }
 
 impl MutationGate {
@@ -164,14 +171,20 @@ impl MutationGate {
         target_url: &str,
         phase: Phase,
     ) -> Result<(), ToolOutput> {
-        let Some((action, page_url)) = self.current.lock().unwrap().clone() else {
+        let Some(CurrentAction {
+            action,
+            page_url,
+            carry,
+        }) = self.current.lock().unwrap().clone()
+        else {
             return Err(Self::denied(NEEDS_APPROVAL_MESSAGE));
         };
         // A form that carries a filled secret is never submitted by the agent, whatever the
         // origin, the policy or an earlier grant says: nothing is asked and no grant is read.
-        if action_fields(&action)
-            .iter()
-            .any(|field| field.secret && !field.value.is_empty())
+        if action_unscoped_secret(&action)
+            || action_fields(&action)
+                .iter()
+                .any(|field| field.secret && !field.value.is_empty())
         {
             return Err(Self::denied(SECRET_SUBMIT_REFUSAL));
         }
@@ -222,6 +235,10 @@ impl MutationGate {
                 window.ticket = None;
                 return Ok(());
             }
+        }
+        // An exact request ticket already carries the decision for this destination.
+        if let Some(handle) = carry {
+            crate::carry::ask(&handle, validated.as_str(), call)?;
         }
         let repeat: Option<ApprovalLifetime> = category
             .repeatable()
@@ -284,18 +301,24 @@ impl ActionGate for MutationGate {
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput> {
         self.window.lock().unwrap().ticket = None;
-        *self.current.lock().unwrap() = Some((action.clone(), page_url.to_owned()));
+        let (carry, browser_user_rules) = {
+            let session = session.lock().unwrap();
+            (session.carry_handle(), session.browser_user_rules_enabled())
+        };
+        *self.current.lock().unwrap() = Some(CurrentAction {
+            action: action.clone(),
+            page_url: page_url.to_owned(),
+            carry: carry.clone().filter(|_| browser_user_rules),
+        });
         // §7.1 carry-over, before any other question: typing, filling, selecting, a key press or
         // a submit on another origin than the ones this conversation read, in the user's own
         // browser. A plain click that submits nothing stays with its own gate.
-        let carries = !matches!(action, PlannedAction::Click { .. }) || classify_action(action, page_url).is_some();
-        if carries {
-            let handle = session.lock().unwrap().carry_handle();
-            if let Some(handle) = handle {
-                crate::carry::ask(&handle, page_url, call)?;
-            }
+        let category = classify_action(action, page_url);
+        let carries = !matches!(action, PlannedAction::Click { .. }) || category.is_some();
+        if carries && let Some(handle) = carry {
+            crate::carry::ask(&handle, page_url, call)?;
         }
-        if let Some(category) = classify_action(action, page_url) {
+        if let Some(category) = category {
             let (method, target) = action_endpoint(action, page_url);
             self.decide(call, category, &method, &target, Phase::Action)?;
         }

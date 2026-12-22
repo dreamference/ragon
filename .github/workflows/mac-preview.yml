@@ -319,7 +319,18 @@ jobs:
           rm -f "$zip"
           xcrun stapler staple "$APP"
           xcrun stapler validate "$APP"
-          spctl -a -t exec -vv "$APP"
+          scripts/macos/assess_app.sh "$APP"
+
+      # The assessment means something only if it refuses what a user could not open: the unsigned
+      # preview is that build. Its signature must still verify, so the refusal is Gatekeeper's.
+      - name: Gatekeeper refuses the unsigned preview
+        if: ${{ steps.apple.outputs.sign != 'true' }}
+        run: |
+          codesign --verify --deep --strict "$APP"
+          if scripts/macos/assess_app.sh "$APP"; then
+            echo "::error::the assessment accepted an ad-hoc signed app"
+            exit 1
+          fi
 
       # HFS+ rather than APFS, so the image can be listed and unpacked off a Mac (7z) as well.
       - name: Make the dmg

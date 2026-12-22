@@ -193,7 +193,9 @@ def test_the_app_is_signed_after_packaging_run_then_stapled_before_the_dmg() -> 
     assert dmg_step < upload and dmg_step < order.index("Remove the Developer ID")
     app = str(step("mac-preview.yml", "Notarise and staple the app")["run"])
     assert (
-        "notarize.sh" in app and 'xcrun stapler staple "$APP"' in app and "spctl -a -t exec" in app
+        "notarize.sh" in app
+        and 'xcrun stapler staple "$APP"' in app
+        and 'scripts/macos/assess_app.sh "$APP"' in app
     )
     dmg = str(step("mac-preview.yml", "Sign, notarise and staple the dmg")["run"])
     assert dmg.index("codesign --force") < dmg.index("notarize.sh") < dmg.index("stapler staple")
@@ -505,3 +507,47 @@ def test_every_binary_the_release_notarises_or_packages_for_the_mac_is_signed_fi
     packaged.discard("ragon-node-monitor")
     assert staged <= signed, f"notarised but never signed: {sorted(staged - signed)}"
     assert packaged <= signed, f"packaged but never signed: {sorted(packaged - signed)}"
+
+
+def _assess(tmp_path: Path, codesign: str, spctl: str) -> subprocess.CompletedProcess:
+    """assess_app.sh with `codesign` and `spctl` replaced by the given shell bodies."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir(exist_ok=True)
+    for name, body in (("codesign", codesign), ("spctl", spctl)):
+        (stubs / name).write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "{tmp_path}/calls.log"\n{body}\n'
+        )
+        (stubs / name).chmod(0o755)
+    return subprocess.run(
+        [str(MACOS / "assess_app.sh"), str(tmp_path / "Ragon.app")],
+        env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_the_app_assessment_needs_both_a_verified_signature_and_gatekeeper(tmp_path: Path) -> None:
+    accept = 'echo "Ragon.app: accepted" >&2'
+    done = _assess(tmp_path, "exit 0", accept)
+    assert done.returncode == 0, done.stderr
+    app = tmp_path / "Ragon.app"
+    assert _calls(tmp_path) == [
+        f"codesign --verify --deep --strict --verbose=2 {app}",
+        f"spctl --assess --type execute -vv {app}",
+    ]
+    assert _assess(tmp_path, "exit 1", accept).returncode != 0
+    refused = _assess(tmp_path, "exit 0", 'echo "Ragon.app: rejected" >&2; exit 3')
+    assert refused.returncode != 0 and "rejected" in refused.stderr
+    off = _assess(
+        tmp_path, "exit 0", 'echo "Ragon.app: accepted"; echo "override=security disabled"'
+    )
+    assert off.returncode != 0 and "switched off" in off.stderr
+
+
+def test_the_unsigned_preview_proves_the_assessment_refuses_it() -> None:
+    refusal = step("mac-preview.yml", "Gatekeeper refuses the unsigned preview")
+    assert refusal["if"] == "${{ steps.apple.outputs.sign != 'true' }}"
+    run = str(refusal["run"])
+    assert run.index('codesign --verify --deep --strict "$APP"') < run.index("assess_app.sh")
+    assert 'if scripts/macos/assess_app.sh "$APP"; then' in run and "exit 1" in run

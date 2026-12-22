@@ -265,6 +265,7 @@ export const en = localized({
   serverMemory: "Available memory", serverGiB: (value: string) => msg("{value} GiB", { value }),
   serverPool: "KV page pool", serverPoolFree: (free: string, total: string) => msg("{free} of {total} pages free", { free, total }),
   serverQueue: "Queue depth", serverErrors: "Recent errors",
+  serverResidentSessions: "Resident sessions", serverActiveRequests: "Active requests",
   serverLogTail: "Live server events", serverNone: "None", serverUnavailable: "Unavailable",
   serverStarted: "Server started", serverStopped: "Server stopped", serverRestarted: "Server restarted",
   serverOutOfMemory: "Server ran out of memory", serverExited: "Server exited",

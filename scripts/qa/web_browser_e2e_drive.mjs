@@ -18,7 +18,7 @@ const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const next = async () => JSON.parse((await lines.next()).value);
 const emit = o => process.stdout.write(JSON.stringify(o) + "\n");
 const check = (name, ok, detail = "") => emit({ check: name, ok: Boolean(ok), detail: String(detail).slice(0, 300) });
-const probe = async name => { emit({ probe: name }); return (await next()).value; };
+const probe = async (name, token) => { emit({ probe: name, token }); return (await next()).value; };
 
 const cfg = await next();
 const { chromium } = createRequire(resolve(cfg.modules, "package.json"))("playwright");
@@ -152,11 +152,17 @@ const scenarios = {
     const first = JSON.parse(await stored(page, "ragon.session"));
     check("55 sign-in attached the session to the server", seen.some(s => s.path.endsWith("/access/session") && s.status === 200), JSON.stringify(seen));
     check("55 the server holds the signed-in session", (await probe("has_session")) === true);
+    // Rotate once through the app-server callback before reopening the page. The saved browser
+    // grant is now one rotation behind. The node must use its current grant and attach the result.
+    check("61 the app-server refreshed the active handoff", (await probe("app_refreshed")) === true);
+    check("61 the app-server received the existing handoff before reload", (await probe("watch_attach")) === true);
     // Row 59: reopen the page: it refreshes the saved session and attaches the successor.
     await page.reload();
     await page.waitForSelector("#done:not([hidden])");
     const second = JSON.parse(await stored(page, "ragon.session"));
     check("59 the reopened page holds a rotated refresh token", second.refresh_token && second.refresh_token !== first.refresh_token);
+    check("61 reopening /signin attaches the browser's exact refreshed access token and account",
+      (await probe("attached_successor", second.access_token)) === true);
     await page.reload();
     await page.waitForSelector("#done:not([hidden])");
     const third = JSON.parse(await stored(page, "ragon.session"));
@@ -164,12 +170,34 @@ const scenarios = {
     check("59 the reopened page attached the successor to the server", seen.filter(s => s.path.endsWith("/access/session") && s.status === 200).length >= 2 && (await probe("has_session")) === true, JSON.stringify(seen));
     const me = await fetch(cfg.accounts + "/ragon/v1/users/me", { headers: { Authorization: "Bearer " + third.access_token } }).then(r => r.json());
     check("59 the browser and the server agree on the live account", me.username === cfg.ann.name);
-    // Row 58: Sign out closes the handoff.
+    // Admin's shell needs its own browser-device cookie. Use a separate profile so that cookie
+    // does not change the /signin app-server handoff path. Ask uses the /signin bearer so the
+    // real Ask router keys its conversation to the same session the /signin button will end.
+    const adminContext = await browser.newContext({ baseURL: cfg.url });
+    const admin = await adminContext.newPage();
+    admin.setDefaultTimeout(T);
+    await signInUi(admin, cfg.ann.name, cfg.ann.password);
+    await admin.evaluate(token => localStorage.setItem("ragon.account.token", token), third.access_token);
+    await admin.goto("/?admin=dashboard");
+    await admin.getByTestId("ask-open").click();
+    await admin.getByTestId("ask-input").fill("How do I add a user?");
+    await admin.getByTestId("ask-send").click();
+    await admin.getByTestId("ask-reply").getByText("Use the Accounts page.", { exact: true }).waitFor();
+    check("60 Ask Admin keeps the signed-in browser's answered turn",
+      (await probe("ask_history_size", third.access_token)) === 1);
+
+    // Wait for the real sign-out response before checking the two server-side effects.
+    const signedOut = page.waitForResponse(r =>
+      r.request().method() === "DELETE" && new URL(r.url()).pathname === "/api/admin/v1/access/session");
     await page.click("#do-logout");
+    const result = await signedOut;
+    check("60 /signin sign-out succeeds at the server", result.ok(), result.status());
     await page.waitForSelector("#signin:not([hidden])");
-    await page.waitForTimeout(500);
     check("58 Sign out closed the server's handoff", (await probe("has_session")) === false);
     check("58 the page dropped its session", (await stored(page, "ragon.session")) === null);
+    check("60 /signin sign-out ended the Ask Admin conversation",
+      (await probe("ask_history_size", third.access_token)) === 0);
+    await adminContext.close();
     await context.close();
   },
 
@@ -297,6 +325,40 @@ const scenarios = {
     await page.click("#do-approve");
     await page.waitForFunction(() => document.getElementById("message").className === "bad");
     check("56 an unknown code is refused on the page", true, await message(page));
+    await context.close();
+  },
+
+  // The sign-in page keeps no password for the next person on the tab: not after the account name
+  // changes, not after a sign-in, not after Sign out.
+  async leftovers() {
+    const { context, page } = await owner();
+    const clear = async name => {
+      const now = await page.evaluate(() => ({
+        password: document.getElementById("password").value.length,
+        newPassword: document.getElementById("new-password").value.length,
+        rowShown: !document.getElementById("new-password-row").hidden,
+      }));
+      check(name, !now.password && !now.newPassword && !now.rowShown, JSON.stringify(now));
+    };
+    const askForNew = async () => {
+      await page.goto("/signin");
+      await page.waitForSelector("#signin:not([hidden])");
+      await signInPage(page, cfg.dee.name, cfg.dee.one_time);
+      await page.waitForSelector("#new-password-row:not([hidden])");
+      await page.fill("#new-password", cfg.dee.new_password);
+    };
+    await probe("serve:dee");
+    await askForNew();
+    await page.fill("#username", cfg.ann.name);
+    await clear("55 another account name clears both password fields and hides the new one");
+    await askForNew();
+    await page.click("#do-signin");
+    await page.waitForSelector("#done:not([hidden])");
+    await clear("55 a sign-in leaves no password in the form");
+    await page.click("#do-logout");
+    await page.waitForSelector("#signin:not([hidden])");
+    await clear("58 Sign out leaves no password in the form");
+    await probe("serve:ann");
     await context.close();
   },
 };

@@ -294,3 +294,26 @@ fn the_judge_request_carries_the_service_key_a_gate_with_accounts_demands() {
     assert_eq!(ratings(&answer), Some((3.0, 8.0)));
     handle.join().unwrap();
 }
+
+#[test]
+fn the_judge_only_attaches_the_key_to_https_or_direct_loopback() {
+    use reqwest::header::AUTHORIZATION;
+
+    let body = json!({"model": "m", "messages": []});
+    for (url, key, signed) in [
+        ("http://model.invalid", Some("fixture-key"), false),
+        ("http://localhost.model.invalid", Some("fixture-key"), false),
+        ("https://model.invalid", Some("fixture-key"), true),
+        ("http://localhost", Some("fixture-key"), true),
+        ("http://127.0.0.1", Some("fixture-key"), true),
+        ("http://[::1]", Some("fixture-key"), true),
+        ("https://model.invalid", None, false),
+    ] {
+        let (_, request) = judge_request(url, key.map(str::to_string), &body).unwrap();
+        assert_eq!(
+            request.headers().get(AUTHORIZATION).and_then(|value| value.to_str().ok()),
+            signed.then_some("Bearer fixture-key"),
+            "{url}"
+        );
+    }
+}

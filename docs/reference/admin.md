@@ -1,12 +1,13 @@
 # `ragon-admin` reference
 
-`ragon-admin` runs everything around the agent: the model server, the sidecars (search, images, voice, Google), the desktop app,
-models, and the mail commands the agent calls (`gmail`). The agent itself is `ragon`, and its web
-commands are programs of their own, `ragon-search` and `ragon-fetch`; see [Terminal agent](../terminal/overview.md).
+Use `ragon-admin` on your node to check its health and look up the commands for managing its model server and services.
 
-!!! note "Generated from the CLI"
-    This page is generated from `ragon-admin`'s own argument parser by
-    `scripts/gen_admin_reference.py`. Run `ragon-admin <command> --help` for the same text locally.
+```bash
+ragon-admin status
+ragon-admin --help
+```
+
+The tables follow the command-line parser. Run `ragon-admin <command> --help` for the options on your installation. For coding sessions, see [Terminal agent](../terminal/overview.md).
 
 
 ## Global options
@@ -564,6 +565,10 @@ Clear an account's sign-in lock.
 ### `ragon-admin node`
 
 Advertise this machine on the local network so clients find it with no address typed.
+
+#### `ragon-admin node features`
+
+List this node's feature switches as JSON.
 
 #### `ragon-admin node user`
 

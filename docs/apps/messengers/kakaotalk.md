@@ -1,36 +1,29 @@
 # KakaoTalk
 
-You can talk to your node from KakaoTalk through a chatbot channel of your own. You write a task in a one-to-one chat with the channel, read the answer there, and approve or decline a step with a quick reply.
+Ask Ragon questions in a one-to-one chat with your KakaoTalk channel.
 
-**Privacy.** KakaoTalk is not private. Everything you send and every answer passes through Kakao's servers in plain text, and Kakao can read and keep it under its own terms and Korean law. Answers can contain mail, files and code that Ragon read for you. Setup says so and asks you to type `yes`. KakaoTalk is off until you do, and `ragon-admin audit egress` lists it as a declared exception while it is on.
+1. Create a chatbot and channel in the [Kakao chatbot admin center](https://chatbot.kakao.com). Set up [remote access](../../nodes/remote.md) and enable the public callback address on your node:
 
-## What you need
+   ```bash
+   ragon-admin remote hooks on
+   ragon chat kakao setup
+   ```
 
-- A Kakao chatbot of your own in the [chatbot admin center](https://chatbot.kakao.com), with a channel people can add as a friend.
-- Your node's hooks name, the public address Kakao calls. It comes from the remote setup: run `ragon-admin remote setup` once, then `ragon-admin remote hooks on`. See [Away from home](../../nodes/remote.md). Without it, `ragon chat kakao setup` stops and says so; there is no other way in.
-- `ragon web` running on the node (`ragon web start`).
+2. Setup prints a skill URL and the blocks to create. Keep the URL private. Add the fallback and approval blocks with callbacks on, and the answer block with its callback off. Deploy the bot and add the channel as a friend.
+3. On the node, run `ragon chat start`. Sign in on the node with `ragon login` if needed and run:
 
-## Turn it on
+   ```bash
+   ragon pair kakao
+   ```
 
-1. `ragon chat kakao setup` at a terminal on the node. It prints the consent text, waits for `yes`, asks for the bot id shown in the admin center, and prints a **skill URL** and the three blocks to make. The URL holds a secret; keep it private.
-2. In the admin center, make one skill with that URL and three blocks that call it: a fallback block for every message (callback on), an Approve / Decline block for the quick replies `/approve <code>` and `/decline <code>` (callback on), and an Answer block for the quick reply `/answer` (callback off).
-3. Deploy the bot. This takes up to 30 minutes. Add the channel as a friend in KakaoTalk.
-4. `ragon pair kakao` prints an eight-digit code. Write `/pair <code>` to the channel. On a node without accounts, use `ragon chat kakao pair`.
-5. `ragon chat start`.
+4. Send the channel `/pair` followed by the printed code, then send a short question. On a node without accounts, use `ragon chat kakao pair` to issue the code.
 
-## Use it
+## Use and manage the channel
 
-A message becomes a chat on the node, like [Telegram](telegram.md). Approvals appear as Approve and Decline quick replies. Fixed lines (consent, "working…", approvals, errors) come in English, Korean and Simplified Chinese, chosen from the language of your message; `language = "en"`, `"ko"` or `"zh"` under `[chat]` in `~/.config/dreamference/config.toml` overrides it.
+Kakao can read messages and answers sent through the channel. Approvals appear as quick replies. If an answer takes longer than Kakao waits, use the `/answer` quick reply. The bridge pauses in air-gapped mode.
 
-- When an answer takes longer than Kakao waits for, it is held and the `/answer` quick reply fetches it.
-- There are no group chats: a channel chatbot answers one-to-one chats only.
-- At `/airgapped on` KakaoTalk pauses and says so in one line.
-- Night Shift's morning push is not sent to KakaoTalk.
+Use `ragon chat kakao users` to list pairings, `ragon chat kakao remove <key>` to remove one and `ragon chat kakao off` to turn the bridge off.
 
-## Manage it
+## Images
 
-| Command | What it does |
-|---|---|
-| `ragon chat kakao users` | Lists the paired users. |
-| `ragon chat kakao remove <key>` | Removes one user. |
-| `ragon chat kakao off` | Turns KakaoTalk off. |
+Images are off by default. Set `chat_kakao_images = true` under `[features]` in the chat service's `config.toml` and run `ragon chat start` again. You can then send PNG, JPEG, GIF or WebP images up to 20 MB, and approve an image Ragon offers to send back, up to 10 MB. Kakao fetches it once through the public callback address before the link expires.

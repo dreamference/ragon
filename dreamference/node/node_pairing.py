@@ -15,8 +15,10 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
     from dreamference.node.fleet_session import FleetSession
 
 INFO_OPERATION: Final[str] = "info"
+FORCED_COMMAND_REFUSAL_EXIT: Final[int] = 2
 KEY_NAME: Final[str] = "ragon-node_ed25519"
 WINDOWS_EXECUTABLE_SUFFIX: Final[str] = ".exe"
 
@@ -95,6 +98,13 @@ MONITOR_LAN_PREFIXES: Final = tuple(
 MONITOR_ULA: Final = ipaddress.IPv6Network((0xFC << 120, 7))
 MAX_TCP_PORT: Final[int] = (1 << 16) - 1
 MAX_INTERFACE_INDEX: Final[int] = (1 << 32) - 1
+PAIRING_REQUEST: Final[str] = "pairing_request"
+PAIRING_PROBE_PREFIX: Final[str] = "probe-"
+PAIRING_PROBE_TIMEOUT: Final[int] = 5
+
+
+def _say(line: str) -> None:
+    sys.stdout.write(line + "\n")
 
 
 class NodePairing:
@@ -164,7 +174,10 @@ class NodePairing:
                 or executable.suffix.lower() != WINDOWS_EXECUTABLE_SUFFIX
                 or not path.isprintable()
                 or any(char in path[len(executable.drive) :] for char in '":%!^&|<>?*')
-                or not re.fullmatch(r"node serve-job --key [0-9a-f]{16}", serve_command)
+                or not re.fullmatch(
+                    rf"node serve-job --key (?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}",
+                    serve_command,
+                )
             ):
                 raise ValueError("the forced command cannot be quoted")
             # OpenSSH decodes escaped quotes in command= and keeps native path separators.
@@ -207,26 +220,68 @@ class NodePairing:
         return f"ragon-node-{node_id}"
 
     @classmethod
-    def ssh_options(cls, record: dict[str, Any], accept_new: bool = False) -> list[str]:
-        """Args: record: A paired node's record. accept_new.
+    def ssh_options(
+        cls, record: dict[str, Any], accept_new: bool = False, *, known_hosts: Path | None = None
+    ) -> list[str]:
+        """Builds the SSH options for a paired node.
 
-        True only while pairing, when the node's host key is first stored.
+        Args:
+            record: A paired node's record.
+            accept_new: True only when the node's host key is first stored.
+            known_hosts: A private provisional pin file when verifying a push.
 
         Returns:
             List[str]: The options every connection to that node uses.
         """
+        pushed = record.get("paired_by_push")
+        # A request-approved peer gets the same refusal of user and global SSH settings.
+        strict = PAIRING_REQUEST in record
+        hosts = known_hosts if known_hosts is not None else cls.known_hosts()
         return [
+            *(
+                [
+                    "-F",
+                    "none",
+                    "-o",
+                    "ControlPath=none",
+                    "-o",
+                    "GlobalKnownHostsFile=none",
+                    "-o",
+                    "UpdateHostKeys=no",
+                    "-o",
+                    "PreferredAuthentications=publickey",
+                    "-o",
+                    "IdentityAgent=none",
+                    "-o",
+                    "ClearAllForwardings=yes",
+                ]
+                if pushed
+                else [
+                    "-F",
+                    "none",
+                    "-o",
+                    "GlobalKnownHostsFile=none",
+                    "-o",
+                    "UpdateHostKeys=no",
+                    "-o",
+                    "IdentityAgent=none",
+                    "-o",
+                    "PreferredAuthentications=publickey",
+                ]
+                if strict
+                else []
+            ),
             *cls.identity_options(cls.key_path()),
             "-p",
             str(record.get("ssh_port") or 22),
             "-o",
             "BatchMode=yes",
             "-o",
-            f"UserKnownHostsFile={cls.known_hosts()}",
+            f'UserKnownHostsFile="{hosts}"' if pushed else f"UserKnownHostsFile={hosts}",
             "-o",
             f"HostKeyAlias={cls.host_alias(record['node'])}",
             "-o",
-            f"StrictHostKeyChecking={'accept-new' if accept_new else 'yes'}",
+            f"StrictHostKeyChecking={'accept-new' if accept_new and not strict else 'yes'}",
             "-o",
             "ConnectTimeout=10",
         ]
@@ -388,7 +443,16 @@ class NodePairing:
         candidates = {}
         for node, record in records.items():
             port = ports.get(node, DEFAULT_MODEL_PORT)
-            fixed = cls._model_socket(record.get("address"), port)
+            host = record.get("address")
+            fixed = cls._model_socket(host, port)
+            if (
+                fixed is None
+                and record.get("paired_by_push")
+                and isinstance(host, str)
+                and node not in names
+                and not cls._is_address(host)
+            ):
+                fixed = cls._pushed_hostname_socket(host, port)
             address = overlay.get(names[node]) if node in names else None
             preferred = cls._model_socket(address, port, overlay=True)
             endpoints = (
@@ -464,6 +528,27 @@ class NodePairing:
             and (name := fqdn.lower().rstrip(".")) in wanted
             and isinstance(peer.get("netbirdIp"), str)
         }
+
+    @classmethod
+    def _pushed_hostname_socket(cls, host: str, port: int) -> str | None:
+        # Keep the same address allowlist as numeric monitor targets.
+        from dreamference.node.node_push_session import HOSTNAME
+
+        if not HOSTNAME.fullmatch(host):
+            return None
+        try:
+            addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError:
+            return None
+        for family, _, _, _, sockaddr in addresses:
+            address = sockaddr[0]
+            if not isinstance(address, str):
+                continue
+            if family == socket.AF_INET6 and isinstance(scope := sockaddr[-1], int) and scope:
+                address += f"%{scope}"
+            if endpoint := cls._model_socket(address, port):
+                return endpoint
+        return None
 
     @classmethod
     def _model_socket(cls, address: object, port: object, *, overlay: bool = False) -> str | None:
@@ -586,10 +671,15 @@ class NodePairing:
         cls._resolved.clear()
 
     @classmethod
-    def ssh_command(cls, record: dict[str, Any], request: str) -> list[str]:
-        """Args: record: A paired node's record. request.
+    def ssh_command(
+        cls, record: dict[str, Any], request: str, *, known_hosts: Path | None = None
+    ) -> list[str]:
+        """Builds the SSH command for a paired node.
 
-        What to ask `serve-job` for (it arrives as `SSH_ORIGINAL_COMMAND`).
+        Args:
+            record: A paired node's record.
+            request: What to ask `serve-job` for, sent as `SSH_ORIGINAL_COMMAND`.
+            known_hosts: A private provisional pin file when verifying a push.
 
         Returns:
             List[str]: The argv, to the address the node answers at now (`resolve`).
@@ -603,7 +693,8 @@ class NodePairing:
                 f"{record.get('name') or record['node']} is not on the network: no node answering a "
                 f"browse carries its id, so no address was tried."
             )
-        return ["ssh", *cls.ssh_options(record), f"{record['user']}@{address}", request]
+        options = cls.ssh_options(record, known_hosts=known_hosts)
+        return ["ssh", *options, f"{record['user']}@{address}", request]
 
     @classmethod
     def record_path(cls, node_id: str) -> Path:
@@ -793,6 +884,111 @@ class NodePairing:
             shutil.rmtree(session.run_dir, ignore_errors=True)
 
     @classmethod
+    def push(cls, address: str, user: str, ssh_port: int, identity: Path | None) -> bool:
+        """Deploy a secondary using one bootstrap login and verify the locked key."""
+        from dreamference.config.file_lock import FileLock
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_push_session import NodePushSession
+        from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+
+        if not NodeSettings.features()[NODE_PAIRING_V2]:
+            return False
+        primary_id = NodeIdentity.read()
+        if not primary_id or not NodeSettings.auth_primary() or NodeSettings.pinned_primary():
+            _say("❌ Run node push from the configured primary node.")
+            return False
+        if not NodePushSession.valid_target(address, user, ssh_port):
+            _say("❌ Give a valid secondary address, SSH user and port.")
+            return False
+        if identity is not None:
+            identity = identity.expanduser().absolute()
+            if not identity.is_file():
+                _say("❌ The SSH identity file does not exist.")
+                return False
+        directory = cls.nodes_dir()
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with (directory / ".push.lock").open("a+b") as lock:
+                FileLock.lock(lock, wait=False)
+                return cls._push_locked(address, user, ssh_port, identity, primary_id)
+        except BlockingIOError:
+            _say("❌ Another node push is already running.")
+        except (OSError, ValueError):
+            _say("❌ Node push could not read or write its pairing state.")
+        except KeyboardInterrupt:
+            _say("❌ Node push interrupted. Run it again to resume.")
+        return False
+
+    @classmethod
+    def _push_locked(
+        cls, address: str, user: str, ssh_port: int, identity: Path | None, primary_id: str
+    ) -> bool:
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+        from dreamference.node.node_push_session import NodePushSession
+
+        for record in cls.paired():
+            if (
+                record.get("paired_by_push")
+                and record.get("address") == address
+                and record.get("user") == user
+                and record.get("ssh_port") == ssh_port
+            ):
+                if cls._verified_push(record):
+                    _say("✅ The secondary is already paired through the locked key.")
+                    return True
+                _say("❌ Could not verify the existing locked pairing.")
+                return False
+        try:
+            public_key = cls.ensure_key()
+            if not public_key:
+                raise ValueError("Missing pairing key.")
+            cls.authorized_line(public_key, "ragon node serve-job")
+            follow = NodeAdminRuntime.prepare_push(primary_id)
+        except (OSError, ValueError):
+            _say("❌ Could not prepare the primary's pairing key or trust.")
+            return False
+        run_dir = NodePushSession.new_run_dir()
+        session = NodePushSession(address, user, run_dir, ssh_port=ssh_port, identity=identity)
+        try:
+            if not session.open():
+                _say("❌ SSH login failed. Check the credentials and the enrolled SSH host key.")
+                return False
+            return (
+                session.deploy(primary_id)
+                and cls.pair_over_session(session, push=(public_key, follow)) is not None
+            )
+        finally:
+            try:
+                session.close()
+            finally:
+                shutil.rmtree(run_dir, ignore_errors=True)
+
+    @classmethod
+    def _verified_push(cls, record: dict[str, Any], known_hosts: Path | None = None) -> bool:
+        answer = cls.run(record, INFO_OPERATION, known_hosts=known_hosts)
+        if not cls._matches_info(answer, record["node"]):
+            return False
+        # A shell command that would succeed with an unrestricted key must be refused by serve-job.
+        denied = cls.run(record, "true", known_hosts=known_hosts)
+        return denied.returncode == FORCED_COMMAND_REFUSAL_EXIT and any(
+            line.startswith(
+                (
+                    "ragon-admin node serve-job: this key may only ask for Ragon node operations ",
+                    "ragon node serve-job: this key may only ask for Ragon node operations ",
+                )
+            )
+            for line in denied.stderr.splitlines()
+        )
+
+    @staticmethod
+    def _matches_info(answer: subprocess.CompletedProcess, node_id: str) -> bool:
+        try:
+            info = json.loads(answer.stdout) if answer.returncode == 0 else None
+        except ValueError:
+            return False
+        return isinstance(info, dict) and info.get("node") == node_id
+
+    @classmethod
     def windows_shell_answered(cls, stderr: str | None) -> bool:
         """Tell whether a failed command's error came from a Windows shell (cmd or PowerShell).
 
@@ -860,7 +1056,9 @@ class NodePairing:
         return answer, admin
 
     @classmethod
-    def pair_over_session(cls, session: "FleetSession") -> dict[str, Any] | None:
+    def pair_over_session(
+        cls, session: "FleetSession", *, push: tuple[str, Callable[[str], str]] | None = None
+    ) -> dict[str, Any] | None:
         """Pairs through an open provisioning session (`FleetSession`).
 
         the node's id and name are read over it, `node authorize` runs through it (no second
@@ -868,6 +1066,7 @@ class NodePairing:
 
         Args:
             session: An open `FleetSession`.
+            push: The prepared SSH key and trust payload builder for a push pairing.
 
         Returns:
             Optional[Dict[str, Any]]: The node's record once it answers through the new key; None
@@ -893,73 +1092,209 @@ class NodePairing:
             "user": session.user,
             "ssh_port": session.ssh_port,
         }
+        if push:
+            record.update(
+                name=session.host, address=session.host, address_fixed=True, paired_by_push=True
+            )
         if cls.is_overlay_name(session.host):
             record["overlay_name"] = session.host
-        public_key = cls.ensure_key()
+        public_key = push[0] if push else cls.ensure_key()
         if public_key is None:
             print("❌ ssh-keygen could not create the pairing key.")
             return None
-        if not cls.pin_host_keys(record["node"], session.host_key_lines()):
-            return None
-        from dreamference.node.node_admin_runtime import NodeAdminRuntime
-
-        authorized = session.run(
-            f"{admin} node authorize",
-            input_text=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
+        paired = (
+            cls._enroll_push(session, admin, record, public_key, push[1](record["node"]))
+            if push
+            else cls._authorize_legacy_pairing(session, admin, record, public_key)
         )
-        authorized.stdout = cls.keep_wipe_token(record, authorized.stdout or "")
-        if authorized.returncode != 0:
-            print(
-                f"❌ {record['name']} did not authorise the key: {authorized.stderr.strip()[-200:]}"
-            )
-            return None
-        cls._save(record)
-        # The machine is not advertised (that is why it was paired over a login): this one check
-        # goes to the host the login used, and nothing of it is stored.
-        check = cls.run(dict(record, address=session.host, address_fixed=True), INFO_OPERATION)
-        try:
-            info = json.loads(check.stdout) if check.returncode == 0 else {}
-        except ValueError:
-            info = {}
-        if info.get("node") != record["node"]:
-            print(f"❌ {record['name']} did not answer through the new key; pairing removed.")
-            cls.record_path(record["node"]).unlink(missing_ok=True)
+        if not paired:
             return None
         print(f"✅ Paired with {record['name']}.")
         return record
 
     @classmethod
-    def pin_host_keys(cls, node_id: str, keys: list[str]) -> bool:
-        """Stores a session's accepted host key under the node's alias.
+    def _authorize_legacy_pairing(
+        cls, session: "FleetSession", admin: str, record: dict[str, Any], public_key: str
+    ) -> bool:
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
-        A different key already pinned to that node id is refused: the machine answering is not the
-        one paired before.
+        if not cls.pin_host_keys(record["node"], session.host_key_lines()):
+            return False
+        authorized = session.run(
+            f"{admin} node authorize",
+            input_text=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
+        )
+        if authorized.returncode != 0:
+            detail = authorized.stderr.strip()[-200:]
+            _say(f"❌ {record['name']} did not authorise the key: {detail}")
+            return False
+        cls.keep_wipe_token(record, authorized.stdout or "")
+        return cls._confirm_pairing(record, session.host)
 
-        Args:
-            node_id: The node's id.
-            keys: `<type> <key>` lines from the session's known-hosts file.
+    @classmethod
+    def _enroll_push(
+        cls,
+        session: "FleetSession",
+        admin: str,
+        record: dict[str, Any],
+        public_key: str,
+        follow: str,
+    ) -> bool:
+        from dreamference.config.file_lock import FileLock
 
-        Returns:
-            bool: True when the key is pinned (or already was).
+        node = record["node"]
+        keys = session.host_key_lines()
+        probe = session.run_dir / "verify_known_hosts"
+        if not cls._append_host_keys(probe, node, keys):
+            return False
+        hosts = cls.known_hosts()
+        hosts.parent.mkdir(parents=True, exist_ok=True)
+        with hosts.with_suffix(".lock").open("a+b") as lock:
+            FileLock.lock(lock)
+            if cls.record_path(node).exists() or not cls._host_keys_compatible(hosts, node, keys):
+                _say("❌ The secondary already has a pairing or a different host key.")
+                return False
+            if session.run(f"{admin} node authorize --check-primary", input_text=follow).returncode:
+                _say("❌ The secondary refused this primary's pairing trust.")
+                return False
+            return cls._verify_and_save_push(session, admin, record, public_key, follow, probe)
+
+    @classmethod
+    def _verify_and_save_push(
+        cls,
+        session: "FleetSession",
+        admin: str,
+        record: dict[str, Any],
+        public_key: str,
+        follow: str,
+        probe: Path,
+    ) -> bool:
+        from dreamference.node.node_serve import NodeServe
+
+        tag = NodeServe.key_tag(public_key)
+        complete = False
+        try:
+            # Install only the SSH restriction here. Primary trust is committed after
+            # a separate connection confirms both the node ID and the forced command.
+            authorized = session.run(f"{admin} node authorize", input_text=public_key + "\n")
+            if authorized.returncode != 0 or not cls._verified_push(record, probe):
+                _say("❌ The secondary did not confirm the locked pairing key.")
+                return False
+            if session.run(
+                f"{admin} node authorize --follow-primary", input_text=follow
+            ).returncode:
+                _say("❌ The secondary could not follow this primary.")
+                return False
+            cls.keep_wipe_token(record, authorized.stdout or "")
+            keys = sorted(cls._pinned_host_keys(probe, record["node"]))
+            if not cls._append_host_keys(cls.known_hosts(), record["node"], keys):
+                return False
+            cls._save(record)
+            complete = True
+        finally:
+            if not complete:
+                revoked = session.run(f"{admin} node authorize --revoke-push {tag}")
+                if revoked.returncode != 0:
+                    _say(
+                        "❌ SSH cleanup could not be confirmed on the secondary. Retry to reconcile it."
+                    )
+        return True
+
+    @classmethod
+    def _confirm_pairing(cls, record: dict[str, Any], host: str) -> bool:
+        # Older pairings resolve by discovery. Check the original address just this once.
+        cls._save(record)
+        check = cls.run(dict(record, address=host, address_fixed=True), INFO_OPERATION)
+        if cls._matches_info(check, record["node"]):
+            return True
+        print(f"❌ {record['name']} did not answer through the new key; pairing removed.")
+        cls.record_path(record["node"]).unlink(missing_ok=True)
+        return False
+
+    @classmethod
+    def verify_approved_peer(cls, record: dict[str, Any], public_key: str) -> bool:
+        """Checks the approved SSH host key and node id using the primary's pairing key.
+
+        A temporary known-hosts file isolates this probe from previous pins. The primary
+        discovers the secondary using the same node-id lookup as subsequent connections.
         """
+        node_id = record["node"]
+        target = cls._overlay_address(record) or (cls._advertised(node_id) or {}).get("address")
+        if not target:
+            return False
+        with tempfile.TemporaryDirectory() as directory:
+            known_hosts = Path(directory) / "known_hosts"
+            known_hosts.write_text(f"{cls.host_alias(node_id)} {public_key}\n")
+            command = [
+                "ssh",
+                *cls.ssh_options(record, known_hosts=known_hosts),
+                "--",
+                f"{record['user']}@{target}",
+                INFO_OPERATION,
+            ]
+            try:
+                reply = subprocess.run(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=PAIRING_PROBE_TIMEOUT,
+                    check=False,
+                )
+                info = json.loads(reply.stdout) if reply.returncode == 0 else None
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                return False
+        return isinstance(info, dict) and info.get("node") == node_id
+
+    @classmethod
+    def pin_host_keys(cls, node_id: str, keys: list[str], *, exact: bool = False) -> bool:
+        """Stores accepted host keys under the node's alias.
+
+        A request-approved pairing requires the existing pin to match exactly. Legacy
+        provisioning may report a different subset of the same host's keys.
+        """
+        from dreamference.config.file_lock import FileLock
+
+        path = cls.known_hosts()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a+b") as lock:
+            FileLock.lock(lock)
+            return cls._append_host_keys(path, node_id, keys, exact=exact)
+
+    @classmethod
+    def _pinned_host_keys(cls, path: Path, node_id: str) -> set[str]:
+        alias = cls.host_alias(node_id)
+        lines = path.read_text().splitlines() if path.is_file() else []
+        return {" ".join(line.split()[1:3]) for line in lines if line.split()[:1] == [alias]}
+
+    @classmethod
+    def _host_keys_compatible(cls, path: Path, node_id: str, keys: list[str]) -> bool:
+        pinned = cls._pinned_host_keys(path, node_id)
+        return bool(keys) and (not pinned or bool(pinned.intersection(keys)))
+
+    @classmethod
+    def _append_host_keys(
+        cls, path: Path, node_id: str, keys: list[str], *, exact: bool = False
+    ) -> bool:
         if not keys:
             print("❌ The provisioning session recorded no host key to pin.")
             return False
-        alias = cls.host_alias(node_id)
-        path = cls.known_hosts()
-        existing = path.read_text().splitlines() if path.is_file() else []
-        pinned = {" ".join(line.split()[1:3]) for line in existing if line.split()[:1] == [alias]}
-        if pinned and not pinned & set(keys):
+        pinned = cls._pinned_host_keys(path, node_id)
+        if not cls._host_keys_compatible(path, node_id, keys) or (
+            exact and pinned and pinned != set(keys)
+        ):
             print(
                 f"❌ The host key of {node_id[:8]}… differs from the one pinned at an earlier pairing; "
                 f"refusing. If the machine was reinstalled, `ragon-admin node remove` it first."
             )
             return False
-        if pinned:
-            return True
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with Path(path).open("a") as handle:
-            handle.writelines(f"{alias} {key}\n" for key in keys)
+        if not pinned:
+            existing = path.read_text().splitlines() if path.is_file() else []
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            with staging.open("w") as handle:
+                handle.writelines(f"{line}\n" for line in existing)
+                handle.writelines(f"{cls.host_alias(node_id)} {key}\n" for key in keys)
+            staging.replace(path)
         return True
 
     @classmethod
@@ -1120,6 +1455,8 @@ class NodePairing:
         request: str,
         capture: bool = True,
         input_text: str | None = None,
+        *,
+        known_hosts: Path | None = None,
     ) -> subprocess.CompletedProcess:
         """Sends one request to a paired node.
 
@@ -1128,13 +1465,17 @@ class NodePairing:
             request: The request for `serve-job`.
             capture: Capture the output (True), or let it stream to this terminal.
             input_text: Text for the request's standard input, if any.
+            known_hosts: A private provisional pin file when verifying a push.
 
         Returns:
             subprocess.CompletedProcess: The ssh process's result.
         """
         try:
-            argv = cls.ssh_command(record, request)
-            if request == INFO_OPERATION and capture and input_text is None:
+            if known_hosts is None:
+                argv = cls.ssh_command(record, request)
+            else:
+                argv = cls.ssh_command(record, request, known_hosts=known_hosts)
+            if known_hosts is None and request == INFO_OPERATION and capture and input_text is None:
                 from dreamference.node.node_model_probe import PairedModelTrust
 
                 trust = PairedModelTrust.current(record)
@@ -1190,6 +1531,11 @@ class NodePairing:
         except ValueError:
             return False
         return True
+
+    @classmethod
+    def save_approved_peer(cls, record: dict[str, Any]) -> None:
+        """Publishes the verified peer while the primary holds its completion transaction."""
+        cls._save(record)
 
     @classmethod
     def _save(cls, record: dict[str, Any]) -> None:

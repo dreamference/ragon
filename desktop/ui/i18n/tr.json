@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {# dosya} other {# dosya}}",
   "app.projectText.tooLarge": "{name} {limit} MB'den büyük olduğu için eklenmedi.",
   "app.projectText.tooMany": "Bir seferde en fazla {max} dosya eklenebilir.",
-  "app.projectText.notAdded": "Proje oluşturuldu ancak {count, plural, one {# dosya} other {# dosya}} eklenemedi."
+  "app.projectText.notAdded": "Proje oluşturuldu ancak {count, plural, one {# dosya} other {# dosya}} eklenemedi.",
+  "admin.shell.en.serverResidentSessions": "Bellekteki oturumlar",
+  "admin.shell.en.serverActiveRequests": "Etkin istekler"
 }

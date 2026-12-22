@@ -1,0 +1,117 @@
+.turn-time { align-self: center; padding: 0 6px; color: var(--muted); font-size: 12px; }
+
+/* The position rail (R36): ticks at the left of the message column, the one on screen bright. */
+.thread-pane { position: relative; }
+.position-rail { position: absolute; z-index: 2; left: max(6px, calc(50% - var(--column) / 2 - 36px)); top: 50%; transform: translateY(-50%); max-height: 60%; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.position-tick { width: 18px; height: 8px; padding: 0; border: none; background: none; display: flex; align-items: center; cursor: pointer; }
+.position-tick::after { content: ""; display: block; width: 10px; height: 2px; border-radius: 1px; background: var(--line-strong); }
+.position-tick:hover::after, .position-tick[aria-current="true"]::after { background: var(--text, currentColor); width: 14px; }
+@container thread (max-width: 700px) { .position-rail { display: none; } }
+
+/* Toasts (R22) and the lost-node banner. */
+.toasts { position: fixed; z-index: 30; right: 16px; bottom: 96px; display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
+.toast { margin: 0; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); font-size: 13px; cursor: pointer; }
+.unreachable { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--raised); font-size: 13px; }
+
+/* Approvals sit above the composer, outside the scrolling stream (R27). */
+.thread-pane > .approval-host { flex: none; width: 100%; max-width: calc(var(--column) + 32px); max-height: 45%; margin: 0 auto; padding: 0 16px 8px; box-sizing: border-box; overflow-y: auto; position: static; }
+/* The edit card's own buttons (study F356): Undo and View changes at the right of "Edited file +1 -2". */
+.edit-card-actions { float: right; display: inline-flex; gap: 8px; }
+/* A file's name in an answer is a chip that opens the file (study F358). */
+.markdown code.file-chip { cursor: pointer; color: var(--accent-text); border-radius: 999px; padding: 1px 8px; }
+.markdown code.file-chip:hover { background: var(--hover); }
+/* Three dots after the end of a streaming answer (study F353). */
+.typing { display: inline-flex; gap: 4px; padding: 6px 0; }
+.typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }
+@media (prefers-reduced-motion: no-preference) {
+  .typing i { animation: typing-dot 1.2s infinite ease-in-out; }
+  .typing i:nth-child(2) { animation-delay: 0.15s; }
+  .typing i:nth-child(3) { animation-delay: 0.3s; }
+}
+@keyframes typing-dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
+/* A copy button under the user's message, there on hover only (study F101). */
+.user-actions { display: flex; justify-content: flex-end; margin: -12px 0 12px; opacity: 0; transition: opacity var(--motion-fast); }
+.turn:hover .user-actions, .user-actions:focus-within { opacity: 1; }
+
+/* The Scheduled page and its "Schedule a task" dialog (app-ui wave 3, cards of area Pages): a page in
+   the main column, as in Codex, not a modal; the sidebar beside it stays. */
+.work > .page { grid-column: 2 / -1; grid-row: 1; align-self: start; height: 100%; height: 100dvh; box-sizing: border-box; z-index: 5; position: relative; background: var(--canvas); overflow: auto; padding: 56px 32px 40px; min-width: 0; }
+.page > h3 { max-width: 760px; margin: 24px auto 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.page > table, .page > .night-report, .page > .notice, .page > .night-context { max-width: 760px; margin-left: auto; margin-right: auto; width: 100%; }
+/* While a page fills the main column the chat pane steps aside: left in the flow it would be auto-placed into a second grid row under the sidebar. Its title row's Back, Forward and sidebar buttons (R25) and the toasts stay, over the page. */
+.work:has(> .page) > .thread-pane { display: contents; }
+.work:has(> .page) > .thread-pane > :not(.bar):not(.toasts) { display: none; }
+.work:has(> .page) > .thread-pane > .bar { grid-column: 2; grid-row: 1; align-self: start; justify-self: start; z-index: 6; }
+.work:has(> .page) > .thread-pane > .bar > :not(.menu-toggle):not(.sidebar-toggle):not(.nav-button) { display: none; }
+.work:has(> .page) > .thread-pane > :is(.bar, .toasts) { visibility: visible; }
+.page-close { position: absolute; top: 12px; right: 16px; }
+.page-hero { max-width: 760px; margin: 0 auto 24px; text-align: center; }
+.page-hero h2 { margin: 8px 0 4px; font-size: 18px; font-weight: 600; }
+.page-hero p { margin: 0 auto 12px; max-width: 520px; color: var(--muted); }
+.page-hero .night-timer { font-size: 12px; margin-top: 12px; }
+.page-hero-icon { display: inline-flex; color: var(--muted); }
+.page-hero-actions { display: flex; gap: 8px; justify-content: center; }
+button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
+.template-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 760px; margin: 0 auto; }
+.template-card { display: grid; grid-template-columns: 36px 1fr; grid-template-rows: auto auto; column-gap: 12px; text-align: left; align-items: start; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); height: auto; }
+.template-card:hover:not(:disabled) { background: var(--hover); }
+.template-icon { grid-row: 1 / 3; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: var(--radius-sm); background: var(--hover); color: var(--text); }
+.template-title { font-weight: 600; }
+.template-text { color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dialog.schedule-task { width: min(440px, calc(100vw - 32px)); }
+.schedule-instructions { width: 100%; box-sizing: border-box; margin: 12px 0; resize: vertical; border-radius: var(--radius-md); padding: 10px 12px; font: inherit; }
+.schedule-group { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); margin: 0 0 12px; }
+.schedule-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; min-height: 36px; }
+.schedule-row + .schedule-row { border-top: 1px solid var(--line); }
+.schedule-row > input:not([type=checkbox]), .schedule-row > select { max-width: 60%; }
+.schedule-time { color: var(--muted); }
+.schedule-advanced > summary { cursor: pointer; color: var(--muted); margin: 0 0 8px; }
+.schedule-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+@media (max-width: 720px) { .template-grid { grid-template-columns: 1fr; } .work > .page { padding: 56px 16px 32px; } }
+
+/* The Customize page: Skills and Plugins as cards in two columns (app-ui wave 3, area Pages). */
+.page-title { max-width: 760px; margin: 0 auto 16px; }
+.page-title h2 { margin: 0; font-size: 24px; font-weight: 600; }
+.page-title p { margin: 4px 0 0; color: var(--muted); }
+.extensions-page > :not(.page-title):not(.page-close) { max-width: 760px; margin-left: auto; margin-right: auto; }
+.extensions-page > .review-scopes { display: flex; }
+.extensions-page h3 { margin: 20px auto 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 760px; margin: 0 auto; }
+.card { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-rows: auto auto; column-gap: 12px; align-items: center; min-height: 45px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); }
+.card.focused { outline: 2px solid var(--accent); }
+.card.off { opacity: 0.7; }
+.card-badge { grid-row: 1 / 3; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--radius-sm); background: var(--hover); font-weight: 600; color: var(--text); }
+.card-title { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-text { grid-column: 2; color: var(--muted); font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-action { grid-row: 1 / 3; grid-column: 3; }
+.card-button { min-width: 32px; height: 32px; padding: 0 10px; border-radius: var(--radius-pill); border: 1px solid var(--line-strong); background: var(--raised); display: inline-flex; align-items: center; justify-content: center; }
+.card-button.on { color: var(--accent-text); }
+.plugin-add { max-width: 760px; margin: 0 auto 8px; }
+.plugin-add > summary { cursor: pointer; display: inline-block; padding: 4px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--raised); }
+.plugin-market-header .link-button { color: var(--muted); font-size: 12px; }
+@media (max-width: 720px) { .card-grid { grid-template-columns: 1fr; } }
+.page-hero .night-timer.off, .page-hero .night-timer.unsupported { color: var(--muted); }
+.scheduled-page .night-archive { max-width: 760px; margin-left: auto; margin-right: auto; }
+
+/* Work's document workspace sits beside the conversation. */
+.work.plain-work { grid-template-columns: var(--sidebar) minmax(290px, 2fr) minmax(0, 3fr); }
+.work.plain-work.sidebar-hidden { grid-template-columns: 0 minmax(290px, 2fr) minmax(0, 3fr); }
+.desk-pane { min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--canvas); }
+.desk-view-switch { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; height: 28px; padding-block: 0; }
+.desk-columns { height: 100%; display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 2.4fr) minmax(120px, 1.15fr); }
+.desk-files.file-tree { width: auto; min-width: 0; border-right: 1px solid var(--line); }
+.desk-files .tree-body { overflow: auto; }
+.desk-files .tree-row { padding-right: 6px; }
+.desk-files .desk-file-name, .desk-preview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-mark { font-size: 11px; color: var(--muted); }
+.desk-mark.mark-new { color: var(--accent); }
+.desk-files .tree-row:disabled .desk-file-name { text-decoration: line-through; }
+.desk-preview, .desk-steps { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.desk-steps { border-left: 1px solid var(--line); }
+.desk-head, .desk-subhead { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
+.desk-head strong, .desk-subhead strong { font-size: 13px; }
+.desk-preview-body, .desk-steps-body { min-height: 0; overflow: auto; }
+.desk-preview-body > .artifact-view, .desk-preview-body > .file-view { min-height: min(60vh, 500px); }
+.desk-empty, .desk-turn-diff, .desk-terminal-action { padding: 8px; }
+.desk-step-list { padding: 6px 8px; }
+.desk-step-content { min-width: 0; overflow-wrap: anywhere; }

@@ -49,6 +49,8 @@ pub const LISTING_TTL: Duration = Duration::from_secs(60);
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 /// Timeout for forge API requests (`GET /api/v1/repos/search`).
 pub const FORGE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum wire bytes per Forge API reply, including headers and chunk framing.
+const MAX_FORGE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// Reads of a pull request reported unmergeable before `/merge` calls it a conflict, and the wait
 /// between them: Forgejo reports `mergeable: false` until it has checked a new head.
 const MERGEABLE_READS: u32 = 4;
@@ -1940,12 +1942,7 @@ pub async fn forge_get(base_url: &str, path_and_query: &str, token: &str, timeou
             .write_all(request.as_bytes())
             .await
             .map_err(|_| "failed to send request to forge".to_string())?;
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|_| "failed to read response from forge".to_string())?;
-        parse_http_response(&raw)
+        read_forge_response(&mut stream).await
     })
     .await
     .map_err(|_| "forge request timed out".to_string())?
@@ -1979,15 +1976,26 @@ pub async fn forge_post(
             .write_all(request.as_bytes())
             .await
             .map_err(|_| "failed to send request to forge".to_string())?;
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|_| "failed to read response from forge".to_string())?;
-        parse_http_response(&raw)
+        read_forge_response(&mut stream).await
     })
     .await
     .map_err(|_| "forge request timed out".to_string())?
+}
+
+async fn read_forge_response(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<(u16, Vec<u8>), String> {
+    let mut raw = Vec::new();
+    // Read one extra byte to distinguish an exact-limit reply from an oversized one.
+    stream
+        .take(MAX_FORGE_RESPONSE_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|_| "failed to read response from forge".to_string())?;
+    if raw.len() > MAX_FORGE_RESPONSE_BYTES {
+        return Err("response from forge is too large".to_string());
+    }
+    parse_http_response(&raw)
 }
 
 /// Parses a raw HTTP/1.1 response supporting both `Content-Length` and `Transfer-Encoding: chunked`.
@@ -9215,6 +9223,23 @@ mod tests {
         assert_eq!(st, StatusCode::OK, "{body}");
         let text = one["diff"].as_str().unwrap();
         assert!(text.contains("a/a*") && !text.contains("a/ab"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn forge_reply_read_stops_at_the_wire_limit() {
+        let header = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+        let mut reply = header.to_vec();
+        reply.resize(MAX_FORGE_RESPONSE_BYTES, b'x');
+        let mut at_limit = std::io::Cursor::new(reply.as_slice());
+        let (status, body) = read_forge_response(&mut at_limit).await.unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body.as_slice(), &reply[header.len()..]);
+
+        reply.extend_from_slice(b"xx");
+        let mut over_limit = std::io::Cursor::new(reply.as_slice());
+        let result = read_forge_response(&mut over_limit).await;
+        assert_eq!(over_limit.position(), MAX_FORGE_RESPONSE_BYTES as u64 + 1);
+        assert_eq!(result, Err("response from forge is too large".to_string()));
     }
 
     #[test]

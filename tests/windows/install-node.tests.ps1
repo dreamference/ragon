@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"))
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -37,6 +37,138 @@ function Throws([string]$Name, [scriptblock]$Body, [string]$Pattern) {
         if ($_.Exception.Message -match $Pattern) { Write-Host "ok   $Name" }
         else { $script:Failures++; Write-Host "FAIL $Name`n   error: $($_.Exception.Message)" -ForegroundColor Red }
     }
+}
+
+# The same consent path on Linux PowerShell and Windows PowerShell, with only
+# temporary files and a recording adapter. This never runs the installer body.
+function Test-SshConsent {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-ssh-consent-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $Temp | Out-Null
+    try {
+        $Feature = Join-Path $Temp "config.toml"
+        $Sshd = Join-Path $Temp "sshd.fixture"
+        $Config = Join-Path $Temp "sshd_config"
+        $Record = Join-Path $Temp "node-ssh-consent"
+        $Original = "Port 22`n"
+        Set-Content -LiteralPath $Sshd -Value "recorded executable"
+        [IO.File]::WriteAllText($Config, $Original)
+        $Events = New-Object Collections.Generic.List[string]
+        $State = @{ Status = "Stopped"; Startup = "Disabled"; CanAsk = $true; Answer = "no"; FailStart = $false; Account = $false }
+        $Control = @{
+            Read = { $Events.Add("read"); @{ Status = $State.Status; Startup = $State.Startup } }.GetNewClosure()
+            Tell = { param($Line) $Events.Add("tell $Line") }.GetNewClosure()
+            Ask = { param($Line) $Events.Add("ask $Line"); $State.Answer }.GetNewClosure()
+            CanAsk = { $State.CanAsk }.GetNewClosure()
+            RequireConsole = { $Events.Add("console") }.GetNewClosure()
+            Startup = { param($Mode) $Events.Add("startup $Mode"); $State.Startup = $Mode }.GetNewClosure()
+            Start = {
+                $Events.Add("start")
+                if ($State.FailStart) { throw "recorded start failure" }
+                $State.Status = "Running"
+            }.GetNewClosure()
+            Stop = { $Events.Add("stop"); $State.Status = "Stopped" }.GetNewClosure()
+            Restart = { $Events.Add("restart") }.GetNewClosure()
+            AccountSid = { param($Name) "S-1-5-21-1-2-3-1001" }
+            EnableAccount = { param($Name) $Events.Add("enable $Name"); $State.Account = $true }.GetNewClosure()
+            DisableAccount = { param($Name) $Events.Add("disable $Name"); $State.Account = $false }.GetNewClosure()
+        }
+        function Invoke-NodeNative($Tool, $Arguments) {
+            if ($Tool -ne $Sshd -or ($Arguments -join " ") -ne "-t -f $Config") {
+                throw "Unexpected executable in SSH consent fixture"
+            }
+            $Events.Add("validate")
+            return 0
+        }
+
+        Check "missing switch defaults off" (Test-NodeSshConsentEnabled $Feature) $false
+        [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = false`n")
+        $Enabled = Test-NodeSshConsentEnabled $Feature
+        Check "explicit false switches off" $Enabled $false
+        Get-NodeSshConsent $Enabled $Config $Sshd $Control | Out-Null
+        Check "off never touches the consent adapter" $Events.Count 0
+        [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = 'true'`n")
+        Check "a string does not turn the switch on" (Test-NodeSshConsentEnabled $Feature) $false
+        [IO.File]::WriteAllText($Feature, "prompt = '''`n[features]`nnode_pairing_v2 = true`n'''`n")
+        Check "a multiline string does not turn the switch on" (Test-NodeSshConsentEnabled $Feature) $false
+        [IO.File]::WriteAllText($Feature, "[features]`nnode_pairing_v2 = true # opt in`n")
+        $Enabled = Test-NodeSshConsentEnabled $Feature
+        Check "boolean true switches on" $Enabled $true
+
+        $State.CanAsk = $false
+        Check "noninteractive is declined" ($null -eq (Get-NodeSshConsent $Enabled $Config $Sshd $Control)) $true
+        Check "noninteractive never reads or changes SSH" $Events.Count 0
+        $State.CanAsk = $true
+        Check "-NoSshd does not ask or read SSH state" ($null -eq (Get-NodeSshConsent $Enabled "" $Sshd $Control)) $true
+        Check "-NoSshd does not call the adapter" $Events.Count 0
+        $State.Answer = ""
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Check "blank answer declines" ($null -eq $Prior) $true
+        $BeforePrompt = ($Events -join "|").Split("|") | Select-Object -First ($Events.Count - 1)
+        Check "consent names the service and inbound access before asking" (($BeforePrompt -join " ") -match 'OpenSSH Server \(sshd\).*SSH logins.*firewall.*port 22') $true
+        Check "consent prompt states the default" ($Events[$Events.Count - 1] -like 'ask *default: no*') $true
+        Check "decline leaves sshd stopped with its prior startup" "$($State.Status) $($State.Startup)" "Stopped Disabled"
+        Check "decline writes neither an sshd block nor an undo record" (([IO.File]::ReadAllText($Config) -eq $Original) -and -not (Test-Path $Record)) $true
+
+        $State.Answer = "yes"
+        $Events.Clear()
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $true
+        Check "consent validates then starts sshd and enables the new account" ($Events.GetRange($Events.Count - 5, 5) -join ",") "read,validate,startup Automatic,start,enable RagonJob"
+        Check "consent enables SSH for this run" "$($State.Status) $($State.Startup) $($State.Account)" "Running Automatic True"
+        $Journal = [IO.File]::ReadAllText($Record)
+        $Live = [IO.File]::ReadAllText($Config)
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Throws "reapplying consent refuses to overwrite the previous state" { Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false } "already exists|file exists"
+        Check "rerun keeps the first rollback record and config" (([IO.File]::ReadAllText($Record) -eq $Journal) -and ([IO.File]::ReadAllText($Config) -eq $Live)) $true
+
+        $Events.Clear()
+        Remove-NodeSshConsent $Record $Control
+        Check "undo disables the new account and restores service state" "$($State.Status) $($State.Startup) $($State.Account)" "Stopped Disabled False"
+        Check "undo removes only the owned SSH configuration and receipt" (([IO.File]::ReadAllText($Config) -eq $Original) -and -not (Test-Path $Record)) $true
+        $Events.Clear()
+        Remove-NodeSshConsent $Record $Control
+        Check "repeating undo has no effect" $Events.Count 0
+
+        $State.Status = "Running"
+        $State.Startup = "Automatic"
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        $Events.Clear()
+        Remove-NodeSshConsent $Record $Control
+        Check "undo of an already running SSH service only reloads it" ($Events -join ",") "console,read,restart"
+        Check "undo preserves preexisting running and automatic SSH" "$($State.Status) $($State.Startup)" "Running Automatic"
+
+        $Existing = "$Original$NodeSshdBegin`nMatch User RagonJob`n$NodeSshdEnd`n"
+        [IO.File]::WriteAllText($Config, $Existing)
+        $Events.Clear()
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        Remove-NodeSshConsent $Record $Control
+        Check "an existing SSH block is neither rewritten nor removed" ([IO.File]::ReadAllText($Config)) $Existing
+        Check "an existing matching configuration does not restart SSH" ($Events -contains "restart") $false
+        [IO.File]::WriteAllText($Config, $Original)
+
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        $State.Status = "Stopped"
+        Throws "changed service state invalidates recorded consent" { Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false } "changed while waiting"
+        Check "stale consent writes no rollback receipt" (Test-Path $Record) $false
+
+        $State.Status = "Stopped"
+        $State.Startup = "Manual"
+        $State.FailStart = $true
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Throws "start failure leaves a rollback receipt" { Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $true } "recorded start failure"
+        Check "partial application leaves its receipt for rollback" (Test-Path $Record) $true
+        Remove-NodeSshConsent $Record $Control
+        Check "partial rollback restores original service and config" ("$($State.Status) $($State.Startup)" -eq "Stopped Manual" -and [IO.File]::ReadAllText($Config) -eq $Original) $true
+    } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
+}
+
+Test-SshConsent
+if ($SshConsentOnly) {
+    if ($Failures) { throw "$Failures of $Count SSH consent checks failed" }
+    Write-Host "All $Count SSH consent checks passed."
+    return
 }
 
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-node-test-" + [Guid]::NewGuid().ToString("N"))

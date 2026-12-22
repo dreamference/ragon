@@ -42,6 +42,7 @@ rm -f -- ./*.vsix
 rm -rf dist
 # Use the same entry point as the editor tests, including the audited standalone socket module.
 npm run build
+printf '%s\n' "$version" > dist/release-version.txt
 
 args=(package --out "$out" --no-dependencies --skip-license --allow-missing-repository)
 if [[ "$package_version" != "$manifest_version" ]]; then
@@ -50,6 +51,6 @@ fi
 npx --no-install vsce "${args[@]}"
 
 # The gate: the whole suite with the bundle test reading this archive, not the staged files.
-RAGON_VSIX="$here/$out" npx --no-install vitest run
+RAGON_PACKAGED_RELEASE="$version" RAGON_VSIX="$here/$out" npx --no-install vitest run
 
 echo "✅ $out"

@@ -18,6 +18,10 @@ on:
         description: "Version to release, without the leading v (e.g. 0.9.0)"
         required: true
         type: string
+      winget_refresh:
+        description: "Refresh the WinGet request for the latest stable release (set version to that release); skip the build and GitHub release"
+        type: boolean
+        default: false
       prerelease:
         description: "Mark as a pre-release (never Latest, never offered by ragon update); required for a suffixed version like 0.9.11-beta.1, refused for a full one"
         type: boolean
@@ -116,8 +120,8 @@ on:
           - build
       build_ide_extension:
         # Off by default until the remaining IDE extension rows land on main, so a release cut
-        # before then does not ship or publish the stub extension on Open VSX.
-        description: "Also build the VS Code family editor extension (.vsix) and upload to Open VSX on a published release"
+        # before then does not ship or publish the stub extension.
+        description: "Also build the VS Code family editor extension (.vsix) and upload to the editor marketplaces on a published release"
         type: boolean
         default: false
 
@@ -138,6 +142,7 @@ env:
 
 jobs:
   validate:
+    if: ${{ !inputs.winget_refresh }}
     runs-on: ubuntu-latest
     outputs:
       skip_release_notes: ${{ steps.release-notes.outputs.skip_release_notes }}
@@ -340,6 +345,7 @@ jobs:
           sparse-checkout: |
             scripts/release_asset_check.py
             scripts/publish_homebrew.sh
+            scripts/scoop_manifest.py
             ragon-rs/release-signing.pub
             ragon-rs/release-key-transition.pub
             ragon-rs/release-key-transition.pub.sig
@@ -635,12 +641,42 @@ jobs:
           RELEASE_READ_TOKEN: ${{ github.token }}
         # SHA256SUMS was signed and verified above, then uploaded with the release assets.
         run: bash source/scripts/publish_homebrew.sh "$VERSION" SHA256SUMS
+      - name: Publish Scoop manifest
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          RELEASE_READ_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "Scoop publish skipped: SCOOP_BUCKET_TOKEN is not set."
+            exit 0
+          fi
+          if [[ "$DRAFT" == true || "$PRERELEASE" == true || "$VERSION" == *-* || "$BUILD_WINDOWS" != true ]]; then
+            echo "Scoop publish skipped: requires a public stable release with Windows clients."
+            exit 0
+          fi
+          latest=$(GH_TOKEN="$RELEASE_READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest" != "$TAG" ]]; then
+            echo "Scoop publish skipped: $TAG is not the latest release."
+            exit 0
+          fi
+          # SHA256SUMS already passed signature verification in this job.
+          python3 source/scripts/scoop_manifest.py "$VERSION" SHA256SUMS > scoop-ragon.json
+          bucket=repos/dreamference/scoop-bucket
+          path=bucket/ragon.json
+          sha=$(gh api "$bucket/git/trees/main?recursive=1" --jq ".tree[] | select(.path == \"$path\") | .sha")
+          jq -n --arg content "$(base64 -w0 scoop-ragon.json)" --arg sha "$sha" --arg message "Update Ragon to $TAG" '
+            {message: $message, content: $content, branch: "main",
+             committer: {name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com"}}
+            + (if $sha == "" then {} else {sha: $sha} end)
+          ' | gh api --method PUT "$bucket/contents/$path" --input - --silent
 
-  # The editor extension on Open VSX (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11, Q4): the
-  # .vsix this release now carries, uploaded from this run's artifact once the release is published.
-  # Never for a draft or a pre-release: a version on the registry cannot be replaced. Without the
-  # OVSX_PAT secret it warns and uploads nothing; the .vsix is on the release either way.
+  # Upload the release's .vsix from this run's artifact to Open VSX and Visual Studio Marketplace.
+  # Only publish after a full release succeeds. Each marketplace skips its upload without its token.
   open-vsx:
+    name: Publish IDE extension
     needs: [release]
     if: ${{ inputs.build_ide_extension && !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
     permissions:
@@ -652,3 +688,202 @@ jobs:
       publish: true
     secrets:
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+  winget:
+    needs: release
+    if: ${{ !cancelled() && (inputs.winget_refresh || (needs.release.result == 'success' && !inputs.draft && !inputs.prerelease)) }}
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Check WinGet publishing configuration
+        id: winget-config
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          # Use a token that can update the fork and submit requests to microsoft/winget-pkgs.
+          WINGET_FORK: ${{ vars.WINGET_FORK }}
+        run: |
+          if [[ -z "$WINGET_TOKEN" ]]; then
+            echo "::notice::Skipping WinGet publication: WINGET_TOKEN is not set."
+          elif [[ ! "$WINGET_FORK" =~ ^[A-Za-z0-9-]+/winget-pkgs$ || "${WINGET_FORK,,}" == microsoft/winget-pkgs ]]; then
+            echo "::notice::Skipping WinGet publication: set WINGET_FORK to the submission fork (owner/winget-pkgs)."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate WinGet manifests from the published release
+        id: winget-manifests
+        if: steps.winget-config.outputs.enabled == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINGET_REFRESH: ${{ inputs.winget_refresh }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::WinGet publication requires a stable release version."
+            exit 1
+          fi
+          endpoint="repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          if [[ "$WINGET_REFRESH" == true ]]; then
+            endpoint="repos/$GITHUB_REPOSITORY/releases/latest"
+          fi
+          gh api "$endpoint" > winget-release.json
+          jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft or .prerelease | not)' winget-release.json >/dev/null
+          for arch in x64 arm64; do
+            if ! jq -e --arg name "Ragon-Setup-$VERSION-$arch.exe" 'any(.assets[]; .name == $name)' winget-release.json >/dev/null; then
+              echo "::notice::Skipping WinGet publication: release has no $arch desktop installer."
+              exit 0
+            fi
+          done
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          release = json.loads(Path("winget-release.json").read_text())
+          sums = Path("SHA256SUMS").read_text().splitlines()
+          package = "Dreamference.Ragon"
+          schema = "1.12.0"
+          path = Path("winget-manifests")
+          path.mkdir()
+          common = f'PackageIdentifier: {package}\nPackageVersion: "{version}"\n'
+          installers = """InstallerType: nullsoft
+          Scope: user
+          InstallModes:
+          - interactive
+          - silent
+          UpgradeBehavior: install
+          ProductCode: Ragon
+          AppsAndFeaturesEntries:
+          - DisplayName: Ragon
+            Publisher: Dreamference
+            ProductCode: Ragon
+          Installers:
+          """
+          for arch in ("x64", "arm64"):
+              name = f"Ragon-Setup-{version}-{arch}.exe"
+              matches = [line.split()[0] for line in sums if line.split()[1:] == [name]]
+              digest = next(asset["digest"] for asset in release["assets"] if asset["name"] == name)
+              if (len(matches) != 1 or not re.fullmatch(r"[a-fA-F0-9]{64}", matches[0])
+                      or digest != f"sha256:{matches[0].lower()}"):
+                  raise SystemExit(f"WinGet: {name} has no unique checksum matching the release asset.")
+              installers += (
+                  f"- Architecture: {arch}\n"
+                  f"  InstallerUrl: https://github.com/{repo}/releases/download/{tag}/{name}\n"
+                  f"  InstallerSha256: {matches[0].upper()}\n"
+              )
+          locale = f"""PackageLocale: en-US
+          Publisher: Dreamference
+          PublisherUrl: https://github.com/dreamference
+          PublisherSupportUrl: https://github.com/{repo}/issues
+          PackageName: Ragon
+          PackageUrl: https://github.com/{repo}
+          License: AGPL-3.0-or-later
+          LicenseUrl: https://github.com/{repo}/blob/{tag}/LICENSE
+          ShortDescription: The Ragon desktop app for connecting to a Ragon node.
+          ReleaseNotesUrl: https://github.com/{repo}/releases/tag/{tag}
+          """
+          for suffix, kind, body in (
+              ("", "version", "DefaultLocale: en-US\n"),
+              (".installer", "installer", installers),
+              (".locale.en-US", "defaultLocale", locale),
+          ):
+              header = f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{schema}.schema.json\n"
+              (path / f"{package}{suffix}.yaml").write_text(
+                  f"{header}\n{common}{body}ManifestType: {kind}\nManifestVersion: {schema}\n"
+              )
+          PY
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Submit WinGet manifests
+        if: steps.winget-manifests.outputs.ready == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          WINGET_FORK: ${{ vars.WINGET_FORK }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          upstream = "microsoft/winget-pkgs"
+          fork = os.environ["WINGET_FORK"]
+          version = os.environ["VERSION"]
+          root = "manifests/d/Dreamference/Ragon"
+          title = f"New version: Dreamference.Ragon version {version}"
+
+          def api(path, method="GET", data=None):
+              args = ["gh", "api", "--method", method, path]
+              if data is not None:
+                  args += ["--input", "-"]
+              result = subprocess.run(
+                  args, input=json.dumps(data) if data is not None else None,
+                  text=True, stdout=subprocess.PIPE, check=True,
+              )
+              return json.loads(result.stdout)
+
+          files = {f"{root}/{version}/{p.name}": p.read_text() for p in Path("winget-manifests").glob("*.yaml")}
+          tree = [{"path": name, "mode": "100644", "type": "blob", "content": body} for name, body in files.items()]
+
+          # Refresh the pending first submission in place, keeping its review history.
+          ref = None
+          request = api(f"repos/{upstream}/pulls/489142")
+          if request["state"] == "open":
+              if request["head"]["repo"]["full_name"].lower() != fork.lower():
+                  raise SystemExit("WinGet: WINGET_FORK must match the pending submission's fork.")
+              title = f"New package: Dreamference.Ragon version {version}"
+              branch = request["head"]["ref"]
+              parent = request["head"]["sha"]
+              for file in api(f"repos/{upstream}/pulls/489142/files?per_page=100"):
+                  name = file["filename"]
+                  if file["status"] == "added" and name.startswith(root + "/") and name not in files:
+                      tree.append({"path": name, "mode": "100644", "type": "blob", "sha": None})
+          else:
+              if not request["merged"]:
+                  title = f"New package: Dreamference.Ragon version {version}"
+              owner = fork.split("/")[0]
+              branch = f"Dreamference.Ragon-{version}"
+              requests = api(f"repos/{upstream}/pulls?state=all&head={owner}:{branch}&base=master")
+              request = next(iter(requests), None)
+              if request and request["state"] != "open":
+                  print(f"WinGet request already handled: {request['html_url']}")
+                  raise SystemExit(0)
+              if request:
+                  parent = request["head"]["sha"]
+              else:
+                  # Reuse a branch left by a retry after the PR creation failed.
+                  refs = api(f"repos/{fork}/git/matching-refs/heads/{branch}")
+                  ref = next((r for r in refs if r["ref"] == f"refs/heads/{branch}"), None)
+                  parent = ref["object"]["sha"] if ref else api(f"repos/{upstream}/git/ref/heads/master")["object"]["sha"]
+
+          parent_repo = fork if request or ref else upstream
+          base_tree = api(f"repos/{parent_repo}/git/commits/{parent}")["tree"]["sha"]
+          updated = api(f"repos/{fork}/git/trees", "POST", {"base_tree": base_tree, "tree": tree})["sha"]
+          if updated != base_tree:
+              commit = api(f"repos/{fork}/git/commits", "POST", {
+                  "message": title, "tree": updated, "parents": [parent],
+                  "author": {"name": "dgxcoder", "email": "dgxcoder@dreamference.ai"},
+                  "committer": {"name": "dgxcoder", "email": "dgxcoder@dreamference.ai"},
+              })["sha"]
+              if request or ref:
+                  api(f"repos/{fork}/git/refs/heads/{branch}", "PATCH", {"sha": commit, "force": False})
+              else:
+                  api(f"repos/{fork}/git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": commit})
+          if request:
+              if request["title"] != title:
+                  request = api(f"repos/{upstream}/pulls/{request['number']}", "PATCH", {"title": title})
+          elif updated == base_tree and not ref:
+              print(f"WinGet already contains Dreamference.Ragon {version}.")
+              raise SystemExit(0)
+          else:
+              request = api(f"repos/{upstream}/pulls", "POST", {
+                  "title": title, "head": f"{owner}:{branch}",
+                  "base": "master", "body": "Installer checksums are from the release SHA256SUMS.",
+              })
+          print(f"WinGet submission: {request['html_url']}")
+          PY

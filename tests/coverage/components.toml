@@ -71,6 +71,11 @@ class = "S"
 teams = ["nodes", "security"]
 paths = ["dreamference/remote/"]
 
+[python."py:sandbox"]
+class = "S"
+teams = ["nodes", "security"]
+paths = ["dreamference/remote/cloud_task_sandbox.py"]
+
 [python."py:runner"]
 class = "P"
 teams = ["agent"]
@@ -317,3 +322,46 @@ class = "S"
 teams = ["web"]
 package = "ragon-web-server"
 paths = ["ragon-rs/web/src/"]
+
+# Split paths are in the form emitted by their parent coverage reader.
+[rust."rust:ragon-launcher:update"]
+class = "S"
+teams = ["release"]
+package = "ragon-launcher"
+parent = "rust:ragon-launcher"
+paths = ["src/update.rs"]
+
+# TypeScript packages measured by vitest (json-summary reporter). `root` is the package directory
+# and `source` is its covered source tree (`coverage.include` in vitest).
+
+# TypeScript packages measured by vitest (json-summary reporter). `root` is the package directory,
+# `source` and `extensions` match `coverage.include`, and `exclude_dirs` / `exclude_suffixes`
+# match `coverage.exclude` in each package's vitest config.
+
+[typescript."ts:desktop-electron"]
+class = "P"
+teams = ["desktop"]
+root = "desktop/electron"
+source = "src"
+extensions = [".ts"]
+exclude_suffixes = [".test.ts"]
+exclude_dirs = []
+
+[typescript."ts:desktop-ui"]
+class = "P"
+teams = ["desktop"]
+root = "desktop/ui"
+source = "src"
+extensions = [".ts", ".tsx"]
+exclude_suffixes = [".test.ts", ".test.tsx"]
+exclude_dirs = ["src/protocol"]
+
+[typescript."ts:desktop-ui:signin"]
+class = "S"
+teams = ["desktop"]
+parent = "ts:desktop-ui"
+paths = [
+    "desktop/ui/src/admin/pages/signin/SigninPage.tsx",
+    "desktop/ui/src/admin/pages/signin/english.ts",
+    "desktop/ui/src/admin/pages/signin/signin.ts",
+]

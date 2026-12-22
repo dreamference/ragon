@@ -2,7 +2,7 @@
 
 A node also provides search, image search, voice input and a private Git server, next to the model, and every client uses them the same way.
 
-<p><strong>Planned</strong> for Windows and macOS nodes: these four services are not shipped there yet. DGX Spark and Linux AMD nodes have them.</p>
+<p>DGX Spark and Linux AMD nodes have all four. A macOS node has web search, image search and speech-to-text. <strong>Planned</strong>: the private Git server on macOS, and all four on Windows; they are not shipped there yet.</p>
 
 A node runs these four services, called sidecars, next to the model server. A client cannot tell which platform answers: the ports on loopback, the paths and the JSON are the same everywhere.
 
@@ -23,7 +23,7 @@ A node runs these four services, called sidecars, next to the model server. A cl
 | Forge | container | container | native | native |
 | Memory bound | container limits | container limits | service limits | service limits |
 
-DGX Spark and Linux AMD nodes already work this way.
+DGX Spark and Linux AMD nodes already work this way, and so do the first three on macOS.
 
 ## What holds on every platform
 

@@ -1,15 +1,18 @@
-// Keep a test node advertised over loopback while the real list and use commands browse for it.
-// Both commands run with a throwaway client home. A release gate requires the real binary.
+// Advertise disposable nodes for the real launcher. The Linux release gate uses a private
+// network namespace so the app-server refusal can only be caused by the fixture nodes.
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import dgram from "node:dgram";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { Bonjour } from "bonjour-service";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { needsNodeChoice } from "../../ui/src/nodechoice";
 import { Nodes } from "./nodes";
 
 function findRagon(): string | null {
@@ -23,16 +26,43 @@ function findRagon(): string | null {
 }
 
 const RAGON = findRagon();
-if (!RAGON && process.env.RAGON_RELEASE_GATE === "1") {
+const isolated = process.env.RAGON_NODE_TEST_ISOLATED === "1";
+const run = promisify(execFile);
+if (!RAGON && (isolated || process.env.RAGON_RELEASE_GATE === "1")) {
   throw new Error("RAGON_RELEASE_GATE=1 but no ragon binary (RAGON_BIN or PATH)");
 }
 
 describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
-  const name = `fixture-${randomUUID()}`;
+  const names = Array.from({ length: isolated ? 2 : 1 }, () => `fixture-${randomUUID()}`);
+  const [name, other] = names;
   let publisher: Bonjour | undefined;
-  let home = "";
+  let home: string;
 
   beforeAll(async () => {
+    const interfaces = os.networkInterfaces();
+    const address = isolated
+      ? interfaces["ragon-fixture"]?.find((i) => i.family === "IPv4")?.address
+      : Object.values(interfaces).flat().find((i) => i?.internal && i.family === "IPv4")?.address;
+    if (!address) throw new Error("the discovery fixture requires its IPv4 interface");
+
+    const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    const options = { port: 5353, socket, bind: false, interface: address };
+    publisher = new Bonjour(options);
+    socket.bind(options.port);
+    await once(socket, "listening");
+    await Promise.all(names.map((name) => {
+      const service = publisher!.publish({ name, host: `${name}.local`, type: "ragon-node", port: 9, txt: { node: name, state: "stopped" }, probe: false });
+      return once(service, "up");
+    }));
+  });
+
+  afterAll(async () => {
+    const active = publisher;
+    if (active) await new Promise<void>((done) => active.unpublishAll(() => active.destroy(done)));
+  });
+
+  beforeEach(() => {
+    // Keep the scratch home inside the test user's home so the launcher can use it in CI.
     home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), ".ragon-nodes-real-")));
     fs.mkdirSync(path.join(home, ".ragon"));
     vi.stubEnv("HOME", home);
@@ -40,27 +70,13 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     vi.stubEnv("CODEX_HOME", path.join(home, ".ragon"));
     vi.stubEnv("ProgramData", home);
     vi.stubEnv("DREAMFERENCE_VLLM_HOST", "");
+    vi.stubEnv("RAGON_NODE", undefined);
     vi.stubEnv("DREAMFERENCE_CONFIG_PATH", path.join(home, "dreamference.toml"));
-
-    const loopback = Object.values(os.networkInterfaces()).flat().find((i) => i?.internal && i.family === "IPv4");
-    if (!loopback) throw new Error("the discovery fixture requires an IPv4 loopback interface");
-    const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
-    const options = { port: 5353, socket, bind: false, interface: loopback.address };
-    publisher = new Bonjour(options);
-    socket.bind(options.port);
-    await once(socket, "listening");
-    const service = publisher.publish({ name, host: `${name}.local`, type: "ragon-node", port: 9, txt: { node: name, state: "stopped" }, probe: false });
-    await once(service, "up");
   });
 
-  afterAll(async () => {
-    const active = publisher;
-    try {
-      if (active) await new Promise<void>((done) => active.unpublishAll(() => active.destroy(done)));
-    } finally {
-      vi.unstubAllEnvs();
-      if (home) fs.rmSync(home, { recursive: true, force: true });
-    }
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    if (home) fs.rmSync(home, { recursive: true, force: true });
   });
 
   it("lists with the real `ragon node list --json` and chooses only a listed node", async () => {
@@ -82,4 +98,34 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     const remembered = JSON.parse(fs.readFileSync(path.join(home, ".ragon", "node.json"), "utf8"));
     expect(remembered.node).toBe(name);
   }, 120_000);
+
+  it.runIf(isolated)("switches between advertised nodes and updates the Connections list", async () => {
+    const nodes = new Nodes();
+    const entries = names.map((name) => ({ name, id: name, choice: name, state: "stopped" }));
+    const listed = async (active?: string) => {
+      const list = await nodes.list(RAGON as string);
+      expect(list.thisMachine).toBe("client");
+      expect(list.nodes).toMatchObject(entries
+        .map((entry) => ({ ...entry, inUse: entry.id === active }))
+        .sort((a, b) => a.name.localeCompare(b.name)));
+    };
+
+    await listed();
+    await nodes.use(RAGON as string, name);
+    await listed(name);
+    await nodes.use(RAGON as string, other);
+    await listed(other);
+  }, 30_000);
+
+  it.runIf(isolated)("triggers NodePicker on the real non-interactive app-server refusal", async () => {
+    const failure = await run(RAGON as string, ["app-server"], { timeout: 15_000 }).then(
+      () => null,
+      (error) => error as { code: unknown; stderr: string },
+    );
+    expect(failure?.code).toBe(1);
+    const stderr = failure!.stderr;
+    for (const name of names) expect(stderr).toContain(name);
+    expect(needsNodeChoice(stderr.split(/\r?\n/)), stderr).toBe(true);
+    expect(fs.existsSync(path.join(home, ".ragon", "node.json"))).toBe(false);
+  }, 20_000);
 });

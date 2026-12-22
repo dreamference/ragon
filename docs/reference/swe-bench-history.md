@@ -5,9 +5,13 @@ description: How have Ragon's SWE-bench results changed by release?
 
 # How have Ragon's SWE-bench results changed by release?
 
-Every published SWE-bench number, with its history and its spread, on one page: one table per slice, every run on it in date order, and the spread between the runs.
+See how Ragon performed across repeated runs of the same SWE-bench Verified task sets.
 
-## Slice 1 (39 tasks, `docs/dev/swe-bench/verified357-1.txt`)
+Compare **Resolved** within one table. Each table uses a different set of tasks. The last column counts tasks whose result changed since the preceding run, including both newly solved and newly missed tasks.
+
+For release comparisons, see [Benchmarks](benchmarks.md).
+
+## Slice 1 (39 tasks)
 
 | Date | Run | Build / engine | Recipe | Resolved | Timeouts | Gross flips vs previous |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -23,7 +27,7 @@ Every published SWE-bench number, with its history and its spread, on one page: 
 
 Spread: its 9 runs resolve 24 to 30 of 39; 0 to 4 gross flipped tasks between its runs.
 
-## Slice 2 (106 tasks, `docs/dev/swe-bench/verified357-2.txt`)
+## Slice 2 (106 tasks)
 
 | Date | Run | Build / engine | Recipe | Resolved | Timeouts | Gross flips vs previous |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -34,7 +38,7 @@ Spread: its 9 runs resolve 24 to 30 of 39; 0 to 4 gross flipped tasks between it
 
 Spread: its 4 runs resolve 67 to 71 of 106; 2 to 3 gross flipped tasks between its runs.
 
-## Slice 3 (106 tasks, `docs/dev/swe-bench/verified357-3.txt`)
+## Slice 3 (106 tasks)
 
 | Date | Run | Build / engine | Recipe | Resolved | Timeouts | Gross flips vs previous |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -46,7 +50,7 @@ Spread: its 4 runs resolve 67 to 71 of 106; 2 to 3 gross flipped tasks between i
 
 Spread: its 5 runs resolve 67 to 76 of 106; 0 to 4 gross flipped tasks between its runs.
 
-## Slice 4 (106 tasks, `docs/dev/swe-bench/verified357-4.txt`)
+## Slice 4 (106 tasks)
 
 | Date | Run | Build / engine | Recipe | Resolved | Timeouts | Gross flips vs previous |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -60,4 +64,4 @@ Spread: its 5 runs resolve 69 to 75 of 106; 3 to 6 gross flipped tasks between i
 
 ## Method
 
-Every run on this page is a single `ragon-admin swe-bench run` of one slice of the 357-task validated SWE-bench Verified set on this machine's own DGX Spark, graded by the harness in the instance's own arm64 container; the slice list is the file named under each table. Each number is the count of instances whose patch the grader judged as resolving the issue, out of the slice's tasks. Runs are appended to docs/swe-bench-runs.json after they are graded; this page is regenerated from that file by scripts/swe_bench_history.py. A timeout is a task that reached its time limit; a starved timeout is one that never received its first reply (a session-protect stall), counted apart. A gross flip between two runs of the same slice is an instance resolved in exactly one of the two. None of these numbers is a leaderboard score; the spread between runs of the same build is the noise floor, and differences inside it are not measurable.
+Each row is one run of a task subset from SWE-bench Verified on a DGX Spark. The harness grades each task in its own container. A timeout is a task that reached its time limit. A starved timeout is one that never received its first reply, and is counted apart. See [Run the benchmarks yourself](../run-benchmarks.md) for reproduction steps.
