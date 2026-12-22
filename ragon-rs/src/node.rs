@@ -650,11 +650,16 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
 /// A remembered node on a VPN address still proves its identity by certificate name.
 async fn checked_overlay(host: &str, node: Option<&Node>) -> anyhow::Result<Option<String>> {
     let home = locator::codex_home().context("missing client home")?;
-    let crate::destination::Destination::Overlay(addresses) = crate::destination::inspect(host, &home)? else {
+    checked_overlay_at(&crate::auth::system_resolver, &home, host, node).await
+}
+
+/// [`checked_overlay`] for the Ragon home `home`; `resolver` answers for an overlay name.
+pub(crate) async fn checked_overlay_at(resolver: crate::auth::Resolver<'_>, home: &Path, host: &str, node: Option<&Node>) -> anyhow::Result<Option<String>> {
+    let crate::destination::Destination::Overlay(addresses) = crate::destination::inspect(host, home)? else {
         return Ok(None);
     };
     if addresses.is_empty() {
-        return overlay_host_session(&crate::auth::system_resolver, Some(&home), host, node).await.map(Some);
+        return overlay_host_session(resolver, Some(home), host, node).await.map(Some);
     }
     let url = reqwest::Url::parse(host)?;
     let name = url.host_str().unwrap_or("").trim_matches(['[', ']']);
@@ -663,7 +668,7 @@ async fn checked_overlay(host: &str, node: Option<&Node>) -> anyhow::Result<Opti
     };
     let node = Node { model_port: url.port_or_known_default().unwrap_or(node.model_port), ..node.clone() };
     let resolve = |_: &str, port: u16| addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), port)).collect();
-    overlay_session(&resolve, Some(&home), &node).await.map(Some)
+    overlay_session(&resolve, Some(home), &node).await.map(Some)
 }
 
 /// A session to a node by its overlay name (REMOTE_ACCESS §16.4.1): proves the node under its pin
