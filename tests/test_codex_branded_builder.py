@@ -594,6 +594,9 @@ def test_the_patches_stay_small():
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 1_417
+    # #878: 0049 also keeps both cloud task loggers' file under CODEX_HOME, out of the user's checkout.
+    log_growth = max(0, sizes["0049-ragon-cloud-tasks-primary-host.patch"] - 3_345)
+    assert log_growth <= 901
     # BU25 adds only a terminal history hook. Its implementation and tests are in ragon-rs.
     assert sizes.pop("0050-browser-history.patch", 0) <= 857
     # 0051 is the default-off direct exec-server feature and its guard.
@@ -608,7 +611,7 @@ def test_the_patches_stay_small():
     assert sizes.pop("0056-turn-trace.patch") <= 1_337
     # 0054 keeps a cloud attempt's number when an earlier attempt has no patch; half of it is its test.
     assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_978
-    assert sum(sizes.values()) - sign_in_growth < 132_500
+    assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
 # A Rust source naming a file by include_str!, include_bytes! or CARGO_MANIFEST_DIR plus a path.
