@@ -91,7 +91,7 @@ def sign_in(phone, base, url):
     """The browser's way in: nothing before the account sign-in, the thread after it."""
     assert phone.get(url, timeout=5).status_code in (401, 404)
     signed_in = phone.post(
-        base + "/api/v1/access/logins",
+        base + "/api/admin/v1/access/logins",
         json={"username": USER, "password": PASSWORD, "remember_device": True},
         timeout=30,
     )
