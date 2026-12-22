@@ -636,12 +636,14 @@ impl Server {
         status
     }
 
-    pub(crate) fn attach_login(&self, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> usize {
+    /// Hands a checked session to the app-servers. None when someone signed in or out since `mark`
+    /// (`Login::mark`, taken before the check): the session stays as that left it.
+    pub(crate) fn attach_login(&self, mark: u64, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> Option<usize> {
         if auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).is_some() {
             // The browser owns this refresh token. Keep it out of the node-wide handoff.
-            return 0;
+            return Some(0);
         }
-        self.login.set_session(token, refresh, identity)
+        self.login.set_session_since(mark, token, refresh, identity)
     }
 
     /// `sign_in_peer` as the socket address `account::forward` names to the accounts service; the
@@ -999,6 +1001,9 @@ pub const APP_OTHER_ACCOUNT: &str = "Sign in to the app with the account this ma
 
 /// What a valid credential of another account gets (AUTH §14.6).
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
+
+/// What a hand-over gets when someone signed in or out while its token was checked.
+pub(crate) const SESSION_CHANGED: &str = "The session changed while it was handed over: try again.";
 
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
 /// Signal and chat bridges ask `ragon web` besides their turns (signal/src/agent.rs,
@@ -2112,6 +2117,7 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
     let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     };
+    let mark = server.login.mark();
     // Only the account this `ragon web` serves hands its tokens to the app-server: another account's
     // session would make the owner's agent run as that account.
     let identity = match server.verify_served(token).await {
@@ -2123,7 +2129,9 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
         },
     };
     let refresh = field(&body, "refresh_token").unwrap_or_default();
-    let told = server.attach_login(&headers, token, refresh, identity.clone());
+    let Some(told) = server.attach_login(mark, &headers, token, refresh, identity.clone()) else {
+        return json_response(StatusCode::CONFLICT, json!({ "error": "session_changed", "error_description": SESSION_CHANGED }));
+    };
     json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
 }
 

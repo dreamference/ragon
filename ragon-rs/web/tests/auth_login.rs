@@ -946,7 +946,8 @@ async fn an_outage_of_the_account_check_withholds_the_token_from_the_browser() {
             assert_eq!(rotation.sent(), ["rt1", "rt1", "rt1"], "{said}: the session's token went out for the browser's");
             if passes {
                 assert_eq!(status, StatusCode::OK, "{said}: {body}");
-                assert!(body.contains("at2") && body.contains("rt2"), "{said}: {body}");
+                let set: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!((set["access_token"].as_str(), set["refresh_token"].as_str()), (Some("at2"), Some("rt2")), "{said}");
                 assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at3", "{said}: the session goes on");
             } else {
                 assert_eq!(status, StatusCode::BAD_REQUEST, "{said}: {body}");

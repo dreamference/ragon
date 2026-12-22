@@ -601,6 +601,7 @@ pub(super) async fn pre_admit(
                     );
                 }
             };
+            let mark = server.login.mark();
             let identity = match server.verify_served(token).await {
                 Some(identity) => identity,
                 None => match server.login.verify(token).await {
@@ -621,7 +622,9 @@ pub(super) async fn pre_admit(
                     }
                 },
             };
-            let told = server.attach_login(&head.headers, token, refresh, identity.clone());
+            let Some(told) = server.attach_login(mark, &head.headers, token, refresh, identity.clone()) else {
+                return err(StatusCode::CONFLICT, "session_changed", server::SESSION_CHANGED);
+            };
             no_store(answer(
                 StatusCode::OK,
                 json!({

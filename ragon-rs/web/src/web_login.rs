@@ -386,17 +386,36 @@ impl Login {
     /// Keeps the browser session's tokens and hands them to every app-server connection.
     /// Returns how many connections were told.
     pub fn set_session(&self, access_token: &str, refresh_token: &str, identity: Identity) -> usize {
+        self.hand_over(None, access_token, refresh_token, identity).unwrap_or(0)
+    }
+
+    /// The mark of the latest sign-in or sign-out: taken before a hand-over's token is checked, and
+    /// given to `set_session_since`.
+    pub fn mark(&self) -> u64 {
+        self.generations.load(Ordering::Relaxed)
+    }
+
+    /// `set_session`, unless someone signed in or out since `mark`: None, and nothing changes.
+    pub fn set_session_since(&self, mark: u64, access_token: &str, refresh_token: &str, identity: Identity) -> Option<usize> {
+        self.hand_over(Some(mark), access_token, refresh_token, identity)
+    }
+
+    fn hand_over(&self, since: Option<u64>, access_token: &str, refresh_token: &str, identity: Identity) -> Option<usize> {
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if since.is_some_and(|mark| mark != self.mark()) {
+            return None;
+        }
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
         let refresh = Refresh { token: refresh_token.to_string(), step: 0, issued: 0 };
-        *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, identity: identity.clone() });
+        *slot = Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, identity: identity.clone() });
+        drop(slot);
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
             if tx.send(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
                 told += 1;
             }
         }
-        told
+        Some(told)
     }
 
     /// To be called before a browser's refresh goes out with `presented`: Some when that is the token
@@ -456,9 +475,11 @@ impl Login {
         Told::Set
     }
 
-    /// Forgets the session at logout.
+    /// Forgets the session at logout, also for a hand-over whose token is still being checked.
     pub fn clear_session(&self) {
-        *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.generations.fetch_add(1, Ordering::Relaxed);
+        *slot = None;
     }
 
     /// Whether a browser session is held.

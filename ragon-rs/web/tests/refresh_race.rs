@@ -476,6 +476,46 @@ async fn a_browsers_late_refresh_neither_changes_nor_revives_a_session() {
     }
 }
 
+/// A hand-over whose token is still being checked when someone signs out or signs in anew (also with
+/// the very same tokens) sets no session, whether or not one was held when it began. One that nothing
+/// overtook sets it.
+#[tokio::test]
+async fn a_hand_over_checked_after_a_sign_out_or_a_new_sign_in_sets_no_session() {
+    for (n, uri) in ["/api/auth/session", "/api/admin/v1/access/session"].into_iter().enumerate() {
+        for signed_in in [false, true] {
+            for (tag, newer) in [("none", None), ("out", None), ("same", Some(("held-a1", "r1"))), ("new", Some(("b1", "s1")))] {
+                let said = format!("{uri}, signed in before: {signed_in}, meanwhile: {tag}");
+                let (server, mut grants, _dir) = web(&format!("hand-{n}-{signed_in}-{tag}")).await;
+                if signed_in {
+                    sign_in(&server.login, "a0", "r0");
+                }
+                let request = Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:3100")
+                    .header(header::ORIGIN, "http://127.0.0.1:3100")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer held-a1")
+                    .body(Body::from(json!({ "refresh_token": "r1" }).to_string()))
+                    .unwrap();
+                let task = tokio::spawn(server::router(server.clone()).oneshot(request));
+                let (_, checked) = grants.recv().await.unwrap();
+                if tag != "none" {
+                    server.login.clear_session();
+                }
+                if let Some((access, refresh)) = newer {
+                    sign_in(&server.login, access, refresh);
+                }
+                checked.send((200, json!({ "username": "ann", "user_id": 7, "role": "admin" }))).unwrap();
+                let status = task.await.unwrap().unwrap().status();
+                let (expected, left) = if tag == "none" { (StatusCode::OK, Some(("held-a1", "r1"))) } else { (StatusCode::CONFLICT, newer) };
+                assert_eq!(held(&server.login, &mut grants).await, left.map(|(a, r)| (a.into(), r.into())), "{said}");
+                assert_eq!(status, expected, "{said}");
+            }
+        }
+    }
+}
+
 /// The browser's and the app-server's refresh of one token, in both orders: one successor, and the
 /// first access token that came stays.
 #[tokio::test]

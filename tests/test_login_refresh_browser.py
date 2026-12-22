@@ -31,6 +31,8 @@ def run_page(
     advanced: int,
     js: str | None = None,
     refresh_status: int | None = None,
+    session_status: int | None = None,
+    during: str = "/refresh",
     **meanwhile: dict | None,
 ) -> dict:
     payload = {
@@ -39,6 +41,8 @@ def run_page(
         "advancedByAppServer": advanced,
         "appSession": True,
         "refreshStatus": refresh_status,
+        "sessionStatus": session_status,
+        "during": during,
         **meanwhile,
     }
     done = subprocess.run(
@@ -81,12 +85,35 @@ def test_a_refused_refresh_drops_the_session(status):
     assert run_page(reloads=1, advanced=0, refresh_status=status)["stored"] is None
 
 
+# A sign-out, a new sign-in, and new sign-ins that store the very token the old one had at the time.
+NEWER = [
+    None,
+    {"access_token": "b1", "refresh_token": "s1", "at": 0},
+    {"access_token": "b1", "refresh_token": "rt1", "at": 1},
+    {"access_token": "b1", "refresh_token": "rt2", "at": 1},
+]
+
+
 @pytest.mark.parametrize("status", [None, 400, 502])
-@pytest.mark.parametrize("newer", [None, {"access_token": "b1", "refresh_token": "s1", "at": 0}])
+@pytest.mark.parametrize("newer", NEWER)
 def test_an_answer_after_a_sign_out_or_a_new_sign_in_changes_nothing(status, newer):
     out = run_page(reloads=1, advanced=0, refresh_status=status, meanwhile=newer)
     assert out["stored"] == newer
     assert [c for c in out["sent"] if c["path"].endswith("/session")] == []
+
+
+@pytest.mark.parametrize("status", [None, 401, 403, 409])
+@pytest.mark.parametrize("newer", NEWER)
+def test_a_hand_over_answered_after_a_sign_out_or_a_new_sign_in_changes_nothing(status, newer):
+    out = run_page(reloads=1, advanced=0, session_status=status, during="/session", meanwhile=newer)
+    assert [c["refresh"] for c in out["sent"] if c["path"].endswith("/session")] == ["rt2"]
+    assert out["stored"] == newer
+
+
+@pytest.mark.parametrize("status, kept", [(401, False), (403, False), (409, True)])
+def test_only_a_refused_hand_over_drops_the_browsers_own_session(status, kept):
+    out = run_page(reloads=1, advanced=0, session_status=status)
+    assert (out["stored"] is not None) == kept
 
 
 def test_storing_the_old_session_instead_of_the_returned_one_is_caught():

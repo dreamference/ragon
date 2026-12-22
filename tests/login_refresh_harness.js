@@ -1,8 +1,9 @@
 // Runs the shipped ragon-rs/web/static/login.js on a DOM stub against a fake accounts server that
 // rotates its refresh tokens like the real one, or answers each refresh with the error status
-// `refreshStatus`. `meanwhile` is what another tab does to the stored session during a refresh:
-// null removes it, a session replaces it. Reads {js, reloads, appSession, refreshStatus, meanwhile} as JSON on stdin; the
-// browser's localStorage survives the reloads. Prints the stored session and every call the page made.
+// `refreshStatus`, and each hand-over at `/session` with the status `sessionStatus`. `meanwhile` is
+// what another tab does to the stored session during the call to `during` ("/refresh" unless named):
+// null removes it, a session replaces it. Reads {js, reloads, appSession, refreshStatus,
+// sessionStatus, during, meanwhile} as JSON on stdin; the browser's localStorage survives the reloads. Prints the stored session and every call the page made.
 const vm = require("vm");
 let raw = "";
 process.stdin.on("data", (c) => (raw += c));
@@ -19,11 +20,12 @@ process.stdin.on("end", async () => {
     const body = init.body ? JSON.parse(init.body) : {};
     sent.push({ method: init.method, path, refresh: body.refresh_token || null, bearer: (init.headers || {}).Authorization || null });
     let answer = null;
-    if (path.endsWith("/refresh") && input.meanwhile !== undefined) {
+    if (path.endsWith(input.during || "/refresh") && input.meanwhile !== undefined) {
       if (input.meanwhile) store["ragon.session"] = JSON.stringify(input.meanwhile);
       else delete store["ragon.session"];
     }
     if (path.endsWith("/refresh") && input.refreshStatus) return { ok: false, status: input.refreshStatus, json: async () => ({}) };
+    if (path.endsWith("/session") && input.sessionStatus) return { ok: false, status: input.sessionStatus, json: async () => ({}) };
     if (path.endsWith("/refresh")) {
       if (chain.includes(body.refresh_token)) {
         chain.push("rt" + (chain.length + 1));

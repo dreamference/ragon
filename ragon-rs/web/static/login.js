@@ -100,8 +100,12 @@
   })();
   var tc = function (key) { return TEXT[LANG][key]; };
 
+  // The stored text names one sign-in at one refresh: `store` never writes the same text twice.
+  function stored() {
+    try { return localStorage.getItem(KEY); } catch (e) { return null; }
+  }
   function saved() {
-    try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { return null; }
+    try { return JSON.parse(stored() || "null"); } catch (e) { return null; }
   }
   function say(text, bad) {
     var box = $("message");
@@ -130,12 +134,16 @@
   }
   function store(set, browserGrant) {
     forgetPasswords();
-    var session = { access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now() };
+    var session = { access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now(), id: Math.random() };
+    // A browser grant is stored only once the node has taken it: until then the text there now must stay.
     if (!browserGrant) localStorage.setItem(KEY, JSON.stringify(session));
+    var ours = stored();
     if (!useAppSession) {
       return Promise.resolve({ ok: true, session: session, body: {} });
     }
     return post(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token).then(function (r) {
+      // Signed out, or signed in anew, meanwhile: this answer says nothing about the session stored now.
+      if (stored() !== ours) return { ok: true, session: saved(), body: {} };
       if (!r.ok) {
         if ((path === "/device" || path === "/oauth/authorize") && r.status === 403) {
           return { ok: true, session: session, body: {} };
@@ -152,12 +160,11 @@
     });
   }
   function fresh() {
-    var s = saved();
+    var started = stored(), s = saved();
     if (!s || !s.refresh_token) return Promise.resolve(null);
     return post(BASE + "/refresh", { refresh_token: s.refresh_token }).then(function (r) {
       // Signed out, or signed in anew, meanwhile: this answer is for a session that is no more.
-      var now = saved();
-      if (!now || now.refresh_token !== s.refresh_token) return now;
+      if (stored() !== started) return saved();
       if (!r.ok) {
         // Only a refusal of the session ends it. The server keeps it through an outage: ask again later.
         if (r.status === 400 || r.status === 401) localStorage.removeItem(KEY);
