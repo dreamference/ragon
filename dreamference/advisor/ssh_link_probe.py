@@ -13,6 +13,7 @@ PROBE_BYTES: Final[int] = 64 * 1024 * 1024
 ROUNDS: Final[int] = 3
 TIMEOUT_S: Final[int] = 120
 SSH_PORT: Final[int] = 22
+PROBE_REQUEST: Final[str] = "advisor-probe"  # the node dispatcher's bounded stream
 
 
 class SshLinkProbe:
@@ -55,7 +56,7 @@ class SshLinkProbe:
         address = argv[-2].rsplit("@", 1)[-1]
         try:
             rtt = min(self._connect_s(address) for _ in range(ROUNDS))
-            elapsed, size = self._stream(argv, f"head -c {PROBE_BYTES} /dev/zero")
+            elapsed, size = self._stream(argv, f"{PROBE_REQUEST} {PROBE_BYTES}")
         except (OSError, subprocess.SubprocessError) as error:
             raise RuntimeError(f"the link to {peer} could not be measured: {error}") from error
         mbit_s = size * 8 / 1e6 / max(elapsed, 1e-6)
