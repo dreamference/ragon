@@ -1,8 +1,9 @@
 """`--adapter` and `/adapter` in the built `ragon`, against a stand-in model gate (tracker #679).
 
 The gate lists the base and one adapter in `/v1/models`, as ModelGateService does, and records the
-model id of every `/v1/responses` request: what `ragon` actually sends is what is checked. No model
-server is used. `RAGON_BIN` points the tests at a build that is not installed yet.
+model id of every `/v1/responses` request that ends in the test's own message: what `ragon` actually
+sends is what is checked. No model server is used. `RAGON_BIN` points the tests at a build that is
+not installed yet.
 """
 
 import json
@@ -20,6 +21,8 @@ from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 BASE = "stand-in/adapter-base"
 ADAPTER = f"{BASE}+rust"
+SAY = "say pong"
+EXEC = "Reply with one word: pong"
 
 pytestmark = [
     pytest.mark.installed_binary,
@@ -28,6 +31,13 @@ pytestmark = [
         reason=f"{RAGON} has no adapters",
     ),
 ]
+
+
+def asked_by_the_test(body: dict) -> bool:
+    """Whether the request's last input item is a message this file typed."""
+    item = (body.get("input") or [{}])[-1]
+    texts = [part.get("text") for part in item.get("content") or [] if isinstance(part, dict)]
+    return item.get("role") == "user" and texts[-1:] in ([SAY], [EXEC])
 
 
 class Gate(BaseHTTPRequestHandler):
@@ -51,7 +61,8 @@ class Gate(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        if "responses" in self.path:
+        # A session also asks the base model on its own (memory consolidation), at any moment.
+        if "responses" in self.path and asked_by_the_test(body):
             Gate.models.append(body.get("model"))
         item = {
             "type": "message",
@@ -111,7 +122,7 @@ def ask(work, *args: str) -> str:
     """One `ragon exec` turn; returns the model id the gate was asked for."""
     before = len(Gate.models)
     result = subprocess.run(
-        [RAGON, *args, "Reply with one word: pong"],
+        [RAGON, *args, EXEC],
         cwd=work,
         capture_output=True,
         text=True,
@@ -153,7 +164,7 @@ def test_adapter_command_switches_the_session_and_resume_keeps_it(node, monkeypa
             for command in commands:
                 session.command(command)
             before = len(Gate.models)
-            session.command("say pong")
+            session.command(SAY)
             session.wait_idle(timeout=60, started=lambda text: len(Gate.models) > before)
             assert len(Gate.models) > before, session.text()
             return Gate.models[-1]
