@@ -26,7 +26,7 @@ from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_runner import NightShiftRunner
 from dreamference.night_shift.strategy_hints import DEFAULT_HINTS
 from dreamference.runner.safe_git import SafeGit
-from dreamference.swe_bench import swe_bench_settings
+from dreamference.swe_bench import swe_bench_settings, swe_bench_text
 from dreamference.swe_bench.swe_bench_code_index import ARMS, EXACT_TEXT, SweBenchCodeIndex
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_evaluator import SweBenchEvaluator
@@ -209,7 +209,7 @@ class SweBenchRunner:
         if subset:
             wanted = [
                 line.strip()
-                for line in Path(subset).read_text().splitlines()
+                for line in swe_bench_text.read_text(subset).splitlines()
                 if line.strip() and not line.startswith("#")
             ]
         if instances:
