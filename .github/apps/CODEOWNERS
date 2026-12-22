@@ -14,6 +14,7 @@
 
 # Docs & Specs
 /docs/                                          @dreamference/docs
+/docs/terminal/github-actions-review.md        @dreamference/docs
 /docs/get-started/system-requirements.md        @dreamference/docs
 /docs/get-started/will-it-run.md                @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
