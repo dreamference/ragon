@@ -150,6 +150,7 @@
 
 # Release & Infra
 /.github/                                       @dreamference/release
+/.github/actions/ragon-review/action.yml        @dreamference/release
 /.github/apps/                                  @dreamference/quality
 /.github/CODEOWNERS                             @dreamference/quality
 /.github/pull_request_template.md               @dreamference/docs
