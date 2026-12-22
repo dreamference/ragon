@@ -544,10 +544,11 @@ def test_the_patches_stay_small():
     # bytes, 0006 removed) on top of 0007's re-pointing (129,686 before it); 132,485 after.
     # Added 1,929 bytes for 0050's default-off direct exec-server feature and guard.
     # A24-F1 explicitly adds 832 bytes to 0042 for the sign-in issuer and verified node id.
+    # 6 bytes more: its reload is awaited (`.await`), without which it never ran (#67).
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
-    assert sign_in_growth <= 832
+    assert sign_in_growth <= 838
     # BU25 adds only a terminal history hook. Its implementation and tests are in ragon-rs.
     assert sizes.pop("0050-browser-history.patch", 0) <= 857
     # 0051 is the default-off direct exec-server feature and its guard.
