@@ -956,5 +956,5 @@
 /desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop
 /desktop/ui/src/i18n/desktop.test.ts             @dreamference/desktop
 /desktop/electron/src/file-edit.ts                @dreamference/desktop
-/tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/nodes @dreamference/security
-/tests/accounts_page_flows_driver.js  @dreamference/nodes @dreamference/security
+/tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/web
+/tests/accounts_page_flows_driver.js  @dreamference/web

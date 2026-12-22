@@ -4,7 +4,7 @@ Fake-tests audit, 'Web Account page' (no end-to-end test): the shipped `ragon we
 account adapter forward to a real accounts service (the Python one, with its real store, run
 in-process); a real chromium reads and clicks `/account` and `/signin`. Every outcome is read from the
 accounts store, never from the page alone. Sign-in, key mint/revoke, password change, self-delete and
-sign-out are covered by test_accounts_page_browser.py.
+sign-out belong to a sibling Account page browser test that is not on this branch yet (stacked work).
 
 Gated: RAGON_E2E_RAGON is the candidate `ragon` binary and RAGON_E2E_PLAYWRIGHT_DIR a directory whose
 node_modules holds playwright (and a downloaded chromium). RAGON_E2E_REQUIRE=1 turns a missing gate
