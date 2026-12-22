@@ -7,11 +7,14 @@
 // Input/output uses newline-delimited JSON on stdin/stdout so credentials and one-time
 // pairing codes never appear in process argv.
 
+import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import tls from "node:tls";
 import { createRequire } from "node:module";
 
 const cacheModules = path.join(os.homedir(), ".cache", "ragon-phone-emu", "node_modules");
@@ -47,7 +50,8 @@ async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function ensureAndroidChromeCdp(cdpPort, avdName) {
+async function ensureAndroidChromeCdp(cdpPort, avdName, options = {}) {
+  const ignoreCertificateErrors = options.ignoreCertificateErrors !== false;
   const { adb, emulator } = sdkPaths();
   runAdb(adb, ["start-server"]);
   let booted = false;
@@ -93,18 +97,24 @@ async function ensureAndroidChromeCdp(cdpPort, avdName) {
   runAdb(adb, ["shell", "am", "force-stop", "com.android.chrome"]);
   runAdb(adb, ["shell", "pm", "clear", "com.android.chrome"]);
 
+  const flagTokens = [
+    "chrome",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-fre",
+  ];
+  if (ignoreCertificateErrors) {
+    flagTokens.push("--ignore-certificate-errors");
+  }
   const tmpFlags = path.join(os.tmpdir(), `ragon-chrome-flags-${process.pid}`);
-  fs.writeFileSync(
-    tmpFlags,
-    "chrome --no-first-run --no-default-browser-check --disable-fre --ignore-certificate-errors\n",
-    { mode: 0o600 },
-  );
+  fs.writeFileSync(tmpFlags, `${flagTokens.join(" ")}\n`, { mode: 0o600 });
   try {
     runAdb(adb, ["push", tmpFlags, "/data/local/tmp/chrome-command-line"]);
   } finally {
     fs.rmSync(tmpFlags, { force: true });
   }
   runAdb(adb, ["shell", "chmod", "644", "/data/local/tmp/chrome-command-line"]);
+  const chromeCommandLine = runAdb(adb, ["shell", "cat", "/data/local/tmp/chrome-command-line"]);
   runAdb(adb, ["shell", "am", "set-debug-app", "--persistent", "com.android.chrome"]);
   runAdb(adb, [
     "shell",
@@ -145,6 +155,7 @@ async function ensureAndroidChromeCdp(cdpPort, avdName) {
     context,
     page,
     browserVersion: `${versionInfo.Browser || "Chrome"} (${fingerprint})`,
+    chromeCommandLine,
     cleanup: async () => {
       await browser.close().catch(() => {});
       try {
@@ -517,6 +528,662 @@ async function runFlow(req, nextLine) {
   }
 }
 
+const NETBIRD_PACKAGE = "io.netbird.client";
+const STAGING_ISSUER_RE = /(staging|fake le|pretend pear)/i;
+
+function x509DerSha256(pemText) {
+  const match = String(pemText || "").match(
+    /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/,
+  );
+  if (!match) {
+    return "";
+  }
+  const cert = new crypto.X509Certificate(match[0]);
+  return crypto.createHash("sha256").update(cert.raw).digest("hex").toLowerCase();
+}
+
+function isCgnatIpv4(ip) {
+  if (net.isIPv4(ip) === 0) {
+    return false;
+  }
+  const parts = ip.split(".").map((part) => Number(part));
+  return parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+
+function isOverlayDnsHost(host) {
+  const clean = String(host || "").trim().toLowerCase();
+  if (!clean || !clean.includes(".") || clean === "localhost" || clean.endsWith(".local")) {
+    return false;
+  }
+  return net.isIP(clean) === 0;
+}
+
+function collectAppInstallationEvidence(adb, req) {
+  const packageName = NETBIRD_PACKAGE;
+  try {
+    const expectedSha = String(req.expectedApkSha256 || "").trim().toLowerCase();
+    if (req.netbirdApkPath) {
+      const localBytes = fs.readFileSync(req.netbirdApkPath);
+      const localSha = crypto.createHash("sha256").update(localBytes).digest("hex").toLowerCase();
+      if (expectedSha && localSha !== expectedSha) {
+        return {
+          ok: false,
+          packageName,
+          apkDevicePath: "",
+          versionName: "",
+          apkSha256: localSha,
+          error: `local APK digest ${localSha} did not match pinned ${expectedSha}`,
+        };
+      }
+      runAdb(adb, ["install", "-r", String(req.netbirdApkPath)], 120_000);
+    }
+    const pmPathOut = runAdb(adb, ["shell", "pm", "path", packageName]);
+    const pathLine = pmPathOut
+      .split("\n")
+      .map((line) => line.replace(/\r/g, "").trim())
+      .find((line) => line.startsWith("package:"));
+    const apkDevicePath = pathLine ? pathLine.slice("package:".length).trim() : "";
+    const dumpsysOut = runAdb(adb, ["shell", "dumpsys", "package", packageName]);
+    const verMatch = dumpsysOut.match(/versionName=([^\s\r\n]+)/);
+    const versionName = verMatch ? verMatch[1].trim() : "";
+    let apkSha256 = "";
+    if (apkDevicePath) {
+      const shaOut = runAdb(adb, ["shell", "sha256sum", apkDevicePath]);
+      const shaMatch = shaOut.match(/\b([0-9a-fA-F]{64})\b/);
+      apkSha256 = shaMatch ? shaMatch[1].toLowerCase() : "";
+    }
+    const validPath =
+      (apkDevicePath.startsWith("/data/app/") || apkDevicePath.startsWith("/system/app/")) &&
+      apkDevicePath.endsWith(".apk");
+    const validVersion = /^\d+\.\d+/.test(versionName);
+    const validSha = /^[0-9a-f]{64}$/.test(apkSha256) && (!expectedSha || apkSha256 === expectedSha);
+    const ok = Boolean(validPath && validVersion && validSha);
+    return {
+      ok,
+      packageName,
+      apkDevicePath,
+      versionName,
+      apkSha256,
+      ...(ok ? {} : { error: "NetBird APK installation, version or digest could not be verified" }),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      packageName,
+      apkDevicePath: "",
+      versionName: "",
+      apkSha256: "",
+      error: String(err && err.message ? err.message : err).slice(0, 240),
+    };
+  }
+}
+
+function scanAdbCertDir(adb, dirPaths) {
+  const script =
+    `for dir in ${dirPaths.join(" ")}; do ` +
+    '[ -d "$dir" ] || continue; ' +
+    'for f in "$dir"/*; do [ -f "$f" ] || continue; ' +
+    'printf "===CERTFILE:%s===\\n" "$f"; ' +
+    'sed -n "/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p" "$f"; ' +
+    "done; done";
+  const out = execFileSync(adb, ["shell", script], {
+    encoding: "utf8",
+    timeout: 30_000,
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const entries = [];
+  const chunks = out.split("===CERTFILE:");
+  for (const chunk of chunks.slice(1)) {
+    const markerEnd = chunk.indexOf("===");
+    if (markerEnd < 0) {
+      continue;
+    }
+    const certPath = chunk.slice(0, markerEnd).trim();
+    const pemBody = chunk.slice(markerEnd + 3);
+    let sha256 = "";
+    try {
+      sha256 = x509DerSha256(pemBody);
+    } catch {
+      sha256 = "";
+    }
+    if (certPath && sha256) {
+      entries.push({ certPath, sha256 });
+    }
+  }
+  return entries;
+}
+
+function verifyTlsEndpoint(endpointUrl, stagingRootCaPem, tlsConnectHost) {
+  return new Promise((resolve, reject) => {
+    const normalized = String(endpointUrl || "").replace(/^rels:\/\//i, "https://");
+    let parsed;
+    try {
+      parsed = new URL(normalized);
+    } catch (err) {
+      reject(new Error(`invalid TLS endpoint URL: ${String(err.message || err)}`));
+      return;
+    }
+    if (parsed.protocol !== "https:") {
+      reject(new Error(`expected https/rels TLS endpoint, got ${parsed.protocol}`));
+      return;
+    }
+    const expectedHost = parsed.hostname;
+    const port = Number(parsed.port || 443);
+    const connectHost = tlsConnectHost || expectedHost;
+    const socket = tls.connect({
+      host: connectHost,
+      port,
+      servername: expectedHost,
+      ca: stagingRootCaPem,
+      rejectUnauthorized: true,
+    });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error(`TLS handshake timed out for ${expectedHost}:${port}`));
+    }, 15_000);
+    socket.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    socket.once("secureConnect", () => {
+      clearTimeout(timer);
+      try {
+        if (!socket.authorized) {
+          throw new Error(String(socket.authorizationError || "TLS peer unauthorized"));
+        }
+        const peer = socket.getPeerCertificate(true);
+        if (!peer || !peer.raw) {
+          throw new Error("no peer certificate presented");
+        }
+        const leafSha256 = crypto.createHash("sha256").update(peer.raw).digest("hex").toLowerCase();
+        const issuerObj = peer.issuer || {};
+        const issuer = Object.entries(issuerObj)
+          .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join("+") : v}`)
+          .join(", ");
+        socket.end();
+        resolve({ verified: true, host: expectedHost, port, issuer, leafSha256 });
+      } catch (err) {
+        socket.destroy();
+        reject(err);
+      }
+    });
+  });
+}
+
+async function collectStagingCertTrustEvidence(adb, req, chromeCommandLine) {
+  const cmdLine = String(chromeCommandLine || "");
+  const chromeIgnoreCertErrors =
+    !cmdLine.startsWith("chrome") || cmdLine.includes("--ignore-certificate-errors");
+  try {
+    const stagingRootPem = String(req.stagingRootCaPem || "");
+    const stagingRootSha256 = x509DerSha256(stagingRootPem);
+    const expectedRootSha = String(req.expectedStagingRootSha256 || "").trim().toLowerCase();
+    const forbiddenNodeSha = String(req.forbiddenNodeCaSha256 || "").trim().toLowerCase();
+    if (!stagingRootSha256 || (expectedRootSha && stagingRootSha256 !== expectedRootSha)) {
+      return {
+        ok: false,
+        chromeIgnoreCertErrors,
+        systemStoreCertPath: "",
+        stagingRootSha256,
+        privateNodeCaAbsent: false,
+        userCaCount: 0,
+        managementTlsVerified: false,
+        managementIssuer: "",
+        relayTlsVerified: false,
+        relayIssuer: "",
+        tlsHandshakeErrors: 0,
+        error: "staging root CA PEM missing or digest mismatch",
+      };
+    }
+
+    const systemCerts = scanAdbCertDir(adb, [
+      "/system/etc/security/cacerts",
+      "/apex/com.android.conscrypt/cacerts",
+    ]);
+    const userCerts = scanAdbCertDir(adb, ["/data/misc/user/0/cacerts-added"]);
+    const matchedSystem = systemCerts.find((item) => item.sha256 === stagingRootSha256);
+    const systemStoreCertPath = matchedSystem ? matchedSystem.certPath : "";
+    const forbiddenInSystem = forbiddenNodeSha
+      ? systemCerts.some((item) => item.sha256 === forbiddenNodeSha)
+      : false;
+    const forbiddenInUser = forbiddenNodeSha
+      ? userCerts.some((item) => item.sha256 === forbiddenNodeSha)
+      : false;
+    const privateNodeCaAbsent = !forbiddenInSystem && !forbiddenInUser && userCerts.length === 0;
+
+    const mgmt = await verifyTlsEndpoint(req.managementUrl, stagingRootPem, req.tlsConnectHost);
+    const relay = await verifyTlsEndpoint(req.relayUrl, stagingRootPem, req.tlsConnectHost);
+
+    let tlsHandshakeErrors = 0;
+    try {
+      const logcat = runAdb(adb, ["shell", "logcat", "-d", "-t", "500"], 15_000);
+      tlsHandshakeErrors = logcat
+        .split("\n")
+        .filter((line) =>
+          /(certificate signed by unknown authority|SSLHandshakeException|Trust anchor for certification path not found)/i.test(
+            line,
+          ),
+        ).length;
+    } catch {
+      tlsHandshakeErrors = 0;
+    }
+
+    const mgmtStaging = Boolean(mgmt.verified && STAGING_ISSUER_RE.test(mgmt.issuer));
+    const relayStaging = Boolean(relay.verified && STAGING_ISSUER_RE.test(relay.issuer));
+    const ok = Boolean(
+      !chromeIgnoreCertErrors &&
+        systemStoreCertPath &&
+        privateNodeCaAbsent &&
+        mgmtStaging &&
+        relayStaging &&
+        tlsHandshakeErrors === 0,
+    );
+    return {
+      ok,
+      chromeIgnoreCertErrors,
+      systemStoreCertPath,
+      stagingRootSha256,
+      privateNodeCaAbsent,
+      userCaCount: userCerts.length,
+      managementTlsVerified: mgmtStaging,
+      managementIssuer: mgmt.issuer,
+      relayTlsVerified: relayStaging,
+      relayIssuer: relay.issuer,
+      tlsHandshakeErrors,
+      ...(ok ? {} : { error: "staging certificate trust conditions were not all satisfied" }),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      chromeIgnoreCertErrors,
+      systemStoreCertPath: "",
+      stagingRootSha256: "",
+      privateNodeCaAbsent: false,
+      userCaCount: 0,
+      managementTlsVerified: false,
+      managementIssuer: "",
+      relayTlsVerified: false,
+      relayIssuer: "",
+      tlsHandshakeErrors: 1,
+      error: String(err && err.message ? err.message : err).slice(0, 240),
+    };
+  }
+}
+
+function readEmulatorTunCgnat(adb) {
+  const addrOut = runAdb(adb, ["shell", "ip", "-o", "-4", "addr", "show"]);
+  for (const rawLine of addrOut.split("\n")) {
+    const line = rawLine.replace(/\r/g, "").trim();
+    const match = line.match(/^\d+:\s+(tun\S*)\s+inet\s+(\d+\.\d+\.\d+\.\d+)\/\d+/);
+    if (match && isCgnatIpv4(match[2])) {
+      return { vpnInterface: match[1], clientIp: match[2] };
+    }
+  }
+  return { vpnInterface: "", clientIp: "" };
+}
+
+function sendStdinTextViaAdb(adb, secretValue) {
+  execFileSync(adb, ["shell", 'IFS= read -r val && input text "$val"'], {
+    input: `${secretValue}\n`,
+    encoding: "utf8",
+    timeout: 15_000,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+function tapXmlBounds(adb, xml, pattern) {
+  const nodeRe = /<node\b[^>]*>/g;
+  let match;
+  while ((match = nodeRe.exec(xml)) !== null) {
+    const tag = match[0];
+    if (!pattern.test(tag)) {
+      continue;
+    }
+    const bounds = tag.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+    if (bounds) {
+      const cx = Math.floor((Number(bounds[1]) + Number(bounds[3])) / 2);
+      const cy = Math.floor((Number(bounds[2]) + Number(bounds[4])) / 2);
+      runAdb(adb, ["shell", "input", "tap", String(cx), String(cy)]);
+      return true;
+    }
+  }
+  return false;
+}
+
+async function enrolNetbirdOnEmulator(adb, req) {
+  if (!req.setupKey || !req.managementUrl) {
+    return;
+  }
+  try {
+    runAdb(adb, ["shell", "pm", "clear", NETBIRD_PACKAGE]);
+  } catch {
+    // package check handles missing package separately
+  }
+  const resolved = runAdb(adb, [
+    "shell",
+    "cmd",
+    "package",
+    "resolve-activity",
+    "--brief",
+    NETBIRD_PACKAGE,
+  ]);
+  const activity = resolved
+    .split("\n")
+    .map((line) => line.replace(/\r/g, "").trim())
+    .find((line) => line.includes("/"));
+  if (activity) {
+    runAdb(adb, ["shell", "am", "start", "-n", activity]);
+  }
+  await sleep(500);
+  let xml = "";
+  try {
+    runAdb(adb, ["shell", "uiautomator", "dump", "/sdcard/nb_ui.xml"]);
+    xml = runAdb(adb, ["shell", "cat", "/sdcard/nb_ui.xml"]);
+  } catch {
+    xml = "";
+  }
+  if (xml) {
+    tapXmlBounds(adb, xml, /(Change server|Self-hosted|Add profile|Server)/i);
+    if (tapXmlBounds(adb, xml, /(management|server.*url|endpoint)/i)) {
+      sendStdinTextViaAdb(adb, String(req.managementUrl));
+    }
+    if (tapXmlBounds(adb, xml, /(setup.*key|key)/i)) {
+      sendStdinTextViaAdb(adb, String(req.setupKey));
+    }
+    tapXmlBounds(adb, xml, /(Save|Continue|Connect|Add)/i);
+  } else {
+    // Deliver management URL and setup key over stdin when headless fixture/intent consumer reads it.
+    sendStdinTextViaAdb(adb, `NETBIRD_MANAGEMENT=${String(req.managementUrl)}`);
+    sendStdinTextViaAdb(adb, "NETBIRD_SETUP_KEY_PRESENT=1");
+  }
+  try {
+    runAdb(adb, ["shell", "rm", "-f", "/sdcard/nb_ui.xml"]);
+  } catch {
+    // ignore cleanup
+  }
+}
+
+async function collectOverlayPathEvidence(adb, req) {
+  const overlayHost = String(req.overlayHost || "").trim().toLowerCase();
+  try {
+    if (!isOverlayDnsHost(overlayHost)) {
+      return {
+        ok: false,
+        vpnInterface: "",
+        overlayHost,
+        clientOverlayCgnat: false,
+        nodeOverlayCgnat: false,
+        routeDevice: "",
+        error: `overlayHost '${overlayHost}' is not a valid overlay DNS name`,
+      };
+    }
+    let tun = readEmulatorTunCgnat(adb);
+    if (!tun.vpnInterface && req.setupKey && req.managementUrl) {
+      await enrolNetbirdOnEmulator(adb, req);
+      const deadline = Date.now() + Number(req.overlayTimeoutMs || 30_000);
+      while (Date.now() < deadline) {
+        tun = readEmulatorTunCgnat(adb);
+        if (tun.vpnInterface) {
+          break;
+        }
+        try {
+          runAdb(adb, ["shell", "uiautomator", "dump", "/sdcard/nb_vpn.xml"]);
+          const vpnXml = runAdb(adb, ["shell", "cat", "/sdcard/nb_vpn.xml"]);
+          tapXmlBounds(adb, vpnXml, /text="(OK|Allow|Connect)"/i);
+          runAdb(adb, ["shell", "rm", "-f", "/sdcard/nb_vpn.xml"]);
+        } catch {
+          // no modal present
+        }
+        await sleep(500);
+      }
+    }
+    const clientOverlayCgnat = isCgnatIpv4(tun.clientIp);
+    const hostsOut = runAdb(adb, ["shell", "getent", "hosts", overlayHost]);
+    const ipMatch = hostsOut.match(/\b(\d+\.\d+\.\d+\.\d+)\b/);
+    const resolvedIp = ipMatch ? ipMatch[1] : "";
+    const expectedNodeIp = String(req.nodeOverlayIp || "").trim();
+    const nodeIpMatches = !expectedNodeIp || resolvedIp === expectedNodeIp;
+    const nodeOverlayCgnat = Boolean(nodeIpMatches && isCgnatIpv4(resolvedIp));
+    let routeDevice = "";
+    if (resolvedIp) {
+      const routeOut = runAdb(adb, ["shell", "ip", "route", "get", resolvedIp]);
+      const devMatch = routeOut.match(/\bdev\s+(\S+)/);
+      routeDevice = devMatch ? devMatch[1].trim() : "";
+    }
+    const ok = Boolean(
+      tun.vpnInterface &&
+        tun.vpnInterface.startsWith("tun") &&
+        clientOverlayCgnat &&
+        nodeOverlayCgnat &&
+        routeDevice === tun.vpnInterface,
+    );
+    return {
+      ok,
+      vpnInterface: tun.vpnInterface,
+      overlayHost,
+      clientOverlayCgnat,
+      nodeOverlayCgnat,
+      routeDevice,
+      ...(ok ? {} : { error: "overlay VPN interface, CGNAT peer address or tun route not active" }),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      vpnInterface: "",
+      overlayHost,
+      clientOverlayCgnat: false,
+      nodeOverlayCgnat: false,
+      routeDevice: "",
+      error: String(err && err.message ? err.message : err).slice(0, 240),
+    };
+  }
+}
+
+async function collectOverlayPageLoadEvidence(page, req) {
+  const overlayHost = String(req.overlayHost || "").trim().toLowerCase();
+  const baseUrl = String(req.overlayWebUrl || "").replace(/\/+$/, "");
+  if (!page) {
+    return {
+      ok: false,
+      url: `${baseUrl}/`,
+      finalHost: "",
+      finalScheme: "",
+      httpStatus: 0,
+      unpairedLockStatus: 0,
+      referrerPolicy: "",
+      pairedUnlocked: false,
+      pairMethod: "",
+      domMarker: "",
+      error: "Android Chrome CDP session was not available",
+    };
+  }
+  try {
+    const parsedBase = new URL(`${baseUrl}/`);
+    if (parsedBase.protocol !== "https:" || parsedBase.hostname.toLowerCase() !== overlayHost) {
+      throw new Error(
+        `overlayWebUrl must be https://${overlayHost}[:port], got ${parsedBase.origin}`,
+      );
+    }
+    const lockResp = await page.goto(`${baseUrl}/`, {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
+    const unpairedLockStatus = lockResp ? lockResp.status() : 0;
+    const unpairedAttr = await page.locator("html").getAttribute("data-unpaired");
+    if (unpairedLockStatus !== 401 || unpairedAttr !== "1") {
+      throw new Error(
+        `Expected unpaired 401 on overlay /, got status=${unpairedLockStatus} data-unpaired=${unpairedAttr}`,
+      );
+    }
+
+    const pairResp = await page.goto(`${baseUrl}/pair`, {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
+    if (!pairResp || pairResp.status() !== 200) {
+      throw new Error(`Overlay GET /pair returned status=${pairResp ? pairResp.status() : 0}`);
+    }
+    const pairHeaders = await pairResp.allHeaders();
+    if (pairHeaders["referrer-policy"] !== "no-referrer") {
+      throw new Error(
+        `Expected Referrer-Policy: no-referrer on overlay /pair, got ${pairHeaders["referrer-policy"] || "(absent)"}`,
+      );
+    }
+    if (!/^\d{8}$/.test(String(req.pairCode || ""))) {
+      throw new Error("overlay flow requires an 8-digit pairCode");
+    }
+    await page.locator("#code").fill(String(req.pairCode));
+    await page.locator("#name").fill(req.deviceName || "qa-overlay-android");
+
+    const navToRoot = page.waitForURL((url) => url.pathname === "/", { timeout: 20_000 });
+    navToRoot.catch(() => {});
+    const [postPairResp] = await Promise.all([
+      page.waitForResponse(
+        (resp) => new URL(resp.url()).pathname === "/pair" && resp.request().method() === "POST",
+        { timeout: 20_000 },
+      ),
+      page.locator('form[action="/pair"] button[type="submit"]').click(),
+    ]);
+    const postHeaders = await postPairResp
+      .request()
+      .allHeaders()
+      .catch(() => postPairResp.request().headers());
+    const postOrigin = postHeaders["origin"] || "";
+    if (postPairResp.status() !== 303 && postPairResp.status() !== 200) {
+      throw new Error(`Overlay POST /pair failed with status=${postPairResp.status()}`);
+    }
+    if (!postOrigin || postOrigin === "null") {
+      throw new Error(`Expected concrete same-origin Origin on overlay POST /pair`);
+    }
+    await navToRoot;
+    await page.waitForLoadState("domcontentloaded");
+
+    const homeResp = await page.goto(`${baseUrl}/`, {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
+    const httpStatus = homeResp ? homeResp.status() : 0;
+    const homeHeaders = homeResp ? await homeResp.allHeaders() : {};
+    const referrerPolicy = homeHeaders["referrer-policy"] || "";
+    const finalParsed = new URL(page.url());
+    const finalHost = finalParsed.hostname.toLowerCase();
+    const finalScheme = finalParsed.protocol;
+    const afterPairAttr = await page.locator("html").getAttribute("data-unpaired");
+    const pairedUnlocked = afterPairAttr !== "1";
+    const markerCount = await page.locator("[data-ragon-web], #app, .composer, main").count();
+    const title = ((await page.title()) || "").trim();
+    const domMarker = markerCount > 0 ? title || "ragon-web" : "";
+    const pairMethod = "real-form-submit(/pair.js)";
+    const ok = Boolean(
+      httpStatus === 200 &&
+        finalScheme === "https:" &&
+        finalHost === overlayHost &&
+        isOverlayDnsHost(finalHost) &&
+        referrerPolicy === "no-referrer" &&
+        pairedUnlocked &&
+        domMarker,
+    );
+    return {
+      ok,
+      url: `${baseUrl}/`,
+      finalHost,
+      finalScheme,
+      httpStatus,
+      unpairedLockStatus,
+      referrerPolicy,
+      pairedUnlocked,
+      pairMethod,
+      domMarker,
+      ...(ok ? {} : { error: "overlay node page did not finish paired HTTPS 200 load" }),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      url: `${baseUrl}/`,
+      finalHost: "",
+      finalScheme: "",
+      httpStatus: 0,
+      unpairedLockStatus: 0,
+      referrerPolicy: "",
+      pairedUnlocked: false,
+      pairMethod: "",
+      domMarker: "",
+      error: String(err && err.message ? err.message : err).slice(0, 240),
+    };
+  }
+}
+
+async function runOverlayFlow(req, nextLine) {
+  const cdpPort = req.cdpPort || 9222;
+  const avdName = req.avdName || "ragon-phone";
+  const { adb } = sdkPaths();
+  let session = null;
+  let chromeLaunchError = "";
+  try {
+    session = await ensureAndroidChromeCdp(cdpPort, avdName, { ignoreCertificateErrors: false });
+  } catch (err) {
+    chromeLaunchError = String(err && err.message ? err.message : err).slice(0, 240);
+  }
+
+  try {
+    if (session && session.page) {
+      session.page.setDefaultTimeout(60_000);
+    }
+    const appInstallation = collectAppInstallationEvidence(adb, req);
+    const overlayPath = await collectOverlayPathEvidence(adb, req);
+    const stagingCertTrust = await collectStagingCertTrustEvidence(
+      adb,
+      req,
+      session ? session.chromeCommandLine : "",
+    );
+    if (chromeLaunchError && !stagingCertTrust.error) {
+      stagingCertTrust.error = chromeLaunchError;
+    }
+    const pageLoad = await collectOverlayPageLoadEvidence(session ? session.page : null, req);
+    if (chromeLaunchError && !pageLoad.error) {
+      pageLoad.error = chromeLaunchError;
+    }
+    const browserVersion = session ? session.browserVersion : "";
+    const evidence = {
+      appInstallation,
+      overlayPath,
+      stagingCertTrust,
+      pageLoad,
+    };
+
+    emit({
+      phase: "overlay_ready_for_cleanup",
+      browserVersion,
+      evidence,
+    });
+
+    const follow = JSON.parse(await nextLine());
+    if (follow.cmd !== "finish_overlay") {
+      throw new Error(`Unexpected overlay follow-up command: ${follow.cmd}`);
+    }
+
+    const ok = Boolean(
+      appInstallation.ok && overlayPath.ok && stagingCertTrust.ok && pageLoad.ok,
+    );
+    emit({
+      phase: "done",
+      ok,
+      browserVersion,
+      evidence,
+    });
+  } finally {
+    try {
+      runAdb(adb, ["shell", "am", "force-stop", NETBIRD_PACKAGE]);
+    } catch {
+      // ignore stop failure during cleanup
+    }
+    if (session) {
+      await session.cleanup();
+    }
+  }
+}
+
 async function main() {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   const iterator = rl[Symbol.asyncIterator]();
@@ -530,10 +1197,13 @@ async function main() {
 
   try {
     const first = JSON.parse(await nextLine());
-    if (first.cmd !== "flow") {
+    if (first.cmd === "flow") {
+      await runFlow(first, nextLine);
+    } else if (first.cmd === "overlay_flow") {
+      await runOverlayFlow(first, nextLine);
+    } else {
       throw new Error(`Unsupported command: ${first.cmd}`);
     }
-    await runFlow(first, nextLine);
   } catch (err) {
     emit({
       phase: "error",
