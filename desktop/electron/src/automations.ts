@@ -1040,7 +1040,9 @@ function issueWebLoginCode(codexHome: string): { code: string; target: string } 
   const hash = crypto.createHash("sha256").update(code, "utf8").digest("hex");
   const expires = Math.floor(Date.now() / 1000) + LOGIN_CODE_LIFETIME_SECS;
   const target = path.join(codexHome, "web", "logins", hash);
-  atomicWrite(target, JSON.stringify({ expires }));
+  // `purpose`: ragon web trades this code only for the app's own limited session, and only when it
+  // comes with APP_HEADER, so it is worth nothing as a link (ragon-rs/web/src/auth.rs).
+  atomicWrite(target, JSON.stringify({ expires, purpose: "app" }));
   return { code, target };
 }
 
@@ -1087,16 +1089,37 @@ function loopbackRequest(
 
 let cachedSession: { codexHome: string; port: number; cookie: string } | null = null;
 
+const APP_HEADER = "X-Ragon-App";
+
+/** `ragon web` runs here and gave the app no session: said to the user, never papered over with the local store. */
+export class LocalWebRefused extends Error {}
+
+/** What the refusal's body says for a person, else the status. */
+function refusalReason(status: number, body: string): string {
+  try {
+    const said = (JSON.parse(body) as JsonObject).error_description;
+    if (typeof said === "string" && said) return said;
+  } catch {
+    // Not JSON: the status says it.
+  }
+  return `ragon web did not sign the app in (${status}). Restart ragon web, or update it.`;
+}
+
+/**
+ * The app's session cookie from `ragon web` on this machine. Null when there is no `ragon web` to
+ * ask: it never ran, nothing listens on its port, or this node is a secondary, whose `ragon web`
+ * only redirects (307) to the primary. Throws `LocalWebRefused` when it is there and gives none.
+ */
 async function signInLocalWeb(codexHome: string, port: number): Promise<string | null> {
   if (!fs.existsSync(path.join(codexHome, "web", "token"))) return null;
   let issued: { code: string; target: string };
   try {
     issued = issueWebLoginCode(codexHome);
-  } catch {
-    return null;
+  } catch (err) {
+    throw new LocalWebRefused(`the app could not write its sign-in code for ragon web: ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
-    const res = await loopbackRequest(port, "GET", `/login?code=${issued.code}`, {});
+    const res = await loopbackRequest(port, "GET", `/login?code=${issued.code}`, { [APP_HEADER]: "1" });
     const rawSetCookie = res.headers["set-cookie"];
     const cookies = Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [];
     const found = cookies.map((entry) => entry.split(";")[0]?.trim() ?? "").find((entry) => entry.includes("="));
@@ -1107,20 +1130,25 @@ async function signInLocalWeb(codexHome: string, port: number): Promise<string |
         // Already removed or redeemed.
       }
     }
+    if (!found && res.status !== 307) throw new LocalWebRefused(refusalReason(res.status, res.body));
     return found || null;
-  } catch {
+  } catch (err) {
     try {
       fs.unlinkSync(issued.target);
     } catch {
       // Ignore cleanup race.
     }
-    return null;
+    if (err instanceof LocalWebRefused) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("ECONNREFUSED")) return null;
+    throw new LocalWebRefused(`ragon web did not answer the app's sign-in: ${message}`);
   }
 }
 
 /**
  * A signed-in session with this machine's `ragon web`: the port it serves on (`server.json`) and
- * a cookie from a one-time login code. `fresh` drops the cached cookie first (after a 401).
+ * the cookie of the app's session. Null without a `ragon web`, `LocalWebRefused` when it gives none.
+ * `fresh` drops the cached cookie first (after a 401).
  */
 export async function localWebSession(codexHome: string, fresh = false): Promise<{ port: number; cookie: string } | null> {
   const port = runningWebPort(codexHome);
@@ -1152,7 +1180,9 @@ function allowedRoute(method: unknown, routePath: unknown): { method: Automation
 /**
  * Answers an `automations/request` IPC call from the desktop window: tries this machine's
  * `ragon web` `/api/automations` first, and falls back to the local `$CODEX_HOME` store when
- * `ragon web` is not running or has no scheduler handler installed (503).
+ * `ragon web` is not running or has no scheduler handler installed (503). A `ragon web` that runs
+ * and refuses the app is an error the window shows: an automation written past it could be one its
+ * scheduler never runs.
  */
 export async function automationsRequest(
   codexHome: string,
@@ -1193,9 +1223,16 @@ export async function automationsRequest(
           res = await callOnce(fresh);
         }
       }
-      if (res.status !== 503 && res.status !== 0 && res.status !== 401) {
-        const parsed = JSON.parse(res.body || "{}") as JsonObject;
-        if (res.status >= 200 && res.status < 300) return parsed;
+      if (res.status !== 503 && res.status !== 0) {
+        const ok = res.status >= 200 && res.status < 300;
+        let parsed: JsonObject = {};
+        try {
+          parsed = JSON.parse(res.body || "{}") as JsonObject;
+        } catch (err) {
+          // A refusal may be plain text; an answer may not.
+          if (ok) throw err;
+        }
+        if (ok) return parsed;
         throw new Error(typeof parsed.error === "string" ? parsed.error : `ragon web refused (${res.status})`);
       }
     } catch (err) {

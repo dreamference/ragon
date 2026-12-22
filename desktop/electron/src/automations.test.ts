@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   automationsRequest,
+  localWebSession,
   localAutomationsRequest,
   patchTomlPreservingFormat,
   setStoreLockOptionsForTests,
@@ -159,6 +160,59 @@ describe("desktop automations bridge", () => {
       expect(seen).toEqual(["GET /api/automations cookie=ragon_session=testcookie"]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanup();
+    }
+  });
+
+  /** A stand-in `ragon web` whose sign-in answers `status` and `body`; gives what the sign-in was asked with. */
+  async function refusingWeb(codexHome: string, status: number, body: string, headers: http.OutgoingHttpHeaders = {}) {
+    const webDir = path.join(codexHome, "web");
+    fs.mkdirSync(webDir, { recursive: true });
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    const asked: { marker: unknown; bridge: string | null; purpose: unknown }[] = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "", "utf8").digest("hex");
+      const file = JSON.parse(fs.readFileSync(path.join(webDir, "logins", hash), "utf8")) as { purpose?: unknown };
+      asked.push({ marker: req.headers["x-ragon-app"], bridge: url.searchParams.get("bridge"), purpose: file.purpose });
+      res.writeHead(status, headers);
+      res.end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    return { asked, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  }
+  const PAUSED = { kind: "cron", name: "Nightly", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
+
+  it.each([
+    [403, JSON.stringify({ error: "wrong_account", error_description: "Sign in to the app with the account." }), {}, /Sign in to the app with the account/],
+    [303, "", { Location: "/" }, /did not sign the app in \(303\)/],
+  ])("says so, and writes nothing locally, when a running ragon web gives the app no session (%i)", async (status, body, headers, message) => {
+    const { home, codexHome, cleanup } = tempHome();
+    const web = await refusingWeb(codexHome, status, body, headers);
+    try {
+      await expect(automationsRequest(codexHome, home, "GET", "/api/automations")).rejects.toThrow(message);
+      await expect(automationsRequest(codexHome, home, "POST", "/api/automations", PAUSED)).rejects.toThrow(message);
+      await expect(localWebSession(codexHome)).rejects.toThrow(message);
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      expect(fs.readdirSync(path.join(codexHome, "web", "logins"))).toEqual([]);
+      // The app marks its code in the file and in a header, and never asks for a bridge's session.
+      expect(web.asked).toEqual(Array(3).fill({ marker: "1", bridge: null, purpose: "app" }));
+    } finally {
+      await web.close();
+      cleanup();
+    }
+  });
+
+  it("uses this node's own store on a secondary, whose ragon web only redirects to the primary", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const web = await refusingWeb(codexHome, 307, "", { Location: "https://primary.example/login" });
+    try {
+      expect(await localWebSession(codexHome)).toBeNull();
+      await automationsRequest(codexHome, home, "POST", "/api/automations", PAUSED);
+      expect(fs.readdirSync(path.join(codexHome, "automations"))).toHaveLength(1);
+    } finally {
+      await web.close();
       cleanup();
     }
   });
