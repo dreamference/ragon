@@ -1043,19 +1043,24 @@ function runningWebEndpoint(codexHome: string): WebEndpoint {
   try {
     if (uid !== undefined) {
       const dir = fs.lstatSync(state);
-      if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) return fallback;
+      if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) throw new LocalWebRefused(WEB_IDENTITY_ERROR);
     }
     fd = fs.openSync(path.join(state, "server.json"), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     const marker = fs.fstatSync(fd);
-    if (!marker.isFile() || (uid !== undefined && (marker.uid !== uid || (marker.mode & 0o022) !== 0))) return fallback;
+    if (!marker.isFile() || (uid !== undefined && (marker.uid !== uid || (marker.mode & 0o022) !== 0))) {
+      throw new LocalWebRefused(WEB_IDENTITY_ERROR);
+    }
     const raw = JSON.parse(fs.readFileSync(fd, "utf8")) as JsonObject;
-    if (typeof raw.port !== "number" || !Number.isInteger(raw.port) || raw.port < 1 || raw.port > 65535) return fallback;
+    if (typeof raw.port !== "number" || !Number.isInteger(raw.port) || raw.port < 1 || raw.port > 65535) {
+      throw new LocalWebRefused(WEB_IDENTITY_ERROR);
+    }
     return {
       port: raw.port,
       certificate: typeof raw.desktop_certificate === "string" && raw.desktop_certificate ? raw.desktop_certificate : null,
     };
-  } catch {
-    return fallback;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw new LocalWebRefused(WEB_IDENTITY_ERROR);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
