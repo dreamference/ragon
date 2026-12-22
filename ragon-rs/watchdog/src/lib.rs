@@ -3,6 +3,7 @@
 
 mod ledger;
 mod policy;
+pub mod service;
 
 pub use ledger::FileLedger;
 pub use policy::*;
