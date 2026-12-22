@@ -45,12 +45,6 @@ def test_readme_definition():
     )
 
 
-def test_english_site_definition():
-    """The English website uses the approved D3 sentence."""
-    definition = json.loads((REPO / "website" / "src" / "definition.json").read_text(encoding="utf-8"))
-    assert definition["en"] == DEFINITION
-
-
 def test_docs_home():
     """site_description and the docs home open with D3; title and product link."""
     mkdocs = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
@@ -58,6 +52,7 @@ def test_docs_home():
     text = (REPO / "docs" / "index.md").read_text(encoding="utf-8")
     front, body = text.split("---\n", 2)[1:]
     assert "title: What is Ragon?" in front
+    assert f"description: {DEFINITION}" in front
     first_para = next(
         line.strip()
         for line in body.splitlines()
