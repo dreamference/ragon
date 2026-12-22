@@ -1771,7 +1771,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
         .collect();
     // The page's row stays out until the node finds it in its own list (below).
-    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), groups: Vec::new(), groups_available: false, pending: None };
+    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), groups: Vec::new(), groups_read_at: None, pending: None };
     let reference = ask::Reference::installed();
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
@@ -1812,7 +1812,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.is_some(),
         _ => groups.is_some(),
     };
-    question.groups_available = !caller.owner && authoritative_primary(server.admin.parts().fleet.as_ref()).is_some() && group_list_read;
+    let listed = !caller.owner && authoritative_primary(server.admin.parts().fleet.as_ref()).is_some() && group_list_read;
+    question.groups_read_at = listed.then(|| audit::stamp(server.admin.clock.now()));
     question.groups = match (&row, &known) {
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),

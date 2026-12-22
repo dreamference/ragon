@@ -1204,7 +1204,7 @@ mod tests {
             FleetNode { id: "node-b".into(), name: "bravo".into(), primary: false },
         ];
         let facts = vec![fact("fact.dashboard.served-model", Some("node-a"), "Qwen3.8-27B"), fact("fact.forge.service-state", Some("node-a"), "on, not running")];
-        Question { node: "node-a".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: vec!["team-Beta".into(), "team-Gamma".into()], groups_available: true, pending: None }
+        Question { node: "node-a".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: vec!["team-Beta".into(), "team-Gamma".into()], groups_read_at: Some("2026-12-19T21:00:00Z".into()), pending: None }
     }
 
     fn object(answer: &str, cite: &[&str], propose: Value) -> String {
@@ -1321,10 +1321,10 @@ mod tests {
     #[test]
     fn a_proposal_for_an_unknown_action_is_asked_again() {
         let model = Script::new(vec![
-            Ok(&object("I can propose renaming it.", &[], json!({ "action": "node.group.rename", "node": "node-a", "inputs": {} }))),
-            Ok(&object("Groups cannot be renamed here; remove it and create a new one.", &[], Value::Null)),
+            Ok(&object("I can propose archiving it.", &[], json!({ "action": "node.group.archive", "node": "node-a", "inputs": {} }))),
+            Ok(&object("Groups cannot be archived here.", &[], Value::Null)),
         ]);
-        let (reply, _) = run(&model, &question("accounts", "Rename this group."), Settings::default());
+        let (reply, _) = run(&model, &question("accounts", "Archive this group."), Settings::default());
         assert_eq!(model.calls(), 2);
         assert!(model.last().contains("cannot be offered"), "{}", model.last());
         assert!(reply.body["summary"].as_str().unwrap().starts_with("Groups cannot"));
