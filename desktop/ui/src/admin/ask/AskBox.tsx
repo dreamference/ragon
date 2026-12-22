@@ -4,14 +4,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import type { AdminLocale } from "../../i18n";
 import { Dialog } from "../ActionForm";
-import { areas, en, type Area } from "../english";
+import { areas, catalogueText, en, type Area } from "../english";
 import type { AdminTransport, NodeInfo, Session } from "../transport";
 import { AskReview } from "./AskReview";
 import { knownControl, ReferenceSearch } from "./ReferenceSearch";
 import { ASK_ACTIONS_IN_APP, ASK_IN_APP } from "../askSwitch";
 import { askToDraw, selectedRow } from "./anchors";
 import type { AskPorts, AskReferenceEntry, AskReply, AskRow, AskTarget, ModelState } from "./port";
-import { resolveProposal, resolveTarget, type ResolvedTarget } from "./resolve";
+import { resolveAction, resolveProposal, resolveTarget, type ResolvedTarget } from "./resolve";
 import { AskSession, byteLength, limits, type Notice, type Turn } from "./session";
 import { askText, isolate, mark, shortcutKeys, type AskT } from "./text";
 import "./ask.css";
@@ -120,14 +120,13 @@ function CardDropped({ card, transport, t, resolve, go }: {
   card: DroppedCard; transport: AdminTransport; t: AskT;
   resolve(target: AskTarget): (ResolvedTarget & { label?: string }) | null; go(target: ResolvedTarget & { label?: string }): void;
 }) {
-  // An account change named from a member lives on the primary, as resolveProposal has it.
-  const [node, action] = [card.node, transport.primary].flatMap(id =>
-    transport.catalogue(id).filter(item => item.id === card.action).map(item => [id, item] as const))[0] ?? [];
-  const page = action && (resolve({ area: action.area, node, control: action.id }) ?? resolve({ area: action.area, node }));
+  const resolved = resolveAction(transport, card);
+  const page = resolved.ok && resolve({ area: resolved.action.area, node: resolved.node.id, control: resolved.action.id });
   return <>
     <p className="ask-note" data-testid="ask-review-dropped">{t("admin.ask.cardDropped")}</p>
-    {page && <button type="button" className="ask-link" data-testid="ask-dropped-page" data-area={page.area}
-      data-control={page.control} onClick={() => go(page)}>{linkLabel(t, page.place)}</button>}
+    {page ? <button type="button" className="ask-link" data-testid="ask-dropped-page" data-area={page.area}
+      data-control={page.control} onClick={() => go(page)}>{linkLabel(t, page.place)}</button>
+      : <p className="ask-note" data-testid="ask-unavailable">{catalogueText.planned}</p>}
   </>;
 }
 

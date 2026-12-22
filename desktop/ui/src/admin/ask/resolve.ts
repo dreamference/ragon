@@ -116,23 +116,33 @@ function nodePicks(transport: AdminTransport, node: string): string[] {
   return [...new Set([...transport.picks(node, "node.list"), ...transport.nodes.map(item => item.id), ...unique])];
 }
 
+/** Resolve the action on its original node, allowing only primary-owned account actions to move. */
+export function resolveAction(
+  transport: AdminTransport, target: Pick<AskProposal, "node" | "action">,
+): { ok: true; node: NodeInfo; action: Action }
+  | { ok: false; reason: "node" }
+  | { ok: false; reason: "action"; node: NodeInfo } {
+  const node = transport.nodes.find(item => item.id === target.node);
+  if (!node || node.state === "offline") return { ok: false, reason: "node" };
+  const action = transport.catalogue(node.id).find(item => item.id === target.action);
+  if (action) return { ok: true, node, action };
+  const primary = transport.nodes.find(item => item.id === transport.primary);
+  if (primary && primary.id !== node.id && primary.state !== "offline") {
+    const owned = transport.catalogue(primary.id).find(item => item.id === target.action && item.area === "accounts");
+    if (owned) return { ok: true, node: primary, action: owned };
+  }
+  return { ok: false, reason: "action", node };
+}
+
 /**
  * Resolve a proposal against the live catalogue of its node. Secret and upload fields never come from
  * the chat: a proposal carrying one is refused; when the action needs one, the page's confirmation
  * collects it with its own masked control (`pageFields`). Read actions are answers, never proposals.
  */
 export function resolveProposal(transport: AdminTransport, proposal: AskProposal): ResolvedProposal {
-  const selected = transport.nodes.find(item => item.id === proposal.node);
-  if (!selected || selected.state === "offline") return { ok: false, reason: "node" };
-  let node = selected;
-  let action = transport.catalogue(node.id).find(item => item.id === proposal.action);
-  // Account changes live on the primary: proposed from another node, they resolve (and run) there.
-  const primary = transport.nodes.find(item => item.id === transport.primary);
-  if (!action && primary && primary.id !== node.id && primary.state !== "offline") {
-    const owned = transport.catalogue(primary.id).find(item => item.id === proposal.action && item.area === "accounts");
-    if (owned) { node = primary; action = owned; }
-  }
-  if (!action) return { ok: false, reason: "action", node };
+  const resolved = resolveAction(transport, proposal);
+  if (!resolved.ok) return resolved;
+  const { node, action } = resolved;
   if (action.risk === "read") return { ok: false, reason: "read", node, action };
   const given = proposal.inputs && typeof proposal.inputs === "object" && !Array.isArray(proposal.inputs) ? proposal.inputs : {};
   const inputs: Inputs = {};

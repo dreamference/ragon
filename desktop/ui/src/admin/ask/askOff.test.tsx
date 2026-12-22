@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { loadAdminLocale } from "../../i18n";
 import { AdminLayout } from "../AdminShell";
 import { areas } from "../english";
+import { readAdminRoute } from "../navigation";
 import { mockPrimary, type AdminTransport, type Session } from "../transport";
 import type { AskActionPort, AskPorts, AskProposal } from "./port";
 
@@ -26,8 +27,7 @@ const settle = async () => {
 };
 
 /** An acting node whose idle lock the test drives. */
-function actingNode() {
-  const base = mockPrimary();
+function actingNode(base = mockPrimary()) {
   const listeners = new Set<() => void>();
   let state = { locked: false, busy: false, error: "" };
   const transport: AdminTransport = {
@@ -47,6 +47,7 @@ describe("Ask as the app ships it", () => {
     for (const root of roots.splice(0)) act(() => root.unmount());
     document.body.innerHTML = "";
     localStorage.clear();
+    window.history.replaceState(null, "", window.location.pathname);
   });
 
   function ports(names: Partial<AskProposal> = {}) {
@@ -61,12 +62,12 @@ describe("Ask as the app ships it", () => {
       acted: () => actions.review.mock.calls.length + actions.execute.mock.calls.length + actions.cancel.mock.calls.length };
   }
 
-  async function mount(transport: AdminTransport, phone: boolean, ask: AskPorts) {
+  async function mount(transport: AdminTransport, phone: boolean, ask: AskPorts, initialNode?: string, initialDeveloper = false) {
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
     roots.push(root);
     const session: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: `account-${user}`, role: "admin", apiKey: false };
-    await act(async () => { root.render(h(AdminLayout, { session, transport, modes: null, phone, ask })); });
+    await act(async () => { root.render(h(AdminLayout, { session, transport, modes: null, phone, ask, initialNode, initialDeveloper })); });
     await settle();
     const find = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     const click = async (id: string) => { await act(async () => { find(id)!.click(); }); await settle(); };
@@ -135,6 +136,39 @@ describe("Ask as the app ships it", () => {
       await box.click("ask-open");
       expect(box.find("ask-review-dropped")).toBeNull();
       expect(acted() + earlier.acted()).toBe(0);
+    });
+
+    it(`a dropped member build has no primary link after reconnect (${on})`, async () => {
+      built.actions = true;
+      const earlier = ports({ action: "desktop.build", node: "member", inputs: {} });
+      const acting = await mount(actingNode().transport, phone, earlier.ask, "member", true);
+      await acting.click("ask-open");
+      await acting.question("Build the desktop app.");
+      expect(acting.find("ask-review")?.dataset).toMatchObject({ action: "desktop.build", node: "member" });
+      acting.leave();
+
+      built.actions = false;
+      const reconnected = actingNode(mockPrimary({ developer: { member: { desktop: false } } })).transport;
+      expect(reconnected.catalogue("member").some(action => action.id === "desktop.build")).toBe(false);
+      expect(reconnected.catalogue("primary").some(action => action.id === "desktop.build")).toBe(true);
+      const box = await mount(reconnected, phone, ports().ask, "member", true);
+      await box.click("ask-open");
+      expect(box.find("ask-review-dropped")?.textContent).toBe(NOTE);
+      expect(box.find("ask-dropped-page")).toBeNull();
+      expect(box.find("ask-unavailable")?.textContent).toBe("This operation is unavailable on this installation.");
+      expect(earlier.acted()).toBe(0);
+    });
+
+    it(`a primary-owned account action from a known member keeps its primary link (${on})`, async () => {
+      const { ask, acted } = ports({ node: "member" });
+      const box = await mount(actingNode().transport, phone, ask, "member");
+      await box.click("ask-open");
+      await box.question("Invite a user.");
+      expect(box.find("ask-review-dropped")?.textContent).toBe(NOTE);
+      expect(box.find("ask-dropped-page")?.dataset).toMatchObject({ area: "accounts", control: "node.user.invite" });
+      await box.click("ask-dropped-page");
+      expect(readAdminRoute(window.location.search)).toEqual({ area: "accounts", target: "primary" });
+      expect(acted()).toBe(0);
     });
 
     it(`an idle lock ends a waiting card with the same note, never one already submitted (${on})`, async () => {
