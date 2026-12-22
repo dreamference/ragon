@@ -113,7 +113,9 @@ fn a_sandboxed_windows_shell_finds_the_desk_python_first_in_a_desk_folder_only()
 
     let shell = &["cmd.exe", "/c"][..];
     let in_desk = run(&ragon, &home, &desk_folder, Some(&setting), shell, "where python3");
-    assert!(in_desk.first().is_some_and(|line| line.eq_ignore_ascii_case(&desk_python.to_string_lossy())), "{in_desk:?}");
+    // Resolved on both sides: the temporary folder may be named in its short 8.3 form, which `where` does not print.
+    let first = in_desk.first().map(|line| fs::canonicalize(line.trim()).unwrap());
+    assert_eq!(first, Some(fs::canonicalize(&desk_python).unwrap()), "{in_desk:?}");
     // `where` exits non-zero when nothing is found, which `run` rejects: a code folder may still have a python3.
     let in_code = Command::new(&ragon)
         .env("CODEX_HOME", &home)
