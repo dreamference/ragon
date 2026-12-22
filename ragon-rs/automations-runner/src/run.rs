@@ -358,8 +358,12 @@ where
         params["model"] = json!(model);
     }
     if airgapped {
-        // As `ragon web` does for a thread at `on`: no plugin is loaded.
-        params["config"] = json!({"features.plugins": false});
+        // As `ragon web` does for a thread at `on`: no plugin is loaded and the sandbox's network
+        // is off (the launcher's configuration turns it on by default).
+        params["config"] = json!({
+            "features.plugins": false,
+            "sandbox_workspace_write.network_access": false,
+        });
     }
     let sent_never = approval_policy_param(&requirements);
     if let Some(policy) = sent_never {

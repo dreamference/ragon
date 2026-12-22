@@ -270,6 +270,9 @@ fn the_production_air_gap_reader_refuses_invalid_or_unbounded_inputs() {
         let other = dir.path().join("other.toml");
         std::fs::write(&other, "ragon_airgapped = \"off\"").unwrap();
         std::os::unix::fs::symlink(&other, &path).unwrap();
+        // A linked configuration is read like any other.
+        check(None, "off");
+        std::fs::write(&other, "ragon_airgapped = \"on\"").unwrap();
         check(None, "on");
         std::fs::remove_file(&path).unwrap();
         assert!(
