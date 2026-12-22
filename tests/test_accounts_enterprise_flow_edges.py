@@ -33,7 +33,9 @@ class FakeState:
 def flow(state=None, limiter=None, opened=None):
     return AccountsEnterpriseFlow(
         state or FakeState(),
-        (lambda user: opened.append(user) or {"session": 1}) if opened is not None else (lambda u: {}),
+        (lambda user: opened.append(user) or {"session": 1})
+        if opened is not None
+        else (lambda u: {}),
         provider=object(),
         identity=object(),
         limiter=limiter,
@@ -108,9 +110,21 @@ def test_require_on_refuses_only_while_off():
     [
         (None, None, "changed"),
         ({"revision": 3, "approved": True, "client_id": "c", "sealed_secret": "s"}, 2, "changed"),
-        ({"revision": 3, "approved": False, "client_id": "c", "sealed_secret": "s"}, 3, "not-configured"),
-        ({"revision": 3, "approved": True, "client_id": "", "sealed_secret": "s"}, None, "not-configured"),
-        ({"revision": 3, "approved": True, "client_id": "c", "sealed_secret": ""}, None, "not-configured"),
+        (
+            {"revision": 3, "approved": False, "client_id": "c", "sealed_secret": "s"},
+            3,
+            "not-configured",
+        ),
+        (
+            {"revision": 3, "approved": True, "client_id": "", "sealed_secret": "s"},
+            None,
+            "not-configured",
+        ),
+        (
+            {"revision": 3, "approved": True, "client_id": "c", "sealed_secret": ""},
+            None,
+            "not-configured",
+        ),
     ],
 )
 def test_usable_refuses_a_missing_stale_or_incomplete_revision(config, revision, code):
