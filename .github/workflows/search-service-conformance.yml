@@ -44,7 +44,7 @@ jobs:
         run: |
           cat > ragon-rs/Cargo.toml <<'EOF'
           [workspace]
-          members = ["web"]
+          members = ["web", "supervisor"]
           exclude = ["airgapped", "automations", "automations-sched", "safegit"]
           resolver = "3"
           [workspace.dependencies]
@@ -56,27 +56,19 @@ jobs:
           tempfile = "3.23.0"
           EOF
           cargo build --manifest-path ragon-rs/Cargo.toml -p ragon-web-server --example sidecar_conformance
-      - name: Fetch the pinned Forgejo version
-        shell: bash
+      - name: Build the node supervisor and search caller
         run: |
-          set -euo pipefail
-          source scripts/macos/forge/forge.pin
-          cd "$RUNNER_TEMP"
-          asset="forgejo-${FORGE_TAG#v}-linux-amd64"
-          url="https://codeberg.org/forgejo/forgejo/releases/download/$FORGE_TAG/$asset"
-          curl -fsSLo "$asset" --max-time 120 "$url"
-          curl -fsSL --max-time 20 "$url.sha256" | sha256sum --check --status
-          chmod +x "$asset"
-          echo "SC11_FORGE=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
+          cargo build --manifest-path ragon-rs/supervisor/Cargo.toml --bin ragon-supervisor --bin ragon-standin-engine
+          cargo build --locked --manifest-path ragon-web-rs/Cargo.toml --bin ragon-search
+      - name: Fetch the shipped Forge image
+        run: |
+          image="$(python -c 'from dreamference.forge.forge_settings import FORGE_IMAGE; print(FORGE_IMAGE)')"
+          docker pull "$image"
       - name: Run the live sidecar gate
-        shell: bash
         run: |
-          set -euo pipefail
-          uid="$(id -u)"
-          sudo systemctl start "user@$uid.service"
-          export XDG_RUNTIME_DIR="/run/user/$uid"
-          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           python tests/sidecar_conformance_live.py \
             --web ragon-rs/target/debug/examples/sidecar_conformance \
             --search ragon-rs/search-service/target/debug/examples/conformance_server \
-            --forge "$SC11_FORGE"
+            --supervisor ragon-rs/target/debug/ragon-supervisor \
+            --engine ragon-rs/target/debug/ragon-standin-engine \
+            --search-client ragon-web-rs/target/debug/ragon-search
