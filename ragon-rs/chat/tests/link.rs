@@ -349,7 +349,7 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
 }
 
 /// A group's task through the real `ragon web`: its policy starts the work in the checkout it made
-/// for the group, and starts nothing in any other folder.
+/// for the group, passes the named member's approval, and starts nothing in any other folder.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_groups_task_starts_only_in_the_checkout_ragon_web_made_for_it() {
     use ragon_chat::groups::{Change, Folder, Groups};
@@ -441,6 +441,19 @@ async fn a_groups_task_starts_only_in_the_checkout_ragon_web_made_for_it() {
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "turn/start");
     reply.send(json!({ "id": frame["id"], "result": { "turn": { "id": "turn-1" } } })).unwrap();
+    let params = json!({ "threadId": "thr-1", "turnId": "turn-1", "itemId": "i", "startedAtMs": 0, "command": "make", "cwd": checkout });
+    reply.send(json!({ "id": 900, "method": "item/commandExecution/requestApproval", "params": params })).unwrap();
+    let approval = match next_out(&mut out).await {
+        Outbound::Approval { chat, id, .. } if chat == group => id,
+        other => panic!("expected an approval, got {other:?}"),
+    };
+    for sender in ["99", "43"] {
+        inbound.send(Inbound::GroupAnswer { chat: group.into(), sender: sender.into(), approval: approval.clone(), choice: 0 }).unwrap();
+    }
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame, json!({ "id": 900, "result": { "decision": "accept" } }));
+    assert!(matches!(next_out(&mut out).await, Outbound::Notice { text, .. } if text == ragon_chat::hub::WHO_MAY_APPROVE));
+    assert!(matches!(next_out(&mut out).await, Outbound::ApprovalClosed { .. }));
     reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } } })).unwrap();
     assert!(matches!(next_out(&mut out).await, Outbound::TurnEnded { .. }));
 

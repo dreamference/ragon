@@ -214,7 +214,7 @@ pub fn admin_log(dir: &Path, chat: &str, count: usize) -> io::Result<Vec<Value>>
 
 /// Text from a chat for the owner's terminal: one line, with every character that could move the
 /// cursor or turn the reading direction written out.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
             let hidden = c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
