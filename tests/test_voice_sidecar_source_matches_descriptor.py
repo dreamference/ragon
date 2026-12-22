@@ -40,13 +40,15 @@ def test_health_route_and_model_file_match_the_descriptor():
 def test_every_flag_in_the_descriptor_args_is_parsed_by_the_service():
     service = _text("service.cpp")
     flags = [a for a in DESCRIPTOR["args"] if a.startswith("--")]
-    assert flags == ["--port", "--model", "--device"]
+    assert flags == ["--port", "--model", "--data", "--device"]
     for flag in flags:
         assert f'key == "{flag}"' in service
 
 
 def test_device_values_the_supervisor_places_are_accepted_by_the_service():
     # The supervisor substitutes {gpu_device} with `auto` (granted) or `cpu` (denied).
-    m = re.search(r'key == "--device" && \(value == "(\w+)" \|\| value == "(\w+)"\)', _text("service.cpp"))
+    m = re.search(
+        r'key == "--device" && \(value == "(\w+)" \|\| value == "(\w+)"\)', _text("service.cpp")
+    )
     assert m
     assert {m.group(1), m.group(2)} == {"auto", "cpu"}
