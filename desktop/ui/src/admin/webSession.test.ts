@@ -14,7 +14,7 @@ it("a signed-out web page never requests the unserved /ragon/v1/info", async () 
   }));
   const session = await webSession();
   expect(seen).not.toContain("/ragon/v1/info");
-  expect(session?.local).toBe(true);
+  expect(session).toMatchObject({ local: true });
 });
 
 it("a signed-out page whose setup is not local has no session", async () => {
