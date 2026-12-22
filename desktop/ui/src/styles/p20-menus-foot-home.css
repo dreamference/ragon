@@ -1,0 +1,46 @@
+.activity-side .activity-summary { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-backdrop { align-items: flex-start; }
+.dialog.palette { width: min(560px, 92vw); padding: 0; }
+.palette-field { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.palette-field input { flex: 1; border: none; background: none; outline: none; font-size: 15px; color: var(--text); }
+.palette-list { max-height: 50vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; }
+.palette-group { margin: 10px 10px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.palette-option { display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; padding: 7px 10px; border-radius: var(--radius-sm); }
+.palette-option:hover { background: var(--hover); }
+.palette-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-option kbd { color: var(--faint); font: inherit; font-size: 12px; }
+.sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 6px 0; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.sidebar-foot .node-status { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-dot-inline { width: 7px; height: 7px; border-radius: 50%; background: var(--ok, #3c9d6a); flex: none; }
+.node-status.warn .status-dot-inline { background: var(--warn, #d9922e); }
+.airgap-mark { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.advisor-line { flex: none; }
+.advisor-line.waiting { font-style: italic; }
+.sidebar-foot .menu { top: auto; bottom: calc(100% + 6px); right: 0; }
+@media (max-width: 760px) { .rail { display: none; } }
+.section-toggle { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.palette-summary { display: block; color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.menu-row .count { margin-left: auto; color: var(--faint); font-size: 12px; }
+
+/* Home (rule 24): the empty new chat centres the heading and the box under it. */
+.thread-pane.home .turns { flex: 0 0 auto; margin-top: auto; overflow: visible; padding-bottom: 18px; }
+.thread-pane.home .work-empty, .thread-pane.home .ask-empty { margin-top: 0; }
+.thread-pane.home .composer { padding-bottom: 8px; margin-bottom: auto; }
+
+
+/* The chat header's "…" menu (R23): entries with their keys at the right, a separator before ours, submenus open below their entry. */
+.chat-actions { min-width: 260px; max-height: calc(100vh - 80px); overflow-y: auto; }
+.chat-actions button { display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; padding: 6px 10px; border-radius: var(--radius-sm); width: 100%; }
+.chat-actions button > span { flex: 1; }
+.chat-actions button:hover:not(:disabled), .chat-actions button:focus-visible { background: var(--hover); }
+.chat-actions button.danger-item { color: var(--danger); }
+.chat-actions kbd { font: inherit; font-size: 12px; color: var(--muted, #8a8a8a); }
+.chat-menu-sep { border: none; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
+.chat-submenu { display: flex; flex-direction: column; padding-left: 14px; }
+
+/* A step's commands as one folded row (R24), and the time under a reply. */
+.item.steps { font-size: 13px; }
+.steps-toggle { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border: none; background: none; padding: 2px 4px; margin-left: -4px; color: var(--muted); border-radius: var(--radius-sm); cursor: pointer; }
+.steps-toggle:hover { background: var(--hover); color: inherit; }
+.steps-toggle code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.steps-body { margin: 4px 0 4px 8px; padding-left: 10px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
